@@ -7,6 +7,7 @@ import type { CloudChildControls } from "./CloudChildLoop.js";
 
 type Worker = {
   identity: ObservedDelegation;
+  budget: CloudChildControls["budget"];
   editor?: CloudChildControls["editor"];
   controller: AbortController;
   generation: number;
@@ -23,7 +24,7 @@ function describe(worker: Worker): JsonRecord {
   return {
     agent_id: worker.identity.delegationId, name: worker.identity.title,
     status: worker.closed ? "closed" : worker.result?.status ?? "working",
-    unread: worker.unread,
+    unread: worker.unread, remaining: worker.budget.remaining,
   };
 }
 
@@ -67,18 +68,19 @@ export class NativeAgentSession {
       const identity = await identify(batch, task.name, 0);
       this.check();
       if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
-      worker = { identity, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
+      worker = { identity, budget: batch.cloud.budget, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
         history: [], inbox: [], unread: false, closed: false };
       identity.reportedAgentNickname = task.name;
       identity.reportedAgentRole = role;
       this.workers.set(identity.delegationId, worker);
     }
+    if (!worker.budget.available) return { error: "Worker budget exhausted." };
     const current = worker;
     current.controller = new AbortController();
     current.result = undefined;
     current.generation++;
     const signal = batch.signal ? AbortSignal.any([batch.signal, this.shutdown.signal]) : this.shutdown.signal;
-    const cloud = { ...batch.cloud, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
+    const cloud = { ...batch.cloud, budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
     const job = runChild({ ...batch, cloud }, task, 0, signal, current);
     current.acceptsMessage = () => !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
     current.job = job.then(result => {

@@ -12,6 +12,7 @@ type Usage = LLMTextResponse["usage"];
 
 export interface CloudChildControls {
   workspace: CloudChildWorkspace;
+  budget: import("./WorkerBudget.js").WorkerBudget;
   editor?: WorkerEditor;
   steps: number;
   admit: (ids: string[]) => boolean;
@@ -143,7 +144,7 @@ export async function inspectIndependently(
     signal.throwIfAborted();
     const updates = controls.inbox?.slice() ?? [];
     for (const text of updates) messages.push({ role: "user", content: text });
-    const final = step === controls.steps - 1 || seen.size >= 12;
+    const final = controls.budget.remaining.steps <= 1 || !controls.budget.remaining.tools || step === controls.steps - 1 || seen.size >= 12;
     controls.sealed = final;
     const request: LLMTextRequest = {
       ...base, signal, messages,
@@ -156,14 +157,14 @@ export async function inspectIndependently(
     try {
       signal.throwIfAborted();
       if (step || controls.generation) controls.countStep();
-      response = await generate({
+      response = await controls.budget.generate({
         ...request,
         onVisibleDelta: child.childTurnId ? previewSink(async cloudPreview => {
           signal.throwIfAborted();
           await observe({ ...child, cloudPreview });
         }) : undefined,
         onTransport: original => controls.reserve.track(task, original),
-      });
+      }, generate);
     } finally {
       controls.reserve.release(task);
     }

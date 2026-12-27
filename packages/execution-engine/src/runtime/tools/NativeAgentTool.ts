@@ -16,6 +16,7 @@ export const agentControls = {
     description: "Only if explicitly requested, start an independent agent. Include scope, applicable rules and acceptance criteria. Returns immediately.",
     parameters: assignment.extend({
       evidence: assignment.shape.evidence.optional(),
+      budget: LocalSubagentAssignmentSchema.shape.budget,
       role: LocalSubagentAssignmentSchema.shape.role.optional(),
       owned_paths: LocalSubagentAssignmentSchema.shape.owned_paths,
       verification: LocalSubagentAssignmentSchema.shape.verification,

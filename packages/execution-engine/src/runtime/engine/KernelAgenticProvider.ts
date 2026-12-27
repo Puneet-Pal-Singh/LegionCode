@@ -1,6 +1,7 @@
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { childReservations } from "./CloudChildLoop.js";
+import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
 import { agentControls, nativeAgentTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
@@ -135,6 +136,7 @@ export interface NativeModelStepProgress {
 }
 
 export interface LocalChildChannel {
+  budget: WorkerBudget;
   editor?: WorkerEditor;
   accepting: boolean;
   inbox: { text: string; applied: (count: number) => Promise<void> }[];
@@ -545,7 +547,8 @@ export class KernelAgenticProvider implements ProviderPort {
         this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
         const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
         output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
-          workspace, steps, editor, reserve: this.agents.reserve,
+          workspace, steps, editor, budget: new WorkerBudget(agentControls.spawn_agent.parameters.shape.budget.parse(workerArgs?.budget)),
+          reserve: this.agents.reserve,
           admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
           countStep: () => {
             if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
@@ -1121,6 +1124,12 @@ export class KernelAgenticProvider implements ProviderPort {
         attempt.onTransport = original => reserve.track(attempt, original);
       }
       try {
+        const budget = this.options.childChannel?.budget;
+        if (budget) return await budget.generate(attempt, bounded => context.phase === "synthesis"
+          ? generateNativeProviderFinalRecovery(this.options.llmGateway, bounded)
+          : this.options.llmGateway.generateText(bounded), false, async response => {
+            await input.onIntermediateUsage?.(this.recordUsage(input, response.usage));
+          });
         return await (context.phase === "synthesis"
           ? generateNativeProviderFinalRecovery(this.options.llmGateway, attempt)
           : this.options.llmGateway.generateText(attempt));

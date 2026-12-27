@@ -1,3 +1,4 @@
+import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
 import { randomUUID } from "node:crypto";
 import {
   createThreadId, DelegationIdSchema, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
@@ -118,7 +119,7 @@ export function createSubagentSupervisor(options: Options) {
     if (stopping) throw new Error("The parent has stopped accepting tasks.");
   }
 
-  async function spawn({ role, title, task }: LocalSubagentAssignment, callId: ToolCallId) {
+  async function spawn({ role, title, task, budget }: LocalSubagentAssignment, callId: ToolCallId) {
     childLifetime.throwIfAborted();
     await results.openRoot(scope);
     opened = true;
@@ -163,7 +164,7 @@ export function createSubagentSupervisor(options: Options) {
       const worker: Worker = {
         generation,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
-        channel: { editor, accepting: true, inbox: [], history: previous?.channel.history },
+        channel: { budget: previous?.channel.budget ?? new WorkerBudget(budget), editor, accepting: true, inbox: [], history: previous?.channel.history },
       };
       const policy = createChildPolicy(child.run, options.toolAuthorization);
       const workspace = createChildWorkspace(reader, policy.permits);
@@ -237,6 +238,7 @@ export function createSubagentSupervisor(options: Options) {
       throw new Error("Delegation requires the original parent attempt.");
     const call = calls.get(toolCallId);
     if (call && toolName === "subagent_spawn" && input.toolCall.input.role === call.role &&
+        JSON.stringify(input.toolCall.input.budget) === JSON.stringify(call.budget) &&
         input.toolCall.input.verification === call.verification &&
         JSON.stringify(input.toolCall.input.owned_paths) === JSON.stringify(call.owned_paths) &&
         input.toolCall.input.task === call.task && input.toolCall.input.title === call.title) {
@@ -279,7 +281,7 @@ export function createSubagentSupervisor(options: Options) {
         assertActive();
         const id = lookup(target);
         const worker = id && live.get(id);
-        if (!worker || worker.closed || worker.active || !worker.channel.history || collected !== calls.size) return;
+        if (!worker || worker.closed || worker.active || !worker.channel.history || !worker.channel.budget.available || collected !== calls.size) return;
         const parsed = LocalSubagentAssignmentSchema.safeParse({ title: worker.name, role: worker.role, task: message, verification: worker.channel.editor?.verification, owned_paths: worker.channel.editor?.paths });
         return parsed.success ? parsed.data : undefined;
       },
@@ -287,7 +289,7 @@ export function createSubagentSupervisor(options: Options) {
         observe: (event: ObservedDelegation) => Promise<void>): Promise<JsonRecord> {
         assertActive();
         const agents = [...live].map(([agent_id, worker]) => ({
-          agent_id, name: worker.name, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
+          agent_id, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
         if (name === "list_agents") return { agents };
         const id = target && lookup(target);
