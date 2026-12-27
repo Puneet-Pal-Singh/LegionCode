@@ -33,6 +33,7 @@ export interface GitStatusProjectionInput {
 }
 
 export type GitStatusProjectionOptions = {
+  readonly liveReview?: boolean;
   /** Host policy applies to displayed files only, as in the existing projection. */
   readonly excludePath?: (path: string) => boolean;
 };
@@ -43,9 +44,9 @@ export function buildGitStatusResponse(
   commitIdentity: GitCommitIdentity | null,
   options: GitStatusProjectionOptions = {},
 ): GitStatusReady {
-  const files = status.entries.flatMap((entry) =>
-    toSharedFileStatus(entry, options),
-  );
+  const files = options.liveReview
+    ? liveReviewFiles(status.entries, options)
+    : status.entries.flatMap((entry) => toSharedFileStatus(entry, options));
   return {
     files,
     ahead: status.branch.ahead ?? 0,
@@ -60,6 +61,25 @@ export function buildGitStatusResponse(
     hasUnstaged: status.entries.some((entry) => isStatusEntryUnstaged(entry)),
     gitAvailable: true,
   };
+}
+
+function liveReviewFiles(
+  entries: readonly GitStatusProjectionEntry[],
+  options: GitStatusProjectionOptions,
+): FileStatus[] {
+  // A staged deletion and an untracked replacement can share one literal path.
+  const files = new Map<string, FileStatus>();
+  for (const entry of entries) {
+    const [file] = toSharedFileStatus(entry, options);
+    if (!file) continue;
+    const previous = files.get(file.path);
+    const selected = previous?.isStaged ? previous : file;
+    if (selected.isStaged && (isStatusEntryUnstaged(entry) || previous?.isStaged === false)) {
+      selected.isPartiallyStaged = true;
+    }
+    files.set(file.path, selected);
+  }
+  return [...files.values()];
 }
 
 export function toSharedFileStatus(
