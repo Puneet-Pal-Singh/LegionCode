@@ -131,7 +131,15 @@ export function createHostedTeamPort(
     }) : undefined;
     const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal, { threadId, delegation });
     const read = () => observeUntil(signal, () => team.read(scope));
-    const runs = ownedRuns(await read(), threadId);
+    let runs: ReturnType<typeof ownedRuns>;
+    try {
+      runs = ownedRuns(await read(), threadId);
+    } catch (error) {
+      parent.throwIfAborted();
+      if (!timeout || !timeout.aborted || error !== timeout.reason) throw error;
+      // No authorized snapshot yet. An empty list would imply there are no tasks.
+      return JSON.stringify({ timedOut: true, snapshotAvailable: false });
+    }
     signal.throwIfAborted();
     if (request.type === "task_models") {
       if (!enabled || ++lookups > 2) throw new Error("Review discovery unavailable");
