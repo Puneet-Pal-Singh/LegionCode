@@ -13,10 +13,10 @@ type WorkerEdit = { path: string; oldText: string; newText: string };
 
 export interface WorkerCheckout {
   readonly filesystemRoot: string;
-  readonly reader: ChildFilesystem;
+  reader(policy: Permits): ChildFilesystem;
   assertCurrent(): Promise<void>;
   /** Host only, after ownership, prior read and parent approval have been verified. */
-  edit(input: WorkerEdit, signal: AbortSignal): Promise<void>;
+  edit(input: WorkerEdit, signal: AbortSignal, policy: Permits): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -47,7 +47,7 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
         const directory = entry.kind === "directory";
         if (entry.unavailableReason || (!directory && entry.kind !== "file")) continue;
         if (entry.name.includes("/") || join(path, entry.name) !== entry.path) unavailable();
-        if (!await permits(entry.path, directory, signal)) continue;
+        if (!eligibleChildPath(entry.path, directory) || !await permits(entry.path, directory, signal)) continue;
         if (directory) {
           await storage.create(entry.path);
           directories.push(entry.path);
@@ -78,21 +78,17 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
 }
 
 /** The binding authorizes host capture. Supply the child's additional policy
- * when available. A checkout grants neither Git nor command authority. */
+ * on every generation. A checkout grants neither Git nor command authority. */
 export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding,
-    signal: AbortSignal, policy?: Permits): Promise<WorkerCheckout> {
+    signal: AbortSignal, policy: Permits): Promise<WorkerCheckout> {
   const host = binding.workerCheckout;
-  if (!host || !binding.observeNativeExecution || (policy !== undefined && typeof policy !== "function")) unavailable();
+  if (!host || !binding.observeNativeExecution || typeof policy !== "function") unavailable();
   const stop = new AbortController();
   const lifetime = AbortSignal.any([signal, binding.signal, stop.signal]);
   lifetime.throwIfAborted();
   await binding.assertReadCurrent();
   const storage = await openWorkerStorage(host, binding.filesystemRoot, lifetime);
   const { pin } = storage;
-  const permits: Permits = async (path, directory, active) => {
-    active.throwIfAborted();
-    return eligibleChildPath(path, directory) && (!policy || await policy(path, directory, active) === true);
-  };
   async function assertCurrent() {
     lifetime.throwIfAborted();
     await binding.assertReadCurrent();
@@ -133,13 +129,16 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     const source = new NativeFilesystemBridge({
       helperPath: host.helperPath, rootDirectory: binding.rootDirectory, observeExecution: binding.observeNativeExecution,
     });
-    await capture(binding, source, storage, permits, lifetime);
+    await capture(binding, source, storage, policy, lifetime);
     await assertCurrent();
-    const privateFiles = createChildWorkspace(new NativeFilesystemBridge({
+    const bridge = new NativeFilesystemBridge({
       helperPath: host.helperPath, rootDirectory: pin.rootDirectory, observeExecution: pin.observeNativeExecution,
-    }), async (path, directory, active) => storage.contains(path, directory) && await permits(path, directory, active));
+    });
+    // Keep the snapshot across follow-ups, never the previous turn's authority.
+    const bind = (permits: Permits) => createChildWorkspace(bridge,
+      async (path, directory, active) => storage.contains(path, directory) && await permits(path, directory, active));
 
-    async function read(path: string, active: AbortSignal) {
+    async function read(privateFiles: ChildFilesystem, path: string, active: AbortSignal) {
       if (!storage.contains(path, false)) unavailable();
       await storage.check(path, false);
       const file = await privateFiles.readFile({ path, signal: active });
@@ -152,25 +151,28 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     lifetime.addEventListener("abort", onAbort, { once: true });
     return {
       filesystemRoot: pin.path, assertCurrent, close,
-      reader: {
-        readFile: ({ path, signal }) => run(signal, active => read(path, active)),
-        listDirectory: ({ path, cursor, limit, signal }) => run(signal, async active => {
-          if (!storage.contains(path, true)) unavailable();
-          await storage.check(path, true);
-          const page = await privateFiles.listDirectory({ path, cursor, limit, signal: active });
-          await storage.check(path, true);
-          await assertCurrent();
-          active.throwIfAborted();
-          return page;
-        }),
+      reader(permits) {
+        const privateFiles = bind(permits);
+        return {
+          readFile: ({ path, signal }) => run(signal, active => read(privateFiles, path, active)),
+          listDirectory: ({ path, cursor, limit, signal }) => run(signal, async active => {
+            if (!storage.contains(path, true)) unavailable();
+            await storage.check(path, true);
+            const page = await privateFiles.listDirectory({ path, cursor, limit, signal: active });
+            await storage.check(path, true);
+            await assertCurrent();
+            active.throwIfAborted();
+            return page;
+          }),
+        };
       },
-      async edit(input, signal) {
+      async edit(input, signal, permits) {
         const parsed = requestEdit.parameters.safeParse(input);
         if (!parsed.success) unavailable();
         const { path, oldText, newText } = parsed.data;
         if (oldText === newText || Buffer.from(newText).toString() !== newText) unavailable();
         await run(signal, async active => {
-          const { content } = await read(path, active);
+          const { content } = await read(bind(permits), path, active);
           if (content.indexOf(oldText) < 0 || content.indexOf(oldText) !== content.lastIndexOf(oldText)) unavailable();
           const next = replaceExactText(content, parsed.data, { maxOutputBytes: childSourceByteLimit });
           if (!safeChildSource(next.content)) unavailable();

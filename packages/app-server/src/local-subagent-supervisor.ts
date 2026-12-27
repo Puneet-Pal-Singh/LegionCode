@@ -17,11 +17,12 @@ import type { LocalDelegationOperation } from "@legioncode/execution-engine/runt
 import type { ProtectedChildProviderCustody, ProtectedProviderGateway } from "@legioncode/execution-engine/runtime/provider/ProtectedProviderGateway";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { createChildPolicy } from "./local-subagent-policy.js";
-import { createChildWorkspace } from "./local-subagent-workspace.js";
+import type { LocalReadOnlyWorkspaceBinding } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyWorkspaceBinding";
 import type { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 
 type Worker = {
   checkout?: WorkerCheckout;
+  permits: ReturnType<typeof createChildPolicy>["permits"];
   generation: number;
   name: string;
   role: LocalSubagentAssignment["role"];
@@ -164,17 +165,18 @@ export function createSubagentSupervisor(options: Options) {
         delegationId: DelegationIdSchema.parse(agentId), providerChildId: agentId, childTurnId: child.turn.id,
         provider: "native", title, reportedModel: null, status: "working",
       });
+      const policy = createChildPolicy(child.run, options.toolAuthorization);
       const worker: Worker = {
+        permits: policy.permits,
         generation, checkout: previous?.checkout,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
         channel: { budget: previous?.channel.budget ?? new WorkerBudget(budget), editor, accepting: true, inbox: [], history: previous?.channel.history },
       };
-      const policy = createChildPolicy(child.run, options.toolAuthorization);
       const checkout = () => {
         if (!worker.checkout) throw new Error("Private checkout unavailable");
         return worker.checkout;
       };
-      const executor = new LocalTurnExecutor({
+      const executor = new LocalTurnExecutor<LocalReadOnlyWorkspaceBinding>({
         producerId: child.run.workerId,
         lifecycleEvents: results.forBinding(receipt.binding),
         bindWorkspace: async (_, preparation) => {
@@ -195,7 +197,7 @@ export function createSubagentSupervisor(options: Options) {
         },
         awaitPreparationQuiescence: async () => true,
         createReadExecutionService: (_, bound) => createNativeReadExecutionService({
-          attempt: scopeOf(child), binding: bound, childInspection: true, ...createChildWorkspace(checkout().reader, policy.permits),
+          attempt: scopeOf(child), binding: bound, childInspection: true, ...checkout().reader(worker.permits),
         }),
         async createKernelPorts(_, _bound, childSignal) {
           const workspaceManifests = new MemoryWorkspaceManifestRepository();
@@ -255,7 +257,7 @@ export function createSubagentSupervisor(options: Options) {
           typeof path !== "string" || typeof oldText !== "string" || typeof newText !== "string" ||
           !worker.channel.editor?.paths.includes(path) || input.toolCall.input.expectedReplacements !== 1 ||
           input.toolCall.input.replaceAll !== false) throw new Error("Worker edit outside authorized checkout");
-      await worker.checkout.edit({ path, oldText, newText }, input.signal ?? childLifetime);
+      await worker.checkout.edit({ path, oldText, newText }, input.signal ?? childLifetime, worker.permits);
       return { kind: "completed", output: { content: "Applied to private worker checkout." } };
     }
     const call = calls.get(toolCallId);
