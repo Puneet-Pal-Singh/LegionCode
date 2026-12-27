@@ -10,19 +10,14 @@ import { ChatComposerPermissionControl } from "./ChatComposerStatusControls.js";
 type Scope = Pick<ConversationScope, "workspaceId" | "threadId" | "runId" | "turnId" | "runAttemptId">
   & { sessionId?: string };
 type Owner = { client: Pick<AppServerClient, "turnPermissions">; scope: Scope };
-const Controls = createContext<{
-  owner: Owner | null;
-  dock: HTMLDivElement | null;
-  setDock: (node: HTMLDivElement | null) => void;
-} | null>(null);
+const Controls = createContext<Owner | null>(null);
 
 export function TurnControls({ client, scope, children }: {
   client: Owner["client"];
   scope?: Scope | null;
   children: ReactNode;
 }) {
-  const [dock, setDock] = useState<HTMLDivElement | null>(null);
-  return <Controls.Provider value={{ owner: scope ? { client, scope } : null, dock, setDock }}>
+  return <Controls.Provider value={scope ? { client, scope } : null}>
     {children}
   </Controls.Provider>;
 }
