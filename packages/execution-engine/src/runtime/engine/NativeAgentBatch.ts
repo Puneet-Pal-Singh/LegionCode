@@ -107,11 +107,25 @@ function visibleReply(response: LLMTextResponse, id: string) {
   };
 }
 
+function ancestry(parentDelegationId: ObservedDelegation["delegationId"], child: ObservedDelegation) {
+  return {
+    parentDelegationId,
+    reportedAgentNickname: child.title,
+    reportedAgentPath: `/root/${parentDelegationId}/${child.delegationId}`,
+  };
+}
+
 export async function runChild(batch: Batch, task: NativeAssignment, index: number, parent: AbortSignal,
   worker?: { identity: ObservedDelegation; controller: AbortController }): Promise<JsonRecord> {
-  const child = worker ? { ...worker.identity } : await identify(batch, task.name, index);
+  const identity = worker?.identity ?? await identify(batch, task.name, index);
+  const parentDelegationId = batch.cloud?.parentDelegationId;
+  // Attach ancestry before editor.reset so queued actions use the same owner as inspections.
+  const child: ObservedDelegation = {
+    ...identity,
+    ...(parentDelegationId ? ancestry(parentDelegationId, identity) : {}),
+  };
   const controller = worker?.controller ?? new AbortController();
-  const generation = batch.cloud?.generation;
+  const generation = batch.cloud?.generation ?? (parentDelegationId ? 1 : undefined);
   const receipt = generation ? child.delegationId + "_" + generation : child.delegationId;
   const handle = { name: task.name, agent_id: child.delegationId };
   const signal = batch.cloud ? AbortSignal.any([parent, controller.signal]) : parent;
@@ -161,9 +175,8 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
           cloud.countStep();
           return runChild({
             ...batch, cloud: undefined, tasks: [assignment], callId: ToolCallIdSchema.parse(id),
-            observe: event => observe({ ...event, reportedAgentNickname: assignment.name,
-              reportedAgentRole: "Review for " + child.title, reportedAgentPath:
-              "/root/" + child.delegationId.toLowerCase() + "/" + assignment.name.toLowerCase().replace(/-/gu, "_") }),
+            observe: event => observe({ ...event, ...ancestry(child.delegationId, event),
+              reportedAgentRole: "Review for " + child.title }),
             gateway: { generateText: nested => cloud.budget.generate(nested, async bounded => {
               await cloud.reserve.acquire(assignment, 1, bounded);
               try {
