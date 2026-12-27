@@ -262,7 +262,7 @@ async function prepareOwnedRuntimeResources(
   const workers = native && attemptSignal ? new HostedWorkerLeases(env, Object.freeze({
     ...payload, identity: Object.freeze({ ...identity }),
     input: Object.freeze({ ...payload.input, repositoryContext: Object.freeze({ ...selected }) }),
-  }), claimedCheckout, issuer, orchestrator, attemptSignal) : undefined;
+  }), claimedCheckout, issuer, orchestrator, attemptSignal, selection) : undefined;
   const checkoutLifecycle = new TaskCheckoutRunLifecycle(
     checkout.checkoutId,
     orchestrator,

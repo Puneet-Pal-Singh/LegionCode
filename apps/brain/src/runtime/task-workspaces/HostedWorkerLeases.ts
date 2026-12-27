@@ -1,9 +1,10 @@
 import type { RuntimeExecutionService } from "@legioncode/execution-engine/runtime";
 import { DelegationIdSchema, RunAttemptIdSchema, type TaskCheckout } from "@repo/platform-protocol";
 import { ExecutionService } from "../../services/ExecutionService";
-import { assertSecureNativeCheckoutPreflight } from "../../services/secure-execution/SecureExecutionSessionClient";
+import { resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
 import type { ExecuteRunPayload } from "../parsing/ExecuteRunPayloadSchema";
+import type { CloudCheckoutPin } from "./CloudCheckout";
 import { hostedWorkerExecutor } from "./HostedWorkerExecutor";
 import { nativeCheckoutBootstrapIntent } from "./NativeCheckoutBootstrap";
 import type { TaskCheckoutExecutionOrchestrator } from "./TaskCheckoutExecutionOrchestrator";
@@ -49,14 +50,14 @@ export class HostedWorkerLeases {
     private readonly issuer: TaskCheckoutIssuer,
     private readonly orchestrator: TaskCheckoutExecutionOrchestrator,
     private readonly attemptSignal: AbortSignal,
+    private readonly selection: CloudCheckoutPin,
   ) {}
 
   readonly openWorker = async (id: string, signal: AbortSignal): Promise<HostedWorkerLease> => {
     const delegation = DelegationIdSchema.parse(id);
     const lifetime = AbortSignal.any([this.attemptSignal, this.shutdown.signal, signal]);
     lifetime.throwIfAborted();
-    if (this.env.NATIVE_CHECKOUT_MODE !== "signed" || this.opening.has(delegation) ||
-        this.opening.size >= HostedWorkerLeases.maxCheckouts)
+    if (this.opening.has(delegation) || this.opening.size >= HostedWorkerLeases.maxCheckouts)
       throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
     const ownership = { uncertain: false };
     const original = this.provision(delegation, lifetime, ownership);
@@ -105,12 +106,14 @@ export class HostedWorkerLeases {
     let intent: ReturnType<typeof nativeCheckoutBootstrapIntent> | undefined;
     ownership.uncertain = true;
     const issued = await this.issuer.issueWorker(payload, source, runAttemptId, {
+      selection: this.selection,
       failureCleanup: receipt => {
         if (receipt.kind === "no_exposure") ownership.uncertain = false;
       },
       beforeNewCheckout: async () => {
         check();
-        await assertSecureNativeCheckoutPreflight(this.env);
+        if (await resolveSecureCloudAuthority(this.env) !== "signed")
+          throw new Error("WORKER_SIGNED_CHECKOUT_REQUIRED");
         check();
         return check;
       },
@@ -119,7 +122,7 @@ export class HostedWorkerLeases {
         if (snapshot.authorizedCommitId !== parent.authorizedCommitId || snapshot.snapshotId !== source.snapshotId ||
             workspaceScope.runAttemptId !== runAttemptId || workspaceScope.root === source.filesystemRoot)
           throw new Error("WORKER_BASE_MISMATCH");
-        intent = nativeCheckoutBootstrapIntent(snapshot, checkoutId, workspaceScope.root);
+        intent = nativeCheckoutBootstrapIntent(snapshot, checkoutId, workspaceScope.root, this.selection.snapshot);
         // TaskCheckoutIssuer validates and freezes the binding before acquisition.
         return { version: 1, domain: "legioncode_native", scope: {
           userId, brainSessionId: sessionId, runId, workspaceId: source.workspaceId,
