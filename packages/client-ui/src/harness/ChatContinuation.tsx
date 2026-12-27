@@ -116,14 +116,14 @@ export function ChatContinuation({ route, current, builders, input, available, c
             ? display(snapshot.initial) : [] },
           { role: sources ? "Builder" : "Next turn", models: confirmed ? display(current) : [] },
         ]} />
-        <p className="text-xs text-zinc-400">This conversation stays here. Your model selection takes effect immediately and stays selected if you close this window.</p>
-        {sources && <p className="text-xs text-zinc-400">This build runs in the current workspace. A device named in the request won’t change where it runs.</p>}
+        <p className="text-xs lc-dialog-muted">This conversation stays here. Your model selection takes effect immediately and stays selected if you close this window.</p>
+        {sources && <p className="text-xs lc-dialog-muted">This build runs in the current workspace. A device named in the request won’t change where it runs.</p>}
         {different && <p role="status" className="text-xs text-amber-300">
           You requested {expected}. The selected builder is {current?.modelId} on {current?.source}.
         </p>}
         {!route.hostedAgent &&
           <label className="grid min-w-0 gap-1">Model and account
-            <select className="min-w-0 rounded-lg bg-zinc-800 p-2" value={target?.key ?? ""}
+            <select className="lc-dialog-control min-w-0 p-2" value={target?.key ?? ""}
               disabled={!!pending || stale} onChange={event => {
                 const builder = options.find(item => item.key === event.target.value);
                 if (builder) void select(builder);
@@ -132,16 +132,16 @@ export function ChatContinuation({ route, current, builders, input, available, c
               {options.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
             </select>
           </label>}
-        <p className="text-xs text-zinc-400">{route.hostedAgent
+        <p className="text-xs lc-dialog-muted">{route.hostedAgent
           ? "To change coding agents, close this window and choose a connection under Next turn."
           : "Only providers with one verified connected account are listed. Choose hosted agents under Next turn."}</p>
-        <HandoffPreview {...preview} disabled={!!pending} setMode={mode => { approve(false); preview.setMode(mode); }} />
-        {!route.hostedAgent && <p className="text-xs text-zinc-400">
+        <HandoffPreview dialog {...preview} disabled={!!pending} setMode={mode => { approve(false); preview.setMode(mode); }} />
+        {!route.hostedAgent && <p className="text-xs lc-dialog-muted">
           This starts fresh model context in the same chat. Only the conversation text below carries over.
           Later turns start from this handoff.
         </p>}
         <strong>Exact message to send</strong>
-        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/30 p-3 text-xs">{prepared.text}</pre>
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words lc-dialog-inset p-3 text-xs">{prepared.text}</pre>
         {stale ? <p role="alert">The draft or conversation changed. Close and reopen to review it.</p>
           : !snapshot.input.trim() ? <p role="status">Write your next request in the chat first.</p>
           : !sources && !history.length ? <p role="status">Wait for the conversation to load.</p>
@@ -156,7 +156,7 @@ export function ChatContinuation({ route, current, builders, input, available, c
           {different ? "Use the selected builder instead and share this message with " : "Share this message with "}
           {target?.label ?? current?.modelId ?? "the selected model"}.
         </label>
-        <button type="button" className="justify-self-end rounded-full bg-white px-4 py-2 text-black disabled:opacity-40"
+        <button type="button" className="lc-dialog-primary justify-self-end px-4 py-2"
           disabled={!ready || !consent} onClick={() => void send()}>Send in this thread</button>
       </div>
     </WorkspaceDialogFrame>

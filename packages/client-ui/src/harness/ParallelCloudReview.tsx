@@ -3,7 +3,6 @@ import { quoteAgentReply, type AppServerClient, type HandoffMessage } from "@leg
 import { ModelIdSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
 import type { ComposerHandoff } from "./composerHandoff.js";
 import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
-import { harnessControlClass } from "./HarnessConnectionSetup.js";
 import { captureTarget, routeKey, type TeamModel } from "./team/assignments.js";
 import { containsCredential } from "./team/reviewSource.js";
 import { useTeamCatalog } from "./team/useTeamCatalog.js";
@@ -21,7 +20,7 @@ type Props = {
 };
 
 const instruction = "Review the supplied text independently. Report findings only. Do not use tools or change files.\n\n";
-const previewClass = "max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-md border ui-muted-divider p-3 text-xs";
+const previewClass = "max-h-56 overflow-auto whitespace-pre-wrap break-words lc-dialog-inset p-3 text-xs";
 
 function describe(model: TeamModel) {
   return model.label + " · " + model.account + (model.model === model.modelId ? "" : " · " + model.modelId);
@@ -95,7 +94,7 @@ export function ParallelCloudReview({ client, scope, project, source, initialPro
           <strong className="break-words">{describe(model)}</strong>
           {result?.state === "waiting" && <div className="flex items-center justify-between">
             <span role="status">Waiting for review…</span>
-            <button type="button" className={harnessControlClass} onClick={() => {
+            <button type="button" className="lc-dialog-button px-3 py-1.5" onClick={() => {
               pending.current.get(key)?.abort();
               settle(key, { state: "stopped" });
             }}>Stop waiting</button>
@@ -109,7 +108,7 @@ export function ParallelCloudReview({ client, scope, project, source, initialPro
         </section>;
       })}
       {notice && <p role="alert">{notice}</p>}
-      <button type="button" className={harnessControlClass} disabled={waiting || !replies.length} onClick={() => {
+      <button type="button" className="lc-dialog-primary px-3 py-1.5" disabled={waiting || !replies.length} onClick={() => {
         if (source.append(replies.join("\n\n"))) close();
         else setNotice("The original draft changed or the replies don't fit. Copy the text you need before closing.");
       }}>Insert completed reviews as quotes in local draft</button>
@@ -122,8 +121,8 @@ export function ParallelCloudReview({ client, scope, project, source, initialPro
     <p>Each listed provider receives the full text below, including any selected history.
       Each account may be billed separately. No files or attachments will be sent.</p>
     <pre tabIndex={0} className={previewClass}>{prepared.text}</pre>
-    <button type="button" className={harnessControlClass} onClick={() => setConfirming(false)}>Back to edit</button>
-    <button type="button" className={harnessControlClass} disabled={!valid} onClick={start}>
+    <button type="button" className="lc-dialog-button px-3 py-1.5" onClick={() => setConfirming(false)}>Back to edit</button>
+    <button type="button" className="lc-dialog-primary px-3 py-1.5" disabled={!valid} onClick={start}>
       Confirm sharing and charges · Send {selected.length} reviews
     </button>
   </>;
@@ -149,13 +148,13 @@ export function ParallelCloudReview({ client, scope, project, source, initialPro
       })}
     </div>
     <label className="grid gap-1">Review request
-      <textarea rows={4} className={harnessControlClass} value={request}
+      <textarea rows={4} className="lc-dialog-control p-2" value={request}
         onChange={event => setRequest(event.target.value)} />
     </label>
-    <HandoffPreview {...preview} />
+    <HandoffPreview dialog {...preview} />
     {prepared.overLimit && <p role="alert">Shorten the request to fit the review instructions.</p>}
     {sensitive && <p role="alert">Remove possible credentials from the request or exclude the affected history.</p>}
-    <button type="button" className={harnessControlClass} disabled={!valid} onClick={() => setConfirming(true)}>
+    <button type="button" className="lc-dialog-primary px-3 py-1.5" disabled={!valid} onClick={() => setConfirming(true)}>
       Review what will be shared
     </button>
   </>;

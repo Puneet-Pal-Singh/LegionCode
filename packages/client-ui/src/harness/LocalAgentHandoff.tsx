@@ -6,7 +6,6 @@ import { WorkspaceDialogFrame } from "../workspace/WorkspaceDialogFrame.js";
 import { ComposerSnapshot } from "./composerHandoff.js";
 import { HandoffHistory } from "./handoffHistory.js";
 import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
-import { harnessControlClass } from "./HarnessConnectionSetup.js";
 
 interface LocalTransfer {
   agent: ModelPickerHarness;
@@ -64,21 +63,21 @@ function LocalAgentHandoff({ agent, choice, text, history, append, close }: Loca
     <WorkspaceDialogFrame labelledBy={title} onClose={close}>
       <div className="grid min-h-0 gap-4 overflow-y-auto p-5 text-sm">
         <h2 className="text-lg font-semibold" id={title}>Open {agent.label} locally</h2>
-        {choice && <span className="break-words text-xs text-zinc-400">{choice.modelId} {choice.effort}</span>}
-        <p className="text-zinc-400">The CLI runs in this project with its own account and permissions.
+        {choice && <span className="break-words text-xs lc-dialog-muted">{choice.modelId} {choice.effort}</span>}
+        <p className="lc-dialog-muted">The CLI runs in this project with its own account and permissions.
           Review the text here, then insert it at the CLI prompt when ready.</p>
         <label className="grid gap-1">Request
-          <textarea className={harnessControlClass + " min-w-0 resize-y"} rows={5}
+          <textarea className="lc-dialog-control min-w-0 resize-y p-2" rows={5}
             autoFocus value={prompt} maxLength={32_000} placeholder="What should this agent do next?"
             onChange={event => setPrompt(event.target.value)} />
         </label>
-        <HandoffPreview {...preview} />
+        <HandoffPreview dialog {...preview} />
         {preview.prepared.overLimit && <p role="alert">Shorten your request to 32,000 characters.</p>}
         {error && <p role="alert">Check the model, project access and available terminal tabs.</p>}
         <div className="flex flex-wrap gap-2">
-          {!empty && <button type="button" className={harnessControlClass} disabled={!prompt.trim() || preview.prepared.overLimit}
+          {!empty && <button type="button" className="lc-dialog-primary px-3 py-1.5" disabled={!prompt.trim() || preview.prepared.overLimit}
             onClick={() => launch(draft)}>Open with handoff</button>}
-          <button type="button" className={harnessControlClass} onClick={() => launch()}>Open empty terminal</button>
+          <button type="button" className="lc-dialog-button px-3 py-1.5" onClick={() => launch()}>Open empty terminal</button>
         </div>
       </div>
     </WorkspaceDialogFrame>
