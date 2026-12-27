@@ -1,6 +1,6 @@
 import { createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
-import { CodexDriver } from "@repo/harness-codex/server";
-import { ClaudeDriver } from "@repo/harness-claude/server";
+import { CodexDriver, codexRuntime } from "@repo/harness-codex/server";
+import { ClaudeDriver, type ClaudeDriverOptions } from "@repo/harness-claude/server";
 import { OpenCodeV2Driver } from "@repo/harness-opencode/server";
 import { RuntimeKernel, type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { LocalPersistence } from "@repo/event-store/local";
@@ -21,6 +21,13 @@ type ExecutionGrant = Awaited<ReturnType<LocalWorkspaceService["requireExecution
 type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspaceRoot">;
 type LocalStartCommand = Parameters<HarnessInstance["createHost"]>[0];
 type ConfigureHost = (command: LocalStartCommand) => Promise<HostConfiguration>;
+
+export interface LocalDriverOptions {
+  readonly codexExecutable?: string;
+  readonly codexOptions?: NonNullable<ConstructorParameters<typeof CodexDriver>[1]>;
+  readonly claudeOptions?: ClaudeDriverOptions;
+  readonly openCodeOptions?: ConstructorParameters<typeof OpenCodeV2Driver>[0];
+}
 
 /** Private Node bootstrap, constructed after the one local SQLite writer and
  * grant/lease owners exist. This callback never crosses HTTP or renderer IPC.
@@ -85,7 +92,7 @@ export class LocalHarnessComposition {
       },
       resolveBinding: async (input) => {
         if (input.selection.harness === "codex") {
-          await this.harnessOperations.requireCodexEligibility(input.thread.workspaceId, input.selection);
+          await this.harnessOperations.requireCodexEligibility(input.thread.workspaceId, input.selection, codexRuntime);
         }
         if (!this.runtimeServices) throw new AppServerOperationError(503, "server_unavailable",
           "The selected local harness execution is unavailable", "local_harness_execution_unavailable", false);

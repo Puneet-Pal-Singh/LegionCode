@@ -1,3 +1,4 @@
+import { isTeamRead, isTeamTool } from "../tools/HostedTeamTools.js";
 import { isPullRequestTool } from "../tools/PullRequestTools.js";
 import {
   evaluatePermission,
@@ -59,11 +60,14 @@ export interface ApprovalGrantReader {
 }
 
 export class RegistryToolAuthorization implements ToolAuthorizationPort {
+  private reviewRequested = false;
+
   constructor(
     private readonly policies: PermissionPolicyResolver,
     private readonly grants?: ApprovalGrantReader,
     private readonly authenticatedOwnerUserId?: string,
     private readonly availableToolIds: ReadonlySet<string> = new Set(),
+    private readonly allowsReview?: (route: string, modelId: string) => boolean,
   ) {}
 
   async authorize(
@@ -84,7 +88,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     // Registration alone does not mean this turn has the integration.
     // Check before creating any approval or consulting stored grants.
     const internal = resolved.definition.route.plugin === "internal";
-    const internalApproval = internal && resolved.definition.id !== "tool_discover" && resolved.definition.id !== "task_status";
+    const internalApproval = internal && resolved.definition.id !== "tool_discover" && !isTeamRead(resolved.definition.id);
     // Cloud search requires a fresh gateway receipt. Local search can recheck
     // an exact approved query against its canonical workspace before dispatch.
     const localSearch = resolved.definition.id === "web_search" &&
@@ -129,6 +133,12 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
         resolved.definition.sandboxClass === "write" && resolved.definition.route.plugin === "filesystem" &&
         isRoutineWorkspaceEdit(resolved.definition.id, resolved.toolCall.input)) {
       return { status: "authorized", toolCall: resolved.toolCall };
+    }
+    if (resolved.definition.id === "task_delegate") {
+      const { route, modelId } = resolved.toolCall.input;
+      if (this.reviewRequested || !this.allowsReview?.(String(route), String(modelId)))
+        return reject("tool_policy_denied", "One review request per turn. Select a verified route from task_models.");
+      this.reviewRequested = true;
     }
     const matcherKey = await createGrantMatcherKey(
       resolved.definition.id,
@@ -301,7 +311,10 @@ function mapAskDecision(
     status: "approval_required",
     toolCall,
     request: {
-      approvalId: createApprovalId(toolCall.toolCallId),
+      // A provider may reuse a call ID. A previous stored decision must not
+      // authorize a new review, report disclosure or stop request.
+      approvalId: isTeamTool(definition.id)
+        ? ApprovalIdSchema.parse(`appr_${crypto.randomUUID()}`) : createApprovalId(toolCall.toolCallId),
       itemId: createApprovalItemId(toolCall.toolCallId),
       question: grant?.missingPaths.length
         ? `Allow this edit? Additional access needed for ${grant.missingPaths.join(", ")}.`
@@ -342,6 +355,9 @@ function mapAskDecision(
 }
 
 function approvalQuestion(definition: ToolDefinition, input: Record<string, unknown>, prompt: string) {
+  if (definition.id === "task_delegate") {
+    return `Send one background text review to public free OpenCode Zen model ${input.modelId} on workspace route ${input.route}? Only standard review instructions and the following request will be sent. No files or conversation history.\n\n${input.prompt}`;
+  }
   if (definition.id === "task_stop" || definition.id === "task_report") {
     const target = `child ${input.childId} of team run ${input.runId} in this conversation`;
     return definition.id === "task_stop" ? `Stop ${target}? Dependent reviews or synthesis may also stop.`

@@ -74,7 +74,10 @@ async function interruptTurn(
 
     const responsePayload: unknown = await response.json();
     const parsed = InterruptTurnResponseSchema.safeParse(responsePayload);
-    if (!parsed.success || parsed.data.runId !== params.runId) {
+    const terminal = parsed.success && parsed.data.terminalEvent;
+    if (!parsed.success || parsed.data.runId !== params.runId ||
+        (terminal && (terminal.threadId !== params.threadId || terminal.turnId !== params.turnId ||
+          terminal.runAttemptId !== params.runAttemptId))) {
       throw new AppServerOperationError(
         502,
         "server_unavailable",

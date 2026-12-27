@@ -1,4 +1,4 @@
-import { isTeamTool, parseTeamRequest, type HostedTeamPort } from "../tools/HostedTeamTools.js";
+import { isTeamRead, isTeamTool, parseTeamRequest, type HostedTeamPort } from "../tools/HostedTeamTools.js";
 import { isPullRequestTool, parsePullRequestCommand, type PullRequestPort } from "../tools/PullRequestTools.js";
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
 import type { WorkerToolApproval, WorkerToolResult } from "@repo/runtime-kernel";
@@ -172,12 +172,15 @@ export class RuntimeToolGateway {
           }
           if (plugin === "internal" && isTeamTool(action)) {
             const port = this.input.hostedTeam;
-            if (!port || !this.input.buildTools || (action !== "task_status" && !await this.claimIntegration(payload, input)))
+            if (!port || !this.input.buildTools || (!isTeamRead(action) && !await this.claimIntegration(payload, input)))
               return { metadata: { success: false, runtimeFailure: toPublicProtocolError({ code: "policy_denied" }) } };
-            const signal = AbortSignal.any([AbortSignal.timeout(30000), ...(input.signal ? [input.signal] : [])]);
+            // Live catalog checks can include cold container startup. The
+            // parent deadline and cancellation signal remain authoritative.
+            const timeout = action === "task_models" || action === "task_delegate" ? 270_000 : 30_000;
+            const signal = AbortSignal.any([AbortSignal.timeout(timeout), ...(input.signal ? [input.signal] : [])]);
             signal.throwIfAborted();
             try {
-              return { output: await port(parseTeamRequest(action, payload), signal) };
+              return { output: await port(parseTeamRequest(action, payload, input.approval?.toolCallId), signal) };
             } catch {
               signal.throwIfAborted();
               return { metadata: { success: false, runtimeFailure: toPublicProtocolError({ code: "tool_unavailable_in_backend" }) } };

@@ -5,7 +5,7 @@ import { canSynthesizeTeam } from "@repo/platform-protocol";
 import { MarkdownMessageContent } from "../../conversation/chat-message/MessageContent.js";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
 import { containsCredential } from "./reviewSource.js";
-import { requiresFreeReview } from "./assignments.js";
+import { requiresFreeBuilder } from "./assignments.js";
 import { TeamFollowUp } from "./TeamFollowUp.js";
 import { isWorking, type TeamSession } from "./TeamSession.js";
 
@@ -178,7 +178,7 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
       </button>
       {isWorking(run) && <button type="button" className={action} onClick={() => void team.command({ type: "stop", runId: run.id })}>
         <Square size={10} /> Stop all</button>}
-      {completed && !run.sourceTurnId && !run.replyTo && !requiresFreeReview(run.prompt) &&
+      {completed && !run.sourceTurnId && !run.replyTo && !requiresFreeBuilder(run.prompt) &&
         !containsCredential("", build) && <button type="button" className={action} disabled={blocked}
           title="Prepare an editable request and choose a builder before sending"
           onClick={() => team.prepareBuild(build, reviewers.map(({ target }) => ({

@@ -142,6 +142,8 @@ const TOOL_PRESENTERS: Record<
     };
   },
   bash: (input) => presentBash(validateToolPresentationInput("bash", input)),
+  task_models: () => presentDefaultTool("task_models"),
+  task_delegate: () => presentDefaultTool("task_delegate"),
   task_status: () => presentDefaultTool("task_status"),
   task_report: () => presentDefaultTool("task_report"),
   task_stop: () => presentDefaultTool("task_stop"),

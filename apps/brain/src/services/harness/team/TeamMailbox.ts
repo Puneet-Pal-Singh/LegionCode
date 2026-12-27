@@ -2,7 +2,7 @@ import type { R2Bucket } from "@cloudflare/workers-types";
 import { MAX_HARNESS_TEAM_RUNS, type HarnessTeamScope } from "@repo/platform-protocol";
 import { z } from "zod";
 import { sha256Hex } from "../../edit-artifacts/EditArtifactStorageBackend";
-import { active, type TeamStore } from "./TeamStore";
+import { active, visibleParentTasks, type TeamStore } from "./TeamStore";
 
 const order = z.number().int().positive().safe();
 const mailbox = z.object({
@@ -17,17 +17,18 @@ const mailbox = z.object({
 // The session admission sequence freezes the inbox for retries of the same
 // turn. Keep only the last delivery per server-generated child, never its text.
 export async function readTeamNotice(
-  bucket: R2Bucket, store: TeamStore, userId: string, scope: HarnessTeamScope, admissionOrder: number,
+  bucket: R2Bucket, store: TeamStore, userId: string, scope: HarnessTeamScope, threadId: string, admissionOrder: number,
 ): Promise<string | undefined> {
   const key = "harness-team-mailbox/v1/" + await sha256Hex(JSON.stringify([
-    userId, scope.workspaceId, scope.environmentId, scope.sessionId,
+    userId, scope.workspaceId, scope.environmentId, scope.sessionId, threadId,
   ]));
   for (let retry = 0; retry < 4; retry++) {
     const object = await bucket.get(key);
     const previous = object ? mailbox.parse(await object.json()) : undefined;
     if (previous && previous.order > admissionOrder) return;
-    const entries = await store.update();
-    if (!entries.length) return;
+    const entries = visibleParentTasks(await store.update(), threadId);
+    // Even an empty inbox must freeze this admission. Otherwise a retry
+    // can consume a result that belongs to the next turn.
 
     const receipts = new Map(previous?.receipts.map(item => [item.childId, item]));
     const counts = new Map<string, number>();

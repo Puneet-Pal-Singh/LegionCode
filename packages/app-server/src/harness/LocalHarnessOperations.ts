@@ -7,7 +7,6 @@ import {
   type HarnessSelectRequest, type HarnessSelectionReadRequest, type HarnessSelectionResponse,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse,
 } from "@repo/platform-protocol";
-import { codexRuntime } from "@repo/harness-codex/server";
 import type { HarnessOperations } from "@legioncode/app-server/server";
 import { LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "@repo/event-store";
 import { LocalPersistenceError } from "@repo/event-store/errors";
@@ -131,7 +130,8 @@ export class LocalHarnessOperations implements HarnessOperations {
 
   /** Re-observe the saved instance under the selection lock. Discovery can veto
    * a new opening, never authorize one in place of the driver's account proof. */
-  async requireCodexEligibility(workspaceId: string, selection: HarnessNextSelection): Promise<void> {
+  async requireCodexEligibility(workspaceId: string, selection: HarnessNextSelection,
+    pin: { readonly version: string; readonly schemaSha256: string }): Promise<void> {
     const scope = { environmentId: this.options.environmentId, workspaceId };
     const { instanceId, connectionId, modelId } = selection;
     await this.authorizeScope(scope);
@@ -143,7 +143,7 @@ export class LocalHarnessOperations implements HarnessOperations {
         "LOCAL_CODEX_ACCOUNT_CHANGED", false);
     }
     if (instance.state !== "ready" || !instance.capabilities.approvals ||
-        instance.runtimeVersion !== codexRuntime.version || instance.protocolVersion !== codexRuntime.schemaSha256) {
+        instance.runtimeVersion !== pin.version || instance.protocolVersion !== pin.schemaSha256) {
       throw new AppServerOperationError(503, "server_unavailable",
         "Protected local Codex execution and account binding could not be verified",
         "local_harness_execution_unavailable", false);

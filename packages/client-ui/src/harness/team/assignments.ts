@@ -7,6 +7,10 @@ export interface TeamModel extends HarnessTeamTarget {
   model: string;
 }
 
+export function isPublicFree(model: TeamModel) {
+  return model.harness === "opencode" && model.publicFree === true;
+}
+
 export function routeKey(target: HarnessTeamTarget) {
   const route = [target.harness, target.instanceId, target.connectionId, target.modelId];
   return JSON.stringify(target.publicFree ? [...route, "publicFree"] : route);
@@ -127,28 +131,46 @@ export function resolveMention(token: string, models: readonly TeamModel[], prof
     [model.harness, model.model, model.modelId].some(label => matchesName(label, alias)));
 }
 
-function builderName(value: string) {
+function builderToken(value: string) {
   const before = value.match(/(?:^|[\s,])(@?[\p{L}\p{N}._:/-]+)\s+(?:to\s+)?(?:build|implement|fix|edit|write|refactor)\b/u)?.[1];
-  const after = value.match(/\b(?:build|implement|fix|edit|write|refactor)\s+(?:it\s+)?(?:on|with|using)\s+@?([\p{L}\p{N}._:/-]+)/u)?.[1];
-  if (before && !ignore.has(before)) return normalize(before);
-  return after && normalize(after);
+  const after = value.match(/\b(?:build|implement|fix|edit|write|refactor)\s+(?:it\s+)?(?:on|with|using)\s+(@?[\p{L}\p{N}._:/-]+)/u)?.[1];
+  return before && !ignore.has(normalize(before)) ? before : after;
 }
 
 export function requiresFreeReview(text: string): boolean {
   return hasFreeRequirement(instruction(text));
 }
 
-// A general cost ceiling also covers the builder. Permit a separately
-// confirmed chat turn only when the price restriction names the review.
-function reviewPriceOnly(value: string) {
+// A billable chat turn needs a named builder and an unambiguously separate
+// review price. Never infer permission from an arbitrary word before "build".
+function reviewPriceOnly(value: string, builder: string | undefined) {
+  if (!builder || (!builder.startsWith("@") && !modelAlias.test(normalize(builder))) ||
+      /\b(?:only|every|all|both|exclusively|entirely|everything)\b/u.test(value)) return false;
   const rest = value
-    .replace(/\b(?:free|zero[- ]cost|no[- ]charge)(?:[- ](?:model|agent))?\s+(?:for\s+(?:the\s+)?)?review(?:ers?)?\b/gu, " ")
+    .replace(/@[\w./-]{1,192}-free:opencode(?=,?\s+(?:(?:free\s+model\s+)?for\s+(?:the\s+)?(?:free\s+)?|to\s+)?review\b)/gu, " ")
+    .replace(/\breview\s+(?:it\s+)?(?:with|using|by)\s+@[\w./-]{1,192}-free:opencode\b/gu, "review")
+    .replace(/\b(?:free|zero[- ]cost|no[- ](?:cost|charge))(?:[- ](?:model|agent))?\s+(?:for\s+(?:the\s+)?)?review(?:ers?)?\b/gu, " ")
     .replace(/\b(?:review|audit|verify)\s+(?:it\s+)?for free\b/gu, " ");
-  return rest !== value && !hasFreeRequirement(rest) &&
-    !/\b(?:only|every|all|both|exclusively|nothing paid|no paid)\b/u.test(value);
+  return rest !== value && !hasFreeRequirement(rest);
+}
+
+function assignmentIntent(text: string) {
+  const original = instruction(text);
+  const value = roles(original);
+  const token = builderToken(value);
+  const freeReview = hasFreeRequirement(original);
+  const freeBuilder = freeReview && !reviewPriceOnly(original, token);
+  return { value, builder: token && normalize(token), freeReview, freeBuilder };
+}
+
+export function requiresFreeBuilder(text: string) {
+  return assignmentIntent(text).freeBuilder;
 }
 
 function hasFreeRequirement(value: string) {
+  if (/\b(?:no|nothing|avoid|without|never|do\s+not|don['’]t|must not)\s+(?:(?:use|using|call|run|choose|select|allow)\s+)?(?:(?:a|any|the)\s+)?(?:paid|billable|charges?|spending)\b/u.test(value)
+    || /\b(?:do not|don['’]t|never) (?:pay|spend|charge)\b/u.test(value)
+    || /\b(?:only\s+(?:use\s+)?free|free of cost|no fees?|free[- ](?:builders?|builds?|implementation|tasks?|jobs?|calls?|turns?))\b/u.test(value)) return true;
   // Both "free AI models" and "models that are free" constrain routing.
   // Require a routing noun so "review the free tier signup page" stays ordinary text.
   if (/\bfree[- ](?:(?:ai|llm|language|large|coding|code[- ]review|local|cloud|hosted|open[- ]source)[- ]){0,3}(?:models?|agents?|reviewers?|llms?|providers?|harness(?:es)?)\b/u.test(value)
@@ -167,14 +189,11 @@ function hasFreeRequirement(value: string) {
 }
 
 export function suggestAssignments(text: string, models: readonly TeamModel[], profiles: readonly TeamProfile[] = []) {
-  const original = instruction(text);
-  const value = roles(original);
-  const freeReview = hasFreeRequirement(original);
-  const eligible = freeReview ? models.filter(model => model.publicFree) : models;
+  const { value, builder, freeReview, freeBuilder } = assignmentIntent(text);
+  const eligible = freeReview ? models.filter(isPublicFree) : models;
   // Model IDs and nicknames such as @fix-it are not build instructions.
   const verbs = value.replace(/@[\w.\/:+-]+/gu, " ");
   const build = /\b(?:build|implement|write|edit|fix|apply|refactor)\b/u.test(verbs);
-  const builder = builderName(value);
   const reviewFirst = /\b(?:review|audit|verify)\b[^!?\n]{1,180}\b(?:then|and)\b[^!?\n]{1,80}\b(?:build|implement|fix|edit|refactor)\b/u.test(verbs);
   const requests = value.matchAll(/\b(?:ask|have|get|let|delegate to|(?:review|audit|critique|verify) (?:it )?(?:with|by|using))\s+([^!?\n]{1,180}?)(?=\s+(?:to )?(?:review|check|verify|audit|critique|build|implement)\b|[!?\n]|$)/gu);
   const uses = value.matchAll(/\buse\s+([^!?\n]{1,180}?)\s+(?:to )?(?:review|check|verify|audit|critique)\b/gu);
@@ -190,7 +209,7 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
     const token = normalize(raw);
     if (token === builder || token.length < 2 || ignore.has(token) || seen.has(token)) continue;
     const profile = findProfile(token, profiles);
-    if (freeReview && !profile && /^(?:free|models?|tier|only|version)$/u.test(raw)) continue;
+    if (freeReview && !profile && !raw.startsWith("@") && /^(?:free|models?|tier|only|version)$/u.test(token)) continue;
     if (profile && !named && !raw.startsWith("@")) continue;
     if (profile) mentioned.push(profile);
     seen.add(token);
@@ -202,7 +221,6 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
     if (seen.size >= 12) break;
   }
   const expected = builderProfile ? builderProfile.modelId.toLowerCase() + ":" + builderProfile.harness : builder;
-  const freeBuilder = freeReview && !(build && expected && reviewPriceOnly(original));
   return { build, builder: expected, builderProfile, reviewFirst, freeReview, freeBuilder, mentioned, reviewers: reviewers.slice(0, 4),
     unresolved, overflow: reviewers.length > 4 || seen.size >= 12 };
 }
