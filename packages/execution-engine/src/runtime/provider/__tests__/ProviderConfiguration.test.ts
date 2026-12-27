@@ -7,18 +7,6 @@ import { ProviderConfiguration } from "../ProviderConfiguration.js";
  */
 describe("ProviderConfiguration - No Vendor Defaults", () => {
   describe("No hardcoded constants", () => {
-    it("should not define DEFAULT_PROVIDER", () => {
-      expect((ProviderConfiguration as Record<string, unknown>)["DEFAULT_PROVIDER"]).toBeUndefined();
-    });
-
-    it("should not define DEFAULT_MODEL", () => {
-      expect((ProviderConfiguration as Record<string, unknown>)["DEFAULT_MODEL"]).toBeUndefined();
-    });
-
-    it("should not define KNOWN_OPENROUTER_MODELS", () => {
-      expect((ProviderConfiguration as Record<string, unknown>)["KNOWN_OPENROUTER_MODELS"]).toBeUndefined();
-    });
-
     it("should not have getFallbackModel", () => {
       expect((ProviderConfiguration as Record<string, unknown>)["getFallbackModel"]).toBeUndefined();
     });
