@@ -78,7 +78,7 @@ async function projectFor(client: AppServerClient, session: HostedSession, signa
 }
 
 async function checkTarget(client: AppServerClient, placement: { workspaceId: string; environmentId: string },
-  target: HarnessNextSelection) {
+  target: HarnessNextSelection, accountRevision: string | undefined) {
   const { instanceId, connectionId } = target;
   const { instances } = await client.getHarnessStatus(placement);
   requireWriter(instances.some(item => item.workspaceId === placement.workspaceId &&
@@ -87,7 +87,8 @@ async function checkTarget(client: AppServerClient, placement: { workspaceId: st
     item.runtimeVersion && item.protocolVersion && item.capabilities.approvals),
   "Choose a ready repository agent that supports approval requests.");
   const models = await client.getHarnessModels({ ...placement, instanceId, connectionId });
-  requireWriter(models.workspaceId === placement.workspaceId && models.environmentId === placement.environmentId &&
+  requireWriter(!!accountRevision && models.accountRevision === accountRevision &&
+    models.workspaceId === placement.workspaceId && models.environmentId === placement.environmentId &&
     models.instanceId === instanceId && models.connectionId === connectionId && models.availability === "available" &&
     models.models.some(model => model.id === target.modelId),
   "Refresh the agent and choose an available model.");
@@ -331,7 +332,8 @@ async function launch(client: AppServerClient,
       requireWriter(branches.some(item => item.name === link.branch), "Check the selected writer branch.");
     }
     const selection = writer.target.harness === "native" ? null : writer.target;
-    if (selection) await bounded(checkTarget(client, placement, selection));
+    const revision = target.harness === "native" ? undefined : target.accountRevision;
+    if (selection) await bounded(checkTarget(client, placement, selection, revision));
     if (target.harness === "native") await bounded(checkProvider(client, parent, target));
     checkOwner();
     const attempt = prior ?? { request, userId: parent.userId, selectedBranch: project.selectedBranch,
@@ -389,7 +391,7 @@ async function launch(client: AppServerClient,
     checkOwner();
     requireWriter(await bounded(checkPrincipal(client, liveParent, environmentId)) === repositoryId, changed);
     if (target.harness === "native") await bounded(checkProvider(client, liveParent, target));
-    else if (selection) await bounded(checkTarget(client, placement, selection));
+    else if (selection) await bounded(checkTarget(client, placement, selection, revision));
     const latest = await bounded(projectFor(client, child, signal));
     requireWriter(latest.repository.id === repository.id && latest.selectedBranch === selectedBranch,
       "The project or branch changed. Review the child session.");
