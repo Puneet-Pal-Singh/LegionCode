@@ -80,6 +80,7 @@ export const ReviewedGitRequestSchema = z.object({
   scope: z.object({ runId: RunIdSchema, threadId: ThreadIdSchema, turnId: TurnIdSchema,
     runAttemptId: RunAttemptIdSchema, workspaceId: WorkspaceIdSchema, root: field }).strict(),
   approvalId: ApprovalIdSchema, toolCallId: ToolCallIdSchema,
+  hostedOperationId: z.string().uuid().optional(),
   intent: CommitIntentSchema,
   action: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("prepare"), author: CommitAuthorSchema.nullable() }).strict(),
@@ -90,6 +91,34 @@ export const ReviewedGitRequestSchema = z.object({
 }).strict();
 export type ReviewedGitRequest = z.infer<typeof ReviewedGitRequestSchema>;
 export const ReviewedGitReceiptSchema = z.object({ commitSha: oid, branchName: field }).strict();
+
+// Lookup carries no intent or approval and cannot be converted into a publication.
+export const HostedReceiptLookupSchema = ReviewedGitRequestSchema.omit({ intent: true, action: true }).extend({
+  hostedOperationId: z.string().uuid(),
+  action: z.object({ kind: z.literal("lookup") }).strict(),
+}).strict();
+export type HostedReceiptLookup = z.infer<typeof HostedReceiptLookupSchema>;
+
+const operationId = z.string().uuid();
+export const HostedCommitPayloadSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("prepare"), intent: CommitIntentSchema,
+    author: CommitAuthorSchema.extend({ email: z.string().email().max(4096) }).optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal("confirm"), intent: CommitIntentSchema, operationId,
+    acknowledgment: z.string().regex(/^git_commit:[a-f0-9]{64}$/),
+  }).strict(),
+  z.object({ kind: z.literal("lookup"), operationId }).strict(),
+]);
+export type HostedCommitPayload = z.infer<typeof HostedCommitPayloadSchema>;
+export const HostedCommitResultSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("prepared"), operationId, detail: CommitDetailSchema }).strict(),
+  z.object({ kind: z.literal("committed"), operationId, receipt: ReviewedGitReceiptSchema }).strict(),
+  z.object({ kind: z.literal("conflict"), operationId }).strict(),
+  z.object({ kind: z.literal("unknown"), operationId }).strict(),
+]);
+export type HostedCommitResult = z.infer<typeof HostedCommitResultSchema>;
 
 export interface ReviewedGitPort {
   readPage(request: CommitPageRequest): CommitPage;
