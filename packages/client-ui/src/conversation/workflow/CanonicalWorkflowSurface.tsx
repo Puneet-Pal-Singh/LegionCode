@@ -32,6 +32,7 @@ interface CanonicalWorkflowSurfaceProps {
   precedingActivity?: TurnWorkflowProjection["items"];
   projection: TurnWorkflowProjection & Partial<Pick<LifecycleProjection, "runtimeAttempt">>;
   subagents?: ReactNode;
+  showSubagents?: boolean;
   activityStart?: number;
   live: boolean;
   imageActivity?: ReactNode;
@@ -49,18 +50,28 @@ function NativeWorkflowTitle({ projection, duration, attemptId }: {
   return resolveWorkflowTitle(projection, duration, count);
 }
 
+// Keep the local graph, commands and drafts mounted under the stable workflow
+// key. Only the inline activity moves into its pre-steer segment.
+function EarlierLocalActivity({ attempt }: { attempt: string }) {
+  const agents = useSubagentWorkspace()?.agents.filter(agent => agent.attemptId === attempt && agent.detail);
+  return agents?.length ? <SubagentActivity agents={agents} /> : null;
+}
+
 export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   projection,
   subagents,
   activityStart = 0,
   turnDisclosure,
   precedingActivity,
+  showSubagents = !precedingActivity,
   live,
   imageActivity,
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
-  const agents = useSubagents(projection.turnId, precedingActivity ? undefined : projection.delegations);
+  const agents = useSubagents(projection.turnId, showSubagents ? projection.delegations : undefined);
+  const local = precedingActivity && showSubagents && projection.nativeSubagentSpawnWorkerId && projection.runtimeAttempt
+    ? <EarlierLocalActivity attempt={projection.runtimeAttempt.runAttemptId} /> : subagents;
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [override, setOverride] = useState<boolean>();
   const expanded = turnDisclosure?.expanded ?? override ?? expandWorkflow;
@@ -91,7 +102,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const segments = !collapsible || expanded ? activity : visible;
   // Keep the group where delegation began as later parent commentary and
   // operations arrive. Only the trailing disclosure owns live thinking.
-  const anchor = agents?.[0]?.report.firstSequence ?? (subagents
+  const anchor = agents?.[0]?.report.firstSequence ?? (local
     ? items.find(item => item.toolName === "subagent_spawn")?.sequence : undefined);
   const [before, after] = useMemo(() => {
     if (anchor === undefined) return [[], segments] as const;
@@ -119,7 +130,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     : resolveWorkflowTitle(projection, duration);
 
   const canExpand = hasTools || hasAgents || activity.length > visible.length;
-  if (!showLive && !showSummary && !imageActivity && !segments.length && !subagents && !agents?.length) return null;
+  if (!showLive && !showSummary && !imageActivity && !segments.length && !local && !agents?.length) return null;
 
   return (
     <section
@@ -143,9 +154,9 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         {before.length > 0 ? (
           <WorkflowDisclosure showThinkingState={false} segments={before} onArtifactOpen={onArtifactOpen} />
         ) : null}
-        {subagents || agents?.length ? (
+        {local || agents?.length ? (
           <div hidden={collapsible && !expanded}>
-            {subagents}
+            {local}
             {agents?.length ? <SubagentActivity agents={agents} /> : null}
           </div>
         ) : null}

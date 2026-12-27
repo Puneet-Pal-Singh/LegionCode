@@ -58,6 +58,7 @@ type Props = {
   client: Client;
   scope: Scope;
   parentEnded: boolean;
+  showActivity?: boolean;
   messages?: LifecycleProjection["localAgentMessages"];
   renderApproval?: (context: {
     scope: Scope;
@@ -67,17 +68,17 @@ type Props = {
   }) => ReactNode;
 };
 
-export function LocalSubagentInspector({ client, scope, messages, parentEnded, renderApproval }: Props) {
+export function LocalSubagentInspector({ client, scope, messages, parentEnded, showActivity, renderApproval }: Props) {
   const { workspaceId, threadId, runId, turnId, runAttemptId } = scope;
   const stable = useMemo(() => ({ workspaceId, threadId, runId, turnId, runAttemptId }),
     [workspaceId, threadId, runId, turnId, runAttemptId]);
   const [owner] = useState(createLocalSubagentGraphReadOwner);
   const transcriptDrain = useRef<Promise<void> | null>(null);
   return <GraphPage key={JSON.stringify(stable)} client={client} scope={stable}
-    owner={owner} messages={messages} parentEnded={parentEnded} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
+    owner={owner} showActivity={showActivity} messages={messages} parentEnded={parentEnded} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
 }
 
-function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrain, renderApproval }: Props & {
+function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrain, showActivity = true, renderApproval }: Props & {
   owner: ReturnType<typeof createLocalSubagentGraphReadOwner>;
   transcriptDrain: TranscriptDrain;
 }) {
@@ -231,7 +232,7 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
           loading={loading} open={(member) => workspace?.open(member.worker?.id ?? member.delegationId)}
           load={(after) => { void following.current?.requests(after); }} />
       ) : null}
-      {agents.length ? <SubagentActivity agents={agents} /> : (
+      {agents.length ? showActivity && <SubagentActivity agents={agents} /> : (
         <p role="status" className="text-sm text-zinc-400">
           {loading || live ? "Starting subagents…" : page?.status === "stale" ? "Assignments changed." :
             graph ? "No subagents started." : "Couldn’t load subagents."}
