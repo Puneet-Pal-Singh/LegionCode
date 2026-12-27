@@ -7,6 +7,7 @@ export type Changes = Extract<CloudInspectionResult, { kind: "changes" }>;
 export type Stats = Pick<Changes, "additions" | "deletions" | "branch" | "truncated">;
 export type Controller = {
   sessionId?: string;
+  reviewDraft?: () => void;
   inspect: Inspect;
   repository: string;
   preview: boolean;

@@ -371,6 +371,8 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
       {repo && branchEnabled && <BranchAction repo={repo} branch={branch} onToggle={onOpenBranch}
         enabled expanded={props.isBranchOpen} readOnly={props.readOnlyBranch} triggerRef={props.branchTriggerRef} />}
       {onOpenCommit && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16}/>} label="Commit or push" onClick={onOpenCommit}/>}
+      {inspector.reviewDraft && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16} />}
+        label="Create GitHub draft PR" onClick={() => { props.onClose(); inspector.reviewDraft?.(); }} />}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;

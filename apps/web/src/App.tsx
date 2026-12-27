@@ -964,7 +964,7 @@ function AppContent() {
         onShowRightPanel={() => setIsRightSidebarOpen(true)}
         inspector={hostedContext && activeSession?.repository && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
           client: hostedContext.client, account: hostedContext.userId, sessionId: activeSession.id,
-          repository: activeSession.repository,
+          repository: activeSession.repository, workspaceId: activeSession.workspaceId, turnId: activeSession.lastTerminalTurnId,
           runId: activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity
             ? activeSession.activeRunId || activeSession.latestRunId || undefined : undefined,
         } : undefined}

@@ -1,3 +1,4 @@
+import { CloudPullRequest, type CloudDraftTarget } from "./CloudPullRequest.js";
 import { InspectionContext, useDescription, type Controller, type Inspect, type Changes, type Stats } from "./useCloudDescription.js";
 export { InspectionContext, type Inspect } from "./useCloudDescription.js";
 import { cloudInspectionAccess } from "./cloudInspectionAccess.js";
@@ -15,7 +16,9 @@ import { CloudDesktop } from "./CloudDesktop.js";
 const ChangesReview = lazy(() => import("./CloudChangesReview.js"));
 
 export type CheckoutInspector = {
-  client: Pick<AppServerClient, "inspectCheckout">;
+  client: AppServerClient;
+  workspaceId?: string | null;
+  turnId?: string | null;
   account: string;
   sessionId: string;
   runId?: string;
@@ -41,11 +44,18 @@ export function useCloudInspection(target?: CheckoutInspector) {
   }, [client, account, repository, sessionId, runId]);
   // Bind panels and cached results to the exact authenticated client and checkout.
   const scope = inspect;
+  const [draft, setDraft] = useState<CloudDraftTarget>();
+  const { workspaceId, turnId } = target ?? {};
+  const reviewDraft = useMemo(() => client && sessionId && repository && runId && workspaceId && turnId &&
+    client.publishHostedWorkspaceDraft
+    ? () => setDraft({ client, sessionId, repository, runId, workspaceId, turnId })
+    : undefined, [client, sessionId, repository, runId, workspaceId, turnId]);
   const desktopStatus = viewer?.scope === scope ? viewer.status : undefined;
   const report = useCallback((status: DesktopStatus) => updateViewer({ scope, status }), [scope]);
   const panel = current?.scope === scope ? current : undefined;
   useEffect(() => {
     select(undefined);
+    setDraft(undefined);
     setResults(undefined);
     updateViewer(undefined);
   }, [scope]);
@@ -53,7 +63,7 @@ export function useCloudInspection(target?: CheckoutInspector) {
     setResults(last => ({ scope, stats: { ...(last?.scope === scope ? last.stats : {}), [index]: { additions, deletions, truncated, branch } } }));
   }, [scope]);
   const value = useMemo<Controller | null>(() => client && account && repository && sessionId ? {
-    inspect, sessionId, repository, preview: !runId, selected: panel?.index,
+    inspect, sessionId, repository, reviewDraft, preview: !runId, selected: panel?.index,
     desktopStatus: panel?.index === null ? desktopStatus :
       desktopStatus === "connected" ? "closed" : desktopStatus === "connecting" ? undefined : desktopStatus,
     stats: results?.scope === scope ? results.stats : {},
@@ -61,8 +71,11 @@ export function useCloudInspection(target?: CheckoutInspector) {
       if (index === null && panel?.index !== null) report("connecting");
       select({ index, name, scope, returnFocus });
     },
-  } : null, [client, account, sessionId, inspect, repository, runId, panel, results, scope, desktopStatus, report]);
+  } : null, [client, account, sessionId, reviewDraft, inspect, repository, runId, panel, results, scope, desktopStatus, report]);
   return {
+    draftDialog: draft && draft.client === client && draft.sessionId === sessionId &&
+      draft.workspaceId === workspaceId && draft.turnId === turnId && draft.runId === runId &&
+      draft.repository === repository ? <CloudPullRequest target={draft} close={() => setDraft(undefined)} /> : null,
     value, dismiss: () => select(undefined),
     view: panel && value ? <InspectorPanel key={JSON.stringify([panel.index, panel.name])} panel={panel} inspect={inspect}
       report={report} preview={value.preview} close={() => {
