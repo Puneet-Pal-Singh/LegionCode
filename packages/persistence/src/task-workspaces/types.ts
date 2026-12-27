@@ -136,6 +136,12 @@ export interface TaskCheckoutIssuanceRepository {
     issuanceToken: string,
     domain: PersistedTaskCheckoutExecutionDomain,
   ): Promise<void>;
+  confirmWorkerIssuance?(
+    checkout: TaskCheckout,
+    issuanceToken: string,
+    domain: PersistedTaskCheckoutExecutionDomain,
+    original: JsonValue,
+  ): Promise<TaskCheckout>;
   completeIssuance(
     checkout: TaskCheckout,
     issuanceToken: string,

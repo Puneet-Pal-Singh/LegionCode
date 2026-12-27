@@ -240,6 +240,27 @@ export class PostgresTaskWorkspaceRepository
     return parseJsonColumn(row.original_session_reference_json, "original session reference") as import("@repo/shared-types").JsonValue;
   }
 
+  /** Read-only reconciliation of a lost ready receipt. Never repeat issuance. */
+  async confirmWorkerIssuance(
+    checkout: TaskCheckout,
+    issuanceToken: string,
+    domain: PersistedTaskCheckoutExecutionDomain,
+    original: import("@repo/shared-types").JsonValue,
+  ): Promise<TaskCheckout> {
+    const expected = TaskCheckoutSchema.parse(checkout);
+    const result = await this.client.query<TaskCheckoutRow>(
+      `SELECT ${CHECKOUT_COLUMNS} FROM task_checkouts
+       WHERE checkout_id=$1 AND issuance_token=$2 AND status='ready' AND issuance_state='ready'
+         AND execution_domain_digest=$3 AND execution_domain_json=$4::jsonb
+         AND execution_domain_json->>'domain'='legioncode_native'
+         AND original_session_reference_json=$5::jsonb FOR UPDATE`,
+      [expected.checkoutId, issuanceToken, domain.digest, stringifyJsonColumn(domain.value), stringifyJsonColumn(original)],
+    );
+    const persisted = mapOptionalCheckout(result.rows[0]);
+    if (!persisted || JSON.stringify(persisted) !== JSON.stringify(expected)) throw issuanceRecovery(expected.checkoutId);
+    return persisted;
+  }
+
   async completeIssuance(
     checkout: TaskCheckout,
     issuanceToken: string,

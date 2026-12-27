@@ -466,7 +466,17 @@ export class TaskCheckoutIssuer {
         ? {
             checkout: await this.withIssuance((repository) =>
               repository.completeIssuance(checkout, reservation.issuanceToken),
-            ),
+            ).catch(error => {
+              // Reuse only this still-held session, with the original one-shot
+              // token and an exact ready receipt. Never bootstrap a second time.
+              if (!workerParent || !executionDomain || !digest) throw error;
+              const domain = { digest, value: JSON.parse(serializeExecutionDomain(executionDomain)) as JsonValue };
+              const original = JSON.parse(JSON.stringify(toPersistedReference(session))) as JsonValue;
+              return this.withIssuance(repository => {
+                if (!repository.confirmWorkerIssuance) throw error;
+                return repository.confirmWorkerIssuance(checkout, reservation.issuanceToken, domain, original);
+              });
+            }),
           }
         : await withBrainPersistenceRepository(
             this.env,
