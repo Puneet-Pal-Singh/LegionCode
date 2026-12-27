@@ -22,6 +22,13 @@ const commitOnly = {
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+interface StagedReview {
+  selection: ReviewedSelection;
+  draft: string;
+  evidence?: PreparedCommit;
+  acknowledged?: boolean;
+}
+
 interface GitCommitDialogProps {
   isOpen: boolean;
   onClose: () => void;
@@ -62,7 +69,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
   const { user } = useAuth();
   const [includeUnstaged, setIncludeUnstaged] = useState(false);
   const diffReview = useCommitDiffReview();
-  const [review, setReview] = useState<"invalidated" | { selection: ReviewedSelection; evidence?: PreparedCommit } | null>(null);
+  const [review, setReview] = useState<"invalidated" | StagedReview | null>(null);
   const submitting = useRef(false);
   const [useCustomAuthor, setUseCustomAuthor] = useState(false);
   const [submittingFlow, setSubmittingFlow] = useState(false);
@@ -117,16 +124,20 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
       commitErrorCode === "COMMIT_IDENTITY_INCOMPLETE");
   const [authorName, setAuthorName] = useSuggestedText(suggestedAuthorName);
   const [authorEmail, setAuthorEmail] = useSuggestedText(suggestedAuthorEmail);
-  const authorFormVisible = useCustomAuthor || requiresAuthorInput;
-  const hasValidAuthorOverride =
-    !authorFormVisible ||
-    (authorName.trim().length > 0 &&
-      SIMPLE_EMAIL_PATTERN.test(authorEmail.trim()));
+  const authorFormVisible = useCustomAuthor || requiresAuthorInput || !resolvedCommitIdentity;
+  const author = authorFormVisible
+    ? { name: authorName.trim(), email: authorEmail.trim() }
+    : { name: resolvedCommitIdentity.authorName, email: resolvedCommitIdentity.authorEmail };
+  const validAuthor = !!user && author.name.length > 0 && SIMPLE_EMAIL_PATTERN.test(author.email);
+  // Pin both the displayed identity and the inputs that selected it. A change
+  // during preparation must invalidate the response even before it arrives.
+  const draft = JSON.stringify([user?.id, workspaceCommitIdentity, sessionCommitIdentity,
+    authorFormVisible, authorName, authorEmail, commitMessage]);
   const ready = reviewSource.kind === "live_git" && status?.gitAvailable && status.canReviewCommit &&
     !statusLoading && !statusError;
   const reviewed = review && review !== "invalidated" ? review : null;
   const evidence = reviewed?.evidence;
-  const current = reviewed && status?.gitAvailable && status.canReviewCommit &&
+  const current = reviewed && reviewed.draft === draft && status?.gitAvailable && status.canReviewCommit &&
     matchesReviewedSelection(reviewed.selection, status, stagedFiles) &&
     diffReview.ready && !statusError && reviewSource.kind === "live_git";
   useEffect(() => {
@@ -140,8 +151,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
   }, [evidence]);
   const validSelection = includeUnstaged
     ? unstagedCount > 0
-    : stagedCount > 0 && !mixed && (!reviewed || (current && evidence)) &&
-      hasValidAuthorOverride;
+    : stagedCount > 0 && !mixed && validAuthor && (!reviewed || (current && evidence && reviewed.acknowledged));
   const canContinue = !submittingFlow &&
     (pendingReceipt ? reviewSource.kind === "live_git" : ready && diffReview.ready && validSelection);
 
@@ -165,16 +175,15 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
         const selection = { paths: new Set(stagedFiles), branch: status.branch, head: status.headSha ?? null };
         const message = commitMessage.trim() ||
           generateCommitMessage(status.files.filter(file => selection.paths.has(file.path)));
-        const author = authorFormVisible ? { name: authorName.trim(), email: authorEmail.trim() } : undefined;
-        setReview({ selection });
+        setReview({ selection, draft });
         const prepared = await submitCommit({ kind: "prepare", selection, message, author });
         setReview(previous => {
           if (!previous || previous === "invalidated" || previous.selection !== selection) return previous;
-          return prepared && prepared !== "committed" ? { selection, evidence: prepared } : null;
+          return prepared && prepared !== "committed" ? { ...previous, evidence: prepared } : null;
         });
         return;
       }
-      if (!current || evidence.expiresAt <= Date.now()) {
+      if (!current || !reviewed?.acknowledged || evidence.expiresAt <= Date.now()) {
         setReview("invalidated");
         return;
       }
@@ -221,6 +230,15 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
               <section aria-label="Exact staged commit">
                 <p>Review the exact author, subject and complete before and after contents. Escapes show hidden characters.</p>
                 <pre tabIndex={0} className="my-2 max-h-80 overflow-auto whitespace-pre-wrap break-all rounded bg-black/30 p-3 text-xs">{evidence.text}</pre>
+                <label className="my-3 flex items-center gap-2">
+                  <input type="checkbox" checked={!!reviewed?.acknowledged} disabled={submittingFlow}
+                    onChange={event => {
+                      const acknowledged = event.currentTarget.checked;
+                      setReview(previous => previous && previous !== "invalidated" && previous.evidence === evidence
+                        ? { ...previous, acknowledged } : previous);
+                    }} />
+                  I reviewed the complete staged changes, author and commit message.
+                </label>
                 <button type="button" className="underline" disabled={submittingFlow} onClick={() => setReview(null)}>
                   Discard review and edit
                 </button>

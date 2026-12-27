@@ -20,7 +20,7 @@ export interface PreparedCommit {
 }
 
 export type CommitAction =
-  | { kind: "prepare"; selection: ReviewedSelection; message: string; author?: { name: string; email: string } }
+  | { kind: "prepare"; selection: ReviewedSelection; message: string; author: { name: string; email: string } }
   | { kind: "confirm"; prepared: PreparedCommit }
   | { kind: "lookup" };
 
@@ -58,7 +58,7 @@ export function useGitCommit(runId?: string, sessionId?: string) {
         const paths = new Set(selection.paths);
         if (detail.message !== message || detail.ref !== "refs/heads/" + selection.branch ||
             detail.head !== (selection.head ?? "unborn") ||
-            (author && (detail.author.name !== author.name || detail.author.email !== author.email)) ||
+            detail.author.name !== author.name || detail.author.email !== author.email ||
             detail.files.length !== paths.size || detail.files.some(file => !paths.delete(file.path)) ||
             review.expiresAt <= Date.now()) throw new Error("Review changed");
         const text = displayCommitReview(detail);
