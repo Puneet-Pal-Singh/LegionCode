@@ -726,7 +726,7 @@ export class RuntimeKernel {
             try {
               result = await tools.execute(run, runAttemptId, turn, workspace,
                 ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
-                prepared.executionSignal, signal);
+                prepared.executionSignal, { signal, checkout: owner.delegationId });
             } catch (error) {
               if (!prepared.executionSignal.aborted && !prepared.lifecycle.isTerminalDecided) {
                 try {

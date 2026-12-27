@@ -1,6 +1,7 @@
 import { LifecycleTransitionError, toPublicProtocolError } from "@repo/platform-protocol";
 import type {
   ApprovalRequestedPayload,
+  ObservedDelegation,
   ItemId,
   ProtocolError,
   Run,
@@ -44,7 +45,7 @@ function failedToolResult(
 }
 
 export class ToolExecutionCoordinator {
-  private readonly childSignals = new Map<string, AbortSignal>();
+  private readonly children = new Map<string, { signal: AbortSignal; checkout: ObservedDelegation["delegationId"] }>();
   constructor(
     private readonly worker: WorkerProtocolPort,
     private readonly authorization: ToolAuthorizationPort,
@@ -144,14 +145,14 @@ export class ToolExecutionCoordinator {
     itemId: ItemId,
     toolCall: ToolCallItemContent,
     signal?: AbortSignal,
-    childSignal?: AbortSignal,
+    child?: { signal: AbortSignal; checkout: ObservedDelegation["delegationId"] },
   ): Promise<ToolResult> {
     const authorization = await this.authorization.authorize({
       run,
       itemId,
       toolCall,
     });
-    if (childSignal) {
+    if (child) {
       if (authorization.status !== "rejected") {
         const approved = authorization.toolCall;
         const sameScope = toolCall.toolName === "edit_file"
@@ -161,12 +162,12 @@ export class ToolExecutionCoordinator {
         if (!sameScope || approved.toolName !== toolCall.toolName || approved.toolCallId !== toolCall.toolCallId)
           throw new RuntimeKernelError("tool_policy_denied", "Worker scope changed during authorization");
       }
-      this.childSignals.set(toolCall.toolCallId, childSignal);
+      this.children.set(toolCall.toolCallId, child);
     }
     try {
       return await this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
     } finally {
-      if (childSignal) this.childSignals.delete(toolCall.toolCallId);
+      if (child) this.children.delete(toolCall.toolCallId);
     }
   }
 
@@ -332,7 +333,7 @@ export class ToolExecutionCoordinator {
   ): Promise<WorkerToolApproval> {
     const requestMetadata = Object.freeze({ ...request.metadata });
     const resolution = await this.approvals.requestAndWait(
-      run, runAttemptId, turn, itemId, request, signal, false, this.childSignals.get(toolCallId),
+      run, runAttemptId, turn, itemId, request, signal, false, this.children.get(toolCallId)?.signal,
     );
     return Object.freeze({
       ...resolution, runId: run.id, turnId: turn.id, runAttemptId, toolCallId, requestMetadata,
@@ -444,7 +445,7 @@ export class ToolExecutionCoordinator {
     if (signal?.aborted) throw new RuntimeKernelError("turn_cancelled", "Turn stopped before worker dispatch");
     // A child stop cancels queued actions, including those awaiting approval.
     // Once dispatched, the parent owns the operation and its receipt.
-    if (this.childSignals.get(toolCall.toolCallId)?.aborted) {
+    if (this.children.get(toolCall.toolCallId)?.signal.aborted) {
       return { kind: "failed", disposition: "recoverable",
         failure: toPublicProtocolError({ code: "command_cancelled", retryable: false }) };
     }
@@ -463,7 +464,8 @@ export class ToolExecutionCoordinator {
       }
       return await this.worker.executeTool({
         runId: run.id, runAttemptId, turnId: turn.id, workspace, toolCall, approval, signal,
-        awaitCommandExit: toolCall.toolName === "bash" && this.childSignals.has(toolCall.toolCallId),
+        workerCheckout: this.children.get(toolCall.toolCallId)?.checkout,
+        awaitCommandExit: toolCall.toolName === "bash" && this.children.has(toolCall.toolCallId),
         onOutput: (delta) => dispatchOpen
           ? liveOutput.onOutput(delta)
           : rejectedOutput("Tool output arrived after its original dispatch settled"),
