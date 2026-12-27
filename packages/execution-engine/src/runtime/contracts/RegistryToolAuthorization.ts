@@ -84,7 +84,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     // Registration alone does not mean this turn has the integration.
     // Check before creating any approval or consulting stored grants.
     const internal = resolved.definition.route.plugin === "internal";
-    const internalApproval = internal && resolved.definition.id !== "tool_discover";
+    const internalApproval = internal && resolved.definition.id !== "tool_discover" && resolved.definition.id !== "task_status";
     // Cloud search requires a fresh gateway receipt. Local search can recheck
     // an exact approved query against its canonical workspace before dispatch.
     const localSearch = resolved.definition.id === "web_search" &&
@@ -342,6 +342,11 @@ function mapAskDecision(
 }
 
 function approvalQuestion(definition: ToolDefinition, input: Record<string, unknown>, prompt: string) {
+  if (definition.id === "task_stop" || definition.id === "task_report") {
+    const target = `child ${input.childId} of team run ${input.runId} in this conversation`;
+    return definition.id === "task_stop" ? `Stop ${target}? Dependent reviews or synthesis may also stop.`
+      : `Share the completed report from ${target} with the current model and save it in the conversation?`;
+  }
   if (isPullRequestTool(definition.id)) {
     const { owner, repo, number, ...changes } = input;
     const target = `${owner}/${repo}#${number}`;

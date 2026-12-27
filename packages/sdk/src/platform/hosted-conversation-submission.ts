@@ -3,6 +3,7 @@ import type { ChatRequestBody, HostedChatSubmissionResult } from "@repo/platform
 import {
   freezeSubmissionWireBody,
   observeSubmissionAcknowledgement,
+  prepareReviewedSubmission,
   type SubmissionAttempt,
 } from "./submission-attempt-registry.js";
 import type { PlatformClient, PlatformClientOperationOptions } from "./types.js";
@@ -52,6 +53,12 @@ export async function dispatchHostedConversationSubmission(
   const controller = new AbortController();
   attempt.transportAbortController = controller;
   try {
+    const preparation = prepareReviewedSubmission(attempt, input.request);
+    if (preparation) {
+      await preparation;
+      controller.signal.throwIfAborted();
+      if (!attempt.active || attempt.stopRequested) throw new Error("Reviewed submission cancelled.");
+    }
     return await input.client.submitHostedChat(input.request, {
       signal: controller.signal,
       beforeSendHostedChatEnvelope: (serializedEnvelope) => {

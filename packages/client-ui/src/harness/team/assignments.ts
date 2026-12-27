@@ -138,6 +138,16 @@ export function requiresFreeReview(text: string): boolean {
   return hasFreeRequirement(instruction(text));
 }
 
+// A general cost ceiling also covers the builder. Permit a separately
+// confirmed chat turn only when the price restriction names the review.
+function reviewPriceOnly(value: string) {
+  const rest = value
+    .replace(/\b(?:free|zero[- ]cost|no[- ]charge)(?:[- ](?:model|agent))?\s+(?:for\s+(?:the\s+)?)?review(?:ers?)?\b/gu, " ")
+    .replace(/\b(?:review|audit|verify)\s+(?:it\s+)?for free\b/gu, " ");
+  return rest !== value && !hasFreeRequirement(rest) &&
+    !/\b(?:only|every|all|both|exclusively|nothing paid|no paid)\b/u.test(value);
+}
+
 function hasFreeRequirement(value: string) {
   // Both "free AI models" and "models that are free" constrain routing.
   // Require a routing noun so "review the free tier signup page" stays ordinary text.
@@ -192,6 +202,7 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
     if (seen.size >= 12) break;
   }
   const expected = builderProfile ? builderProfile.modelId.toLowerCase() + ":" + builderProfile.harness : builder;
-  return { build, builder: expected, builderProfile, reviewFirst, freeReview, mentioned, reviewers: reviewers.slice(0, 4),
+  const freeBuilder = freeReview && !(build && expected && reviewPriceOnly(original));
+  return { build, builder: expected, builderProfile, reviewFirst, freeReview, freeBuilder, mentioned, reviewers: reviewers.slice(0, 4),
     unresolved, overflow: reviewers.length > 4 || seen.size >= 12 };
 }

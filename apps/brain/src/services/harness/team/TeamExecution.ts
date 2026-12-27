@@ -5,7 +5,7 @@ import {
 import type { HostedHarnessOperationContext } from "../../../integration/app-server/HostedHarnessOperations";
 import { createHostedHarnessConnectionService } from "../HostedHarnessConnectionService";
 import type { HostedHarnessControlPlane } from "../PostgresHostedHarnessControlPlane";
-import { active, type Entry, type TeamStore } from "./TeamStore";
+import { type Entry, type TeamStore } from "./TeamStore";
 
 const specialties: Record<NonNullable<HarnessTeamChild["target"]["focus"]>, string> = {
   correctness: "Check behavior against the request. Prioritize regressions, edge cases and failure recovery.",
@@ -44,7 +44,7 @@ type Outcome = Pick<HarnessTeamChild, "state" | "output" | "error">;
 export async function executeTeamPhase(
   entry: Entry,
   store: TeamStore, owner: string, plane: HostedHarnessControlPlane, context: HostedHarnessOperationContext,
-  reauthorize: (operation: "models" | "generate") => Promise<boolean>,
+  reauthorize: (operation: "models" | "generate", childId: string, signal: AbortSignal) => Promise<boolean>,
 ) {
   const service = createHostedHarnessConnectionService(plane);
   const { workspaceId, environmentId, userId } = context;
@@ -69,7 +69,7 @@ export async function executeTeamPhase(
         return;
       }
       for (const [id, controller] of controllers) {
-        if (!entry?.run.children.some(child => child.id === id && active(child))) controller.abort();
+        if (!entry?.run.children.some(child => child.id === id && child.state === "running")) controller.abort();
       }
       if (!finished && entry) schedule();
     } catch {
@@ -92,25 +92,26 @@ export async function executeTeamPhase(
     const placement = { ...context, signal };
     let dispatched = false;
     try {
+      signal.throwIfAborted();
       const params = HarnessModelsRequestSchema.parse({ workspaceId, environmentId, instanceId, connectionId });
       const instance = await plane.within(placement, ports =>
         ports.repository.readInstance({ workspaceId, environmentId, userId }, instanceId));
       if (instance?.harness !== harness || instance.connectionId !== connectionId)
         return { state: "failed", error: "Configured harness does not match the selected account." };
-      if (!await reauthorize("models")) return { state: "interrupted" };
+      if (!await reauthorize("models", child.id, signal)) return { state: "interrupted" };
       const selected = await store.owned(owner);
       if (!selected?.run.children.some(item => item.id === child.id && item.state === "running"))
         return { state: "stopped" };
+      signal.throwIfAborted();
       const catalog = await service.models(placement, params);
       const { publicFree } = child.target;
       if (catalog.availability !== "available" ||
           !catalog.models.some(model => model.id === modelId && model.publicFree === publicFree))
         return { state: "failed", error: "Model unavailable on this account." };
       const input = HarnessGenerateRequestSchema.parse({ ...params, modelId, prompt, publicFree });
-      if (!await reauthorize("generate")) return { state: "interrupted" };
-      const current = await store.owned(owner);
-      if (!current?.run.children.some(item => item.id === child.id && item.state === "running"))
-        return { state: "stopped" };
+      if (!await reauthorize("generate", child.id, signal)) return { state: "interrupted" };
+      signal.throwIfAborted();
+      if (!await store.reserve(owner, child.id)) return { state: "interrupted" };
       signal.throwIfAborted();
       dispatched = true;
       const { output } = await service.generate(placement, input);
@@ -124,6 +125,9 @@ export async function executeTeamPhase(
     }
   }
 
+  const deadline = entry.lease?.batch?.deadline;
+  if (!deadline || entry.lease?.owner !== owner) throw new Error("Missing team execution lease.");
+  const budget = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
   const children = entry.run.children.filter(child => child.state === "running");
   schedule();
   try {
@@ -131,8 +135,15 @@ export async function executeTeamPhase(
       const controller = new AbortController();
       controllers.set(child.id, controller);
       try {
-        const signal = AbortSignal.any([context.signal, monitoring.signal, controller.signal, AbortSignal.timeout(600_000)]);
-        const result = await generate(entry, child, signal);
+        const signal = AbortSignal.any([context.signal, monitoring.signal, controller.signal, budget]);
+        // Some repository reads cannot be cancelled. Settle independently and
+        // fence their continuations before they can change state or dispatch.
+        const cancelled = new Promise<Outcome>(resolve => {
+          const interrupt = () => resolve({ state: "interrupted", error: "Execution interrupted. No automatic retry." });
+          if (signal.aborted) interrupt();
+          else signal.addEventListener("abort", interrupt, { once: true });
+        });
+        const result = await Promise.race([generate(entry, child, signal), cancelled]);
         await store.owned(owner, item => {
           const current = item.run.children.find(candidate => candidate.id === child.id);
           if (current?.state === "running") Object.assign(current, result);

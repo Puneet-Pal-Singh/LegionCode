@@ -1,3 +1,4 @@
+import { createHostedTeamPort } from "./factories/HostedTeamFactory";
 import { prepareCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
@@ -315,6 +316,8 @@ async function prepareOwnedRuntimeResources(
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
         ...dependencies.runEngineDeps,
+        hostedTeam: session.workspaceId === claimedExecutionScope.workspaceId && session.threadId === claimedExecutionScope.threadId
+          ? createHostedTeamPort(env, claimedExecutionScope, attemptSignal) : undefined,
         workspaceBootstrapper: !native ? prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper : {
           async bootstrap({ runId: requestedRunId, repositoryContext }) {
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||

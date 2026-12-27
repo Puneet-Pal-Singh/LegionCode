@@ -142,6 +142,9 @@ const TOOL_PRESENTERS: Record<
     };
   },
   bash: (input) => presentBash(validateToolPresentationInput("bash", input)),
+  task_status: () => presentDefaultTool("task_status"),
+  task_report: () => presentDefaultTool("task_report"),
+  task_stop: () => presentDefaultTool("task_stop"),
   tool_discover: () => presentDefaultTool("tool_discover"),
   mcp_call: (input) => {
     // Historical activity needs only the target. Live execution separately

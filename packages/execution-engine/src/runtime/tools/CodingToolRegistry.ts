@@ -1,3 +1,4 @@
+import { isTeamTool, teamTools, type TeamInputs } from "./HostedTeamTools.js";
 import { pullRequestCapabilities, pullRequestSchemas, pullRequestTools, type PullRequestInputs } from "./PullRequestTools.js";
 import { discoveryDefinition, type DiscoveryInput } from "./ToolDiscovery.js";
 import { mcpCallDefinition, type McpCall } from "./McpCallTool.js";
@@ -72,6 +73,7 @@ export const ToolBackendCapabilitySchema = z.enum([
   "single_executable_nofork",
   "mcp",
   "tool_discovery",
+  "hosted_team",
   "shell",
   "git",
   "network",
@@ -471,6 +473,7 @@ export const CODING_TOOL_IDS = [
   "shell_session",
   "mcp_call",
   "tool_discover",
+  ...teamTools.map(tool => tool.id),
   "git_stage",
   "git_commit",
   "git_push",
@@ -499,7 +502,7 @@ export const CODING_TOOL_IDS = [
 
 export type CodingToolId = (typeof CODING_TOOL_IDS)[number];
 
-export type CodingToolInputByName = PullRequestInputs & {
+export type CodingToolInputByName = PullRequestInputs & TeamInputs & {
   read_file: z.infer<typeof READ_FILE_TOOL_INPUT_SCHEMA>;
   list_files: z.infer<typeof LIST_FILES_TOOL_INPUT_SCHEMA>;
   write_file: z.infer<typeof WRITE_FILE_TOOL_INPUT_SCHEMA>;
@@ -796,6 +799,7 @@ function resolvePolicyDomain(input: {
     return "git";
   }
   if (input.sandboxClass === "network") {
+    if (isTeamTool(input.route.action)) return "external_service";
     return input.route.plugin === "github_cli" ? "external_service" : "network";
   }
   return "tool";
@@ -1006,6 +1010,9 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   }),
   createRoutedToolDefinition(mcpCallDefinition),
   createRoutedToolDefinition(discoveryDefinition),
+  ...teamTools.map(tool => createRoutedToolDefinition({
+    ...tool, route: { plugin: "internal", action: tool.id },
+  })),
   createRoutedToolDefinition(webSearchDefinition),
   ...pullRequestTools.map(tool => createRoutedToolDefinition({
     ...tool,

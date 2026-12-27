@@ -49,8 +49,17 @@ export class HarnessTeamRuntime extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(Date.now() + delay);
         return;
       }
+    } else {
+      // A delayed alarm still owes a durable timeout, even with no reader.
+      // Reconcile only, without reauthorizing or launching another batch.
+      const bucket = this.env.EDIT_ARTIFACTS;
+      if (!bucket) throw new Error("Team storage unavailable.");
+      const store = await openTeamStore(bucket, address.userId, address.scope);
+      await store.update();
     }
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.delete("wake");
+    await this.ctx.storage.transaction(async tx => {
+      await tx.deleteAlarm();
+      await tx.delete("wake");
+    });
   }
 }

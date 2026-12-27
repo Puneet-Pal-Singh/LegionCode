@@ -1,3 +1,4 @@
+import { isTeamTool, parseTeamRequest, type HostedTeamPort } from "../tools/HostedTeamTools.js";
 import { isPullRequestTool, parsePullRequestCommand, type PullRequestPort } from "../tools/PullRequestTools.js";
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
 import type { WorkerToolApproval, WorkerToolResult } from "@repo/runtime-kernel";
@@ -86,6 +87,7 @@ export class RuntimeToolGateway {
     private readonly input: {
       readonly executor: RuntimeExecutionService;
       readonly buildTools?: HostedBuildTools;
+      readonly hostedTeam?: HostedTeamPort;
       readonly pullRequests?: PullRequestPort;
       readonly webSearch?: WebSearchPort;
       readonly manifest: RunCapabilityManifest;
@@ -167,6 +169,19 @@ export class RuntimeToolGateway {
             input.signal?.throwIfAborted();
             if (!this.input.buildTools) throw new Error("Tool discovery unavailable.");
             return this.input.buildTools.discover(payload);
+          }
+          if (plugin === "internal" && isTeamTool(action)) {
+            const port = this.input.hostedTeam;
+            if (!port || !this.input.buildTools || (action !== "task_status" && !await this.claimIntegration(payload, input)))
+              return { metadata: { success: false, runtimeFailure: toPublicProtocolError({ code: "policy_denied" }) } };
+            const signal = AbortSignal.any([AbortSignal.timeout(30000), ...(input.signal ? [input.signal] : [])]);
+            signal.throwIfAborted();
+            try {
+              return { output: await port(parseTeamRequest(action, payload), signal) };
+            } catch {
+              signal.throwIfAborted();
+              return { metadata: { success: false, runtimeFailure: toPublicProtocolError({ code: "tool_unavailable_in_backend" }) } };
+            }
           }
           if (plugin === "internal" && isPullRequestTool(action)) {
             const port = this.input.pullRequests;

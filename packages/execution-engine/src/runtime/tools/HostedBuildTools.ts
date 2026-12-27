@@ -1,3 +1,4 @@
+import { teamCapabilities } from "./HostedTeamTools.js";
 import { pullRequestCapabilities } from "./PullRequestTools.js";
 import type { CoreTool } from "ai";
 import { enforceCodingToolFloor, getCodingCoreToolRegistry, getCodingToolDefinition } from "./CodingToolRegistry.js";
@@ -6,8 +7,9 @@ import { webSearchDefinition } from "./WebSearchTool.js";
 
 // Per-turn only. Keep the provider and authorization views in sync while the
 // capability manifest retains the fixed upper bound for this Build.
-export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[], ownsNativeCommands = false, supportsPullRequests = false) {
+export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[], ownsNativeCommands = false, supportsPullRequests = false, supportsTeam = false) {
   const capabilities = [
+    ...(supportsTeam ? teamCapabilities : []),
     ...(supportsPullRequests ? pullRequestCapabilities : []),
     ...webSearchDefinition.requiredBackendCapabilities,
     ...discoveryDefinition.requiredBackendCapabilities,
