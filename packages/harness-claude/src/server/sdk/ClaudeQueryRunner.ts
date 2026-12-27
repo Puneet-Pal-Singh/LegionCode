@@ -1,6 +1,7 @@
 import { ClaudeOwnedWork } from "./ClaudeOwnedWork.js";
 import { claudeSandbox } from "./ClaudeSandbox.js";
 import { frozenClaudeLaunchEnvironment } from "../ClaudeAuthentication.js";
+import { z } from "zod";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type {
   Options,
@@ -11,6 +12,26 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { CLAUDE_CODE_VERSION } from "../../settings.js";
 import { fencedClaudePermission } from "../ClaudePermissionMapper.js";
+
+const Handshake = z.object({
+  claude_code_version: z.literal(CLAUDE_CODE_VERSION),
+  account: z.object({
+    apiKeySource: z.literal("ANTHROPIC_API_KEY"),
+    apiProvider: z.literal("firstParty"),
+    tokenSource: z.literal("none").optional(),
+  }),
+  hooks_applied: z.literal(true),
+  hook_on_failure_supported: z.literal(true),
+  models: z
+    .array(
+      z.object({
+        value: z.string().min(1).max(192),
+        resolvedModel: z.string().min(1).max(192).optional(),
+      }),
+    )
+    .min(1)
+    .max(4096),
+});
 
 /** One outstanding input only; never replay a possibly accepted send. */
 class ClaudeInput implements AsyncIterable<SDKUserMessage> {
@@ -56,12 +77,12 @@ type RunnerOptions = Required<
     Options,
     "cwd" | "model" | "env" | "canUseTool" | "spawnClaudeCodeProcess"
   >
-> &
-  Pick<Options, "resume" | "sessionId"> & {
-    readonly beforeTool: HookCallback;
-    readonly instanceDirectory: string;
-    readonly journalDirectory: string;
-  };
+> & {
+  readonly sessionId: string;
+  readonly beforeTool: HookCallback;
+  readonly instanceDirectory: string;
+  readonly journalDirectory: string;
+};
 
 /** Private SDK plumbing. Host owns binding, process tree and durable observation delivery. */
 export class ClaudeQueryRunner {
@@ -70,6 +91,9 @@ export class ClaudeQueryRunner {
   private readonly abort = new AbortController();
   private readonly sdk: Query;
   private readonly selectedModel: string;
+  private readonly sessionId: string;
+  private readonly cwd: string;
+  private initObserved = false;
   private observing = false;
   private drained = false;
   private closedBeforeDrain = false;
@@ -91,6 +115,8 @@ export class ClaudeQueryRunner {
       options;
     const launchEnvironment = frozenClaudeLaunchEnvironment(options.env);
     this.selectedModel = options.model;
+    this.sessionId = options.sessionId;
+    this.cwd = options.cwd;
     this.sdk = query({
       prompt: this.input,
       options: {
@@ -120,6 +146,8 @@ export class ClaudeQueryRunner {
               hooks: [
                 async (input, toolUseId, context) => {
                   if (
+                    !this.initObserved ||
+                    !this.submitted.size ||
                     this.permissions.signal.aborted ||
                     context.signal.aborted
                   ) {
@@ -166,16 +194,10 @@ export class ClaudeQueryRunner {
   async initialize(): Promise<void> {
     if (this.closed) throw new Error("Claude session is closed");
     try {
-      const result = await this.withDeadline(
-        this.sdk.initializationResult(),
-        15_000,
+      const result = Handshake.parse(
+        await this.withDeadline(this.sdk.initializationResult(), 15_000),
       );
       if (
-        result.claude_code_version !== CLAUDE_CODE_VERSION ||
-        result.account.apiKeySource !== "ANTHROPIC_API_KEY" ||
-        result.account.apiProvider !== "firstParty" ||
-        result.hooks_applied !== true ||
-        result.hook_on_failure_supported !== true ||
         !result.models.some(
           (model) =>
             model.resolvedModel === this.selectedModel ||
@@ -187,7 +209,7 @@ export class ClaudeQueryRunner {
           "Claude runtime version or selected payer does not match",
         );
       }
-      if (this.closed)
+      if (this.closed || this.stopping)
         throw new Error("Claude session closed during initialization");
       this.initialized = true;
     } catch {
@@ -202,9 +224,17 @@ export class ClaudeQueryRunner {
     this.observing = true;
     try {
       for await (const message of this.sdk) {
+        if (message.session_id !== this.sessionId)
+          throw new Error("Claude session changed");
         if (message.type === "system" && message.subtype === "init") {
           // A different payer must never be accepted just because a prompt can run.
           if (
+            message.cwd !== this.cwd ||
+            message.permissionMode !== "default" ||
+            !Array.isArray(message.mcp_servers) ||
+            message.mcp_servers.length !== 0 ||
+            !Array.isArray(message.plugins) ||
+            message.plugins.length !== 0 ||
             message.apiKeySource !== "ANTHROPIC_API_KEY" ||
             message.claude_code_version !== CLAUDE_CODE_VERSION ||
             message.model !== this.selectedModel
@@ -213,7 +243,20 @@ export class ClaudeQueryRunner {
               "Claude did not select the explicitly supplied API key",
             );
           }
+          this.initObserved = true;
         }
+        if (
+          (message.type === "assistant" || message.type === "result") &&
+          (!this.initObserved || this.submitted.size === 0)
+        )
+          throw new Error("Claude emitted unbound output");
+        if (
+          message.type === "result" &&
+          (typeof message.is_error !== "boolean" ||
+            (message.subtype === "success" &&
+              typeof message.result !== "string"))
+        )
+          throw new Error("Claude returned an invalid result");
         await sink(message);
         this.work.observe(message);
         if (this.stopping) this.stopOwnedTasks();
@@ -236,6 +279,7 @@ export class ClaudeQueryRunner {
     if (this.closed || this.stopping || !this.initialized || this.busy)
       throw new Error("Claude session is not ready for a new turn");
     if (
+      message.session_id !== this.sessionId ||
       !message.uuid ||
       this.submitted.has(message.uuid) ||
       this.submitted.size >= 4096
@@ -285,6 +329,10 @@ export class ClaudeQueryRunner {
     this.permissions.abort();
     this.input.discardPending();
     this.stopping = true;
+    if (!this.initialized || this.closed) {
+      this.close();
+      return;
+    }
     try {
       await this.withDeadline(
         (async () => {
@@ -343,6 +391,7 @@ export class ClaudeQueryRunner {
   }
 
   close(): void {
+    if (this.closed) return;
     // Query.close() discards remaining messages. A later iterator EOF cannot
     // retroactively prove that those observations reached the canonical sink.
     if (!this.drained) this.closedBeforeDrain = true;
