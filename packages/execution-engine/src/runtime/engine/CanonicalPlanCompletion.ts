@@ -46,16 +46,12 @@ export function discardCapturedPlan(run: Run, captured: CapturedPlanCompletion |
   if (run.metadata.planId === artifact.id) delete run.metadata.planId;
 }
 
-/** Read the real kernel terminal and final item before projecting legacy run state. */
-export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCompletion): Promise<{
-  readonly terminal: Extract<LifecycleEvent, { type: "turn.completed" | "turn.failed" | "turn.interrupted" }>;
-  readonly output: string;
-}> {
+/** Validate the same scoped stream for live synthesis and terminal replay. */
+export async function readCanonicalPlanHistory(input: Omit<CanonicalPlanCompletion, "captured">) {
   const protocolRun = RunSchema.parse(input.run);
   const turn = TurnSchema.parse(input.turn);
-  if (run.metadata.manifest?.mode !== "plan" || protocolRun.mode !== "plan" ||
-    protocolRun.executionCapability !== "repository" || protocolRun.id !== run.id || turn.runId !== run.id ||
-    turn.threadId !== protocolRun.threadId) throw invalid();
+  if (protocolRun.mode !== "plan" || protocolRun.executionCapability !== "repository" ||
+    turn.runId !== protocolRun.id || turn.threadId !== protocolRun.threadId) throw invalid();
 
   const events: LifecycleEvent[] = [];
   const calls = new Map<string, { itemId: string; name: string; batchId?: ToolCallBatchId }>();
@@ -114,12 +110,25 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
     if (page.events.length === 0 || page.nextSequence !== events.at(-1)?.sequence) throw invalid();
     afterSequence = page.nextSequence;
   }
+  if (events[0]?.type !== "turn.queued" || events[1]?.type !== "turn.started" ||
+      events[2]?.type !== "run_attempt.started") throw invalid();
+  const started = events.find(event => event.type === "item.started" && event.itemId === itemId);
+  const answered = readPlanQuestions(events, kinds, calls, started?.sequence ?? Infinity);
+  return { events, itemId, started, answered, kinds, settled };
+}
+
+/** Read the real kernel terminal and final item before projecting legacy run state. */
+export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCompletion): Promise<{
+  readonly terminal: Extract<LifecycleEvent, { type: "turn.completed" | "turn.failed" | "turn.interrupted" }>;
+  readonly output: string;
+}> {
+  if (run.metadata.manifest?.mode !== "plan" || input.run.id !== run.id) throw invalid();
+  const { events, itemId, started, answered, kinds, settled } = await readCanonicalPlanHistory(input);
   const terminals = events.filter((event): event is Extract<LifecycleEvent, {
     type: "turn.completed" | "turn.failed" | "turn.interrupted";
   }> => event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted");
   const terminal = terminals[0];
-  if (!terminal || terminals.length !== 1 || terminal !== events.at(-1) ||
-    events[0]?.type !== "turn.queued" || events[1]?.type !== "turn.started" || events[2]?.type !== "run_attempt.started") throw invalid();
+  if (!terminal || terminals.length !== 1 || terminal !== events.at(-1)) throw invalid();
 
   const attempt = terminal.type === "turn.completed" ? "run_attempt.succeeded" :
     terminal.type === "turn.interrupted" ? "run_attempt.interrupted" : "run_attempt.failed";
@@ -127,8 +136,6 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
       events.slice(3, -2).some(event => event.type.startsWith("run_attempt.") ||
         event.type === "turn.queued" || event.type === "turn.started")) throw invalid();
 
-  const started = events.find(event => event.type === "item.started" && event.itemId === itemId);
-  const answered = readPlanQuestions(events, kinds, calls, started?.sequence ?? Infinity);
   // A failed or interrupted turn may never have published a proposal.
   if (started && input.captured?.clarifications !== JSON.stringify(answered)) throw invalid();
   const deltas = events.filter((event) => event.type === "assistant_message.delta");
