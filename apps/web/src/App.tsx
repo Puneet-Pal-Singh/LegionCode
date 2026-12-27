@@ -58,7 +58,7 @@ import { WorkspaceScopeIdSchema, type AppServerClient, type HookSettingsAuditRea
 import { createHostedAppServerClient } from "./services/api/appServerClient";
 import { useSessionWorkspaceContext } from "./hooks/useSessionWorkspaceContext";
 import { useOwnedWorkspaceSelection } from "./hooks/useOwnedWorkspaceSelection";
-import { saveSessionBranchPreference } from "./lib/session-branch-preference";
+import { loadSessionBranchPreference, saveSessionBranchPreference } from "./lib/session-branch-preference";
 import {
   createInitialPromptSubmissionId,
   type InitialPromptSubmission,
@@ -962,7 +962,13 @@ function AppContent() {
     <McpProvider account={verifiedUserId}>
     <HostedLead.Provider value={lead}>
     <CloudAgentProvider
-      writers={{ sessions, open: handleSelectSession, refresh: () => refreshSessionProjections("writer") }}
+      writers={{
+        sessions, open: handleSelectSession, refresh: () => refreshSessionProjections("writer"),
+        branch: activeSession?.repository && sessionWorkspaceContext?.sessionId === activeSession.id
+          ? loadSessionBranchPreference(activeSession.id, activeSession.repository)
+            ?? sessionWorkspaceContext.selectedBranch ?? null
+          : null,
+      }}
       sessionId={teamWorkspaceId && teamWorkspaceId === settingsScope?.workspaceId ? activeSessionId : null}
       client={settingsScope ? hostedContext?.client ?? null : null}
       workspaceId={settingsScope?.workspaceId}

@@ -10,6 +10,8 @@ export type WriterRow = Pick<HostedSession, "id" | "writer" | "repository" | "ac
   };
 
 export interface WriterNavigation {
+  /** Undefined uses workspace selection. Null means session selection is loading. */
+  branch?: string | null;
   sessions: readonly WriterRow[];
   open: (id: string) => void;
   refresh: () => Promise<void>;
@@ -30,5 +32,5 @@ export function useWriterNavigation(team: TeamSession) {
   const parent = current.writer && navigation.sessions.find(row =>
     row.id === current.writer?.parentSessionId && matches(row));
   const children = navigation.sessions.filter(row => row.writer?.parentSessionId === current.id && matches(row));
-  return { current, parent, children, open: navigation.open, refresh: navigation.refresh };
+  return { current, parent, children, branch: navigation.branch, open: navigation.open, refresh: navigation.refresh };
 }
