@@ -1,3 +1,4 @@
+import { AppServerClientError } from "./app-server-client.js";
 import type { ConversationScope } from "./conversation-scope.js";
 import {
   acquireSubmissionAttempt,
@@ -62,7 +63,7 @@ export interface ConversationSubmissionBindings<TConfig> {
     attempt: SubmissionAttempt,
     scope: ConversationScope,
   ) => Promise<boolean>;
-  /** Clear the presented reservation after a pre-dispatch cancellation. */
+  /** Clear the presented reservation after cancellation or definitive refusal. */
   readonly onReservationCancelled: (
     attempt: SubmissionAttempt,
     scope: ConversationScope,
@@ -146,6 +147,7 @@ export async function submitConversationMessage<TConfig>(
       return outcome;
     }
 
+    let credentialRejected = false;
     try {
       if (!alreadyAccepted) {
         await input.dispatch({
@@ -156,6 +158,14 @@ export async function submitConversationMessage<TConfig>(
         });
       }
     } catch (transportError) {
+      // A refusal on retry cannot rule out admission of the original request.
+      const failure = transportError instanceof AppServerClientError &&
+        transportError.method === "turn/submit" && transportError.code === "server_error"
+        ? transportError.serverError : undefined;
+      credentialRejected = !attempt.hadPriorDispatch && attempt.dispatched &&
+        attempt.responseStatus === 409 && !attempt.responseTupleMatches &&
+        failure?.code === "conflict" && failure.statusCode === 409 && failure.retryable === false &&
+        failure.operationCode === "NATIVE_CREDENTIAL_CONFLICT";
       attempt.transportError ??=
         transportError instanceof Error
           ? transportError.message
@@ -184,6 +194,14 @@ export async function submitConversationMessage<TConfig>(
       return outcome;
     }
     if (!canonicalTurnAccepted) {
+      if (credentialRejected) {
+        const outcome: SubmissionOutcome = {
+          status: "cancelled", admission: "credential-rejected", scope: requestScope,
+        };
+        finishSubmissionAttempt(attempt, outcome);
+        input.onReservationCancelled(attempt, requestScope);
+        return outcome;
+      }
       const message =
         attempt.transportError ??
         (attempt.responseStatus === null

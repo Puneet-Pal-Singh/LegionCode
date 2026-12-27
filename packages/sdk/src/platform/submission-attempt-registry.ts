@@ -5,7 +5,7 @@ export type SubmissionOutcome =
   | { status: "unconfirmed"; scope?: ConversationScope; message: string }
   | {
       status: "cancelled";
-      admission: "not-dispatched" | "unconfirmed" | "accepted";
+      admission: "not-dispatched" | "credential-rejected" | "unconfirmed" | "accepted";
       scope?: ConversationScope;
     }
   | { status: "inactive"; scope?: ConversationScope };
