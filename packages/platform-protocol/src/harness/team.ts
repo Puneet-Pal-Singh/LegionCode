@@ -12,8 +12,10 @@ export const HarnessTeamTargetSchema = z.object({
   connectionId: reference,
   modelId: reference.refine(value => ModelIdSchema.safeParse(value).success),
   label: reference,
+  publicFree: z.literal(true).optional(),
   focus: HarnessReviewFocusSchema.optional(),
-}).strict();
+}).strict().refine(target => !target.publicFree || target.harness === "opencode",
+  "Public free reviews require OpenCode");
 
 const sourceAttempt = z.object({
   threadId: ThreadIdSchema,

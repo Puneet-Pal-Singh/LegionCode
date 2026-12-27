@@ -102,6 +102,7 @@ export const HarnessModelsRequestSchema = HarnessInstanceScopeSchema.extend({ co
 /** Stateless text generation has no checkout, thread, or Run Attempt. */
 export const HarnessGenerateRequestSchema = HarnessModelsRequestSchema.extend({
   modelId: ModelIdSchema,
+  publicFree: z.literal(true).optional(),
   prompt: z.string().trim().min(1).max(32_000),
 }).strict();
 export const HarnessGenerateResponseSchema = HarnessModelsRequestSchema.extend({
@@ -145,7 +146,11 @@ export const HarnessInstanceStatusSchema = HarnessInstanceScopeSchema.extend({
 export const HarnessStatusResponseSchema = z.object({ instances: z.array(HarnessInstanceStatusSchema).max(200) }).strict();
 export const HarnessSetupResponseSchema = z.object({ instance: HarnessInstanceStatusSchema }).strict();
 export const HarnessModelsResponseSchema = HarnessModelsRequestSchema.extend({
-  models: z.array(z.object({ id: ModelIdSchema, label: z.string().min(1).max(256) }).strict()).max(2000),
+  models: z.array(z.object({
+    id: ModelIdSchema, label: z.string().min(1).max(256),
+    // Generation must recheck availability in a fresh profile with no account.
+    publicFree: z.literal(true).optional(),
+  }).strict()).max(2000),
   availability: z.enum(["available", "unavailable"]),
   reason: z.string().max(2000).nullable(),
   observedAt: z.string().datetime(),
