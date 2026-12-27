@@ -11,7 +11,7 @@ import {
   type SupervisedProcess,
 } from "@repo/harness-core/server";
 import type { CodexDriver } from "@repo/harness-codex/server";
-import type { ClaudeDriver } from "@repo/harness-claude/server";
+import type { ClaudeDriver, ClaudeDriverOptions } from "@repo/harness-claude/server";
 import type { OpenCodeV2Driver } from "@repo/harness-opencode/server";
 import type { HarnessStartCommand } from "@repo/worker-protocol";
 import {
@@ -145,9 +145,11 @@ export class CloudHarnessComposition {
   }
   async registerClaude(
     scope: HarnessInstanceScope & { readonly harness: "claude" },
+    options: ClaudeDriverOptions,
   ): Promise<void> {
+    const admittedScope = Object.freeze({ ...scope });
     const { ClaudeDriver } = await import("@repo/harness-claude/server");
-    this.register(scope, new ClaudeDriver());
+    this.register(admittedScope, new ClaudeDriver(options));
   }
   async registerOpenCode(
     scope: HarnessInstanceScope & { readonly harness: "opencode" },

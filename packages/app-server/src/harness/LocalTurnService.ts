@@ -12,6 +12,7 @@ import type { LocalPersistence, StoredLocalWorkspaceGrant } from "@repo/event-st
 import { RuntimeKernel, RuntimeKernelError, RuntimeLifecycleCoordinator,
   type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { CodexDriver } from "@repo/harness-codex/server";
+import type { ClaudeDriverOptions } from "@repo/harness-claude/server";
 import type { OpenCodeV2Driver } from "@repo/harness-opencode/server";
 import type { HarnessExecutionPort, HarnessInstanceScope, createHarnessHost } from "@repo/harness-core/server";
 import { LocalTurnStartParamsSchema, type LocalTurnStartParams, type LocalTurnInterruptParams } from "@legioncode/app-server/protocol";
@@ -36,6 +37,7 @@ export interface LocalHarnessRuntimeBinding {
   readonly billingSource: HarnessSelection["billingSource"];
   readonly codexExecutable?: string;
   readonly codexOptions?: NonNullable<ConstructorParameters<typeof CodexDriver>[1]>;
+  readonly claudeOptions?: ClaudeDriverOptions;
   readonly openCodeOptions?: ConstructorParameters<typeof OpenCodeV2Driver>[0];
   readonly configureHost: (command: Parameters<import("@repo/harness-core/server").HarnessInstance["createHost"]>[0]) => Promise<HostConfiguration>;
   /** Uses the already frozen selection/claim and held local lease. Supplies the

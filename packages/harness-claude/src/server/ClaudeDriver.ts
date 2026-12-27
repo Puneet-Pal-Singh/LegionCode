@@ -50,7 +50,25 @@ export interface ClaudeDriverOptions {
 export class ClaudeDriver implements HarnessDriver {
   readonly kind = "claude" as const;
 
-  constructor(private readonly options?: ClaudeDriverOptions) {}
+  private readonly options: ClaudeDriverOptions;
+
+  constructor(options: ClaudeDriverOptions) {
+    if (!ClaudeDriver.supportsBinding(options))
+      throw new HarnessHostError("invalid_launch");
+    this.options = Object.freeze({
+      resolveBinding: options.resolveBinding.bind(options),
+      proveQuiescence: options.proveQuiescence.bind(options),
+    });
+  }
+
+  static supportsBinding(
+    options?: ClaudeDriverOptions,
+  ): options is ClaudeDriverOptions {
+    return (
+      typeof options?.resolveBinding === "function" &&
+      typeof options.proveQuiescence === "function"
+    );
+  }
 
   async open(
     input: Parameters<HarnessDriver["open"]>[0],
@@ -76,9 +94,7 @@ export class ClaudeDriver implements HarnessDriver {
       command.startSnapshot.phase !== "start" ||
       command.startSnapshot.turnId !== selection.turnId ||
       host.mutationsFenced ||
-      !Object.isFrozen(host.environment) ||
-      typeof options?.resolveBinding !== "function" ||
-      typeof options.proveQuiescence !== "function"
+      !Object.isFrozen(host.environment)
     )
       throw new HarnessHostError("invalid_launch");
 
@@ -129,7 +145,7 @@ export class ClaudeDriver implements HarnessDriver {
     return new ClaudeSession({
       ...input,
       command,
-      proveQuiescence: options.proveQuiescence.bind(options),
+      proveQuiescence: options.proveQuiescence,
     });
   }
 }
