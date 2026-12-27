@@ -152,9 +152,14 @@ export class ToolExecutionCoordinator {
       toolCall,
     });
     if (childSignal) {
-      if (authorization.status !== "rejected" && (authorization.toolCall.toolName !== "edit_file" ||
-          authorization.toolCall.toolCallId !== toolCall.toolCallId || authorization.toolCall.input.path !== toolCall.input.path)) {
-        throw new RuntimeKernelError("tool_policy_denied", "Worker edit scope changed during authorization");
+      if (authorization.status !== "rejected") {
+        const approved = authorization.toolCall;
+        const sameScope = toolCall.toolName === "edit_file"
+          ? approved.input.path === toolCall.input.path
+          : toolCall.toolName === "bash" && approved.input.command === toolCall.input.command &&
+            Object.keys(approved.input).length === 1;
+        if (!sameScope || approved.toolName !== toolCall.toolName || approved.toolCallId !== toolCall.toolCallId)
+          throw new RuntimeKernelError("tool_policy_denied", "Worker scope changed during authorization");
       }
       this.childSignals.set(toolCall.toolCallId, childSignal);
     }
@@ -428,8 +433,8 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
   ): Promise<WorkerToolResult> {
     if (signal?.aborted) throw new RuntimeKernelError("turn_cancelled", "Turn stopped before worker dispatch");
-    // A child stop cancels queued edits, including those awaiting approval.
-    // Once dispatched, the parent owns the atomic write and its receipt.
+    // A child stop cancels queued actions, including those awaiting approval.
+    // Once dispatched, the parent owns the operation and its receipt.
     if (this.childSignals.get(toolCall.toolCallId)?.aborted) {
       return { kind: "failed", disposition: "recoverable",
         failure: toPublicProtocolError({ code: "command_cancelled", retryable: false }) };

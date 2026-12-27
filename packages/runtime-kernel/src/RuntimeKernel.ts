@@ -7,6 +7,7 @@ import { DelegatedTurnCoordinator, type DelegatedExecutionDependencies } from ".
 import { omitsReadOnlyArtifacts } from "./ReadOnlyArtifactPolicy.js";
 import {
   ItemIdSchema,
+  LocalSubagentAssignmentSchema,
   ObservedDelegationSchema,
   RunAttemptIdSchema,
   RunSchema,
@@ -703,10 +704,12 @@ export class RuntimeKernel {
       let dispatchedContext = queuedContext ?? await refreshContext();
       let previewId: ProviderStepItemId | undefined;
       const providerInput = {
-        executeWorkerEdit: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
+        executeWorkerAction: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
           ? async (call: ToolCallItemContent, signal: AbortSignal) => {
             prepared.executionSignal.throwIfAborted();
-            if (signal.aborted || call.toolName !== "edit_file" || dispatched.has(call.toolCallId) ||
+            const verification = call.toolName === "bash" && Object.keys(call.input).length === 1 &&
+              LocalSubagentAssignmentSchema.shape.verification.unwrap().safeParse(call.input.command).success;
+            if (signal.aborted || (call.toolName !== "edit_file" && !verification) || dispatched.has(call.toolCallId) ||
                 toolCallCount + 1 >= this.maxToolCalls) return false;
             dispatched.add(call.toolCallId);
             toolCallCount++;

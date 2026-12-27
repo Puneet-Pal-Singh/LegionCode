@@ -114,9 +114,9 @@ export class WorkerEdits {
         });
         let applied = false;
         try {
-          if (input.executeWorkerEdit && !entry.signal.aborted && budget.hasToolCapacity(reserved + 1) &&
+          if (input.executeWorkerAction && !entry.signal.aborted && budget.hasToolCapacity(reserved + 1) &&
               budget.admitBatch([call.toolCallId]) === "admitted") {
-            applied = await input.executeWorkerEdit(call, entry.signal);
+            applied = await input.executeWorkerAction(call, entry.signal);
           }
         } finally {
           entry.settle(applied ? "Replacement applied. Verify the file." : denied);
