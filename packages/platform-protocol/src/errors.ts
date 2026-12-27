@@ -239,9 +239,9 @@ export const approvalOutcomes = {
     nextStep: "You can leave it there or ask for a preview without making changes.",
   },
   approval_timed_out: {
-    title: "The approval request expired.",
-    detail: "No decision was recorded, so the action did not run.",
-    nextStep: "If you still want to proceed, request the action again to review it.",
+    title: "The approval request expired before a decision was recorded.",
+    detail: "The requested action did not run.",
+    nextStep: "Ask for the action again if you still want to review it.",
   },
 } as const;
 
