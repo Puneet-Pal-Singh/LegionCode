@@ -177,12 +177,14 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
   const error = savedSources?.error || (savedSources?.status === "partial" ? "Some sources are unavailable."
     : savedSources?.status === "recovery-required" ? "Saved chat history needs recovery."
     : savedSources?.status === "failed" ? "Sources unavailable." : null);
-  const attach = conversation && composer?.addSource ? () => { composer.addSource?.(); onClose(); } : undefined;
+  const attach = composer?.addSource ? () => { composer.addSource?.(); onClose(); } : undefined;
   const openAll = images.length && !links.length ? onOpenSources : undefined;
   return (
     <>
       {outputCount ? (
-        <SummarySection label="Outputs" count={outputCount}>
+        <SummarySection label="Outputs" count={outputCount}
+          action={composer?.addOutput && <AddButton label="Request another output in chat"
+            onClick={() => { composer.addOutput?.(); onClose(); }} />}>
           {artifacts.slice(0, allOutputs ? undefined : limit).map(item => (
             <ArtifactRow key={item.id} item={item} close={onClose} />
           ))}
