@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, realpath, rename, rmdir, unlink } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, sep } from "node:path";
+import { createWorkerGitDirectory, withWorkerScratch } from "./local-worker-directories.js";
 import { eligibleChildPath } from "./local-subagent-policy.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { LocalWorkspaceRootPin } from "./local-workspace-root-pin.js";
@@ -21,7 +22,7 @@ function same(a: BigIntStats, b: BigIntStats) {
   return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
 }
 
-/** Only the host populates this tree. No recursive removal, even on failed capture. */
+/** Only the host populates sources. Git metadata has a separate disposal boundary. */
 export async function openWorkerStorage(host: Host, source: string, signal: AbortSignal) {
   const { storageDirectory: parent, anchor } = host;
   if (!isAbsolute(parent) || !isAbsolute(source) || source === sep || parent === source ||
@@ -45,9 +46,45 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
         stat.ctimeNs !== expected.ctimeNs || await realpath(name) !== name))) throw changed();
   }
 
+  let git: Awaited<ReturnType<typeof createWorkerGitDirectory>> | undefined;
+
+  async function checkRoot() {
+    await checkParent();
+    await check(".", true);
+  }
+
+  let scratchFailure = false;
+  async function prepareRepository() {
+    signal.throwIfAborted();
+    git = await createWorkerGitDirectory(root, checkRoot);
+    return {
+      directory: git,
+      paths: [...entries].filter(([, stat]) => stat.isFile()).map(([path]) => path),
+      async verify(permits: (path: string, directory: boolean, signal: AbortSignal) => Promise<boolean>,
+          active: AbortSignal) {
+        await checkRoot();
+        for (const [path, stat] of entries) {
+          active.throwIfAborted();
+          if (!await permits(path, stat.isDirectory(), active)) throw changed();
+          await check(path, stat.isDirectory());
+          if (!stat.isDirectory()) continue;
+          for (const name of await readdir(join(root, path))) {
+            if (path === "." && name === ".git") continue;
+            if (!entries.has(join(path, name))) throw changed();
+          }
+        }
+      },
+      withScratch: <T>(operation: Parameters<typeof withWorkerScratch<T>>[2]) => {
+        if (scratchFailure) throw changed();
+        return withWorkerScratch(parent, checkRoot, operation, () => { scratchFailure = true; });
+      },
+    };
+  }
+
   async function cleanup() {
     await checkParent();
     await check(".", true);
+    await git?.dispose();
     // Reject substitutions before touching the first entry. Never follow a
     // replaced ancestor or delete unknown files introduced after capture.
     for (const [path, stat] of entries) await check(path, stat.isDirectory());
@@ -57,6 +94,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       if (stat.isDirectory()) await rmdir(join(root, path));
       else await unlink(join(root, path));
     }
+    if (scratchFailure) throw changed();
   }
 
   async function writeNew(path: string, content: Uint8Array, active: AbortSignal) {
@@ -124,7 +162,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       retained => quarantined.add(retained));
     await pin.assertPathCurrent();
     await checkParent();
-    return { pin, create, check, cleanup, replace, contains: (path: string, directory: boolean) =>
+    return { pin, create, check, cleanup, replace, prepareRepository, contains: (path: string, directory: boolean) =>
       entries.get(path)?.isDirectory() === directory };
   } catch (error) {
     await pin?.close();
