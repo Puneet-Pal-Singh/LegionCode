@@ -16,6 +16,7 @@ export const agentControls = {
     description: "Only if explicitly requested, start an independent agent. Include scope, applicable rules and acceptance criteria. Returns immediately.",
     parameters: assignment.extend({
       evidence: assignment.shape.evidence.optional(),
+      budget: LocalSubagentAssignmentSchema.shape.budget,
       role: LocalSubagentAssignmentSchema.shape.role.optional(),
       owned_paths: LocalSubagentAssignmentSchema.shape.owned_paths,
       verification: LocalSubagentAssignmentSchema.shape.verification,
@@ -43,6 +44,11 @@ export type NativeAssignment = z.infer<typeof assignment>;
 export const nativeAgentTool = {
   description: "Request one batch of 1-3 independent read-only analyses only when explicitly requested by the user or applicable trusted project instructions. Give each a unique short name, distinct task and only the necessary non-sensitive evidence. Children have no tools or conversation history.",
   parameters: z.object({ tasks: z.array(assignment).min(1).max(3) }).strict(),
+};
+
+export const nestedReviewTool = {
+  description: "Only when explicitly authorized, request one independent review of non-sensitive evidence. Call alone. The reviewer cannot inspect files, call tools or delegate.",
+  parameters: z.object({ tasks: z.array(assignment).length(1) }).strict(),
 };
 
 function distinct(values: string[]) {

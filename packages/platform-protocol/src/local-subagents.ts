@@ -17,7 +17,16 @@ export function isSubagentSource(path: string) {
     !path.startsWith("/") && !path.includes("//");
 }
 
+// Lifetime limits include continuations and any work delegated by this worker.
+export const WorkerBudgetSchema = z.object({
+  max_steps: z.number().int().min(1).max(32).optional(),
+  max_tools: z.number().int().min(0).max(48).optional(),
+  max_output_tokens: z.number().int().min(256).max(65536).optional(),
+  max_delegations: z.number().int().min(0).max(2).optional(),
+}).strict();
+
 export const LocalSubagentAssignmentSchema = z.object({
+  budget: WorkerBudgetSchema.optional(),
   role: z.enum(["explore", "review", "plan", "worker"]),
   // The parent selects one fixed root script. A child never supplies shell text.
   verification: z.enum(["npm run build", "npm run lint", "npm run check-types", "npm run typecheck",

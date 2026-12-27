@@ -1,9 +1,10 @@
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { childReservations } from "./CloudChildLoop.js";
+import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
-import { agentControls, nativeAgentTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
+import { agentControls, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
 import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
@@ -135,6 +136,7 @@ export interface NativeModelStepProgress {
 }
 
 export interface LocalChildChannel {
+  budget: WorkerBudget;
   editor?: WorkerEditor;
   accepting: boolean;
   inbox: { text: string; applied: (count: number) => Promise<void> }[];
@@ -337,8 +339,14 @@ export class KernelAgenticProvider implements ProviderPort {
   get requestTools(): Readonly<Record<string, CoreTool>> {
     if (this.options.maxToolCalls === 0) return {};
     if (this.options.attachedSourcesOnly) {
-      return this.options.childChannel?.editor && this.execution.canRequestModel(this.spent + 1)
-        ? { ...this.options.tools, ...workerTools(this.options.childChannel.editor) } : this.options.tools;
+      const child = this.options.childChannel;
+      if (!child || !this.execution.canRequestModel(this.spent + 1)) return this.options.tools;
+      return {
+        ...this.options.tools,
+        ...(child.editor ? workerTools(child.editor) : {}),
+        ...(child.budget.canDelegate && this.execution.canRequestModel(this.spent + 2) &&
+          this.execution.hasToolCapacity(1) ? { spawn_agents: nestedReviewTool } : {}),
+      };
     }
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
@@ -453,8 +461,10 @@ export class KernelAgenticProvider implements ProviderPort {
         typeof call.input.message === "string" ? call.input.message : undefined, observe);
     }
     const workspace = this.options.cloudChildren;
-    if (!this.options.maxToolCalls || this.options.attachedSourcesOnly || this.options.childResultInference ||
-        (!workspace && (this.delegated || call.toolName !== "spawn_agents"))) {
+    const nested = this.options.childChannel?.budget;
+    if (!this.options.maxToolCalls || this.options.childResultInference ||
+        (this.options.attachedSourcesOnly && (!nested || !nestedReviewTool.parameters.safeParse(call.input).success)) ||
+        (!workspace && ((!nested && this.delegated) || call.toolName !== "spawn_agents"))) {
       throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
     }
     let target: string | undefined;
@@ -545,7 +555,8 @@ export class KernelAgenticProvider implements ProviderPort {
         this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
         const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
         output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
-          workspace, steps, editor, reserve: this.agents.reserve,
+          workspace, steps, editor, budget: new WorkerBudget(agentControls.spawn_agent.parameters.shape.budget.parse(workerArgs?.budget)),
+          reserve: this.agents.reserve,
           admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
           countStep: () => {
             if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
@@ -555,7 +566,10 @@ export class KernelAgenticProvider implements ProviderPort {
         if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
       } else {
         this.childSteps += tasks.length;
-        output = { reports: await runNativeAgentBatch(batch) };
+        output = { reports: await runNativeAgentBatch(nested ? {
+          ...batch, gateway: { generateText: request => nested.generate(request,
+            bounded => llmGateway.generateText(bounded), true, response => batch.account(response.usage)) },
+        } : batch) };
       }
       if (!output.error && !output.cancelled) this.delegated = true;
       this.recordToolCompleted(call, {
@@ -1121,6 +1135,12 @@ export class KernelAgenticProvider implements ProviderPort {
         attempt.onTransport = original => reserve.track(attempt, original);
       }
       try {
+        const budget = this.options.childChannel?.budget;
+        if (budget) return await budget.generate(attempt, bounded => context.phase === "synthesis"
+          ? generateNativeProviderFinalRecovery(this.options.llmGateway, bounded)
+          : this.options.llmGateway.generateText(bounded), false, async response => {
+            await input.onIntermediateUsage?.(this.recordUsage(input, response.usage));
+          });
         return await (context.phase === "synthesis"
           ? generateNativeProviderFinalRecovery(this.options.llmGateway, attempt)
           : this.options.llmGateway.generateText(attempt));
