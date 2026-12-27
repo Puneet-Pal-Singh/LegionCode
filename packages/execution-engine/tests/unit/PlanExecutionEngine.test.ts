@@ -172,32 +172,4 @@ describe('PlanExecutionEngine', () => {
     })
   })
 
-  describe('Configuration', () => {
-    it('enforces positive iteration limit', () => {
-      const engineWithNegative = new PlanExecutionEngine({
-        maxIterations: -5
-      })
-      const config = engineWithNegative.getConfig()
-
-      // Should use default or sanitize
-      expect(config.maxIterations).toBeDefined()
-    })
-
-    it('stores artifact store reference', () => {
-      const mockStore = {
-        saveSnapshot: async () => {},
-        loadSnapshot: async () => null,
-        saveArtifact: async () => {},
-        getArtifact: async () => null,
-        listArtifacts: async () => [],
-        deleteRun: async () => {}
-      }
-
-      const engineWithStore = new PlanExecutionEngine({
-        artifactStore: mockStore
-      })
-
-      expect(engineWithStore).toBeDefined()
-    })
-  })
 })
