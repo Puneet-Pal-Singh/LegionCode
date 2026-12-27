@@ -2,7 +2,7 @@ import { GitHubAPIError } from "@legioncode/github-bridge";
 import type { HostedSavedPublicationResult, HostedWorkspaceDraftRequest } from "@legioncode/app-server/protocol";
 import { readCloudCheckoutPin } from "../../runtime/task-workspaces/CloudCheckout";
 import type { Env } from "../../types/ai";
-import { getAuthenticatedUserSession, getGitHubClient } from "../AuthService";
+import { type getAuthenticatedUserSession, getGitHubClient } from "../AuthService";
 import { readVerifiedHostedPublicationArtifact } from "../edit-artifacts/HostedTurnDiffReader";
 import { readOriginalGitHubPublicationSource } from "../github/DesktopGitHubPublicationReads";
 import { reserveHostedReviewedPublication, rememberHostedReviewedPullRequest } from "../github/HostedReviewedPublicationReceipts";
@@ -14,19 +14,24 @@ import { reviewedWorkspaceFiles } from "./ReviewedWorkspacePatch";
 
 // This is a user-approved GitHub operation on an immutable workspace diff.
 // No sandbox receives a credential, and no signed checkout can use this route.
-export async function publishWorkspaceDraft(request: Request, env: Env, userId: string,
+export async function publishWorkspaceDraft(request: Request, env: Env,
+  actor: NonNullable<Awaited<ReturnType<typeof getAuthenticatedUserSession>>>,
   input: HostedWorkspaceDraftRequest): Promise<HostedSavedPublicationResult> {
   const { sessionId, turnId, artifactSha256, base, draft } = input;
   const unavailable = { state: "unavailable" } as const;
   const reject = () => { throw new Error("Workspace draft unavailable"); };
   let stage: "push" | "pull_request" | undefined;
   let pushed: Extract<HostedSavedPublicationResult, { state: "pushed" }> | undefined;
-  let step = "authentication";
+  // Bind the reviewed operation to the controller's authenticated request.
+  // Re-read and compare the live GitHub credential before any object write.
+  const { userId } = actor;
+  let step = "cloud_access";
   try {
-    const actor = await getAuthenticatedUserSession(request, env);
-    if (actor?.userId !== userId || !actor.cloudAccess || !actor.session.encryptedToken ||
-        input.message !== draft.title || input.authority !== "workspace" || env.ENVIRONMENT !== "development")
-      return reject();
+    if (!actor.cloudAccess || env.ENVIRONMENT !== "development") return reject();
+    step = "github_access";
+    if (!actor.session.encryptedToken) return reject();
+    step = "approval";
+    if (input.message !== draft.title || input.authority !== "workspace") return reject();
     step = "checkout";
     const pin = await readCloudCheckoutPin(env, userId, sessionId);
     if (pin?.authority !== "workspace" || pin.branch !== base.branch || pin.commit !== base.sha ||
