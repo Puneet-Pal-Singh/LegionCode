@@ -45,6 +45,7 @@ import {
 } from "../core/ExecutionSessionDomain";
 import {
   createSandboxLease,
+  sameSandboxExecutionLease,
   type SandboxExecutionLease,
 } from "../ports/SandboxExecutionLease";
 import {
@@ -59,7 +60,8 @@ const EXECUTION_NOT_IMPLEMENTED_CODE = "EXECUTION_NOT_IMPLEMENTED";
 
 interface SessionRecord {
   originalCheckout?: { scope: OriginalCheckoutScope; state: "issued" | "starting" | "ready";
-    reservationId?: string; activeTask?: string };
+    reservationId?: string; activeTask?: string; objectId: string; sequence: number;
+    setup: "fresh" | "cloning" | "cloned" | "branching" | "complete" | "failed" };
   executionDomain?: ServerExecutionDomainBinding;
   nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
   nativeSandboxBinding?: NativeSandboxPhysicalBinding;
@@ -697,13 +699,36 @@ export async function handleBorrowSession(
         503,
       );
     }
+    if (sessionId.startsWith("sess_oc_") !== !!session.originalCheckout)
+      throw new Error("Original checkout binding unavailable");
     if (session.originalCheckout) {
-      if (session.originalCheckout.state !== "ready" || session.originalCheckout.activeTask ||
+      const owner = session.originalCheckout;
+      const sessions = new URL(request.url).searchParams.getAll("session");
+      if (owner.state !== "ready" || owner.activeTask || !owner.objectId ||
+          !Number.isSafeInteger(owner.sequence) || session.lease.owner !== sessionId ||
+          sessions.length !== 1 || sessions[0] !== owner.scope.brainSessionId ||
+          validation.data.requireNativeBootstrap || validation.data.nativeSandboxBinding ||
           typeof runtime.originalCheckout !== "function") throw new Error("Original checkout unavailable");
-      const { leaseId, sandboxId, generation } = session.lease;
-      OriginalCheckoutReadySchema.parse(await runtime.originalCheckout.call(runtime, {
-        ...session.originalCheckout.scope, sessionId, leaseId, sandboxId, generation, action: "inspect",
+      const reference = { ...owner.scope, sessionId, ...validation.data.lease };
+      const proof = OriginalCheckoutReadySchema.parse(await runtime.originalCheckout.call(runtime, {
+        ...reference, action: "inspect",
       }, session.token));
+
+      // Inspection can outlive the bearer or race another admission. Do not
+      // yield between the final authoritative read and forming the response.
+      const current = await sessionStore.getExecutionSession(sessionId);
+      const fresh = current?.originalCheckout;
+      if (!isExactBorrowableSession(current, validation.data) || hasExecutionDomain(current) ||
+          current.token !== session.token || current.expiresAt !== session.expiresAt ||
+          !sameSandboxExecutionLease(current.lease, session.lease) ||
+          !fresh || fresh.state !== "ready" || fresh.activeTask || fresh.sequence !== owner.sequence ||
+          fresh.objectId !== owner.objectId || fresh.reservationId !== owner.reservationId ||
+          JSON.stringify(fresh.scope) !== JSON.stringify(owner.scope) ||
+          JSON.stringify(proof) !== JSON.stringify(OriginalCheckoutReadySchema.parse({
+            ...reference, state: fresh.state, setup: fresh.setup, reservationId: fresh.reservationId,
+          }))) throw new Error("Original checkout changed");
+      return jsonResponse({ sessionId, token: current.token, expiresAt: current.expiresAt,
+        lease: current.lease }, 200, { "Cache-Control": "private, no-store" });
     }
     let nativeCheckoutReady: unknown, nativeGitIdentity: unknown;
     if (validation.data.observeNativeGitIdentity) {
