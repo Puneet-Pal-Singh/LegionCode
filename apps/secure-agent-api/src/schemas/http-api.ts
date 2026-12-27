@@ -85,7 +85,13 @@ export type SessionCreateResponse = z.infer<typeof SessionCreateResponseSchema>;
 // an ordinary session. Only the authenticated admission service supplies scope.
 const originalId = z.string().regex(/^[A-Za-z0-9_.:-]{1,256}$/);
 export const OriginalCheckoutScopeSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(2),
+  repository: z.object({
+    owner: z.string().max(39).regex(/^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/),
+    name: z.string().max(100).regex(/^[A-Za-z0-9_.-]+$/)
+      .refine(name => name !== "." && name !== ".." && !/\.git$/i.test(name)),
+    authorizedCommitId: z.string().regex(/^(?!0{40}$)[a-f0-9]{40}$/),
+  }).strict(),
   brainSessionId: originalId,
   userId: originalId,
   checkoutId: z.string().regex(/^checkout_[a-zA-Z0-9_-]{1,128}$/),

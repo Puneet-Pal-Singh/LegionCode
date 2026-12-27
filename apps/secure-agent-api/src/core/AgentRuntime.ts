@@ -87,6 +87,7 @@ interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessi
     state: "issued" | "starting" | "ready";
     reservationId?: string;
     activeTask?: string;
+    setup: "fresh" | "cloning" | "cloned" | "branching" | "complete" | "failed";
   };
   nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
   runId: string;
@@ -1078,13 +1079,19 @@ export class AgentRuntime extends DurableObject<Env> {
       const row = await this.getExecutionSession(sessionId);
       const owner = row?.originalCheckout;
       const action = input.params.action;
+      const repo = owner?.scope.repository;
+      if (!repo || !owner || owner.setup === "failed" || owner.setup === "cloning" || owner.setup === "branching")
+        throw new Error("Original setup unavailable");
+      const clone = action === "git_clone" && owner.setup === "fresh" &&
+        input.params.url === "https://github.com/" + repo.owner + "/" + repo.name + ".git" &&
+        input.params.startPoint === repo.authorizedCommitId;
+      const branch = action === "git_branch_create" && owner.setup === "cloned" &&
+        input.params.branch === "task/" + owner.scope.checkoutId &&
+        input.params.startPoint === repo.authorizedCommitId;
       const allowed = input.action === "filesystem.execute" && (action === "read_file" || action === "list_files") ||
         input.action === "git.execute" && typeof action === "string" && (
           ["git_status", "git_diff", "git_worktree_snapshot", "git_snapshot_diff", "git_snapshot_export",
-            "git_patch_capture", "git_patch_apply"].includes(action) ||
-          (action === "git_clone" || action === "git_branch_create" &&
-            input.params.branch === "task/" + owner?.scope.checkoutId) &&
-            typeof input.params.startPoint === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.params.startPoint));
+            "git_patch_capture"].includes(action) || clone || branch);
       if (!row || owner?.state !== "ready" || !owner.reservationId || owner.activeTask ||
           !allowed || !input.borrowedLease || !/^[A-Za-z0-9_.:-]{1,256}$/.test(taskId) ||
           lease.owner !== sessionId || !this.matchesLease(row.lease, lease) ||
@@ -1098,14 +1105,15 @@ export class AgentRuntime extends DurableObject<Env> {
         throw new Error("Original runtime unavailable");
       // One atomic write fences replay and any new adapter before dispatch.
       await this.ctx.storage.put({
-        [key]: { ...row, originalCheckout: { ...owner, activeTask: taskId } },
+        [key]: { ...row, originalCheckout: { ...owner, activeTask: taskId,
+          setup: clone ? "cloning" : branch ? "branching" : owner.setup } },
         [spent]: true,
       });
       return runtime;
     });
 
     let settlement: Promise<void> | undefined;
-    const result = await entry.composed.executionPort.executeTask(lease.leaseId, input, {
+    const delivery = entry.composed.executionPort.executeTask(lease.leaseId, input, {
       retainOriginal: (quiescence, signal) => {
         const pending: Promise<boolean>[] = [];
         entry.transport = { taskId, signal, pending };
@@ -1118,6 +1126,10 @@ export class AgentRuntime extends DurableObject<Env> {
               row.originalCheckout?.activeTask !== taskId || !this.matchesLease(row.lease, lease))
             throw new Error("Original settlement unavailable");
           const { activeTask: _task, ...owner } = row.originalCheckout;
+          if (owner.setup === "cloning" || owner.setup === "branching") {
+            const ok = (await delivery).status === "success";
+            owner.setup = !ok ? "failed" : owner.setup === "cloning" ? "cloned" : "complete";
+          }
           await this.ctx.storage.put(key, { ...row, originalCheckout: owner });
           if (row.cleanupInProgress) await this.scheduleExecutionSessionAlarm();
         }));
@@ -1126,6 +1138,7 @@ export class AgentRuntime extends DurableObject<Env> {
         this.ctx.waitUntil(settlement);
       },
     });
+    const result = await delivery;
     if (!settlement) throw new Error("Original operation settlement unavailable");
     if (result.status !== "timeout" && result.status !== "cancelled") await settlement;
     return result;
@@ -1144,6 +1157,9 @@ export class AgentRuntime extends DurableObject<Env> {
           row.lease.sandboxId !== request.sandboxId || row.lease.generation !== request.generation ||
           owner.scope.userId !== request.userId || owner.scope.brainSessionId !== request.brainSessionId ||
           owner.scope.checkoutId !== request.checkoutId ||
+          owner.scope.repository.owner !== request.repository.owner ||
+          owner.scope.repository.name !== request.repository.name ||
+          owner.scope.repository.authorizedCommitId !== request.repository.authorizedCommitId ||
           !sameWorkspaceScope(row.workspaceScope, { ...request.workspaceScope, root: row.workspaceScope.root }))
         throw new Error("Original binding changed");
       return { row, owner, box: this.originalBox(row) };
@@ -1617,7 +1633,7 @@ export class AgentRuntime extends DurableObject<Env> {
             session.runId !== scope.workspaceScope.runId || incomingPhysical || session.nativeCheckoutIntent ||
             this.env.AGENT_RUNTIME.idFromName(scope.brainSessionId).toString() !== this.ctx.id.toString())
           throw new Error("Original checkout scope mismatch");
-        session.originalCheckout = { scope, state: "issued",
+        session.originalCheckout = { scope, state: "issued", setup: "fresh",
           objectId: this.env.Sandbox.idFromName(lease.sandboxId).toString() };
         await this.originalBox(session).issueOriginal(lease.sandboxId, lease.leaseId, scope.checkoutId,
           Math.min(session.expiresAt, lease.expiresAt));
