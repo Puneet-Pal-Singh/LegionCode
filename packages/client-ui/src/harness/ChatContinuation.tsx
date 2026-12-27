@@ -5,6 +5,7 @@ import { WorkspaceDialogFrame } from "../workspace/WorkspaceDialogFrame.js";
 import { HandoffHistory } from "./handoffHistory.js";
 import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
 import type { ChatBuilder, ChatLead } from "./team/TeamPlanner.js";
+import type { ReviewSource } from "./team/TeamSession.js";
 import { ModelRoute } from "./team/ModelRoute.js";
 import { requiresFreeReview } from "./team/assignments.js";
 
@@ -19,6 +20,7 @@ interface Props {
   route: ChatContinuationRoute;
   current?: ChatLead;
   builders?: readonly ChatBuilder[];
+  sources?: ReviewSource[];
   input: string;
   available: boolean;
   close: () => void;
@@ -29,12 +31,12 @@ function matches(a: ChatLead, b?: ChatLead) {
     a.admissionId === b.admissionId;
 }
 
-export function ChatContinuation({ route, current, builders, input, available, close }: Props) {
+export function ChatContinuation({ route, current, builders, input, available, close, sources }: Props) {
   const title = useId();
   const read = useContext(HandoffHistory);
   const history = read();
   const [snapshot] = useState(() => ({ history, input, initial: route.confirmed ? current : undefined }));
-  const preview = useHandoffPreview(snapshot.history, snapshot.input.trim(), "cloud");
+  const preview = useHandoffPreview(snapshot.history, snapshot.input.trim(), "cloud", sources ? "none" : undefined);
   const { prepared } = preview;
   const [choice, choose] = useState<ChatLead | undefined>(route.confirmed ? current : undefined);
   const [pending, setPending] = useState<"select" | "send">();
@@ -58,7 +60,7 @@ export function ChatContinuation({ route, current, builders, input, available, c
   const sensitive = containsTeamCredential(prepared.text);
   const freeOnly = requiresFreeReview(snapshot.input);
   const ready = available && confirmed && !pending && !stale && !sensitive && !freeOnly &&
-    history.length > 0 && !!snapshot.input.trim() && !prepared.overLimit && (preview.mode === "none" || prepared.included > 0);
+    (!!sources || history.length > 0) && !!snapshot.input.trim() && !prepared.overLimit && (preview.mode === "none" || prepared.included > 0);
 
   useLayoutEffect(() => {
     approve(false);
@@ -105,11 +107,12 @@ export function ChatContinuation({ route, current, builders, input, available, c
   return <PickerModal layer="dialog">
     <WorkspaceDialogFrame labelledBy={title} onClose={close} closeDisabled={!!pending}>
       <div className="grid min-h-0 gap-3 overflow-y-auto p-5 text-sm">
-        <h2 id={title} className="pr-9 text-lg font-semibold">Continue with another model</h2>
+        <h2 id={title} className="pr-9 text-lg font-semibold">{sources ? "Build from reviews" : "Continue with another model"}</h2>
         <ModelRoute steps={[
-          { role: "Previous selection", models: snapshot.initial && confirmed && !matches(snapshot.initial, current)
+          { role: "Reviewed by", models: sources ?? [] },
+          { role: "Previous selection", models: !sources && snapshot.initial && confirmed && !matches(snapshot.initial, current)
             ? display(snapshot.initial) : [] },
-          { role: "Next turn", models: confirmed ? display(current) : [] },
+          { role: sources ? "Builder" : "Next turn", models: confirmed ? display(current) : [] },
         ]} />
         <p className="text-xs text-zinc-400">This conversation stays here. Your model selection takes effect immediately and stays selected if you close this window.</p>
         {!route.hostedAgent &&
@@ -135,7 +138,7 @@ export function ChatContinuation({ route, current, builders, input, available, c
         <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/30 p-3 text-xs">{prepared.text}</pre>
         {stale ? <p role="alert">The draft or conversation changed. Close and reopen to review it.</p>
           : !snapshot.input.trim() ? <p role="status">Write your next request in the chat first.</p>
-          : !history.length ? <p role="status">Wait for the conversation to load.</p>
+          : !sources && !history.length ? <p role="status">Wait for the conversation to load.</p>
           : freeOnly ? <p role="alert">This connection can’t verify a zero-cost handoff.</p>
           : sensitive ? <p role="alert">Remove possible credentials or reduce the shared history.</p>
           : prepared.overLimit ? <p role="alert">Shorten your request to 32,000 characters.</p>

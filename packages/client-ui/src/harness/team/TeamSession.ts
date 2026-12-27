@@ -21,6 +21,8 @@ export function matchingAssignment(task: WriterTask) {
 export type WriterTask = { key: string; prompt: string; assignment?: { key: string; job: Assignment } };
 type WriterDraft = { tasks: WriterTask[]; unconfirmed: boolean };
 type Batch = Promise<{ failures: string[]; tasks: WriterTask[] }>;
+export type ReviewSource = { source: string; name: string; detail: string };
+type TeamComposer = ComposerHandoff & { startBuild?: (sources: ReviewSource[]) => void };
 
 export type TeamRequest = Extract<HarnessTeamCommand, { type: "start" }>;
 export type TeamOwner = { client: AppServerClient; workspaceId: HarnessStatusRequest["workspaceId"]; sessionId: string };
@@ -60,12 +62,25 @@ export class TeamSession {
   private batch?: Batch;
   private writerController?: AbortController;
   private readonly sending = new Set<string>();
-  private readonly composers = new Set<() => ComposerHandoff | undefined>();
+  private readonly composers = new Set<() => TeamComposer | undefined>();
   constructor(readonly owner: TeamOwner) {}
 
-  attachComposer(snapshot: () => ComposerHandoff | undefined) {
+  attachComposer(snapshot: () => TeamComposer | undefined) {
     this.composers.add(snapshot);
     return () => { this.composers.delete(snapshot); };
+  }
+
+  prepareBuild(request: string, sources: ReviewSource[]) {
+    const drafts = Array.from(this.composers, snapshot => snapshot()).filter(draft => draft !== undefined);
+    const target = drafts.length === 1 ? drafts[0] : undefined;
+    if (!target?.startBuild || target.text.trim()) {
+      this.update({ notice: "Open this chat in Build mode with an empty draft to choose a builder." });
+    } else if (!target.append(request)) {
+      this.update({ notice: "The reviews don’t fit in one request. Choose individual replies instead." });
+    } else {
+      this.update({ notice: undefined });
+      target.startBuild(sources);
+    }
   }
 
   insert(quote: string) {

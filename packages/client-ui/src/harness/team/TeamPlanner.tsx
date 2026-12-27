@@ -189,7 +189,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
       { role: "Combine", models: synthesis ? [display(synthesis)] : [] },
     ]} />
     {suggestion.reviewFirst && lead === "review" && <p className="text-amber-300">
-      Reviews run first. Bring the results to chat to start a build separately. This won’t launch a machine.
+      Reviews run first. When they finish, choose Build from reviews to confirm a builder in this chat.
     </p>}
     <label className="flex min-w-0 items-center gap-2">
       <span className="w-14 shrink-0 text-zinc-400">Lead</span>
