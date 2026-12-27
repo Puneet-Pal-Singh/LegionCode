@@ -1,4 +1,4 @@
-import { TurnBlockingStateSchema, TurnDiffPayloadSchema, type LifecycleEvent } from "@repo/platform-protocol";
+import { approvalOutcomes, TurnBlockingStateSchema, TurnDiffPayloadSchema, type LifecycleEvent, type ProtocolError } from "@repo/platform-protocol";
 
 const activity: Partial<Record<LifecycleEvent["type"], string>> = {
   "assistant_message.delta": "Writing a response",
@@ -7,7 +7,6 @@ const activity: Partial<Record<LifecycleEvent["type"], string>> = {
   "tool_call.input_delta": "Preparing tool input",
   "tool_call.output_delta": "Receiving tool output",
   "command_execution.output_delta": "Running a command",
-  "tool_call.declined": "Tool declined",
   "tool_call.interrupted": "Tool interrupted",
   "file_change.patch_updated": "Editing files",
   "delegation.observed": "Delegated work",
@@ -15,6 +14,11 @@ const activity: Partial<Record<LifecycleEvent["type"], string>> = {
   "context_compaction.started": "Compacting context",
   "context_compaction.completed": "Compacted context",
 };
+
+function approvalIssue(reason: keyof typeof approvalOutcomes) {
+  const { title, detail, nextStep } = approvalOutcomes[reason];
+  return [title, detail, nextStep].join(" ");
+}
 
 function failure(code: string, fallback: string) {
   switch (code) {
@@ -39,7 +43,7 @@ export class CloudWorkerActivity {
   private command: string | null = null;
   private issue: string | null = null;
   private blocked: string | null = null;
-  private approvalFailure: string | null = null;
+  private approvalFailure: keyof typeof approvalOutcomes | null = null;
   terminal: string | null = null;
 
   snapshot() {
@@ -71,8 +75,13 @@ export class CloudWorkerActivity {
     return text;
   }
 
-  private describeFailure(code: string, fallback: string) {
-    if (code === "policy_denied" && this.approvalFailure) return this.approvalFailure;
+  private describeFailure({ code, details }: ProtocolError, fallback: string) {
+    if (code === "policy_denied") {
+      const reason = details?.reason;
+      if (reason === "approval_denied" || reason === "approval_timed_out") return approvalIssue(reason);
+      // Older events only recorded the decision on the preceding approval.
+      if (!reason && this.approvalFailure) return approvalIssue(this.approvalFailure);
+    }
     return failure(code, fallback);
   }
 
@@ -93,10 +102,18 @@ export class CloudWorkerActivity {
       this.working = true;
       const browser = this.browserCalls.delete(event.toolCallId);
       const shell = this.shellCalls.delete(event.toolCallId);
-      if (event.type === "tool_call.failed") this.issue = this.describeFailure(event.payload.failure.code, "Tool failed");
+      if (event.type === "tool_call.failed") this.issue = this.describeFailure(event.payload.failure, "Tool failed");
+      if (event.type === "tool_call.declined") {
+        this.issue = event.payload.toolName === "edit_file" && this.approvalFailure === "approval_denied"
+          ? "You declined the file edit, so it wasn't applied. You can ask to see the proposed diff without changing the file."
+          : this.approvalFailure ? approvalIssue(this.approvalFailure)
+          : "The action was declined and did not run. Open the chat to review the request.";
+        this.approvalFailure = null;
+        return browser ? this.browserAction("Browser action declined", event.createdAt) : "Tool declined";
+      }
       if (browser) return this.browserAction(event.type === "tool_call.completed" ? "Browser action completed"
         : event.type === "tool_call.failed" ? "Browser action failed"
-        : event.type === "tool_call.declined" ? "Browser action declined" : "Browser action stopped", event.createdAt);
+        : "Browser action stopped", event.createdAt);
       if (event.type === "tool_call.completed") {
         const metadata = event.payload.result.metadata;
         if (shell && metadata && typeof metadata === "object" && "exitCode" in metadata &&
@@ -129,7 +146,7 @@ export class CloudWorkerActivity {
         return "Worker stopped";
       case "turn.failed":
         this.terminal = "Failed";
-        this.issue = this.describeFailure(event.payload.outcome.failure.code, this.issue ?? "Worker failed");
+        this.issue = this.describeFailure(event.payload.outcome.failure, this.issue ?? "Worker failed");
         return this.issue;
       case "tool_call.failed":
         this.working = true;
@@ -140,8 +157,8 @@ export class CloudWorkerActivity {
         return this.blocked;
       case "approval.decided":
         this.blocked = null;
-        this.approvalFailure = event.payload.status === "timed_out" ? "Approval expired before a decision was recorded."
-          : event.payload.status === "denied" ? "Approval declined." : null;
+        this.approvalFailure = event.payload.status === "timed_out" ? "approval_timed_out"
+          : event.payload.status === "denied" ? "approval_denied" : null;
         return {
           approved: "Approval granted", denied: "Approval denied",
           timed_out: "Approval timed out", cancelled: "Approval cancelled",
