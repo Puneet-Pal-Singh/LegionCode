@@ -5,17 +5,29 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const config = JSON.parse(fs.readFileSync(path.join(__dirname, "guard.json"), "utf8"));
-// Repository hooks inherit core.hooksPath. Their nested Git calls must
-// neither claim the outer candidate nor write its failure markers.
-const nested = process.env.GIT_LEGION_PARENT_HOOK === __dirname;
+// Both configured and filesystem hooks can start another Git process.
+// A configured pre-commit can even run before the publisher is recorded.
+// Only the pinned process may present a candidate or affect its outcome.
+let publisher = false;
+try {
+  const pid = fs.readFileSync(path.join(__dirname, "publisher"), "utf8");
+  if (!/^[1-9][0-9]*$/.test(pid)) process.exit(1);
+  publisher = pid === String(process.ppid);
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
 const fail = kind => {
-  if (!nested) fs.writeFileSync(path.join(__dirname, kind), "reference-transaction", { mode: 0o600 });
+  if (publisher) fs.writeFileSync(path.join(__dirname, kind), "reference-transaction", { mode: 0o600 });
   process.exit(1);
 };
 const prepared = process.argv[2] === "prepared";
 const checkDeadline = () => {
   if (!Number.isSafeInteger(config.selection.expiresAt) || Date.now() >= config.selection.expiresAt)
     fail("conflict");
+};
+const checkLock = () => {
+  const lock = fs.lstatSync(config.lockPath);
+  if (lock.dev !== config.lockDev || lock.ino !== config.lockIno) fail("conflict");
 };
 const input = fs.readFileSync(0);
 const ref = "refs/heads/" + config.branchName;
@@ -24,7 +36,7 @@ const rows = input.toString("utf8").split("\n");
 // cleanup has no candidate and must still reach the original hook.
 const zero = "0".repeat(config.commitTree.length);
 const cleanup = input.equals(Buffer.from(zero + " " + zero + " AUTO_MERGE\n"));
-if (prepared && !cleanup && !nested) checkDeadline();
+if (prepared && !cleanup && publisher) checkDeadline();
 if (config.originalHooks !== "/dev/null") {
   const original = path.join(config.originalHooks, "reference-transaction");
   let executable = true;
@@ -34,16 +46,15 @@ if (config.originalHooks !== "/dev/null") {
     executable = false;
   }
   if (executable) {
-    const result = spawnSync(original, process.argv.slice(2), {
-      input, stdio: ["pipe", "inherit", "inherit"],
-      env: { ...process.env, GIT_LEGION_PARENT_HOOK: __dirname },
-    });
+    const result = spawnSync(original, process.argv.slice(2), { input, stdio: ["pipe", "inherit", "inherit"] });
     if (result.error || result.status !== 0) fail("failure");
   }
 }
 if (!prepared || cleanup) process.exit(0);
 if (rows.pop() !== "" || !rows.length) fail("conflict");
-if (nested) {
+if (!publisher) {
+  // A retained hook directory from an uncertain outcome is not an active commit.
+  checkLock();
   // A mixed transaction cannot use an independent ref to move HEAD or
   // the guarded branch. Git supplies fully qualified ref names here.
   for (const row of rows) {
@@ -96,8 +107,7 @@ for (const key of ["author", "committer"]) {
     fail("conflict");
 }
 if (!git(config.probe).equals(Buffer.from(config.selection.status))) fail("conflict");
-const lock = fs.lstatSync(config.lockPath);
-if (lock.dev !== config.lockDev || lock.ino !== config.lockIno) fail("conflict");
+checkLock();
 fs.writeFileSync(path.join(__dirname, "candidate"), candidate, { flag: "wx", mode: 0o600 });
 checkDeadline();
 `;

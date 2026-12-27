@@ -13,7 +13,12 @@ const fail = kind => {
   fs.writeFileSync(path.join(__dirname, kind), name, { mode: 0o600 });
   process.exit(1);
 };
-// Git disables repository hooks at /dev/null. Keep the transaction guards active.
+${direct ? `// Pin the Git process that will publish the commit. Git invokes configured
+// hooks itself, so a marker passed only to filesystem hooks misses their children.
+if (name === "pre-commit") {
+  fs.writeFileSync(path.join(__dirname, "publisher"), String(process.ppid), { flag: "wx", mode: 0o600 });
+}
+` : ""}// Git disables repository hooks at /dev/null. Keep the transaction guards active.
 let executable = config.originalHooks !== "/dev/null";
 try {
   if (executable) fs.accessSync(original, fs.constants.X_OK);
@@ -23,8 +28,7 @@ try {
 }
 if (executable) {
   // Preserve Git's phase argument and the complete ref update stream on stdin.
-  const result = spawnSync(original, process.argv.slice(2), { stdio: "inherit"${direct ? `,
-    env: { ...process.env, GIT_LEGION_PARENT_HOOK: __dirname }` : ""} });
+  const result = spawnSync(original, process.argv.slice(2), { stdio: "inherit" });
   if (result.error || result.status !== 0) fail("failure");
 }
 // Ref transactions can already hold locks or have advanced HEAD. Index
