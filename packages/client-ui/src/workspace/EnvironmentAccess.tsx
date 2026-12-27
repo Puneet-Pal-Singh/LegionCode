@@ -1,10 +1,11 @@
+import { SECONDARY_BUTTON } from "../actionStyles.js";
 import { useState } from "react";
 import { BookOpen, ChevronRight, Info, KeyRound, Lock, Pencil, X } from "lucide-react";
 import { CloudHostSchema, CloudPortSchema, packageHosts, type CloudAccess } from "@repo/platform-protocol";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
 import { EnvironmentEntries, type SecretWrites } from "./EnvironmentEntries.js";
 
-const card = "divide-y divide-white/10 rounded-2xl border border-white/10 bg-white/[0.05] px-4";
+const card = "ui-surface-section divide-y divide-white/10 px-4";
 const row = "flex min-h-[44px] w-full items-center justify-between gap-3 py-2.5 text-left";
 const note = "block text-xs leading-5 text-zinc-400";
 type Panel = "network" | "credentials" | "ports" | "domains" | "packages" | "variables" | "secrets";
@@ -29,7 +30,7 @@ function ListEditor({ ports, items, close, save }: {
   }
   return <EnvironmentDialog title={ports ? "Edit HTTP Preview ports" : "Additional allowed domains"} close={close} action="Apply" save={() => add(input, true)}>
     <p>{ports ? "Add a port to allow a private preview. Remove it to block new requests after applying the change." : "Allow a specific host for HTTP and HTTPS requests."}</p>
-    <div className="my-2 flex flex-wrap items-center gap-2 rounded-xl border border-white/15 p-2 focus-within:border-blue-500">
+    <div className="my-2 flex flex-wrap items-center gap-2 ui-input p-2 focus-within:border-zinc-500 focus-within:ring-1 focus-within:ring-zinc-400">
       {list.map(v => <button key={v} type="button" aria-label={"Remove " + v} className="flex max-w-full items-center gap-1 rounded-lg bg-white/10 px-2 py-1"
         onClick={() => set(list.filter(s => s !== v))}><span className="truncate">{v}</span><X size={14}/></button>)}
       <input className="min-w-28 flex-1 bg-transparent p-1 focus:!outline-none" placeholder={ports ? "Add a port" : "Add a domain"} value={input}
@@ -83,7 +84,7 @@ export function EnvironmentAccess({ compact, access = defaultEnvironmentAccess, 
       return <section key={key}>
         <h3 className="mb-2 flex items-center justify-between gap-2 font-medium">{title}
           {key === "secrets" && <button type="button" aria-label="About HTTP secrets" onClick={() => open("credentials")}><Info size={14}/></button>}
-          <button type="button" aria-label={"Manage " + title} className="ml-auto rounded-xl bg-white/5 px-3 py-1.5 hover:bg-white/10" onClick={() => open(key)}>Manage</button>
+          <button type="button" aria-label={"Manage " + title} className={SECONDARY_BUTTON + " ml-auto"} onClick={() => open(key)}>Manage</button>
         </h3>
         <div className={card}><div className={row + " !justify-start"}><KeyRound size={16} className="shrink-0"/>
           <span className="truncate">{access[key].map(item => item.key).join(", ") || (key === "secrets" ? "No HTTP secrets added" : "No environment variables added")}</span>

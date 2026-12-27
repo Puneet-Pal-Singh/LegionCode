@@ -7,11 +7,10 @@ import { useCloudRepositories } from "./useCloudRepositories.js";
 import { Cloud, Github, Pencil, Search, Trash2 } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { CloudEnvironmentDefinition } from "@repo/platform-protocol";
+import { SECONDARY_BUTTON as secondary } from "../actionStyles.js";
 
 type Repository = CloudEnvironmentDefinition["repositories"][number];
-export const field = "w-full rounded-xl border border-white/15 bg-black/15 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-blue-500 focus:outline-none";
-export const secondary = "rounded-xl bg-white/[0.06] px-3 py-1.5 text-sm font-medium hover:bg-white/15 disabled:opacity-40";
-export const primary = "rounded-full bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-white disabled:opacity-40";
+const field = "ui-input w-full px-3 py-2";
 export const repoName = (repo: Repository) => repo.owner + "/" + repo.name;
 
 export function CloudEnvironmentEditor({ draft, change, current, picking, listRepositories, embedded, branch, selecting, writes = [] }: {
@@ -48,7 +47,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
       <h2 className="text-2xl font-semibold tracking-tight">Create a cloud environment</h2>
       <p className="mx-auto mt-2 max-w-md text-zinc-400">LegionCode helps you set up the tools your repositories need. Reuse that setup across cloud chats.</p></>}
       <label className="my-4 inline-flex items-center gap-1.5 text-zinc-300"><Github size={16} aria-hidden />
-        <select aria-label="GitHub owner" className="max-w-56 rounded-lg bg-zinc-800 p-1" value={owner} onChange={e => setOwner(e.target.value)}>
+        <select aria-label="GitHub owner" className="max-w-56 ui-input px-2 py-1" value={owner} onChange={e => setOwner(e.target.value)}>
           <option value="">All owners</option>
           {Array.from(new Set(choices.map(repo => repo.owner))).map(value => <option key={value}>{value}</option>)}
         </select>
@@ -57,12 +56,12 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
     <div>
       <div className="mb-3 flex items-center justify-between">
         <span>Select repositories</span>
-        <select className="rounded-lg bg-zinc-800 p-1 text-zinc-400" aria-label="Filter repositories" value={selectedOnly ? "selected" : "all"} onChange={e => filter(e.target.value === "selected")}>
+        <select className="ui-input px-2 py-1" aria-label="Filter repositories" value={selectedOnly ? "selected" : "all"} onChange={e => filter(e.target.value === "selected")}>
           <option value="all">All</option><option value="selected">Selected</option>
         </select>
       </div>
       <label className="relative block"><Search className="absolute left-3 top-3 text-zinc-400" size={15} aria-hidden />
-        <input type="search" className="w-full rounded-full border border-white/15 bg-transparent py-2 pl-9 pr-4 focus:border-blue-500 focus:outline-none" placeholder="Search" aria-label="Search repositories"
+        <input type="search" className="ui-input w-full py-2 pl-9 pr-4" placeholder="Search" aria-label="Search repositories"
           value={query} onChange={e => setQuery(e.target.value)} />
       </label>
       <div className="mt-2 max-h-52 overflow-auto">
@@ -118,7 +117,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
       <div className="mb-2 flex items-center justify-between font-medium">Repositories
         <button type="button" className={secondary} onClick={() => setSelection(draft)}>Manage</button>
       </div>
-      <div className="divide-y divide-white/10 rounded-2xl border border-white/10 bg-white/[0.05] px-4">
+      <div className="ui-surface-section divide-y divide-white/10 px-4">
         {draft.repositories.map((repo, index) => <div className="flex items-center gap-3 py-3" key={repo.id}>
           <Github size={16} className="shrink-0" /><span className="min-w-0">
             <span className="block truncate" title={repoName(repo)}>{repoName(repo)}</span>
@@ -136,7 +135,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
     </div>
     <div>
       <h3 className="mb-2 font-medium">Scripts</h3>
-      <div className="divide-y divide-white/10 rounded-2xl border border-white/10 bg-white/[0.05] px-4">
+      <div className="ui-surface-section divide-y divide-white/10 px-4">
         {(["installScript", "startInstructions"] as const).map(key => {
           const title = key === "installScript" ? "Install script" : "Start skill";
           return <button key={key} type="button" aria-label={title} onClick={() => setScript(key)}

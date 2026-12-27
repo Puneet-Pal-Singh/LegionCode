@@ -5,7 +5,7 @@ import { EnvironmentDialog } from "./EnvironmentDialog.js";
 
 export type SecretWrites = { key: string; value: string }[];
 type Entry = CloudAccess["secrets"][number] & { value: string };
-const field = "min-w-0 rounded-xl border border-white/10 bg-transparent px-3 py-3 focus:border-blue-500 focus:!outline-none";
+const field = "ui-input min-w-0 px-3 py-2.5";
 const empty = (): Entry => ({ key: "", value: "", scope: "environment", domains: [] });
 
 function parse(text: string) {
@@ -63,7 +63,7 @@ export function EnvironmentEntries({ access, secret, writes, close, save }: {
             className="absolute inset-y-0 right-3 text-zinc-400 disabled:opacity-40" onClick={() => show(visible === i ? undefined : i)}>
             {visible === i ? <EyeOff size={17}/> : <Eye size={17}/>}</button>}
         </div>
-        <select className={field + " -ml-2 rounded-l-none border-l-0 bg-white/[0.035]"} aria-label={"Scope " + (i + 1)} value={row.scope}
+        <select className={field + " -ml-2 rounded-l-none border-l-0"} aria-label={"Scope " + (i + 1)} value={row.scope}
           onChange={e => update(i, { scope: e.target.value === "personal" ? "personal" : "environment" })}>
           <option value="environment">Environment</option><option value="personal">Personal</option>
         </select>

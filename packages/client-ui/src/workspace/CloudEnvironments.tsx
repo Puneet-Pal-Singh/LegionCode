@@ -10,7 +10,8 @@ import { AppServerClientError, type AppServerClient, type HostedWorkspaceConfigu
 import type { CloudEnvironmentChange, CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { CloudSetupActions, SetupProgress } from "./CloudSetupActions.js";
 import { matchSetupChat, nextEnvironmentName, resolveSetupTarget, setupHeading, setupRequest, setupSuggestion, type SetupMessage, type SetupChat } from "./cloudEnvironmentSetup.js";
-import { CloudEnvironmentEditor, primary, repoName, secondary } from "./CloudEnvironmentEditor.js";
+import { PRIMARY_BUTTON as primary, SECONDARY_BUTTON as secondary } from "../actionStyles.js";
+import { CloudEnvironmentEditor, repoName } from "./CloudEnvironmentEditor.js";
 
 export type EnvironmentProject = {
   client: Pick<AppServerClient, "readHostedWorkspaceConfiguration" | "updateHostedWorkspaceConfiguration"> &
@@ -403,9 +404,9 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
           {children && <div className="mt-12 flex flex-col gap-8">{children}</div>}
         </div>}
     {modal && createPortal(<dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
-      aria-label="Cloud environments" className={sidebar
-        ? "fixed inset-y-0 left-auto right-0 m-0 flex h-full max-h-full max-w-full flex-col border-l border-white/10 bg-zinc-950 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/25"
-        : "fixed inset-0 m-auto max-h-[90dvh] w-[min(480px,94vw)] overflow-auto rounded-3xl border border-white/10 bg-[#292929] p-5 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/30"}
+      aria-label={picking ? "Create a cloud environment" : "Cloud environments"} className={sidebar
+        ? "fixed inset-y-0 left-auto right-0 m-0 flex h-full max-h-full max-w-full flex-col border-l border-white/10 bg-[var(--lc-color-surface)] text-sm text-zinc-100 shadow-2xl backdrop:bg-black/60"
+        : "fixed inset-0 m-auto max-h-[90dvh] w-[min(480px,94vw)] overflow-auto ui-surface-modal p-5"}
       style={sidebar ? { width: expanded ? "100%" : "min(38rem,100%)" } : undefined}>
       <div className={sidebar ? "flex items-center gap-2 border-b border-white/10 px-5 py-3" : picking ? "flex h-3 items-start justify-end" : "mb-3 flex items-center justify-between"}>
         <h2 className="mr-auto text-lg font-medium">{sidebar ? "Cloud environment" : picking && editor ? "" : "Cloud environments"}</h2>

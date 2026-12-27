@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Cloud, Ellipsis, FolderGit2, Lock, MessageCircle, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import type { CloudEnvironmentCatalog } from "@repo/platform-protocol";
-import { primary, repoName } from "./CloudEnvironmentEditor.js";
+import { PRIMARY_BUTTON as primary } from "../actionStyles.js";
+import { repoName } from "./CloudEnvironmentEditor.js";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
 
 type Entry = CloudEnvironmentCatalog["environments"][number];
@@ -38,12 +39,12 @@ export function EnvironmentList({ catalog, currentId, busy, create, edit, resume
     </div>
     {vault && <p className="text-zinc-400">Personal keys in saved drafts. Open an environment to manage its secrets and variables.</p>}
     <div className="flex flex-wrap items-center gap-2">
-      <label className="flex min-h-7 min-w-32 flex-1 items-center gap-2 rounded-full border border-white/20 px-3 py-1 focus-within:border-blue-500">
+      <label className="flex min-h-7 min-w-32 flex-1 items-center gap-2 rounded-full border border-white/20 px-3 py-1 focus-within:border-zinc-500">
         <Search size={15} className="text-zinc-400"/>
         <input className="min-w-0 flex-1 bg-transparent outline-none" type="search" value={query} placeholder="Search"
           aria-label={vault ? "Search personal keys" : "Search environments"} onChange={e => setQuery(e.target.value)} />
       </label>
-      {!vault && <button type="button" className={primary + " flex min-h-7 items-center gap-1 !rounded-xl !px-3 !py-1"} disabled={busy}
+      {!vault && <button type="button" className={primary} disabled={busy}
         onClick={create}><Plus size={16}/>Create environment</button>}
     </div>
     <div className="divide-y divide-white/10">
@@ -74,7 +75,7 @@ export function EnvironmentList({ catalog, currentId, busy, create, edit, resume
             <summary aria-label={"Actions for " + draft.name} className="cursor-pointer list-none rounded-full p-2 text-zinc-400 hover:bg-white/10">
               <Ellipsis size={16}/>
             </summary>
-            <fieldset disabled={busy} className="absolute right-0 z-20 mt-1 w-56 rounded-2xl border border-white/10 bg-[#2b2b2b] p-1.5 shadow-xl"
+            <fieldset disabled={busy} className="absolute right-0 z-20 mt-1 w-56 ui-surface-popover p-1.5"
               onClick={event => { if (event.target instanceof Element && event.target.closest("button")) event.currentTarget.closest("details")!.open = false; }}>
               <button type="button" className={action} onClick={() => edit(item)}><Pencil size={15}/>Edit</button>
               {resume && <button type="button" className={action} onClick={() => resume(item)}><MessageCircle size={15}/>Continue setup</button>}
@@ -87,7 +88,7 @@ export function EnvironmentList({ catalog, currentId, busy, create, edit, resume
       })}
       {!matches.length && <p className="py-5 text-center text-zinc-400">{query ? "No matches" : vault ? "No personal keys" : "No saved environments yet"}</p>}
     </div>
-    {deleting && <EnvironmentDialog title="Delete environment?" action="Delete environment" width={420}
+    {deleting && <EnvironmentDialog title="Delete environment?" danger action="Delete environment" width={420}
       close={() => setDeleting(undefined)} save={() => { remove(deleting); setDeleting(undefined); }}>
       Delete <strong>{deleting.draft.name}</strong>? Existing chats keep their snapshots but lose access to its HTTP secrets.
     </EnvironmentDialog>}
