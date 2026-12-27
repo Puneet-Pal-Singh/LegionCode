@@ -1236,7 +1236,7 @@ export async function handleExecuteTask(
     if (original) {
       const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
       if (denied) return denied;
-      if (!borrowedLease || original.state !== "ready" || original.activeTask ||
+      if (!borrowedLease || original.state !== "ready" ||
           original.scope.brainSessionId !== new URL(request.url).searchParams.get("session"))
         return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
     }
@@ -1309,6 +1309,16 @@ export async function handleExecuteTask(
         const key = buildTaskEventIdempotencyKey({ eventType, session: auth.session, sessionId, request: validation.data });
         if (!RuntimeEventIdempotencyKeySchema.safeParse(key).success)
           return errorResponse("Invalid task event identity", "INVALID_REQUEST", 400);
+      }
+    }
+    if (original?.activeTask) {
+      try {
+        if (typeof runtime.originalCheckout !== "function") throw new Error("Original owner required");
+        OriginalCheckoutReadySchema.parse(await runtime.originalCheckout.call(runtime, {
+          ...original.scope, sessionId, ...borrowedLease, action: "inspect",
+        }, auth.session.token));
+      } catch {
+        return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
       }
     }
     await publishTaskEvent(runtimeEventPublisher, {

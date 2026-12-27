@@ -1074,13 +1074,41 @@ export class AgentRuntime extends DurableObject<Env> {
     };
   }
 
+  // A live producer owns the entire plugin, including gaps between commands.
+  // A recreated actor can proceed only from the exact sealed physical receipt.
+  private readonly originalProducers = new Set<string>();
+
+  private async reconcileOriginal(row: RuntimeSessionRecord) {
+    const current = row.originalCheckout;
+    if (!current?.activeTask) return row;
+    const { activeTask, ...owner } = current;
+    const key = this.getExecutionSessionKey(row.lease.owner);
+    if (!owner.reservationId || this.originalProducers.has(key))
+      throw new Error("Original operation pending");
+    const outcome = await this.originalBox(row).reconcileOriginal(row.lease.leaseId,
+      owner.reservationId, activeTask, owner.sequence);
+    if (outcome !== "success" && outcome !== "failure") {
+      await this.markSandboxCleanupInProgress([[key, row]]);
+      await this.scheduleExecutionSessionAlarm();
+      throw new Error("Original operation quarantined");
+    }
+    if (owner.setup === "cloning" || owner.setup === "branching")
+      owner.setup = outcome === "failure" ? "failed" : owner.setup === "cloning" ? "cloned" : "complete";
+    const settled = { ...row, originalCheckout: owner };
+    await this.ctx.storage.put(key, settled);
+    return settled;
+  }
+
   private async executeOriginal(sessionId: string, input: TaskExecutionInput) {
     const key = this.getExecutionSessionKey(sessionId);
     const { taskId, lease } = input;
     const spent = "checkout:task:" + JSON.stringify([sessionId, taskId]);
     const { entry, sequence, box, generation } = await this.underSessionLock(async () => {
-      const row = await this.getExecutionSession(sessionId);
-      const owner = row?.originalCheckout;
+      const stored = await this.getExecutionSession(sessionId);
+      if (!stored || !this.matchesLease(stored.lease, lease) || lease.owner !== sessionId)
+        throw new Error("Original operation unavailable");
+      const row = await this.reconcileOriginal(stored);
+      const owner = row.originalCheckout;
       const action = input.params.action;
       const repo = owner?.scope.repository;
       if (!repo || !owner || owner.setup === "failed" || owner.setup === "cloning" || owner.setup === "branching")
@@ -1095,9 +1123,8 @@ export class AgentRuntime extends DurableObject<Env> {
         input.action === "git.execute" && typeof action === "string" && (
           ["git_status", "git_diff", "git_worktree_snapshot", "git_snapshot_diff", "git_snapshot_export",
             "git_patch_capture"].includes(action) || clone || branch);
-      if (!row || owner?.state !== "ready" || !owner.reservationId || owner.activeTask ||
+      if (owner.state !== "ready" || !owner.reservationId ||
           !allowed || !input.borrowedLease || !/^[A-Za-z0-9_.:-]{1,256}$/.test(taskId) ||
-          lease.owner !== sessionId || !this.matchesLease(row.lease, lease) ||
           input.params.runId !== row.runId || await this.ctx.storage.get(spent))
         throw new Error("Original operation unavailable");
       const box = this.originalBox(row);
@@ -1114,6 +1141,7 @@ export class AgentRuntime extends DurableObject<Env> {
           setup: clone ? "cloning" : branch ? "branching" : owner.setup } },
         [spent]: true,
       });
+      this.originalProducers.add(key);
       return { entry: runtime, sequence, box, generation: owner.reservationId };
     });
 
@@ -1126,26 +1154,27 @@ export class AgentRuntime extends DurableObject<Env> {
           entry.transport = undefined;
           await Promise.allSettled(transport.pending);
           const success = (await delivery).status === "success";
-          await box.settleOriginal(lease.leaseId, generation, taskId, sequence, transport.commands, success);
-        }).then(() => this.underSessionLock(async () => {
-          const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
-          if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) ||
-              row.originalCheckout?.activeTask !== taskId || !this.matchesLease(row.lease, lease))
-            throw new Error("Original settlement unavailable");
-          const { activeTask: _task, ...owner } = row.originalCheckout;
-          if (owner.setup === "cloning" || owner.setup === "branching") {
-            const ok = (await delivery).status === "success";
-            owner.setup = !ok ? "failed" : owner.setup === "cloning" ? "cloned" : "complete";
+          // A lost seal reply is reconciled from durable state, never by resending.
+          try {
+            await box.settleOriginal(lease.leaseId, generation, taskId, sequence, transport.commands, success);
+          } catch {
+            // Only the mandatory physical readback below can resolve this RPC.
+            // Keep the live owner through readback even on a missing reply.
           }
-          await this.ctx.storage.put(key, { ...row, originalCheckout: owner });
-          if (row.cleanupInProgress) await this.scheduleExecutionSessionAlarm();
+        }).finally(() => this.underSessionLock(async () => {
+          this.originalProducers.delete(key);
+          const row = await this.getExecutionSession(sessionId);
+          if (!row || row.originalCheckout?.activeTask !== taskId ||
+              row.originalCheckout.sequence !== sequence || !this.matchesLease(row.lease, lease))
+            throw new Error("Original settlement unavailable");
+          await this.reconcileOriginal(row);
         }));
-        // Keep the original after a client disconnect. Losing this callback
-        // leaves the durable task occupied, including on actor recreation.
         this.ctx.waitUntil(settlement);
       },
     });
-    const result = await delivery;
+    const result = await delivery.finally(() => {
+      if (!settlement) this.originalProducers.delete(key);
+    });
     if (!settlement) throw new Error("Original operation settlement unavailable");
     if (result.status !== "timeout" && result.status !== "cancelled") await settlement;
     return result;
@@ -1159,7 +1188,7 @@ export class AgentRuntime extends DurableObject<Env> {
     const load = async () => {
       const row = await this.getExecutionSession(request.sessionId);
       const owner = row?.originalCheckout;
-      if (!row || !owner || owner.activeTask || row.token !== bearer ||
+      if (!row || !owner || row.token !== bearer ||
           row.lease.owner !== request.sessionId || row.lease.leaseId !== request.leaseId ||
           row.lease.sandboxId !== request.sandboxId || row.lease.generation !== request.generation ||
           owner.scope.userId !== request.userId || owner.scope.brainSessionId !== request.brainSessionId ||
@@ -1169,7 +1198,8 @@ export class AgentRuntime extends DurableObject<Env> {
           owner.scope.repository.authorizedCommitId !== request.repository.authorizedCommitId ||
           !sameWorkspaceScope(row.workspaceScope, { ...request.workspaceScope, root: row.workspaceScope.root }))
         throw new Error("Original binding changed");
-      return { row, owner, box: this.originalBox(row) };
+      const settled = await this.reconcileOriginal(row);
+      return { row: settled, owner: settled.originalCheckout!, box: this.originalBox(settled) };
     };
     // Consume before the first RPC. A lost reply can only be reconciled by
     // inspecting the durable completion on this exact physical object.
@@ -1191,7 +1221,7 @@ export class AgentRuntime extends DurableObject<Env> {
           (owner.state === "ready" && owner.reservationId !== observed.generation))
         throw new Error("Original reservation changed");
       const ready = OriginalCheckoutReadySchema.parse({
-        ...owner.scope, state: "ready", sessionId: request.sessionId, leaseId: observed.leaseId,
+        ...owner.scope, setup: owner.setup, state: "ready", sessionId: request.sessionId, leaseId: observed.leaseId,
         sandboxId: row.lease.sandboxId, generation: row.lease.generation, reservationId: observed.generation,
       });
       if (owner.state === "starting") await this.ctx.storage.put(key, {

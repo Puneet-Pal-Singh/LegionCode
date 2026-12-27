@@ -26,7 +26,7 @@ interface OriginalCheckout {
   leaseId: string;
   root: string;
   expiresAt: number;
-  phase: "issued" | "starting" | "ready" | "closed";
+  phase: "issued" | "starting" | "ready" | "quarantined" | "closed";
   generation?: string;
 }
 
@@ -285,6 +285,28 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     this.ctx.storage.kv.put("checkout:operation", { ...operation,
       outcome: success ? "success" : "failure" } satisfies OriginalOperation);
     await this.ctx.storage.sync();
+  }
+
+  // Called only after the runtime has lost its producer or observed quiescence.
+  // Fence delayed commands before reporting an incomplete operation.
+  async reconcileOriginal(leaseId: string, generation: string, taskId: string, sequence: number) {
+    const owner = this.original;
+    const { storage } = this.ctx;
+    if (!owner || owner.leaseId !== leaseId || owner.phase !== "ready" ||
+        owner.generation !== generation || this.reservation?.generation !== generation)
+      throw new Error("Original reservation unavailable");
+    const operation = storage.kv.get<OriginalOperation>("checkout:operation");
+    const pending = storage.kv.get<{ taskId: string; sequence: number }>("checkout:executing");
+    if (pending && (pending.taskId !== taskId || pending.sequence !== sequence))
+      throw new Error("Original command mismatch");
+    if (!pending && operation?.sequence === sequence && operation.taskId === taskId &&
+        operation.outcome && this.container.running) return operation.outcome;
+    if (operation && (operation.sequence > sequence ||
+        operation.sequence === sequence && operation.taskId !== taskId))
+      throw new Error("Original receipt mismatch");
+    storage.kv.put("checkout:original", { ...owner, phase: "quarantined" });
+    await storage.sync();
+    return pending ? "pending" as const : "incomplete" as const;
   }
 
   private async executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>) {

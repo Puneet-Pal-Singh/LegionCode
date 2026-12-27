@@ -116,6 +116,7 @@ export const OriginalCheckoutRequestSchema = z.discriminatedUnion("action", [
 export type OriginalCheckoutRequest = z.infer<typeof OriginalCheckoutRequestSchema>;
 export const OriginalCheckoutReadySchema = originalReference.extend({
   state: z.literal("ready"), reservationId: z.string().uuid(),
+  setup: z.enum(["fresh", "cloned", "complete"]),
 });
 export const OriginalCheckoutIssuedSchema = SessionCreateResponseSchema.pick({
   sessionId: true, token: true, lease: true, expiresAt: true,
