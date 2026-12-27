@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { ReviewedSelection } from "./reviewFileMappers";
+import type { useGitCommit } from "../../hooks/useGitCommit";
 import type {
   DiffContent,
   EditArtifactIdentity,
@@ -46,7 +46,7 @@ export interface GitReviewContextValue {
   commitErrorCode: GitMutationErrorCode | null;
   commitErrorMetadata: GitMutationErrorMetadata | null;
   diffLoading: boolean;
-  committing: boolean;
+  pendingReceipt: string | null;
   isReviewOpen: boolean;
   selectedFile: FileStatus | null;
   reviewFiles: FileStatus[];
@@ -95,10 +95,7 @@ export interface GitReviewContextValue {
   unstageAll: () => Promise<boolean>;
   createBranch: (branch: string) => Promise<string>;
   pushBranch: (branch: string) => Promise<string>;
-  submitCommit: (selection: ReviewedSelection, identityOverride?: {
-    authorName?: string;
-    authorEmail?: string;
-  }) => Promise<boolean>;
+  submitCommit: ReturnType<typeof useGitCommit>["commit"];
   setCommitMessage: (message: string) => void;
   refetch: () => Promise<void>;
 }
