@@ -66,7 +66,7 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
             if (error instanceof TypeError) continue;
             throw error;
           }
-          if (!safeChildSource(text) || !await permits(name, false, signal)) continue;
+          if (!safeChildSource(text, name) || !await permits(name, false, signal)) continue;
           bytesLeft -= content.length;
           if (bytesLeft < 0) throw new Error("Worker checkout byte limit exceeded");
           await storage.create(name, content);
@@ -175,7 +175,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
           const { content } = await read(bind(permits), path, active);
           if (content.indexOf(oldText) < 0 || content.indexOf(oldText) !== content.lastIndexOf(oldText)) unavailable();
           const next = replaceExactText(content, parsed.data, { maxOutputBytes: childSourceByteLimit });
-          if (!safeChildSource(next.content)) unavailable();
+          if (!safeChildSource(next.content, path)) unavailable();
           await storage.replace(path, Buffer.from(next.content), active, async () => {
             if (!await permits(path, false, active)) unavailable();
             await assertCurrent();
