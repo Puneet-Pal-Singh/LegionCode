@@ -143,7 +143,8 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const needsChoice = confirmedSelection !== selection && (suggestion.overflow || unresolved.length > 0 || !!differentBuilder);
   const freeRoutes = reviewers.length > 0 && reviewers.every(model => model.publicFree) &&
     (!proposal || proposal.publicFree) && (!synthesis || synthesis.publicFree);
-  const priceBlocked = suggestion.freeReview && !freeRoutes;
+  const blockedBuilder = lead === "chat" && suggestion.freeBuilder;
+  const priceBlocked = blockedBuilder || (suggestion.freeReview && !freeRoutes);
   const valid = !changing && !sensitive && !priceBlocked && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
     (lead !== "chat" || (canSendChat && builderReady && approved));
   const filtered = options.filter(option => (reviewers.includes(option) || !suggestion.freeReview || option.publicFree) &&
@@ -205,7 +206,8 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
       Reviews run first. When they finish, choose Build from reviews to confirm a builder in this chat.
     </p>}
     {priceBlocked && <p role="alert" className="text-amber-300">
-      {options.some(model => model.publicFree) ? "Choose only public free models for reviews, proposals and the final answer."
+      {blockedBuilder ? "This chat builder may be billed. Choose a public free proposal or a review without a build."
+        : options.some(model => model.publicFree) ? "Choose only public free models for reviews, proposals and the final answer."
         : "No verified free model is available. Check your OpenCode Zen connection and refresh."}
     </p>}
     <details className="group/assignments min-w-0" open={needsChoice || !reviewers.length || (lead === "chat" && !chatLead)}>
