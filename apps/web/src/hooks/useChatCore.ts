@@ -1010,6 +1010,8 @@ export function useChatCore(
           ownsInvocationScope();
         if (outcome.status === "accepted") {
           if (ownsSettledAttempt) setError(null);
+        } else if (outcome.status === "cancelled" && outcome.admission === "credential-rejected") {
+          if (ownsSettledAttempt) setError("The provider account changed. Review the account and confirm again.");
         } else if (
           outcome.status === "unconfirmed" ||
           (outcome.status === "cancelled" &&

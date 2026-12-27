@@ -354,6 +354,16 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       onReservationCancelled: () => updateDelivery(captured, { scope: null }),
     }).then((outcome) => {
       if (!active(captured)) return outcome;
+      if (outcome.status === "cancelled" && outcome.admission === "credential-rejected") {
+        // Return to the last saved turn. The rejected reservation has no lifecycle to follow.
+        recoveryObserver.selectScope(identity, history.scope);
+        updateDelivery(captured, {
+          scope: null, acceptedScope: null, pendingDraft: null, fingerprint: null,
+          optimisticDraft: null, optimisticScope: null, submitting: false, stopping: false,
+          error: "The provider account changed. Review the account and confirm again. Your draft was kept.",
+        });
+        return outcome;
+      }
       const confirmed = outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission !== "unconfirmed");
       updateDelivery(captured, {
         submitting: false,
