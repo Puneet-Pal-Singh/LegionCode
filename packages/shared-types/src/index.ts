@@ -61,7 +61,6 @@ export type {
   GitMutationErrorCode,
   GitMutationErrorMetadata,
   GitMutationErrorResponse,
-  CommitPayload,
   CreateBranchPayload,
   GitBranchMutationResult,
   PushPayload,

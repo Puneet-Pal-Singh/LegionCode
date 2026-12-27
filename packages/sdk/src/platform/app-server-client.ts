@@ -1,4 +1,4 @@
-import type { CommitPage, CommitPageRequest } from "@repo/shared-types";
+import type { CommitPage, CommitPageRequest, HostedCommitResult } from "@repo/shared-types";
 import type { LocalWorkspaceGitComparisonRefsResult } from "@legioncode/app-server/protocol";
 import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
@@ -199,6 +199,8 @@ export class GitMutationError extends Error {
 }
 
 const GitMutationErrorCodeSchema = z.enum([
+  "COMMIT_REVIEW_UNAVAILABLE",
+  "GIT_SELECTION_TOO_LARGE",
   "COMMIT_IDENTITY_REQUIRED",
   "COMMIT_IDENTITY_INCOMPLETE",
   "COMMIT_IDENTITY_WRITE_FAILED",
@@ -305,7 +307,7 @@ export type AppServerClient = {
   recoverHostedSavedCommit?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
   publishRecoveredHostedSavedArtifact?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
   readTurnArtifactCommit(params: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
-  commitGitChanges(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<{ success: true }>;
+  commitGitChanges(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<HostedCommitResult>;
   createGitBranch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
   pushGitBranch(params: Extract<AppServerRequest, { method: "git/push" }>['params']): Promise<GitPushMutationResult>;
   createGitPullRequest(params: Extract<AppServerRequest, { method: "git/pullRequest" }>['params']): Promise<GitPullRequestMutationResult>;
@@ -701,9 +703,16 @@ export function createAppServerClient(
     publishRecoveredHostedSavedArtifact: (params) => request(options, {
       method: "git/publishRecoveredHostedSavedArtifact", params: HostedRecoveredSavedPublicationRequestSchema.parse(params),
     }, AppServerResultSchemas["git/publishRecoveredHostedSavedArtifact"]),
-    commitGitChanges: (params) => requestGitMutation(options, {
-      method: "git/commit", params,
-    }, AppServerResultSchemas["git/commit"]),
+    commitGitChanges: async (params) => {
+      const expected = params.payload.kind === "prepare" ? null : params.payload.operationId;
+      const result = await requestGitMutation(options, {
+        method: "git/commit", params,
+      }, AppServerResultSchemas["git/commit"]);
+      if (expected === null ? result.kind !== "prepared" :
+          result.kind === "prepared" || result.operationId !== expected)
+        throw new Error("Mismatched commit operation");
+      return result;
+    },
     createGitBranch: (params) => requestGitMutation(options, {
       method: "git/branch", params,
     }, AppServerResultSchemas["git/branch"]),

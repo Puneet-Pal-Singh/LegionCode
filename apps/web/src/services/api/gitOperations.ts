@@ -1,6 +1,6 @@
 import { createHostedAppServerClient } from "./appServerClient";
 import type {
-  CommitPayload,
+  HostedCommitPayload,
   CreateBranchPayload,
   CreatePullRequestFromRunPayload,
   PushPayload,
@@ -28,8 +28,8 @@ export async function stageGitFiles(context: GitRequestContext & StageFilesReque
   return client().stageGitFiles(context);
 }
 
-export async function commitGitChanges(context: GitRequestContext & { payload: CommitPayload }) {
-  return client().commitGitChanges(context);
+export async function commitGitChanges(context: { runId: string; sessionId: string; payload: HostedCommitPayload }) {
+  return createHostedAppServerClient({ timeoutMs: 120_000, maxResponseBytes: 8_000_000 }).commitGitChanges(context);
 }
 
 export async function createGitBranch(context: GitRequestContext & { payload: CreateBranchPayload }) {
