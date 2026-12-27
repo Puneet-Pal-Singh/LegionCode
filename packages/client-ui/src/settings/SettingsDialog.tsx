@@ -122,7 +122,7 @@ function OpenSettings({
   const chooseRepository = environment?.kind === "cloud" ? environment.chooseProject : environment?.chooseRepository;
   const section = activeSection;
 
-  const project = environment?.kind === "cloud" ? environment.project : undefined;
+  const project = environment?.project;
   return createPortal(
     <SettingsFrame active={section} available={available} view={selected ?? section}
       onSelect={handleSectionSelect} onClose={() => leaveCloud(onClose)} onRestoreBrowser={onRestoreBrowser}>
@@ -139,7 +139,7 @@ function OpenSettings({
         ? <CloudEnvironments project={project} settingsGuard={cloudGuard} />
         : environment ? <EnvironmentSettings environment={environment} onClose={onClose} />
           : <AccountPanel section="cloud" />)}
-      {section === "git" && environment?.kind === "cloud" && project &&
+      {section === "git" && environment && project &&
         <EnvironmentSettings environment={environment} onClose={onClose} />}
       {section === "terminal" && environment?.kind === "local" && environment.commandExecution &&
         <details className="lc-preference-group">

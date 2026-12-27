@@ -1459,6 +1459,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       )}
       {settingsTarget !== undefined && <Suspense fallback={null}>
         <DesktopSettingsDialog
+          cloudProject={environments && { ...environments.project, onSaved: () => cloud.sessions.reload() }}
           localModels={pickerHarnesses}
           deviceAgent={settingsTarget === "agents" ? deviceAgent : undefined}
           onChooseRepository={() => navigation.open("cloud", { kind: "picker" })}

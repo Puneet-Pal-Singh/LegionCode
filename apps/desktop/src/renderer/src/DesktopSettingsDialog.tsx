@@ -11,6 +11,7 @@ import {
   updateComposerPreferences,
   useComposerPreferences,
   type SettingsSection,
+  type SharedSettingsDialogProps,
   type ModelPickerHarness,
 } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
@@ -24,6 +25,7 @@ import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
 
 interface Props {
+  cloudProject?: Extract<SharedSettingsDialogProps["environment"], { kind: "cloud" }>["project"];
   localModels?: readonly ModelPickerHarness[];
   deviceAgent?: DesktopAgentSettingsProps["deviceAgent"];
   localAgents?: DesktopAgentSettingsProps["localAgents"];
@@ -45,6 +47,7 @@ interface Props {
 
 export function DesktopSettingsDialog({
   localModels,
+  cloudProject,
   open,
   deviceAgent,
   localAgents,
@@ -120,7 +123,7 @@ export function DesktopSettingsDialog({
         provider={provider}
         agentConnections={<div ref={mountHarnessSettings} />}
         generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
-        environment={{ kind: "local",
+        environment={{ kind: "local", project: cloudProject,
           commandExecution, chooseRepository: onChooseRepository, openCloud: onOpenCloud }}
         onBrowseWorktrees={onBrowseWorktrees}
         gitAvailable
