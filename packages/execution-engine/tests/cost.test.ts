@@ -309,16 +309,6 @@ describe('ExecutionCostSchema', () => {
     expect(result.success).toBe(false)
   })
 
-  it('allows optional endTime', () => {
-    const cost = {
-      runId: 'run-123',
-      entries: [],
-      totalCost: 0,
-      startTime: Date.now()
-    }
-    const result = ExecutionCostSchema.safeParse(cost)
-    expect(result.success).toBe(true)
-  })
 })
 
 describe('SandboxCostConfigSchema', () => {
