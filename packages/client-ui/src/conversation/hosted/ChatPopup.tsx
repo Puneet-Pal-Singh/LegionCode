@@ -6,7 +6,6 @@ import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
 import { activityHarnessName } from "../../navigation/ActivityMarks.js";
 
-export const attention = new Set(["Awaiting assignment", "Waiting for approval", "Waiting for input", "Recovery required", "Failed", "Unavailable", "Needs review"]);
 const active = new Set(["Preparing", "Queued", "Working", "Stopping", "Retry scheduled"]);
 
 const Popup = createContext<{ shown: boolean; close: () => void } | null>(null);

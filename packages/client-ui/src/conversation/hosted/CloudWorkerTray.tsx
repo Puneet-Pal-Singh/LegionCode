@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { attention, ChatPopup, ChatRow, type SpawnedChat } from "./ChatPopup.js";
+import { ChatPopup, ChatRow, type SpawnedChat } from "./ChatPopup.js";
 import { isCloudExploreRun, type HostedSession } from "@repo/platform-protocol";
 import { workerTitle, type CloudHost } from "./cloudDispatch.js";
 import { CloudReports } from "./CloudReports.js";
@@ -30,8 +30,8 @@ function WorkerCard({ host, session, report }: {
 }) {
   const evidence = useCloudWorkerEvidence(host.client, session);
   const phase = evidence.phase;
-  const needsReview = evidence.error || (phase !== "Stopping" && evidence.issue);
-  const display = !attention.has(phase) && needsReview ? "Needs review" : phase;
+  // A failed tool call does not end the run or remove its Stop action.
+  const display = phase === "Completed" && (evidence.error || evidence.issue) ? "Needs review" : phase;
   useLayoutEffect(() => report(session.id, display, evidence.result), [session.id, display, report, evidence.result]);
   const refreshed = useRef<string | undefined>(undefined);
   const terminal = evidence.result?.turn;
