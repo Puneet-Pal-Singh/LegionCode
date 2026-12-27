@@ -22,12 +22,13 @@ type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspac
 type LocalStartCommand = Parameters<HarnessInstance["createHost"]>[0];
 type ConfigureHost = (command: LocalStartCommand) => Promise<HostConfiguration>;
 
-export interface LocalDriverOptions {
+type DriverBinding = LocalHarnessRuntimeBinding & {
   readonly codexExecutable?: string;
   readonly codexOptions?: NonNullable<ConstructorParameters<typeof CodexDriver>[1]>;
   readonly claudeOptions?: ClaudeDriverOptions;
   readonly openCodeOptions?: ConstructorParameters<typeof OpenCodeV2Driver>[0];
-}
+};
+type DriverServices = LocalHarnessRuntimeServices<DriverBinding>;
 
 /** Private Node bootstrap, constructed after the one local SQLite writer and
  * grant/lease owners exist. This callback never crosses HTTP or renderer IPC.
@@ -39,7 +40,7 @@ export type LocalHarnessBootstrap = (context: {
   readonly threadService: LocalThreadService;
   readonly leases: LocalWorkspaceLease;
   readonly fenceConnection: (origin: Pick<HarnessInstanceScope, "connectionId" | "authOwnerGeneration">) => void;
-}) => LocalHarnessRuntimeServices;
+}) => DriverServices;
 
 /** Node-only local composition. Persistence remains the process's single SQLite writer. */
 export class LocalHarnessComposition {
@@ -47,10 +48,10 @@ export class LocalHarnessComposition {
   readonly workspaceService: LocalWorkspaceService;
   readonly threadService: LocalThreadService;
   readonly harnessOperations: LocalHarnessOperations;
-  readonly turnService: LocalTurnService;
+  readonly turnService: LocalTurnService<DriverBinding>;
   readonly leases: LocalWorkspaceLease;
   readonly artifacts: LocalTurnArtifacts;
-  private runtimeServices: LocalHarnessRuntimeServices | undefined;
+  private runtimeServices: DriverServices | undefined;
   private readonly registrations = new Map<string, HarnessSelection>();
   private readonly registry = new HarnessRegistry();
   private readonly sessions = new HarnessSessionManager(this.registry);
@@ -72,7 +73,7 @@ export class LocalHarnessComposition {
     this.leases = new LocalWorkspaceLease(persistence, this.workspaceService,
       (turnId) => this.turnService.hasExecutionOwner(turnId));
     this.artifacts = new LocalTurnArtifacts(persistence, owners.storageDirectory);
-    this.turnService = new LocalTurnService({
+    this.turnService = new LocalTurnService<DriverBinding>({
       persistence, threads: this.threadService, workspace: this.workspaceService, leases: this.leases,
       harnessOperations: this.harnessOperations,
       settleExecution: async (admission, selection) => {
@@ -125,7 +126,7 @@ export class LocalHarnessComposition {
   }
 
   /** Existing private utility-process bootstrap installs canonical local adapters. */
-  bindRuntimeServices(services: LocalHarnessRuntimeServices): void {
+  bindRuntimeServices(services: DriverServices): void {
     if (this.runtimeServices) throw new Error("Local runtime services are already bound");
     this.harnessOperations.bindServices(services.operations);
     this.runtimeServices = services;
@@ -139,7 +140,7 @@ export class LocalHarnessComposition {
     }));
   }
 
-  private registerSelectedDriver(binding: LocalHarnessRuntimeBinding): void {
+  private registerSelectedDriver(binding: DriverBinding): void {
     if (binding.scope.harness === "codex") {
       if (!binding.codexExecutable) throw new Error("Selected Codex installation is unavailable");
       this.registerCodexInstance({ ...binding.scope, harness: "codex" }, binding.codexExecutable, binding.configureHost, {

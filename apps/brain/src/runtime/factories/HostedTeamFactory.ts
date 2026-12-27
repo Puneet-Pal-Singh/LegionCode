@@ -86,6 +86,21 @@ async function zenCatalog(
   return { route, models, params };
 }
 
+function waitForPoll(ms: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
 export function createHostedTeamPort(
   env: Env, claimed: NativeProviderBindingScope, attemptSignal?: AbortSignal,
 ): RunEngineDependencies["hostedTeam"] {
@@ -100,6 +115,7 @@ export function createHostedTeamPort(
   const enabled = Boolean(env.HARNESS_TEAM_RUNTIME && env.SECURE_API);
   let discovered: Awaited<ReturnType<typeof zenCatalog>>;
   let lookups = 0;
+  let waits = 0;
   let submitted = false;
   const allowsReview = (route: string, modelId: string) =>
     !submitted && discovered?.route === route && discovered.models.some(id => id === modelId);
@@ -149,11 +165,29 @@ export function createHostedTeamPort(
       return JSON.stringify({ runId, childId: child.id, state: child.state });
     }
     if (request.type === "task_status") {
-      return JSON.stringify({ runs: runs.filter(run => !request.runId || run.id === request.runId)
+      const states = (list: typeof runs) => list.filter(run => !request.runId || run.id === request.runId)
         .map(run => ({
           runId: run.id, createdAt: run.createdAt, sourceStatus: run.sourceStatus,
           children: run.children.map(({ id, role, state }) => ({ childId: id, role, state })),
-        })) });
+        }));
+      const initial = states(runs);
+      if (!request.waitSeconds) return JSON.stringify({ runs: initial });
+      if (!request.runId || !Number.isInteger(request.waitSeconds) || request.waitSeconds < 1 ||
+          request.waitSeconds > 12 || ++waits > 3) throw new Error("Review wait unavailable");
+      if (!initial.some(run => run.children.some(child => child.state === "queued" || child.state === "running")))
+        return JSON.stringify({ runs: initial });
+      // Reauthorize every observation. The wait never claims, stops or retries work.
+      const deadline = Date.now() + request.waitSeconds * 1000;
+      const before = JSON.stringify(initial);
+      for (let poll = 0; poll < 6; poll++) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await waitForPoll(Math.min(remaining, 2000), signal);
+        const current = states(ownedRuns(await team.read(scope), threadId));
+        signal.throwIfAborted();
+        if (JSON.stringify(current) !== before) return JSON.stringify({ runs: current });
+      }
+      return JSON.stringify({ runs: initial, timedOut: true });
     }
 
     const run = runs.find(item => item.id === request.runId);

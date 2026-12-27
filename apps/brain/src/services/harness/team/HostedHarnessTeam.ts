@@ -22,14 +22,18 @@ export async function interruptScheduledReviews(
   const environmentId = AppServerEnvironmentIdSchema.parse(env.APP_SERVER_ENVIRONMENT_ID);
   const address = addressSchema.parse({ userId, scope: { sessionId, workspaceId, environmentId } });
   const { store } = await authorizeTeam(env, address, AbortSignal.timeout(5000), environmentId);
-  await store.update(entries => {
-    for (const { run, sourceAttempt, delegation } of entries) {
-      const origin = delegation ?? sourceAttempt;
-      if ((delegation?.turnId ?? run.sourceTurnId) === turnId && origin?.threadId === threadId &&
-          origin.runAttemptId === runAttemptId)
-        stopTeam(entries, { type: "stop", runId: run.id });
-    }
-  });
+  try {
+    await store.recordStop({ threadId, turnId, runAttemptId });
+  } finally {
+    await store.update(entries => {
+      for (const { run, sourceAttempt, delegation } of entries) {
+        const origin = delegation ?? sourceAttempt;
+        if ((delegation?.turnId ?? run.sourceTurnId) === turnId && origin?.threadId === threadId &&
+            origin.runAttemptId === runAttemptId)
+          stopTeam(entries, { type: "stop", runId: run.id });
+      }
+    });
+  }
 }
 
 export function composeHostedHarnessTeam(
