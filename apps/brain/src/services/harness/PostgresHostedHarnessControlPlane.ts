@@ -21,7 +21,7 @@ export interface HostedHarnessMetadataTransaction {
   listGeminiDeveloperApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listAnthropicApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
   listOpenAiApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
-  listOpenCodeGoApiKeyConnections?(): Promise<readonly { connectionId: string; label: string }[]>;
+  listOpenCodeApiKeyConnections?(provider: "opencode-go" | "opencode-zen"): Promise<readonly { connectionId: string; label: string }[]>;
 }
 export interface HostedHarnessControlPlane {
   within<T>(context: HostedHarnessOperationContext, operation: (ports: HostedHarnessMetadataTransaction) => Promise<T>): Promise<T>;
@@ -95,7 +95,7 @@ export function createPostgresHostedHarnessControlPlane(
           listGeminiDeveloperApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "google", scope.workspaceId),
           listAnthropicApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "anthropic"),
           listOpenAiApiKeyConnections: () => PostgresCredentialStore.listDirectApiKeyConnectionsWithin(tx, scope.userId, "openai"),
-          listOpenCodeGoApiKeyConnections: () => PostgresCredentialStore.listOpenCodeGoApiKeyConnectionsWithin(tx, scope),
+          listOpenCodeApiKeyConnections: (provider) => PostgresCredentialStore.listOpenCodeApiKeyConnectionsWithin(tx, scope, provider),
         });
       });
     },
@@ -103,7 +103,10 @@ export function createPostgresHostedHarnessControlPlane(
       const params = Object.freeze({ ...input });
       const selected = await withinAuthorizedTransaction(context, async (tx, repository, scope) => {
         const binding = await readDraftBinding(tx, repository, scope, params);
-        return { binding, apiKey: await acquireDraftKey(env, tx, scope, binding) };
+        // Zen reviews use the saved route for authorization only. Never decrypt
+        // or transmit a billable account key to the anonymous OpenCode profile.
+        return binding.route.provider === "opencode-zen" ? { binding }
+          : { binding, apiKey: await acquireDraftKey(env, tx, scope, binding) };
       });
       // Release the database lease during sandbox startup and inference.
       const result = await requestSecureDraft(env, context.signal, params, selected);

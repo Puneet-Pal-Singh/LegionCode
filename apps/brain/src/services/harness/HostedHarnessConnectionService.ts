@@ -54,8 +54,8 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
           break;
         case "opencode":
           providerId = params.providerId ?? "openai";
-          list = params.providerId === "opencode-go"
-            ? ports.listOpenCodeGoApiKeyConnections : ports.listOpenAiApiKeyConnections;
+          list = params.providerId === undefined ? ports.listOpenAiApiKeyConnections
+            : ports.listOpenCodeApiKeyConnections?.bind(ports, params.providerId);
           break;
         default:
           providerId = "openai";
@@ -99,7 +99,8 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
         if (connection && status.state !== "reauthentication_required") {
           const provider = connection.providerId;
           if (!inventories.has(provider)) {
-            const list = provider === "opencode-go" ? ports.listOpenCodeGoApiKeyConnections
+            const list = provider === "opencode-go" || provider === "opencode-zen"
+              ? ports.listOpenCodeApiKeyConnections?.bind(ports, provider)
               : provider === "google" ? ports.listGeminiDeveloperApiKeyConnections
               : provider === "anthropic" ? ports.listAnthropicApiKeyConnections : ports.listOpenAiApiKeyConnections;
             const saved = await list?.call(ports) ?? [];
@@ -116,7 +117,7 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
       const result = await controlPlane.draft?.(context, params);
       if (!result || !("models" in result))
         throw new AppServerOperationError(503, "server_unavailable", "Cloud agent model discovery is unavailable");
-      return HarnessModelsResponseSchema.parse({ ...params, models: result.models, availability: "available",
+      return HarnessModelsResponseSchema.parse({ ...params, providerId: result.route.provider, models: result.models, availability: "available",
         reason: null, observedAt: new Date().toISOString() });
     },
     generate: async (context, params) => {
