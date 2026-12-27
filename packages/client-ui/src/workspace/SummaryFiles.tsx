@@ -184,7 +184,12 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
   const count = images.length + links.length;
   const outputCount = artifacts.length + outputs.length;
   const attach = composer?.addSource ? () => { composer.addSource?.(); onClose(); } : undefined;
-  const openAll = onOpenSources ?? (sourcesTarget?.current ? () => { sourcesTarget.current?.(); onClose(); } : undefined);
+  const openSources = onOpenSources ?? sourcesTarget?.current;
+  const openAll = openSources && (() => {
+    openSources();
+    // In compact layouts the tools panel replaces the entire conversation.
+    if (window.matchMedia("(max-width: 767px)").matches) onClose();
+  });
   return (
     <>
       {outputCount ? (

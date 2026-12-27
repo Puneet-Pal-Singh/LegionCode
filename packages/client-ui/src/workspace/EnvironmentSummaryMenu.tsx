@@ -86,6 +86,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   const panelId = `environment-summary-${id}`;
   const tooltipId = `environment-summary-tooltip-${id}`;
   const [tooltipOpen, setTooltipOpen] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -109,6 +110,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   }, [setHasSummary, dismissPopup]);
   const bindTrigger = useCallback((element: HTMLButtonElement | null) => {
     triggerRef.current = element;
+    headerRef.current = element?.closest("header") ?? null;
     registerTrigger?.(element);
   }, [registerTrigger]);
   // Changing a React portal's container would remount every disclosure and preview.
@@ -121,7 +123,10 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     target.appendChild(mount);
     return () => mount.remove();
   }, [visible, target, mount]);
-  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 6, preferredWidth: 300, minWidth: 230, keepTriggerVisible: true });
+  // Opening or resizing Sources moves the trigger without resizing the window.
+  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
+    gap: 6, preferredWidth: 300, minWidth: 230, keepTriggerVisible: true, sideBoundaryRef: headerRef,
+  });
   const branchPanelPosition = useViewportPopoverPosition(
     isBranchOpen, branchTriggerRef, branchPanelRef,
     { placement: "left", sideBoundaryRef: panelRef, gap: 6, keepTriggerVisible: true },
@@ -314,7 +319,6 @@ function EnvironmentPanel({
         onClose={onClose}
         onOpenChanges={closeAfter(props.onOpenChanges)}
         onOpenCommit={closeAfter(props.onOpenCommit)}
-        onOpenSources={closeAfter(props.onOpenSources)}
       />
     </div>
   );
