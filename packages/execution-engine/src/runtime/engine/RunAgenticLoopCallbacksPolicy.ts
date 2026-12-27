@@ -246,16 +246,12 @@ async function executeDirectToolCall(input: {
     }
     if (approvalOutcome.outcome === "approved") {
       // Continue with the original tool call after approval is granted.
-    } else if (approvalOutcome.outcome === "timed_out") {
-      throw PermissionGateError.fromAsk(permissionResult.request);
     } else if (approvalOutcome.outcome === "cancelled") {
       throw new AgenticLoopCancelledError(
         "Run was cancelled while waiting for approval.",
       );
-    } else if (approvalOutcome.outcome === "aborted") {
-      throw PermissionGateError.fromDeny("Approval request was aborted.");
     } else {
-      throw PermissionGateError.fromDeny("Approval request was denied.");
+      throw PermissionGateError.fromDecision(approvalOutcome.outcome);
     }
   }
 
