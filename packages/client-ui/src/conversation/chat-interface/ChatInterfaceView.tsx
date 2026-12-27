@@ -190,6 +190,11 @@ export const ChatInterfaceView = forwardRef<
       <div
         ref={scrollRef}
         data-transcript={!props.showHeroComposer || undefined}
+        onScroll={({ currentTarget }) => {
+          // An inactive scroll timeline can retain the previous thread's fade.
+          const top = Math.max(0, Math.min(64, currentTarget.scrollTop));
+          currentTarget.style.setProperty("--lc-transcript-edge", top + "px");
+        }}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4"
       >
         {props.showHeroComposer ? (
