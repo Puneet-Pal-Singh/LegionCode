@@ -2,7 +2,7 @@ import { RunIdSchema } from "@repo/platform-protocol";
 import { GitServiceError } from "./errors.js";
 import type { GitCommandExecutor } from "./executor.js";
 import { parsePorcelainV2Status } from "./status.js";
-import type { GitStageInput, GitStagedSelection } from "./types.js";
+import type { GitFilesystemContext, GitStageInput, GitStagedSelection } from "./types.js";
 import { validateExplicitRepoPaths, validateWorkspaceRoot } from "./validation.js";
 
 // One observation binds the named HEAD, both object IDs, modes and XY state.
@@ -21,7 +21,15 @@ export function selectionConflict(): GitServiceError {
   );
 }
 
-export function validateSelection(paths: readonly string[], status: string): GitStagedSelection {
+export function validateSelection(
+  workspace: GitFilesystemContext,
+  paths: readonly string[],
+  status: string,
+  expiresAt: number,
+): GitStagedSelection {
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+    throw new GitServiceError("git_artifact_conflict", "The staged selection expired. Review it again before committing.");
+  }
   const selected = new Set(paths);
   if (selected.size !== paths.length || !status.endsWith("\0") || status.includes("\0! ") || status.includes("\uFFFD")) {
     throw selectionConflict();
@@ -34,24 +42,30 @@ export function validateSelection(paths: readonly string[], status: string): Git
         !selected.delete(entry.path))) {
     throw selectionConflict();
   }
-  return {
+  return Object.freeze({
+    runId: workspace.runId,
+    filesystemRoot: workspace.filesystemRoot,
+    expiresAt,
     status,
     branchName: branch.head,
     head: branch.oid === "(initial)" ? "unborn:refs/heads/" + branch.head : branch.oid,
-  };
+  });
 }
 
 export async function readStagedSelection(
   executor: GitCommandExecutor,
   input: GitStageInput,
+  expiresAt: number,
 ): Promise<GitStagedSelection> {
   const paths = validateExplicitRepoPaths(input.paths);
+  const runId = RunIdSchema.parse(input.workspace.runId);
+  const filesystemRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
   const result = await executor.execute({
-    runId: RunIdSchema.parse(input.workspace.runId),
-    cwd: validateWorkspaceRoot(input.workspace.filesystemRoot),
+    runId,
+    cwd: filesystemRoot,
     args: [...STAGED_SELECTION_ARGS, ...paths],
     readOnlyProbe: true,
   });
   if (result.exitCode !== 0 || result.indexPublication || result.stderr) throw selectionConflict();
-  return validateSelection(paths, result.stdout);
+  return validateSelection({ runId, filesystemRoot }, paths, result.stdout, expiresAt);
 }

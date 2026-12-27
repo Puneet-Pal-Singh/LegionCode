@@ -1,5 +1,6 @@
 import type { Sandbox } from "../ports/Sandbox";
 import {
+  DEFAULT_GIT_COMMAND_TIMEOUT_MS,
   DefaultGitService,
   GitServiceError,
   type GitFileLineCount,
@@ -941,7 +942,9 @@ export class GitPlugin implements IPlugin {
       "git.commit",
     );
     const selection = { workspace: { runId, filesystemRoot: worktree }, paths };
-    const expectedSelection = await gitService.readStagedSelection(selection);
+    // Include selection capture and identity resolution in the publication budget.
+    const expiresAt = Date.now() + DEFAULT_GIT_COMMAND_TIMEOUT_MS;
+    const expectedSelection = await gitService.readStagedSelection(selection, expiresAt);
 
     const commitIdentityResult = await this.ensureCommitIdentity(
       sandbox,

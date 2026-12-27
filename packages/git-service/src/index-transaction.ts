@@ -1,4 +1,5 @@
-import { COMMIT_HOOK_FAILURE, GUARDED_COMMIT_HOOK } from "./commit-hook.js";
+import { COMMIT_HOOK_FAILURE, guardedCommitHook } from "./commit-hook.js";
+import { DIRECT_REF_HOOK } from "./direct-ref-hook.js";
 import { GitServiceError } from "./errors.js";
 import { STAGED_SELECTION_ARGS } from "./staged-selection.js";
 import {
@@ -290,7 +291,13 @@ if (!input.indexTransaction) {
       };
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(terminalTree)) conflict();
       if (direct) {
-        if (!selection || selection.head !== beforeHead || selection.branchName !== branchName) conflict();
+        if (!selection || selection.head !== beforeHead || selection.branchName !== branchName) conflict();${selection ? String.raw`
+        if (selection.runId !== input.runId || selection.filesystemRoot !== input.cwd ||
+            !Number.isSafeInteger(selection.expiresAt) || Date.now() >= selection.expiresAt) conflict();
+        // Older Git silently ignores reference-transaction. Reject before commit.
+        const version = /^git version (\d+)\.(\d+)\./.exec(await required(["--version"]));
+        if (!version || Number(version[1]) < 2 || (version[1] === "2" && Number(version[2]) < 28))
+          throw new Error("Direct commits require Git reference-transaction hook support");` : ""}
         const selected = await run(probe, privateIndex);
         if (selected.exitCode !== 0 || selected.stderr || selected.stdout !== selection.status) conflict();
       }
@@ -367,9 +374,11 @@ if (!input.indexTransaction) {
         const originalHooks = resolved.stdout.slice(0, -1);
         fs.mkdirSync(hooks, { mode: 0o700 });
         fs.writeFileSync(path.join(hooks, "package.json"), JSON.stringify({ type: "commonjs" }), { mode: 0o600 });
-        fs.writeFileSync(path.join(hooks, "guard.json"), JSON.stringify({ originalHooks, cwd: input.cwd, index: commitIndex, commitTree, beforeHead, branchName, probe, savedIndex, selection }), { mode: 0o600 });
-        const wrapper = ${JSON.stringify(GUARDED_COMMIT_HOOK)};
-        for (const name of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "reference-transaction", "post-index-change"]) fs.writeFileSync(path.join(hooks, name), wrapper, { mode: 0o700 });
+        fs.writeFileSync(path.join(hooks, "guard.json"), JSON.stringify({ originalHooks, cwd: input.cwd, index: commitIndex, commitTree, beforeHead, branchName, probe, savedIndex, selection${selection ? `,
+          identity: args[1].slice("user.name=".length) + " <" + args[3].slice("user.email=".length) + ">",
+          message: args[7], lockPath, lockDev: lockIdentity.dev, lockIno: lockIdentity.ino` : ""} }), { mode: 0o600 });
+        const wrapper = ${JSON.stringify(guardedCommitHook(selection))};
+        for (const name of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "reference-transaction", "post-index-change"]) fs.writeFileSync(path.join(hooks, name), ${selection ? `name === "reference-transaction" ? ${JSON.stringify(DIRECT_REF_HOOK)} : ` : ""}wrapper, { mode: 0o700 });
         commitArgs = ["-c", "core.hooksPath=" + hooks, ...commitArgs];
       }
     }
@@ -390,7 +399,9 @@ if (!input.indexTransaction) {
     if (result.exitCode === 0) {
       committed = true;
       const commitSha = await headState();
-      if (commitSha.startsWith("unborn:")) throw new Error("Git did not produce a commit");
+      if (commitSha.startsWith("unborn:")) throw new Error("Git did not produce a commit");${selection ? `
+      if (fs.readFileSync(path.join(hooks, "candidate"), "utf8") !== commitSha)
+        throw new Error("Direct commit did not match the prepared ref update");` : ""}
       result = { ...result, commitSha, branchName };
       {
         const actual = await run(["show", "-s", "--no-notes", "--format=%T%x00%P", commitSha, "--"], undefined, true);

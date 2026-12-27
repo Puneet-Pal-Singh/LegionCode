@@ -2,7 +2,7 @@ export const COMMIT_HOOK_FAILURE = "A repository hook rejected the commit or fai
 
 // Installed in the private transaction directory. Run the repository hook
 // first, then check the entire proposed tree against the selected entries.
-export const GUARDED_COMMIT_HOOK = String.raw`#!/usr/bin/env node
+export const guardedCommitHook = (direct: boolean) => String.raw`#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
@@ -13,7 +13,12 @@ const fail = kind => {
   fs.writeFileSync(path.join(__dirname, kind), name, { mode: 0o600 });
   process.exit(1);
 };
-// Git disables repository hooks at /dev/null. Keep the transaction guards active.
+${direct ? `// Pin the Git process that will publish the commit. Git invokes configured
+// hooks itself, so a marker passed only to filesystem hooks misses their children.
+if (name === "pre-commit") {
+  fs.writeFileSync(path.join(__dirname, "publisher"), String(process.ppid), { flag: "wx", mode: 0o600 });
+}
+` : ""}// Git disables repository hooks at /dev/null. Keep the transaction guards active.
 let executable = config.originalHooks !== "/dev/null";
 try {
   if (executable) fs.accessSync(original, fs.constants.X_OK);

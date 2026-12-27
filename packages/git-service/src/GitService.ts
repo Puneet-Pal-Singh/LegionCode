@@ -362,8 +362,8 @@ export class DefaultGitService {
     return await this.mutateExplicitPaths(input, "reset", "HEAD");
   }
 
-  readStagedSelection(input: GitStageInput) {
-    return readStagedSelection(this.executor, input);
+  readStagedSelection(input: GitStageInput, expiresAt: number) {
+    return readStagedSelection(this.executor, input, expiresAt);
   }
 
   async commit(input: GitCommitInput): Promise<GitCommitResult> {
@@ -391,9 +391,13 @@ export class DefaultGitService {
     if (direct !== (input.expectedSelection !== undefined)) {
       throw new GitServiceError("invalid_git_input", "Provide exactly one captured staged selection or immutable artifact");
     }
-    const expectedSelection = input.expectedSelection
-      ? validateSelection(paths, input.expectedSelection.status)
+    const captured = input.expectedSelection;
+    const expectedSelection = captured
+      ? validateSelection({ runId, filesystemRoot: workspaceRoot }, paths, captured.status, captured.expiresAt)
       : undefined;
+    if (direct && (!expectedSelection || !captured || captured.runId !== runId ||
+        captured.filesystemRoot !== workspaceRoot || captured.head !== expectedSelection.head ||
+        captured.branchName !== expectedSelection.branchName)) throw selectionConflict();
     const args = [
       "-c", `user.name=${input.author.name}`,
       "-c", `user.email=${input.author.email}`,
