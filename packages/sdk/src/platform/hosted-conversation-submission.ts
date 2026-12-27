@@ -15,16 +15,21 @@ type NativeSelection = {
 
 /** Pin the reviewed credential revision, never a later resolution or a stable account ID. */
 export function approvedNativeHandoff(
-  admissionId: string | undefined,
+  approval: string | undefined | (NativeSelection & { admissionId: string }),
   reviewed: NativeSelection & { admissionId?: string },
   resolved: NativeSelection,
 ) {
+  const builder = typeof approval === "object" ? approval : undefined;
+  const admissionId = typeof approval === "string" ? approval : builder?.admissionId;
   if (!admissionId || reviewed.admissionId !== admissionId ||
+      (builder && (builder.providerId !== reviewed.providerId || builder.modelId !== reviewed.modelId ||
+        builder.credentialId !== reviewed.credentialId)) ||
       reviewed.providerId !== resolved.providerId || reviewed.modelId !== resolved.modelId ||
       reviewed.credentialId !== resolved.credentialId) {
     throw new Error("The reviewed model or account changed. Review the handoff again.");
   }
-  return { handoffContext: "approved_only", expectedCredentialId: admissionId } as const;
+  // Send and review pins the builder without resetting its conversation history.
+  return { expectedCredentialId: admissionId, ...(!builder ? { handoffContext: "approved_only" as const } : {}) };
 }
 
 export interface HostedConversationSubmissionBindings {
@@ -98,7 +103,8 @@ function assertReservedSubmissionEnvelope(
     !scope ||
     body.handoffContext !== request.handoffContext ||
     body.expectedCredentialId !== request.expectedCredentialId ||
-    (request.handoffContext && (!request.expectedCredentialId || request.harnessSelection?.selection ||
+    (request.handoffContext && !request.expectedCredentialId) ||
+    (request.expectedCredentialId && (request.harnessSelection?.selection || (body.harnessSelection as ChatRequestBody["harnessSelection"])?.selection ||
       body.providerId !== request.providerId || body.modelId !== request.modelId)) ||
     body.sessionId !== attempt.sessionId ||
     body.runId !== scope.runId ||

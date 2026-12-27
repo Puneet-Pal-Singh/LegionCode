@@ -79,6 +79,7 @@ export { ApprovalDock } from "./conversation/approval/ApprovalDock.js";
 export { getDisplayedApprovalDecisions } from "./conversation/approval/approvalDecisions.js";
 export { TurnControls } from "./conversation/TurnControls.js";
 export { ChatInputBar, type ChatInputBarProps } from "./conversation/ChatInputBar.js";
+export type { ReviewedBuilder } from "./harness/team/TeamPlanner.js";
 export { useHostedNativeConversation } from "./conversation/hosted/useHostedNativeConversation.js";
 export { captureHostedNativeDraft, HostedFirstTurnRepositoryMismatchError } from "./conversation/hosted/hostedNativeConversation.js";
 export type {

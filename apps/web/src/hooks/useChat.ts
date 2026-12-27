@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { Message } from "@ai-sdk/react";
 import type { ProductMode, RunMode } from "@repo/shared-types";
 import type { PlatformHttpTransportOptions } from "@legioncode/sdk";
@@ -21,10 +21,7 @@ export interface UseChatResult {
   optimisticUserMessageId: string | null;
   input: string;
   handleInputChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void;
-  handleSubmit: (
-    e?: FormEvent,
-    attachments?: ChatSubmitAttachments,
-  ) => Promise<boolean>;
+  handleSubmit: ReturnType<typeof useChatCore>["handleSubmit"];
   submitFollowUp: (
     text: string,
     attachments: ChatSubmitAttachments | undefined,

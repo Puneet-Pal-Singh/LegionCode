@@ -187,6 +187,12 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     capture.original = original;
     const operation = original.then((outcome) => {
       if (!isCurrent()) return false;
+      if (outcome.status === "cancelled" && outcome.admission === "credential-rejected" &&
+          !capture.accepted && owner.sessions.get(session.id) === capture) {
+        // Keep the editable composer draft. A fresh review must create a new capture.
+        owner.sessions.delete(session.id);
+        return false;
+      }
       if (outcome.scope && scopeMatches(capture, outcome.scope)) capture.expectedScope = outcome.scope;
       if (outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission === "accepted")) {
         accept(capture);

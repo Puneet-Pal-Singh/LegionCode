@@ -3,6 +3,7 @@ import {
   ChatErrorNotice,
   ConversationContinuationNotice,
   type ChatErrorNoticeProps,
+  type ChatInputBarProps,
   type ComposerDelivery,
 } from "@legioncode/client-ui";
 import type {
@@ -44,10 +45,7 @@ interface ChatComposerControlsProps {
   input: string;
   onInputChange: (value: string) => void;
   onContinue?: (text: string, admissionId?: string) => Promise<boolean>;
-  onSubmit: (
-    attachments?: ChatSubmitAttachments,
-    delivery?: ComposerDelivery,
-  ) => Promise<boolean>;
+  onSubmit: ChatInputBarProps["onSubmit"];
   onFollowUpSubmit?: (
     attachments: ChatSubmitAttachments | undefined,
     delivery: ComposerDelivery,
