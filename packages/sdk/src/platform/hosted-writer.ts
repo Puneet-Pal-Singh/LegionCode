@@ -157,14 +157,24 @@ export async function launchHostedWriter(client: AppServerClient,
   const clientMessageId = "writer_" + key;
   launching.add(key);
   let dispatched = false;
+  // Some Desktop transports have no request timeout. Race each step, including
+  // reservation and reconciliation, so a late result cannot restart the launch.
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
+  const timeout = new Promise<never>((_, reject) => {
+    deadline = setTimeout(() => {
+      expired = true;
+      reject(new HostedWriterError(dispatched || prior?.envelope
+        ? uncertain : "Writer preparation timed out. Check the child chat and retry this assignment."));
+    }, 60_000);
+  });
+  const bounded = <T>(step: Promise<T>) => Promise.race([step, timeout]);
   const checkOwner = () => requireWriter(!signal?.aborted, "Writer launch cancelled. Refresh sessions.");
   try {
     checkOwner();
-    const sessions = await client.listSessions({ includeActivity: true });
+    const sessions = await bounded(client.listSessions({ includeActivity: true }));
     const parent = parentOf(sessions, link);
-    const archived = await client.listArchivedSessions();
+    const archived = await bounded(client.listArchivedSessions());
     const existing = [...sessions, ...archived];
     const prepared = existing.find(item => item.id.toLowerCase() === key);
     const others = existing.filter(item => item !== prepared);
@@ -177,12 +187,12 @@ export async function launchHostedWriter(client: AppServerClient,
       if (prior.envelope && prior.identity) {
         const scope = { ...prior.identity, sessionId, runId };
         requireWriter(prepared.threadId === scope.threadId, uncertain);
-        const admitted = await client.getTurnScope({ sessionId, runId }, signal).catch(error => {
+        const admitted = await bounded(client.getTurnScope({ sessionId, runId }, signal).catch(error => {
           if (error instanceof ConversationScopeHttpError && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED") return null;
           throw new HostedWriterError(uncertain);
-        });
+        }));
         if (admitted) requireWriter(sameConversationScope(scope, { ...admitted, sessionId, runId }), uncertain);
-        if (admitted || await reconcileRetainedSubmission(client, scope)) {
+        if (admitted || await bounded(reconcileRetainedSubmission(client, scope))) {
           pending.delete(key);
           return { session: prepared, scope };
         }
@@ -193,32 +203,32 @@ export async function launchHostedWriter(client: AppServerClient,
       const ids = new Set(existing.filter(row => row.writer?.parentSessionId === parent.id).map(row => row.id));
       requireWriter(ids.size < 8, "This chat has eight writers including archived chats. Start a new conversation for more builds.");
     }
-    const project = await projectFor(client, parent, signal);
+    const project = await bounded(projectFor(client, parent, signal));
     checkOwner();
     const placement = { workspaceId, environmentId };
     const selection = writer.target.harness === "native" ? null : writer.target;
-    if (selection) await checkTarget(client, placement, selection);
-    if (target.harness === "native") await checkProvider(client, parent, target);
+    if (selection) await bounded(checkTarget(client, placement, selection));
+    if (target.harness === "native") await bounded(checkProvider(client, parent, target));
     checkOwner();
     const attempt = prior ?? { request, branch: link.branch ?? project.selectedBranch, commandId: crypto.randomUUID() };
     pending.set(key, attempt);
-    const created = prepared ?? await client.createSession({
+    const created = prepared ?? await bounded(client.createSession({
       sessionId, workspaceId, repository: parent.repository, mode: "build",
       title: "Build " + sessionId.slice(0, 6) + " · " + writer.label, writer,
-    });
+    }));
     verifyChild(parent, created, link, writer);
     requireWriter(!others.some(item => item.taskId === created.taskId),
       "The writer needs an independent task. Refresh sessions.");
 
     checkOwner();
-    const identity = attempt.identity ??= await client.reserveTurnScope({ sessionId, runId, clientMessageId });
+    const identity = attempt.identity ??= await bounded(client.reserveTurnScope({ sessionId, runId, clientMessageId }));
     const { threadId } = identity;
     requireWriter(identity.workspaceId === workspaceId && threadId !== parent.threadId &&
       (!created.threadId || created.threadId === threadId) && !identity.revisionOfTurnId && !identity.continuationOfTurnId,
     "Could not confirm a new writer thread. Refresh sessions.");
     requireWriter(!others.some(item => item.threadId === threadId),
       "The writer needs an independent thread. Refresh sessions.");
-    const childProject = await projectFor(client, { ...created, threadId }, signal);
+    const childProject = await bounded(projectFor(client, { ...created, threadId }, signal));
     const { repository, selectedBranch } = project;
     requireWriter(childProject.repository.id === repository.id && childProject.selectedBranch === selectedBranch,
       "The project or branch changed. Review the child session.");
@@ -229,18 +239,18 @@ export async function launchHostedWriter(client: AppServerClient,
       receipt.environmentId === environmentId && receipt.workspaceId === workspaceId;
     const changed = "The writer selection changed. Review the child agent before sending.";
     checkOwner();
-    const previous = await client.readHarnessSelection(owner);
+    const previous = await bounded(client.readHarnessSelection(owner));
     checkOwner();
     requireWriter(matches(previous), changed);
-    const selected = selection && previous.revision === 0 && !previous.selection ? await client.selectHarness({
+    const selected = selection && previous.revision === 0 && !previous.selection ? await bounded(client.selectHarness({
       ...owner, clientCommandId: attempt.commandId, expectedRevision: 0, selection,
-    }) : previous;
+    })) : previous;
     const expected = (receipt: HarnessSelectionResponse) => matches(receipt) &&
       (selection ? receipt.revision === 1 && sameTarget(receipt.selection, selection)
         : receipt.revision === 0 && receipt.selection === null);
     requireWriter(expected(selected), changed);
     checkOwner();
-    const current = await client.listSessions({ includeActivity: true });
+    const current = await bounded(client.listSessions({ includeActivity: true }));
     const liveParent = parentOf(current, link);
     requireWriter(liveParent.taskId === parent.taskId && liveParent.userId === parent.userId &&
       liveParent.repository === parent.repository && liveParent.threadId === parent.threadId,
@@ -249,15 +259,15 @@ export async function launchHostedWriter(client: AppServerClient,
     verifyChild(liveParent, child, link, writer);
     requireWriter(child.threadId === threadId && child.taskId === created.taskId &&
       !current.some(item => item.id !== sessionId && (item.taskId === child.taskId || item.threadId === threadId)), changed);
-    const live = await client.readHarnessSelection(owner);
+    const live = await bounded(client.readHarnessSelection(owner));
     requireWriter(expected(live), changed);
     checkOwner();
-    const latest = await projectFor(client, child, signal);
+    const latest = await bounded(projectFor(client, child, signal));
     requireWriter(latest.repository.id === repository.id && latest.selectedBranch === selectedBranch,
       "The project or branch changed. Review the child session.");
     checkOwner();
     if (target.harness === "native") {
-      const resolved = await client.resolveProviderPreferences(undefined, { providerId: target.providerId, modelId });
+      const resolved = await bounded(client.resolveProviderPreferences(undefined, { providerId: target.providerId, modelId }));
       requireWriter(resolved.credentialId === target.credentialId && resolved.modelId === modelId &&
         resolved.providerId === target.providerId, changed);
       checkOwner();
@@ -278,13 +288,7 @@ export async function launchHostedWriter(client: AppServerClient,
       requireWriter(!attempt.envelope || attempt.envelope === envelope, "The writer request changed. Check the child chat.");
       return attempt.envelope ??= envelope;
     });
-    // The transport has no default submit timeout. Keep a lost receipt retryable.
-    const ack = await Promise.race([submission, new Promise<never>((_, reject) => {
-      deadline = setTimeout(() => {
-        expired = true;
-        reject(new HostedWriterError(uncertain));
-      }, 60_000);
-    })]);
+    const ack = await bounded(submission);
     requireWriter(ack.httpStatus >= 200 && ack.httpStatus < 300 &&
       ack.runtimeStatus >= 200 && ack.runtimeStatus < 300 && ack.runId === runId &&
       ack.threadId === threadId && ack.turnId === identity.turnId && ack.runAttemptId === identity.runAttemptId, uncertain);
