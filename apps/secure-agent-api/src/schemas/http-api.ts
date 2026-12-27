@@ -97,7 +97,7 @@ export const OriginalCheckoutScopeSchema = z.object({
   checkoutId: z.string().regex(/^checkout_[a-zA-Z0-9_-]{1,128}$/),
   workspaceScope: z.object({
     workspaceId: originalId, runAttemptId: originalId, threadId: originalId,
-    turnId: originalId, runId: z.string().regex(/^run_[a-zA-Z0-9][a-zA-Z0-9_-]{5,127}$/),
+    turnId: originalId, runId: z.string().max(128).regex(/^run_[a-zA-Z0-9][a-zA-Z0-9_-]{5,127}$/),
   }).strict(),
 }).strict();
 export type OriginalCheckoutScope = z.infer<typeof OriginalCheckoutScopeSchema>;
