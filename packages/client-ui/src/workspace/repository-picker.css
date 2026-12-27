@@ -1,30 +1,4 @@
-/* An outer filter would prevent the panel from blurring the workspace itself. */
-.lc-picker-overlay:has(> .lc-repository-picker) {
-  backdrop-filter: none;
-  background-color: rgb(0 0 0 / 32%);
-}
-
-.lc-repository-picker {
-  color: var(--lc-color-text-primary);
-  background: #111;
-  border: 1px solid rgb(255 255 255 / 9%);
-  border-radius: 9px;
-  box-shadow: 0 12px 32px rgb(0 0 0 / 48%);
-}
-
-@supports (backdrop-filter: blur(1px)) {
-  .lc-repository-picker {
-    background: rgb(20 20 20 / 84%);
-    backdrop-filter: blur(18px) saturate(130%);
-  }
-}
-
 .lc-repository-picker button:enabled { cursor: pointer; }
-.lc-repository-picker button:focus-visible {
-  outline: 1px solid white;
-  outline-offset: -1px;
-  box-shadow: none;
-}
 
 .lc-repository-search {
   display: flex;
@@ -33,9 +7,8 @@
   min-height: 3rem;
   margin-top: .6rem;
   color: var(--lc-color-text-secondary);
-  border-bottom: 1px solid rgb(255 255 255 / 8%);
 }
-.lc-repository-search:focus-within { border-color: #3569e8; }
+.lc-repository-search:focus-within { outline: 2px solid var(--lc-color-focus); outline-offset: 2px; }
 
 .lc-repository-list {
   flex: 1 1 auto;
@@ -45,7 +18,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: #444 transparent;
+  scrollbar-color: var(--lc-color-text-tertiary) transparent;
 }
 
 .lc-repository-row {
@@ -57,8 +30,8 @@
   padding: .6rem .75rem;
   text-align: left;
   color: var(--lc-color-text-secondary);
-  border-radius: 5px;
+  border-radius: 8px;
 }
-.lc-repository-row:hover { background: rgb(255 255 255 / 5%); }
-.lc-repository-row[aria-pressed=true] { background: rgb(255 255 255 / 9%); }
+.lc-repository-row:hover { background: color-mix(in srgb, var(--lc-color-text-primary) 5%, transparent); }
+.lc-repository-row[aria-pressed=true] { background: color-mix(in srgb, var(--lc-color-text-primary) 9%, transparent); }
 .lc-repository-row > svg:last-child { grid-column: 4; }

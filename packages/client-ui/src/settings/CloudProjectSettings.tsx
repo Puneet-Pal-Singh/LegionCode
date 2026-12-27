@@ -58,7 +58,7 @@ export function CloudProjectSettings({ project, onAdd }: {
         read={project.client.getRepositoryContents} />
     </div>}
     <dialog ref={dialog} aria-label="Cloud project settings"
-      className="fixed inset-0 m-auto max-w-[min(42rem,94vw)] w-full bg-transparent text-zinc-100 backdrop:bg-black/70"
+      className="lc-dialog-surface fixed inset-0 m-auto w-full max-w-[min(42rem,94vw)] border-0!"
       onCancel={event => event.preventDefault()} onClose={() => setOpen(false)}>
       {open && <HostedWorkspaceConfigurationForm editor={editor} onClose={() => {
         dialog.current?.close();
