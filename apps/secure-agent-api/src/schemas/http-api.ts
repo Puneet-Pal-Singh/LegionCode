@@ -81,6 +81,42 @@ export const SessionCreateResponseSchema = z.object({
 
 export type SessionCreateResponse = z.infer<typeof SessionCreateResponseSchema>;
 
+// Dedicated route: older create handlers strip unknown fields and could issue
+// an ordinary session. Only the authenticated admission service supplies scope.
+const originalId = z.string().regex(/^[A-Za-z0-9_.:-]{1,256}$/);
+export const OriginalCheckoutScopeSchema = z.object({
+  version: z.literal(1),
+  brainSessionId: originalId,
+  userId: originalId,
+  checkoutId: z.string().regex(/^checkout_[a-zA-Z0-9_-]{1,128}$/),
+  workspaceScope: z.object({
+    workspaceId: originalId, runAttemptId: originalId, threadId: originalId,
+    turnId: originalId, runId: originalId,
+  }).strict(),
+}).strict();
+export type OriginalCheckoutScope = z.infer<typeof OriginalCheckoutScopeSchema>;
+
+const originalReference = OriginalCheckoutScopeSchema.extend({
+  sessionId: z.string().regex(/^sess_oc_[0-9]+_[a-f0-9]{16}$/),
+  leaseId: z.string().regex(/^lease_[0-9a-f-]{36}$/),
+  sandboxId: z.string().regex(/^oc-[0-9a-f]{60}$/),
+  generation: z.literal(0),
+});
+export const OriginalCheckoutRequestSchema = z.discriminatedUnion("action", [
+  OriginalCheckoutScopeSchema.extend({ action: z.literal("issue") }),
+  originalReference.extend({ action: z.literal("start"), claim: z.literal("active") }),
+  originalReference.extend({ action: z.literal("inspect") }),
+]);
+export type OriginalCheckoutRequest = z.infer<typeof OriginalCheckoutRequestSchema>;
+export const OriginalCheckoutReadySchema = originalReference.extend({
+  state: z.literal("ready"), reservationId: z.string().uuid(),
+});
+export const OriginalCheckoutIssuedSchema = SessionCreateResponseSchema.pick({
+  sessionId: true, token: true, lease: true, expiresAt: true,
+}).extend({
+  state: z.literal("issued"), original: OriginalCheckoutScopeSchema,
+}).strict();
+
 export const SessionResumeRequestSchema = z
   .object({
     nativeSandboxBinding: NativeSandboxPhysicalBindingSchema.optional(),

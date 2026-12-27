@@ -12,6 +12,8 @@ import { SessionNativeArtifactCommitRequestSchema, SessionNativeBootstrapRequest
 
 import {
   SessionCreateRequestSchema,
+  OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema, OriginalCheckoutIssuedSchema,
+  type OriginalCheckoutScope,
   SessionResumeRequestSchema,
   SessionBorrowRequestSchema,
   ExecuteTaskRequestSchema,
@@ -56,6 +58,8 @@ const SESSION_TTL_MS = 3600000;
 const EXECUTION_NOT_IMPLEMENTED_CODE = "EXECUTION_NOT_IMPLEMENTED";
 
 interface SessionRecord {
+  originalCheckout?: { scope: OriginalCheckoutScope; state: "issued" | "starting" | "ready";
+    reservationId?: string; activeTask?: string };
   executionDomain?: ServerExecutionDomainBinding;
   nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
   nativeSandboxBinding?: NativeSandboxPhysicalBinding;
@@ -286,12 +290,13 @@ export async function authorizeSessionRequest(
   request: Request,
   runtime: RuntimeStub,
   sessionId: string,
+  allowOriginal = false,
 ): Promise<
   { ok: true; session: SessionRecord } | { ok: false; response: Response }
 > {
   const sessionStore = getRuntimeSessionStore(runtime);
   const session = await sessionStore?.getExecutionSession(sessionId);
-  if (!session || session.expiresAt <= Date.now()) {
+  if (!session || session.expiresAt <= Date.now() || (session.originalCheckout && !allowOriginal)) {
     return {
       ok: false,
       response: errorResponse(
@@ -542,6 +547,48 @@ function getExecutionLogSource(
   return undefined;
 }
 
+export async function handleOriginalCheckout(request: Request, runtime: RuntimeStub): Promise<Response> {
+  const parsed = OriginalCheckoutRequestSchema.safeParse(await request.json().catch(() => null));
+  const sessions = new URL(request.url).searchParams.getAll("session");
+  if (!parsed.success || sessions.length !== 1 || sessions[0] !== parsed.data.brainSessionId)
+    return errorResponse("Invalid original checkout request", "INVALID_REQUEST", 400);
+  const input = parsed.data;
+  const headers = { "Cache-Control": "private, no-store" };
+  try {
+    const store = getRuntimeSessionStore(runtime);
+    if (!store || typeof runtime.originalCheckout !== "function") throw new Error();
+    if (input.action === "issue") {
+      const { action: _action, ...scope } = input;
+      const sessionId = generateSessionId().replace("sess_", "sess_oc_");
+      const token = generateToken();
+      const createdAt = Date.now();
+      const workspaceScope = { ...scope.workspaceScope, root: "/home/sandbox/checkouts/" + scope.checkoutId };
+      const lease = await createSandboxLease({ workspaceScope, owner: sessionId,
+        correlationId: "secure-api:" + sessionId, now: createdAt });
+      lease.sandboxId = "oc-" + lease.sandboxId.slice(3);
+      const expiresAt = lease.expiresAt;
+      if (typeof runtime.issueOriginalCheckout !== "function") throw new Error();
+      await runtime.issueOriginalCheckout.call(runtime, sessionId, {
+        runId: workspaceScope.runId, taskId: "brain-session-" + scope.brainSessionId, repoPath: ".",
+        workspaceScope, token, lease, createdAt, expiresAt,
+      }, scope);
+      const stored = await store.getExecutionSession(sessionId);
+      if (stored?.originalCheckout?.state !== "issued" || stored.lease.leaseId !== lease.leaseId ||
+          stored.token !== token || stored.lease.sandboxId !== lease.sandboxId) throw new Error();
+      return jsonResponse(OriginalCheckoutIssuedSchema.parse({
+        state: "issued", original: scope, sessionId, token, lease, expiresAt,
+      }), 201, headers);
+    }
+    const auth = await authorizeSessionRequest(request, runtime, input.sessionId, true);
+    if (!auth.ok) return auth.response;
+    if (!auth.session.originalCheckout) throw new Error();
+    const result = await runtime.originalCheckout.call(runtime, input, auth.session.token);
+    return jsonResponse(OriginalCheckoutReadySchema.parse(result), 200, headers);
+  } catch {
+    return errorResponse("Original checkout unavailable", "ORIGINAL_CHECKOUT_UNAVAILABLE", 409);
+  }
+}
+
 export async function handleCreateSession(
   request: Request,
   runtime: RuntimeStub,
@@ -649,6 +696,14 @@ export async function handleBorrowSession(
         "SESSION_BORROW_UNAVAILABLE",
         503,
       );
+    }
+    if (session.originalCheckout) {
+      if (session.originalCheckout.state !== "ready" || session.originalCheckout.activeTask ||
+          typeof runtime.originalCheckout !== "function") throw new Error("Original checkout unavailable");
+      const { leaseId, sandboxId, generation } = session.lease;
+      OriginalCheckoutReadySchema.parse(await runtime.originalCheckout.call(runtime, {
+        ...session.originalCheckout.scope, sessionId, leaseId, sandboxId, generation, action: "inspect",
+      }, session.token));
     }
     let nativeCheckoutReady: unknown, nativeGitIdentity: unknown;
     if (validation.data.observeNativeGitIdentity) {
@@ -966,6 +1021,8 @@ export async function handleResumeSession(
         409,
       );
     }
+    if (sessionId.startsWith("sess_oc_"))
+      return errorResponse("Original checkout requires borrowing", "SESSION_BORROW_REQUIRED", 409);
     const rawSession =
       await getRuntimeSessionStore(runtime)?.getExecutionSession(sessionId);
     if (
@@ -1389,7 +1446,7 @@ export async function handleDeleteSession(
       return errorResponse("Invalid session ID", "INVALID_REQUEST", 400);
     }
 
-    const auth = await authorizeSessionRequest(request, runtime, sessionId);
+    const auth = await authorizeSessionRequest(request, runtime, sessionId, true);
     if (!auth.ok) {
       return auth.response;
     }

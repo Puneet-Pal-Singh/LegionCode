@@ -16,6 +16,7 @@ import { readNativeCheckoutDeployment } from "./core/NativeContainerDeploymentRe
 import { LaunchRateLimiter } from "./runtime/LaunchRateLimiter";
 import {
   handleCreateSession,
+  handleOriginalCheckout,
   handleNativeCheckoutBootstrap,
   handleNativeCheckoutSnapshot,
   handleNativeArtifactCommit,
@@ -205,6 +206,11 @@ export default {
             response = await handleCreateSession(request, stub);
           }
         }
+      } else if (url.pathname === "/api/v1/session/original-checkout" && request.method === "POST") {
+        const denied = enforceInternalServiceBinding(request, env)
+          ?? await enforceLaunchSafetyForRoute(request, env, "session_create")
+          ?? await enforceLaunchSafetyForRoute(request, env, "execute_task");
+        response = denied ?? await handleOriginalCheckout(request, stub);
       } else if (url.pathname === "/api/v1/session/native-bootstrap" && request.method === "POST") {
         const authResponse = enforceInternalServiceBinding(request, env);
         const safetyResponse = authResponse ?? await enforceLaunchSafetyForRoute(request, env, "execute_task");
