@@ -824,9 +824,7 @@ function AppContent() {
         onOpenChanges: activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity
           ? () => handleOpenReviewSidebar() : undefined,
         onOpenSources:
-          isSessionPersistenceReady(activeSession.persistenceStatus) &&
-          (activeSavedSources.images.length > 0 ||
-            activeSavedSources.status !== "ready")
+          isSessionPersistenceReady(activeSession.persistenceStatus)
             ? () =>
                 setSummaryActionRequest({
                   sessionId: activeSession.id,
