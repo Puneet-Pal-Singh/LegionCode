@@ -467,6 +467,11 @@ export function gitCommandRunnerArgs(
   input: GitCommandExecutionInput,
 ): string[] {
   const environment = gitCommandEnvironment({}, input.environment);
+  // Only immutable blob IDs may travel on stdin for a staged review.
+  if (input.stdin !== undefined && input.readOnlyProbe === true && !input.indexTransaction &&
+      JSON.stringify(input.args) === '["--no-lazy-fetch","--no-replace-objects","cat-file","--batch"]' &&
+      input.stdin.endsWith("\n") && input.stdin.slice(0, -1).split("\n").every(id => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(id)))
+    return gitRunnerArgs({ cwd: input.cwd, args: input.args, readOnlyProbe: true, stdin: input.stdin }, input.args);
   if (input.stdin !== undefined)
     throw new Error("Git host runner stdin requires a contained host callback");
   const wire = {

@@ -1034,18 +1034,23 @@ export class AgentRuntime extends DurableObject<Env> {
     };
     const executor = new SandboxGitCommandExecutor(runtime.sandbox,
       { runId: scope.runId, callId: request.toolCallId, borrowedLease: true }, "git.commit");
-    if (request.action.kind === "receipt") return reviewedCommit(this.ctx.storage, executor, request, verify);
-    let result: Awaited<ReturnType<typeof reviewedCommit>> | undefined;
+    if (request.action.kind === "receipt" || request.action.kind === "cancel")
+      return reviewedCommit(this.ctx.storage, executor, request, verify);
+    let originalOperation: ReturnType<typeof reviewedCommit> | undefined;
     const outcome = await runtime.composed.executionPort.executeTask(lease.leaseId, {
       taskId: request.toolCallId, lease, action: "git_commit", borrowedLease: true,
       params: { runId: scope.runId, action: "git_commit" },
     }, {
       reviewedCommit: async signal => {
-        result = await reviewedCommit(this.ctx.storage, executor, request, verify, signal);
+        originalOperation = reviewedCommit(this.ctx.storage, executor, request, verify, signal);
+        await originalOperation;
       },
     });
-    if (outcome.status !== "success" || !result) throw new Error("Commit operation unconfirmed");
-    return result;
+    // A task timeout only ends adapter delivery. A claimed publication may
+    // already have advanced the ref. Retain the original through receipt I/O.
+    if (!originalOperation || (request.action.kind === "prepare" && outcome.status !== "success"))
+      throw new Error("Commit operation unconfirmed");
+    return originalOperation;
   }
 
   async executeTask(
