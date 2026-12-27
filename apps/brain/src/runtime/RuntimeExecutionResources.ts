@@ -257,13 +257,22 @@ async function prepareOwnedRuntimeResources(
       userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
     }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native, onPhase);
     assertCanStartCheckout?.();
-    if (!native && !prepared && payload.input.mode === "plan") {
+    const repoOwner = selected.owner.toLowerCase();
+    const repoName = selected.repo.toLowerCase();
+    type Bootstrapper = NonNullable<RunEngineDependencies["workspaceBootstrapper"]>;
+    let verifyNewBuild: Bootstrapper["bootstrap"] | undefined;
+    const plan = payload.input.mode === "plan";
+    // Re-entry can include approved advances. Only a newly issued Build
+    // must still be at the exact authorized starting point.
+    if (!native && !prepared && (plan ||
+        (payload.input.mode === "build" && issued.issuance?.kind !== "existing"))) {
       onPhase?.("environment-bootstrap");
       const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
       const { issuance, workspaceScope, executionSession } = issued;
       const expected = claimedCheckout.checkout;
-      const unavailable = () => new DomainError("PLAN_CHECKOUT_UNAVAILABLE",
-        "The private repository checkout could not be verified for planning.", 409, false, payload.correlationId);
+      const unavailable = () => new DomainError(plan ? "PLAN_CHECKOUT_UNAVAILABLE" : "BUILD_CHECKOUT_UNAVAILABLE",
+        plan ? "The private repository checkout could not be verified for planning." :
+          "The new repository checkout could not be verified for this build.", 409, false, payload.correlationId);
       if (issuance?.kind !== "new" && issuance?.kind !== "existing") throw unavailable();
       const { snapshot } = issuance;
       if (!(bootstrapper instanceof WorkspaceBootstrapService) ||
@@ -271,8 +280,11 @@ async function prepareOwnedRuntimeResources(
           snapshot.provenance.kind !== "authorized_repository" ||
           snapshot.provenance.authorizedByUserId !== userIdFromExternalId(userId) ||
           snapshot.repository.provider !== "github" ||
-          snapshot.repository.owner?.toLowerCase() !== selected.owner.toLowerCase() ||
-          snapshot.repository.name.toLowerCase() !== selected.repo.toLowerCase() ||
+          snapshot.repository.owner?.toLowerCase() !== repoOwner ||
+          snapshot.repository.name.toLowerCase() !== repoName ||
+          (!plan && (snapshot.repository.canonicalUrl.toLowerCase() !== `https://github.com/${repoOwner}/${repoName}` ||
+            snapshot.provenance.resolvedRef !== `refs/heads/${snapshot.provenance.requestedRef}` ||
+            (selected.branch?.trim() && selected.branch.trim() !== snapshot.provenance.requestedRef))) ||
           snapshot.workspaceId !== expected.workspaceId || snapshot.snapshotId !== expected.snapshotId ||
           snapshot.authorizedTreeId !== expected.startTreeId || snapshot.authorizedCommitId !== issued.authorizedCommitId ||
           expected.status !== "active" || expected.workingBranch !== `task/${expected.checkoutId}` ||
@@ -316,20 +328,33 @@ async function prepareOwnedRuntimeResources(
       // URL cannot redirect credentials or substitute another repository.
       const request = { runId, mode: "read_only" as const,
         repositoryContext: { owner: selected.owner, repo: selected.repo, branch: selected.branch } };
-      const ready = await bootstrapper.preparePinnedCheckout(request, issuance.kind, assertActive, assertCanDispatch);
-      assertCanDispatch();
-      if (ready.status !== "ready") throw unavailable();
-      if (payload.resumeSnapshotRef) {
+      const verify = async (kind: typeof issuance.kind) => {
+        const result = await bootstrapper.preparePinnedCheckout(request, kind, assertActive, assertCanDispatch);
+        assertCanDispatch();
+        if (result.status !== "ready") throw unavailable();
+        if (!plan) {
+          // Check the materialized tree without setting the artifact baseline.
+          // Progress restoration and baseline capture still belong to the runner.
+          const git = new SecureGitArtifactClient(env, sessionId, runId, workspaceScope, executionSession, assertCanDispatch);
+          const tree = await git.captureWorktreeSnapshot();
+          await assertActive();
+          if (tree.headSha !== snapshot.authorizedCommitId || tree.treeSha !== snapshot.authorizedTreeId) throw unavailable();
+        }
+        return result;
+      };
+      await verify(issuance.kind);
+      if (!plan) {
+        // Setup authority ends here. A missing checkout at the runner is a
+        // failure, even if the same request just initialized it successfully.
+        verifyNewBuild = () => verify("existing");
+      } else if (payload.resumeSnapshotRef) {
         if (!issued.restoreWorkspaceProgress) throw unavailable();
         await issued.restoreWorkspaceProgress(assertCanDispatch);
-        const restored = await bootstrapper.preparePinnedCheckout(request, "existing", assertActive, assertCanDispatch);
-        assertCanDispatch();
-        if (restored.status !== "ready") throw unavailable();
+        await verify("existing");
       }
+      assertCanDispatch();
     }
     onPhase?.("artifacts");
-    const repoOwner = selected.owner.toLowerCase();
-    const repoName = selected.repo.toLowerCase();
     const artifactScope = Object.freeze({
       userId,
       workspaceId,
@@ -426,6 +451,7 @@ async function prepareOwnedRuntimeResources(
         throw new DomainError("NATIVE_BUILD_BASE_UNAVAILABLE", proof.message, 503, false, payload.correlationId);
       }
     }
+    const verifyBuild = native ? verifySignedBuildBase : verifyNewBuild;
     const snapshots = gitSnapshots ?? new SecureNativeRuntimeGitSnapshotPort({
       runId: RunIdSchema.parse(runId),
       turnId: identity.turnId,
@@ -445,12 +471,13 @@ async function prepareOwnedRuntimeResources(
         reviewedGit: native ? undefined : reviewedGitClient(env, userId, sessionId, claimedCheckout,
           () => orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId),
           () => resolveCommitIdentityForStoredOAuthSession(env, userId), attemptSignal),
-        workspaceBootstrapper: !native ? prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper : {
-          async bootstrap({ runId: requestedRunId, repositoryContext }) {
+        workspaceBootstrapper: !verifyBuild ? prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper : {
+          async bootstrap(request) {
+            const { runId: requestedRunId, repositoryContext } = request;
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||
               repositoryContext.repo?.toLowerCase() !== repoName || repositoryContext.branch !== selected.branch ||
               repositoryContext.baseUrl !== selected.baseUrl) return { status: "invalid-context" };
-            return verifySignedBuildBase();
+            return verifyBuild(request);
           },
         },
         approvalGrants: new BrainApprovalGrantReader(env),
