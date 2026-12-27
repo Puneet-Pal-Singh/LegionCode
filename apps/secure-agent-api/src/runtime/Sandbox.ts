@@ -380,25 +380,20 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     const owner = this.original;
     if (!owner || !bound) throw new Error("Original command unavailable");
     if (bound.action === "restore") {
-      // Stop or actor loss during the durable command write must fence the
-      // patch. Only the live producer can confirm this specific dispatch.
+      // Uncertain ownership leaves the command pending for quarantine. Finish
+      // all metadata I/O before asking the live producer to confirm dispatch.
+      if (bound.phase === "reserve" ? !!scratch : scratch?.id !== bound.index)
+        throw new Error("Original index reservation changed");
+      const before = bound.phase === "reserve" ? await this.restoreFiles(root) : undefined;
+      if (scratch) await this.verifyRestoreFiles(root, scratch);
       try {
         if (!confirmRestore) throw new Error("Missing restoration owner");
         checkRestore();
         await confirmRestore();
-      } catch {
-        await onExit();
-        throw new Error("Original restoration revoked");
-      }
-      const before = bound.phase === "reserve" ? await this.restoreFiles(root) : undefined;
-      if (scratch) await this.verifyRestoreFiles(root, scratch);
-      try {
-        // No await from this read through container.exec. Stop either owns
+        // No await from confirmation through container.exec. Stop either owns
         // the slot already or observes that apply may have started.
         const live = checkRestore();
         if (live.restoreState === "started") throw new Error("Original restoration spent");
-        if (bound.phase === "reserve" ? !!scratch : scratch?.id !== bound.index)
-          throw new Error("Original index reservation changed");
         if (bound.phase === "apply")
           storage.kv.put("checkout:operation", { ...live, restoreState: "started" });
       } catch {
