@@ -16,6 +16,14 @@ export class PostgresRuntimeEventInboxRepository
 {
   constructor(private readonly client: SqlClient) {}
 
+  async find(source: RuntimeEventInboxEntry["source"], idempotencyKey: string) {
+    const result = await this.client.query(
+      `SELECT ${RETURNING_RUNTIME_EVENT_INBOX_COLUMNS} FROM runtime_event_inbox
+       WHERE source = $1 AND idempotency_key = $2`, [source, idempotencyKey],
+    );
+    return result.rows[0] ? mapRuntimeEventInboxRow(result.rows[0]) : null;
+  }
+
   async accept(
     event: InternalRuntimeEventRequest,
   ): Promise<RuntimeEventInboxAcceptResult> {

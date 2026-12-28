@@ -36,6 +36,7 @@ export interface RuntimeEventInboxAcceptResult {
 }
 
 export interface RuntimeEventInboxRepository {
+  find(source: RuntimeEventSource, idempotencyKey: string): Promise<RuntimeEventInboxEntry | null>;
   accept(
     event: InternalRuntimeEventRequest,
   ): Promise<RuntimeEventInboxAcceptResult>;

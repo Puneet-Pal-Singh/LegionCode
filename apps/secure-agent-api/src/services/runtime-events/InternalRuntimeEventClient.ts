@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
   buildRuntimeEventSignatureBase,
@@ -48,8 +49,17 @@ export class InternalRuntimeEventClient implements RuntimeEventPublisher {
       throw new Error("Plan producer unavailable");
   }
 
+  async lookupPlan(event: InternalRuntimeEventRequest) {
+    if (event.eventType !== "runtime.plan.prepared") throw new Error("Plan receipt required");
+    await this.send(event, true);
+  }
+
   async publish(event: InternalRuntimeEventRequest): Promise<void> {
-    const rawBody = JSON.stringify(event);
+    await this.send(event, false);
+  }
+
+  private async send(event: InternalRuntimeEventRequest, lookup: boolean) {
+    const rawBody = JSON.stringify(lookup ? { lookup: event } : event);
     const timestamp = String(this.now());
     const signature = await signRuntimeEvent(
       this.config.secret,
@@ -59,7 +69,9 @@ export class InternalRuntimeEventClient implements RuntimeEventPublisher {
     const startedAt = Date.now();
     const response = await this.config.brain.fetch(BRAIN_RUNTIME_EVENT_URL, {
       method: "POST",
+      ...(event.eventType === "runtime.plan.prepared" ? { redirect: "manual" as const } : {}),
       headers: {
+        ...(lookup ? { "X-Plan-Receipt": "lookup" } : {}),
         "Content-Type": "application/json",
         [INTERNAL_RUNTIME_EVENT_TIMESTAMP_HEADER]: timestamp,
         [INTERNAL_RUNTIME_EVENT_SIGNATURE_HEADER]: signature,
@@ -67,12 +79,11 @@ export class InternalRuntimeEventClient implements RuntimeEventPublisher {
       body: rawBody,
     });
 
-    // Only a newly processed, matching signed insertion can release custody.
-    // An ambiguous delivery leaves the physical checkout private.
     if (event.eventType === "runtime.plan.prepared") {
-      if (response.redirected || response.status !== 202 || !z.object({
-        accepted: z.literal(true), inserted: z.literal(true), status: z.literal("processed"),
-        eventId: z.string().min(1), receiptKey: z.literal(event.idempotencyKey),
+      const inserted = response.status === 202 && !lookup;
+      if (response.redirected || (!inserted && response.status !== 200) || !z.object({
+        accepted: z.literal(true), inserted: z.literal(inserted), status: z.literal("processed"),
+        eventId: z.string().min(1), receipt: z.unknown().refine(value => isDeepStrictEqual(value, event)),
       }).strict().safeParse(await response.json()).success)
         throw new Error("Saved Plan completion unconfirmed");
       return;

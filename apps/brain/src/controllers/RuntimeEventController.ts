@@ -40,12 +40,9 @@ export class RuntimeEventController {
           method: "POST", headers: { "X-Plan-Confirmation": requestId },
         }) as unknown as Response;
       }
-      const result = await dependencies.withService(env, (service) =>
-        service.accept({
-          rawBody,
-          headers: request.headers,
-        }),
-      );
+      const input = { rawBody, headers: request.headers };
+      const result = await dependencies.withService(env, service =>
+        request.headers.get("X-Plan-Receipt") === "lookup" ? service.lookupPlan(input) : service.accept(input));
 
       return jsonResponse(request, env, toResponseBody(result), {
         status: result.inserted ? 202 : 200,
@@ -62,13 +59,14 @@ function toResponseBody(result: RuntimeEventInboxAcceptResult): {
   eventId: string;
   status: string;
 } {
+  const { source, eventType, idempotencyKey, payloadSchemaVersion, payload } = result.entry;
   return {
     accepted: true,
     inserted: result.inserted,
     eventId: result.entry.id,
     status: result.entry.status,
     ...(result.entry.eventType === "runtime.plan.prepared"
-      ? { receiptKey: result.entry.idempotencyKey } : {}),
+      ? { receipt: { source, eventType, idempotencyKey, payloadSchemaVersion, payload } } : {}),
   };
 }
 

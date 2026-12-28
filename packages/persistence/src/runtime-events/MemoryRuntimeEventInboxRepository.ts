@@ -12,6 +12,10 @@ export class MemoryRuntimeEventInboxRepository
 
   constructor(private readonly now: () => Date = () => new Date()) {}
 
+  async find(source: RuntimeEventInboxEntry["source"], idempotencyKey: string) {
+    return this.entries.get(buildMemoryKey({ source, idempotencyKey })) ?? null;
+  }
+
   async accept(
     event: InternalRuntimeEventRequest,
   ): Promise<RuntimeEventInboxAcceptResult> {
@@ -66,7 +70,7 @@ export class MemoryRuntimeEventInboxRepository
   }
 }
 
-function buildMemoryKey(event: InternalRuntimeEventRequest): string {
+function buildMemoryKey(event: Pick<InternalRuntimeEventRequest, "source" | "idempotencyKey">): string {
   return `${event.source}:${event.idempotencyKey}`;
 }
 
