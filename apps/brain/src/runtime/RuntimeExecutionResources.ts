@@ -287,19 +287,15 @@ async function prepareOwnedRuntimeResources(
     }
     const ordinaryBuild = !native && !prepared && payload.input.mode === "build";
     let workspaceBootstrapper = prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper;
-    if (ordinaryBuild) {
-      const service = workspaceBootstrapper;
-      if (!(service instanceof WorkspaceBootstrapService))
-        throw new DomainError("BUILD_CHECKOUT_UNAVAILABLE", "Build checkout verification is unavailable.", 503, false, payload.correlationId);
-      workspaceBootstrapper = { bootstrap: request => service.bootstrap(request, { assertCanDispatch }) };
-    }
-    if (!native && !prepared && payload.input.mode === "plan") {
-      onPhase?.("environment-bootstrap");
+    if (!native && !prepared) {
+      if (!ordinaryBuild) onPhase?.("environment-bootstrap");
       const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
       const { issuance, executionSession } = issued;
       const expected = claimedCheckout.checkout;
-      const unavailable = () => new DomainError("PLAN_CHECKOUT_UNAVAILABLE",
-        "The private repository checkout could not be verified for planning.", 409, false, payload.correlationId);
+      const unavailable = () => ordinaryBuild
+        ? new DomainError("BUILD_CHECKOUT_UNAVAILABLE", "Build checkout verification is unavailable.", 409, false, payload.correlationId)
+        : new DomainError("PLAN_CHECKOUT_UNAVAILABLE",
+          "The private repository checkout could not be verified for planning.", 409, false, payload.correlationId);
       if (issuance?.kind !== "new" && issuance?.kind !== "existing") throw unavailable();
       const { snapshot } = issuance;
       if (!(bootstrapper instanceof WorkspaceBootstrapService) ||
@@ -328,32 +324,42 @@ async function prepareOwnedRuntimeResources(
         if (current.status !== "active" || !sameCheckout(issued.checkout, expected) ||
             !sameCheckout(current, expected)) throw unavailable();
       };
-      // Derive the clone URL from the authenticated GitHub selection. A client
-      // URL cannot redirect credentials or substitute another repository.
-      const request = { runId, mode: "read_only" as const,
-        repositoryContext: { owner: selected.owner, repo: selected.repo, branch: selected.branch } };
-      const ready = await bootstrapper.preparePlan(request, issued.savedPlan ? "existing" : issuance.kind, assertActive, assertCanDispatch);
-      assertCanDispatch();
-      if (ready.status !== "ready") throw unavailable();
-      if (issued.savedPlan) {
-        if (!savedPlan || issued.restoreWorkspaceProgress) throw unavailable();
-        await assertActive();
-        await verifyResumedPlan();
-      } else if (payload.resumeSnapshotRef) {
-        if (!issued.restoreWorkspaceProgress) throw unavailable();
-        await issued.restoreWorkspaceProgress(assertCanDispatch);
-        const restored = await bootstrapper.preparePlan(request, "existing", assertActive, assertCanDispatch);
+      if (ordinaryBuild) {
+        if (!sameCheckout(issued.checkout, expected) ||
+            (issued.checkout.status !== "ready" && issued.checkout.status !== "active") ||
+            expected.workspaceId !== workspaceIdFromExternalId(identity.workspaceId) ||
+            expected.threadId !== identity.threadId || expected.turnId !== identity.turnId ||
+            expected.runAttemptId !== identity.runAttemptId) throw unavailable();
+        const guard = { issuance: issuance.kind, assertCanDispatch };
+        workspaceBootstrapper = { bootstrap: request => bootstrapper.bootstrap(request, guard) };
+      } else {
+        // Derive the clone URL from the authenticated GitHub selection. A client
+        // URL cannot redirect credentials or substitute another repository.
+        const request = { runId, mode: "read_only" as const,
+          repositoryContext: { owner: selected.owner, repo: selected.repo, branch: selected.branch } };
+        const ready = await bootstrapper.preparePlan(request, issued.savedPlan ? "existing" : issuance.kind, assertActive, assertCanDispatch);
         assertCanDispatch();
-        if (restored.status !== "ready") throw unavailable();
+        if (ready.status !== "ready") throw unavailable();
+        if (issued.savedPlan) {
+          if (!savedPlan || issued.restoreWorkspaceProgress) throw unavailable();
+          await assertActive();
+          await verifyResumedPlan();
+        } else if (payload.resumeSnapshotRef) {
+          if (!issued.restoreWorkspaceProgress) throw unavailable();
+          await issued.restoreWorkspaceProgress(assertCanDispatch);
+          const restored = await bootstrapper.preparePlan(request, "existing", assertActive, assertCanDispatch);
+          assertCanDispatch();
+          if (restored.status !== "ready") throw unavailable();
+        }
+        // Both acquire and borrow cache their handles. Read the stored original
+        // once after the final status without taking over Git or release.
+        const live = await borrow().catch(() => {
+          assertCanDispatch();
+          throw unavailable();
+        });
+        await assertActive(live);
+        assertCanDispatch();
       }
-      // Both acquire and borrow cache their handles. Read the stored original
-      // once after the final status without taking over Git or release.
-      const live = await borrow().catch(() => {
-        assertCanDispatch();
-        throw unavailable();
-      });
-      await assertActive(live);
-      assertCanDispatch();
     }
     onPhase?.("artifacts");
     const repoOwner = selected.owner.toLowerCase();

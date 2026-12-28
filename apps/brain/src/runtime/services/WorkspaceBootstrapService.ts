@@ -20,6 +20,7 @@ type GitAction =
   | "git_pull";
 
 interface BuildBootstrapGuard {
+  readonly issuance: "new" | "existing";
   assertCanDispatch: () => void;
 }
 
@@ -150,11 +151,13 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     request: WorkspaceBootstrapRequest,
     build?: BuildBootstrapGuard,
   ): Promise<WorkspaceBootstrapResult> {
-    if (build && (!this.pinnedCheckout || request.runId !== this.workspaceScope.runId))
+    if (build && (!this.pinnedCheckout || request.runId !== this.workspaceScope.runId ||
+        (build.issuance !== "new" && build.issuance !== "existing")))
       return { status: "invalid-context" };
     const queueKey = buildBootstrapQueueKey(request, this.workspaceScope);
-    const inFlightKey = JSON.stringify([queueKey, request.mode, this.pinnedCheckout, Boolean(build)]);
-    const existingRequest = bootstrapInFlight.get(inFlightKey);
+    // Serialize access to the root, but never share proof between Build claims.
+    const inFlightKey = build ? undefined : JSON.stringify([queueKey, request.mode, this.pinnedCheckout]);
+    const existingRequest = inFlightKey && bootstrapInFlight.get(inFlightKey);
     if (existingRequest) {
       return existingRequest;
     }
@@ -167,12 +170,12 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       () => undefined,
       () => undefined,
     );
-    bootstrapInFlight.set(inFlightKey, bootstrapRequest);
+    if (inFlightKey) bootstrapInFlight.set(inFlightKey, bootstrapRequest);
     bootstrapQueues.set(queueKey, queueRequest);
     try {
       return await bootstrapRequest;
     } finally {
-      if (bootstrapInFlight.get(inFlightKey) === bootstrapRequest) {
+      if (inFlightKey && bootstrapInFlight.get(inFlightKey) === bootstrapRequest) {
         bootstrapInFlight.delete(inFlightKey);
       }
       if (bootstrapQueues.get(queueKey) === queueRequest) {
@@ -259,10 +262,10 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
         return bootstrapResult;
       }
 
-      if (plan) {
-        if (plan.issuance !== "new" || !/^fatal: not a git repository(?: \(or any of the parent directories\): \.git)?$/i.test(statusError.trim()))
+      if (plan || build) {
+        if ((plan ?? build)?.issuance !== "new" || !/^fatal: not a git repository(?: \(or any of the parent directories\): \.git)?$/i.test(statusError.trim()))
           return { status: "sync-failed" };
-        await plan.assertActive();
+        if (plan) await plan.assertActive();
       }
       const cloneResult = await this.executeGit(
         "git_clone",
@@ -333,7 +336,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       return bootstrapResult;
     }
 
-    if (plan) return this.verifyExactPinnedStatus(statusResult, normalized, false);
+    if (plan || build?.issuance === "new") return this.verifyExactPinnedStatus(statusResult, normalized, false);
     const workspaceStatus = parseWorkspaceGitStatus(statusResult.output);
     if (this.pinnedCheckout) {
       // A clean private checkout is already bootstrapped. The selected
