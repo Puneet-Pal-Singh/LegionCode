@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   acknowledgeCommitReview, displayCommitReview, HostedCommitPayloadSchema,
-  type GitMutationErrorCode, type GitMutationErrorMetadata, type HostedCommitPayload,
+  type GitMutationErrorCode, type GitMutationErrorMetadata, type HostedCommitPayload, type HostedCommitResult,
 } from "@repo/shared-types";
 import { commitGitChanges } from "../services/api/gitOperations.js";
 import { isGitMutationError } from "../services/api/appServerClient.js";
@@ -24,6 +24,32 @@ export type CommitAction =
   | { kind: "confirm"; prepared: PreparedCommit }
   | { kind: "lookup" };
 
+// Lookup cancels an unused approval. It must start even if fetch ignores abort,
+// and it must not inherit the confirmation's aborted signal.
+function confirmOrStop(
+  runId: string, sessionId: string, payload: PreparedCommit["confirmation"],
+  signal: AbortSignal, rememberSuccess: (id: string) => void,
+) {
+  const { operationId } = payload;
+  const lookup = new Promise<HostedCommitResult>(resolve => {
+    signal.addEventListener("abort", () => {
+      commitGitChanges({ runId, sessionId, payload: { kind: "lookup", operationId } })
+        // A rejected lookup is never a pre-dispatch refusal of the original confirm.
+        .then(resolve, () => resolve({ kind: "unknown", operationId }));
+    }, { once: true });
+  });
+  const confirmation = commitGitChanges({ runId, sessionId, payload }, signal).then(result => {
+    if (signal.aborted && result.kind === "unknown") return lookup;
+    // An inconclusive lookup may finish before a successful confirmation.
+    if (result.kind === "committed" && result.operationId === operationId) rememberSuccess(operationId);
+    return result;
+  }, error => {
+    if (signal.aborted) return lookup;
+    throw error;
+  });
+  return Promise.race([confirmation, lookup]);
+}
+
 // The provider is keyed by session and run. Only a receipt locator survives
 // closing the dialog or reloading the tab during a publication.
 export function useGitCommit(runId?: string, sessionId?: string) {
@@ -32,6 +58,14 @@ export function useGitCommit(runId?: string, sessionId?: string) {
     try { return window.sessionStorage.getItem(key); } catch { return null; }
   });
   const busy = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const [confirmation, setConfirmation] = useState<AbortController | "checking" | null>(null);
+  const [verified, setVerified] = useState<string | null>(null);
+  const receiptConfirmed = !!pendingReceipt && pendingReceipt === verified;
   const [error, setError] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<GitCommitErrorState | null>(null);
 
@@ -67,26 +101,41 @@ export function useGitCommit(runId?: string, sessionId?: string) {
           confirmation: { kind: "confirm", operationId, intent, acknowledgment } };
       }
 
-      const payload = action.kind === "lookup"
-        ? HostedCommitPayloadSchema.parse({ kind: "lookup", operationId: pending })
-        : action.prepared.confirmation;
+      let result: HostedCommitResult;
       if (action.kind === "confirm") {
         if (action.prepared.expiresAt <= Date.now()) throw new Error("Expired review");
-        window.sessionStorage.setItem(key, action.prepared.confirmation.operationId);
-        setPendingReceipt(action.prepared.confirmation.operationId);
+        const payload = action.prepared.confirmation;
+        const controller = new AbortController();
+        window.sessionStorage.setItem(key, payload.operationId);
+        setPendingReceipt(payload.operationId);
+        setConfirmation(controller);
+        dispatched = true;
+        result = await confirmOrStop(runId, sessionId, payload, controller.signal, setVerified);
+      } else {
+        if (receiptConfirmed) {
+          window.sessionStorage.removeItem(key);
+          setPendingReceipt(null);
+          return "committed";
+        }
+        const payload = HostedCommitPayloadSchema.parse({ kind: "lookup", operationId: pending });
+        dispatched = true;
+        result = await commitGitChanges({ runId, sessionId, payload });
       }
-      dispatched = true;
-      const result = await commitGitChanges({ runId, sessionId, payload });
+      // A replacement provider may already be recovering this operation.
+      if (!mounted.current) return null;
       if (result.kind !== "committed" && result.kind !== "conflict") throw new Error("Unconfirmed");
+      if (window.sessionStorage.getItem(key) !== result.operationId) throw new Error("Receipt state changed");
       window.sessionStorage.removeItem(key);
       setPendingReceipt(null);
       if (result.kind === "committed") return "committed";
       setError("No commit was made. Review the current staged changes again.");
     } catch (err) {
+      if (!mounted.current) return null;
       // Only a first delivery rejected before dispatch to Secure is definitive.
       // A failed lookup says nothing about the earlier publication.
       if (action.kind === "confirm" && dispatched && isGitMutationError(err) &&
-          (err.code === "GIT_SELECTION_TOO_LARGE" || err.code === "COMMIT_REVIEW_UNAVAILABLE")) {
+          (err.code === "GIT_SELECTION_TOO_LARGE" || err.code === "COMMIT_REVIEW_UNAVAILABLE") &&
+          window.sessionStorage.getItem(key) === action.prepared.confirmation.operationId) {
         window.sessionStorage.removeItem(key);
         setPendingReceipt(null);
         setError(err.message);
@@ -99,10 +148,22 @@ export function useGitCommit(runId?: string, sessionId?: string) {
         setError("Review unavailable. Check tab storage, the one-line subject and the current staged text files.");
       }
     } finally {
+      setConfirmation(null);
       busy.current = false;
     }
     return null;
   }
 
-  return { commit, pendingReceipt, error, errorState };
+  function stopConfirmation() {
+    if (!confirmation || confirmation === "checking" || confirmation.signal.aborted) return;
+    setConfirmation("checking");
+    confirmation.abort();
+  }
+
+  const confirmationState: "checking" | "confirming" | "committed" | null = confirmation === "checking" ? "checking" :
+    confirmation ? "confirming" : receiptConfirmed ? "committed" : null;
+  return {
+    commit, pendingReceipt, error: receiptConfirmed ? null : error, errorState,
+    confirmationState, stopConfirmation,
+  };
 }
