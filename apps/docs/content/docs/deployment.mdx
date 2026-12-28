@@ -42,8 +42,8 @@ the smoke pass before promoting it.
 | Dev         | `legioncode-brain-dev` | `legioncode-api-dev` | `app-dev.legioncode.dev/agents` | `brain-dev.legioncode.dev` / `api-dev.legioncode.dev` |
 | Prod        | `legioncode-brain`     | `legioncode-api`     | `legioncode-web`     | `brain.legioncode.dev` / `api.legioncode.dev`         |
 
-The dev app Worker serves `/agents` from the `legioncode-web-dev.pages.dev`
-static origin. Both Workers allow the public dev app origin for browser
+The dev app Worker redirects `/` to `/agents` and serves the workspace from
+the `legioncode-web-dev.pages.dev` static origin. Both Workers allow the public dev app origin for browser
 requests. Verify a JavaScript asset through `/agents/assets/` and check
 that the signed-in workspace survives a reload on the app domain.
 

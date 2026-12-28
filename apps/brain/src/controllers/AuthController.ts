@@ -54,6 +54,7 @@ export class AuthController {
     }
     const response = await beginOAuth(request, env, {
       provider: "github", intent: "web-repositories", owner: auth.userId,
+      restoreOnly: new URL(request.url).pathname === "/auth/github/restore",
       selectAccount: data.get("selectAccount") === "true",
     });
     return response.status === 303 ? response : frontend(env, "unavailable");
@@ -146,7 +147,8 @@ export class AuthController {
       if (!identity) {
         const callback = desktopRequestId && binding && await desktopBrowserFailureCallback(env, desktopRequestId, binding, "sign_in_failed");
         if (callback) return desktopBrowserRedirect(callback.href);
-        const response = frontend(env, session.intent === "web-repositories" ? "repository-failed" : "failed");
+        const response = frontend(env, session.restoreOnly ? "restore-failed" :
+          session.intent === "web-repositories" ? "repository-failed" : "failed");
         response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
         return response;
       }
@@ -156,12 +158,12 @@ export class AuthController {
         if (session.intent === "web-repositories") {
           const connected = identity.provider === "github" && identity.grant &&
             auth.session.providers?.includes("github") && await changeIdentity(env, auth.userId, identity);
-          const response = connected ? frontend(env, undefined, "connected") : frontend(env, "github-mismatch");
+          const response = connected ? frontend(env, undefined, "connected") : frontend(env, session.restoreOnly ? "restore-failed" : "github-mismatch");
           response.headers.append("Set-Cookie", githubOAuthVerifierCookie(""));
           return response;
         }
         const key = await savePendingLink(env, session, identity);
-        const label = session.intent === "reauthorize" ? "Connect GitHub repositories" : "Link sign-in method";
+        const label = session.restoreOnly ? "Restore existing GitHub access" : session.intent === "reauthorize" ? "Connect GitHub repositories" : "Link sign-in method";
         const returns = [frontendUrl(env)];
         if (desktopRequestId && env.DESKTOP_APP_ORIGIN) returns.push(new URL(env.DESKTOP_APP_ORIGIN));
         return renderPage(label, `

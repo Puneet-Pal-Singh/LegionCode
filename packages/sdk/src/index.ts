@@ -60,6 +60,7 @@ export {
 } from "./platform/hosted-conversation-submission.js";
 export {
   AppServerTransportError,
+  cloudCheckoutTimeoutMs,
   createAppServerHttpTransport,
   type AppServerHttpTransportOptions,
 } from "./platform/app-server-http-transport.js";

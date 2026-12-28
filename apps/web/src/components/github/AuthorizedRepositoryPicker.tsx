@@ -25,6 +25,6 @@ export function AuthorizedRepositoryPicker(props: AuthorizedRepositoryPickerProp
     {...props}
     accountId={accountId}
     readPort={readPort}
-    onManageGitHubAccess={GitHubService.initiateGitHubReauthorization}
+    onRestoreGitHubAccess={GitHubService.restoreGitHubAccess}
   />;
 }

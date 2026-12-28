@@ -11,6 +11,10 @@ import type { Env } from "../types/ai";
 // The app domain only serves browser pages. OAuth and session cookies stay on the API host.
 export async function handleDesktopApp(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
+  if (env.AGENTS_ORIGIN && url.pathname === "/") {
+    if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
+    return desktopBrowserRedirect("/agents");
+  }
   if (env.AGENTS_ORIGIN && (url.pathname === "/agents" || url.pathname.startsWith("/agents/"))) {
     return serveAgents(request.method, url.pathname, env.AGENTS_ORIGIN);
   }

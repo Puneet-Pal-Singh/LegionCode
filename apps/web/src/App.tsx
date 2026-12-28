@@ -38,7 +38,7 @@ import type { Repository } from "./services/GitHubService";
 import * as WorkspaceSelection from "./services/api/workspaceSelection";
 import { RunContextProvider } from "./hooks/useRunContext";
 import { useProviderStore } from "./hooks/useProviderStore";
-import { useSessionProductMode } from "./components/agent/hooks/useSessionProductMode";
+import { useSetupProductMode } from "./components/agent/hooks/useSessionProductMode";
 import { ProviderStore } from "./services/provider/ProviderStore";
 import {
   isSessionContextPending,
@@ -49,7 +49,7 @@ import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
 import { useSessionPullRequests, Welcome, CloudPending, AccountProvider, PendingMenu } from "@legioncode/client-ui";
 import { rememberCloudThreadForSignIn, useCloudThreadLink } from "./hooks/useCloudThreadLink";
-import { beginSignIn, chooseGitHubAccount, removeConnection, initiateGitHubReauthorization } from "./services/GitHubService";
+import { beginSignIn, chooseGitHubAccount, removeConnection, initiateGitHubReauthorization, restoreGitHubAccess } from "./services/GitHubService";
 import {
   subscribeToOpenSettingsDialog,
   type SettingsSection,
@@ -149,7 +149,8 @@ function AccountGate() {
   const message = failure === "cancelled" ? "Sign-in was cancelled." :
     failure === "github-mismatch" ? "Choose the GitHub account linked to your LegionCode sign-in." :
     failure === "repository-denied" ? "GitHub repository access was cancelled." :
-    failure === "repository-failed" ? "Couldn’t connect your GitHub repositories. Try again from Settings → Git." :
+    failure === "restore-failed" ? "Couldn’t restore repository access for the linked GitHub account. No new permissions were requested." :
+    failure === "repository-failed" ? "Couldn’t connect your GitHub repositories. Check Settings → Git & worktrees for access options." :
     failure === "conflict" ? "That login belongs to another account. Use your original sign-in or contact support." :
     failure ? "Sign-in could not be completed. Please try again." : null;
   if (isLoading) return <ClientShellLoading label="Checking account" />;
@@ -162,11 +163,12 @@ function AccountGate() {
     link: provider => beginSignIn(provider, "link"),
     remove: async method => { await removeConnection(user.id, method); await refreshSession(); },
     connectGit: initiateGitHubReauthorization,
+    restoreGit: restoreGitHubAccess,
     cloudClient: () => createHostedAppServerClient(),
   }}>
     {message && <div className="lc-account-alert" role="alert">
       {message}
-      {failure === "github-mismatch" && <button onClick={chooseGitHubAccount}>Switch GitHub account</button>}
+      {(failure === "github-mismatch" || failure === "restore-failed") && <button onClick={chooseGitHubAccount}>Choose linked GitHub account</button>}
       <button onClick={dismissError}>Dismiss</button>
     </div>}
     {user.cloudAccess ? <GitHubContextProvider><AppContent /></GitHubContextProvider>
@@ -448,7 +450,7 @@ function AppContent() {
   const {
     productMode: setupProductMode,
     setProductMode: setSetupProductMode,
-  } = useSessionProductMode(setupSession?.id);
+  } = useSetupProductMode(setupSession?.id);
   const { credentials } = useProviderStore(
     isAuthenticated ? providerScopeRunId : undefined,
     isAuthenticated
@@ -964,7 +966,7 @@ function AppContent() {
         onShowRightPanel={() => setIsRightSidebarOpen(true)}
         inspector={hostedContext && activeSession?.repository && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
           client: hostedContext.client, account: hostedContext.userId, sessionId: activeSession.id,
-          repository: activeSession.repository,
+          repository: activeSession.repository, workspaceId: activeSession.workspaceId, turnId: activeSession.lastTerminalTurnId,
           runId: activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity
             ? activeSession.activeRunId || activeSession.latestRunId || undefined : undefined,
         } : undefined}

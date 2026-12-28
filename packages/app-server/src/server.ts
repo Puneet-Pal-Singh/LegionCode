@@ -168,7 +168,7 @@ export type AppServerComposition = {
     readPage(params: ConversationHistoryRequest): Promise<ConversationHistoryResponse>;
   };
   hostedSessionPullRequestService?: {
-    read(sessionId: string): Promise<HostedSessionPullRequestsResponse>;
+    read(sessionId: string, includePublishedTurn?: boolean): Promise<HostedSessionPullRequestsResponse>;
   };
   hostedTurnScopeService?: {
     reserve(params: Extract<AppServerRequest, { method: "turn/reserve" }>['params']): Promise<TurnScopeBootstrap>;
@@ -489,7 +489,7 @@ async function dispatch(
     }
     case "session/pullRequests": {
       if (!composition.hostedSessionPullRequestService) throw new Error("unsupported");
-      return composition.hostedSessionPullRequestService.read(request.params.sessionId);
+      return composition.hostedSessionPullRequestService.read(request.params.sessionId, request.params.includePublishedTurn);
     }
     case "turn/start": {
       if (composition.environment !== "local" || !composition.localTurnService) throw new Error("unsupported");

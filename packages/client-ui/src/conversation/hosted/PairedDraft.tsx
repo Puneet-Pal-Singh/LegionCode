@@ -1,10 +1,14 @@
+import { AppServerClientError, AppServerTransportError } from "@legioncode/sdk";
+export { PairedDraft } from "./DraftReviewForm.js";
 import { TurnIdSchema, type TurnDiffPayload } from "@repo/platform-protocol";
 import type { CloudHost } from "./cloudDispatch.js";
 
-export type WorkspaceTarget = { owner: string; repository: string; branch: string };
-type Fields = { authorName: string; authorEmail: string; body: string };
+export type WorkspaceTarget = { fullName: string; branch?: string };
+type Fields = { title: string; authorName: string; authorEmail: string; body: string };
 export type DraftReview = {
-  destination: string;
+  repository: string;
+  branch: string;
+  sha: string;
   workspace: boolean;
   title: string;
   retry?: Fields;
@@ -13,50 +17,60 @@ export type DraftReview = {
 };
 const publications = new WeakMap<object, Promise<string>>();
 
-// Only an explicit paired PR request can mount this review. Neither worker
-// controls the target, commit identity, approval or publication response.
+// Both explicit entry points require confirmation of the server-provided
+// diff and destination. Never infer approval from a chat message.
 export async function reviewPairedDraft(
-  host: CloudHost, ticket: object, sessionId: string, turn: string, title: string,
+  host: Pick<CloudHost, "client" | "workspaceId">, ticket: object, sessionId: string, turn: string, initialTitle: string,
   present: (review?: DraftReview) => void, active: () => boolean, signal: AbortSignal,
   workspace?: WorkspaceTarget,
 ) {
-  const client = host.client;
+  const { client, workspaceId } = host;
   const existing = publications.get(ticket);
   if (existing) return existing;
-  if (workspace) {
-    const project = host.workspaceId && client.publishHostedWorkspaceDraft
-      ? await client.readHostedWorkspaceConfiguration({
-          workspaceId: host.workspaceId, includeEnvironments: true, includeDraftSupport: true,
-        }).catch(() => undefined)
-      : undefined;
-    if (!project || project.workspaceId !== host.workspaceId || project.repository.owner !== workspace.owner ||
-        project.repository.name !== workspace.repository || !project.workspaceDraftsAvailable)
-      return "Workspace draft support could not be confirmed. Open the Cloud chat to review its changes.";
-  }
+  if (workspace && (!workspaceId || !client.publishHostedWorkspaceDraft))
+    return "Workspace draft publication is unavailable. Your changes are still saved.";
   const turnId = TurnIdSchema.parse(turn);
+  if (workspace) {
+    // The summary can still be refreshing, or another client may have published.
+    const summary = await client.getSessionPullRequests(sessionId, signal);
+    if (summary.sessionId !== sessionId || summary.status !== "available")
+      return "Couldn’t check for an existing pull request. Refresh the summary before trying again.";
+    const published = summary.pullRequests.find(pr => pr.publishedTurnId === turnId);
+    if (published) return "[PR #" + published.number + "](" + published.url + ")";
+  }
   const { diff } = await client.getTurnDiff({ turnId });
   if (!diff?.files.length || !diff.patch || diff.turnId !== turnId ||
     diff.startSnapshot.phase !== "start" || diff.terminalSnapshot.phase !== "terminal")
     return "No saved patch available for review.";
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(diff)));
   const artifactSha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-  const target = workspace ? undefined : await client.getHostedSavedCommitTarget?.({ sessionId, turnId, artifactSha256 });
-  if (!workspace && (target?.state !== "available" || target.turnId !== turnId || target.sessionId !== sessionId ||
-      target.artifactSha256 !== artifactSha256 || !target.commitAvailable || !target.publicationBase ||
-      !client.commitHostedSavedArtifact || !client.publishHostedSavedArtifact))
+  const target = await client.getHostedSavedCommitTarget?.({
+    sessionId, turnId, artifactSha256, ...(workspace && workspaceId ? { draftWorkspaceId: workspaceId } : {}),
+  });
+  if (target?.state === "unavailable" && target.reason === "github_access")
+    return "GitHub repository access is required to publish. Your changes are saved. Check Settings → Git & worktrees → Restore access.";
+  if (!target || target.state === "unavailable" || target.turnId !== turnId || target.sessionId !== sessionId ||
+      target.artifactSha256 !== artifactSha256 || !target.publicationBase)
+    return "Couldn’t verify the original Cloud branch and repository access. Your changes are still saved.";
+  const base = target.publicationBase;
+  if (workspace) {
+    if (target.state !== "workspace" || target.draftWorkspaceId !== workspaceId ||
+        base.owner + "/" + base.repository !== workspace.fullName ||
+        (workspace.branch !== undefined && workspace.branch !== base.branch))
+      return "The saved changes belong to a different Cloud destination.";
+  } else if (target.state !== "available" || !target.commitAvailable ||
+      !client.commitHostedSavedArtifact || !client.publishHostedSavedArtifact) {
     return "The Cloud checkout has no available publication target.";
-  const base = workspace && diff.startSnapshot.headSha
-    ? { ...workspace, sha: diff.startSnapshot.headSha }
-    : target?.state === "available" ? target.publicationBase : undefined;
-  if (!base || diff.startSnapshot.headSha !== base.sha || diff.terminalSnapshot.headSha !== base.sha)
+  }
+  if (diff.startSnapshot.headSha !== base.sha || diff.terminalSnapshot.headSha !== base.sha)
     return "The original Cloud base could not be verified.";
   if (!active()) throw new Error("Chat changed");
   const ask = (retry?: Fields) => new Promise<Fields | undefined>(resolve => {
     if (signal.aborted || !active()) return resolve(undefined);
     const cancel = () => resolve(undefined);
     signal.addEventListener("abort", cancel, { once: true });
-    present({ workspace: !!workspace, destination: base.owner + "/" + base.repository + " · " + base.branch + " @ " + base.sha.slice(0, 12),
-      diff, title, retry, decide: value => {
+    present({ workspace: !!workspace, repository: base.owner + "/" + base.repository, branch: base.branch, sha: base.sha,
+      diff, title: initialTitle, retry, decide: value => {
         signal.removeEventListener("abort", cancel);
         resolve(value);
       } });
@@ -67,7 +81,7 @@ export async function reviewPairedDraft(
   if (!fields) return "Draft declined.";
   const pending = publications.get(ticket);
   if (pending) return pending;
-  const { body, ...author } = fields;
+  const { title, body, ...author } = fields;
   const input = { sessionId, turnId, artifactSha256, message: title, ...author };
   const draft = { title, body };
   const task = (async () => {
@@ -75,10 +89,10 @@ export async function reviewPairedDraft(
     if (workspace) {
       let confirmed: Fields | undefined = fields;
       while (confirmed && active() && !signal.aborted) {
-        const { body: description, ...identity } = confirmed;
+        const { title: confirmedTitle, body: description, ...identity } = confirmed;
         result = await client.publishHostedWorkspaceDraft?.({
-          sessionId, turnId, artifactSha256, message: title, ...identity,
-          base, draft: { title, body: description }, authority: "workspace",
+          sessionId, turnId, artifactSha256, message: confirmedTitle, ...identity,
+          base, draft: { title: confirmedTitle, body: description }, authority: "workspace",
         });
         // Only an explicit refusal before the ref write is safe to offer again.
         if (result?.state !== "unavailable") break;
@@ -107,32 +121,16 @@ export async function reviewPairedDraft(
     if (result?.state === "pushed")
       return "GitHub accepted branch `" + result.branch + "`, but I could not confirm a draft PR. Check the repository’s pull requests for that branch before creating another.";
     return "Draft publication unconfirmed. Check the repository’s branches and open pull requests before retrying.";
-  })().catch(() => "Cloud publication unconfirmed. Check the saved commit and GitHub before retrying.");
+  })().catch((error: unknown) => {
+    if (error instanceof AppServerClientError && error.cause instanceof AppServerTransportError &&
+        error.cause.code === "timeout")
+      return "GitHub publication timed out. Check the repository’s branches and pull requests before retrying.";
+    const reason = error instanceof AppServerClientError
+      ? error.serverError?.code ?? error.code
+      : error instanceof Error && error.name === "ZodError" ? "invalid_request" : "unknown";
+    if (reason === "invalid_request") return "Invalid draft request. Check the title, author, email and description.";
+    return "Cloud publication unconfirmed (" + reason + "). Check the saved commit and GitHub before retrying.";
+  });
   publications.set(ticket, task);
   return task;
-}
-
-export function PairedDraft({ review }: { review: DraftReview }) {
-  return <form className="space-y-2 rounded-xl border border-zinc-500/30 p-3 text-sm" onSubmit={event => {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const field = (name: string) => String(data.get(name) ?? "").trim();
-    if (field("name") && field("email")) review.decide({
-      authorName: field("name"), authorEmail: field("email"), body: field("body"),
-    });
-  }}>
-    <strong>{review.title}</strong>
-    <p className="text-zinc-400">{review.destination}</p>
-    {review.workspace && <p>Use your connected GitHub account to publish the reviewed text edits on a new branch.</p>}
-    {review.retry && <p role="alert">No branch was published. Check repository access and the original base before trying again.</p>}
-    {review.diff.files.map(file => <div key={file.path} className="break-all">{file.path}</div>)}
-    <pre className="max-h-60 overflow-auto text-xs">{review.diff.patch}</pre>
-    <input className="w-full rounded bg-transparent p-1" name="name" defaultValue={review.retry?.authorName} required maxLength={100} placeholder="Commit author" aria-label="Commit author"/>
-    <input className="w-full rounded bg-transparent p-1" name="email" defaultValue={review.retry?.authorEmail} type="email" required maxLength={200} placeholder="Commit email" aria-label="Commit email"/>
-    <textarea className="w-full rounded bg-transparent p-1" name="body" defaultValue={review.retry?.body} maxLength={8192} placeholder="Draft description" aria-label="Draft description"/>
-    <div className="flex justify-end gap-3">
-      <button type="button" onClick={() => review.decide()}>Skip</button>
-      <button className="rounded-lg bg-zinc-500/20 px-3 py-2" type="submit">Commit, push &amp; open draft PR</button>
-    </div>
-  </form>;
 }

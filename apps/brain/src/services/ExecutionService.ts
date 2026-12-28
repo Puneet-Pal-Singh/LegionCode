@@ -95,7 +95,7 @@ export class ExecutionService {
     private env: Env,
     private sessionId: string,
     private runId: string,
-    private userId?: string,
+    private readonly userId?: string,
     workspaceScope?: SecureExecutionWorkspaceScope,
     executionSession?: SecureExecutionSessionPort,
   ) {
@@ -251,43 +251,6 @@ export class ExecutionService {
     }
   }
 
-  /**
-   * Execute with explicit user context for token retrieval
-   * This overload allows specifying userId at execution time
-   */
-  async executeWithUser(
-    userId: string,
-    plugin: string,
-    action: string,
-    payload: Record<string, unknown>,
-  ) {
-    // Temporarily set userId for this execution
-    const previousUserId = this.userId;
-    this.userId = userId;
-
-    try {
-      return await this.execute(plugin, action, payload);
-    } finally {
-      // Restore previous userId
-      this.userId = previousUserId;
-    }
-  }
-
-  /**
-   * Release the secure execution lease exactly once after the runtime has
-   * settled the run. A missing session is observable terminal evidence: the
-   * secure worker may already have expired or released it, but it is not a
-   * reason to hide a release failure behind a catch-all.
-   */
-  /**
-   * Fetch and decrypt GitHub token for a user
-   * Tokens are stored encrypted in the canonical identity repository.
-   */
-  private async getGitHubToken(userId: string): Promise<string | null> {
-    const authState = await this.getGitHubAuthState(userId);
-    return authState?.token ?? null;
-  }
-
   private async getGitHubAuthState(
     userId: string,
   ): Promise<GitHubAuthState | null> {
@@ -331,7 +294,7 @@ export class ExecutionService {
           error: sanitizeUnknownError(error),
         }),
       );
-      return null;
+      throw new Error("LegionCode could not read the saved GitHub connection. Try again later.");
     }
   }
 
@@ -340,13 +303,15 @@ export class ExecutionService {
     action: string,
     payload: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const shouldInjectGitHubToken =
-      plugin === "git" || plugin === "github" || plugin === "github_cli";
-    if (!shouldInjectGitHubToken || !this.userId) {
-      return payload;
-    }
+    if (plugin !== "git" && plugin !== "github" && plugin !== "github_cli") return payload;
 
+    // The bound owner is the only source of credentials. Local diff, status,
+    // staging and snapshot operations need neither an OAuth read nor a token.
     const nextPayload = { ...payload };
+    delete nextPayload.token;
+    if (plugin === "git" && !["git_clone", "git_fetch", "git_pull", "git_push", "git_commit",
+      "git_create_pull_request"].includes(action)) return nextPayload;
+    if (!this.userId) return nextPayload;
     const authState = await this.getGitHubAuthState(this.userId);
     if (authState?.token) {
       nextPayload.token = authState.token;
@@ -409,9 +374,10 @@ export class ExecutionService {
     const timeoutMs = resolveExecutionTimeoutMs(plugin, action);
     const executionSession = await this.getExecutionSession(scope);
     const marked = executionSession.lease.executionDomainDigest !== undefined;
-    const internalSecret = marked ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
-    if (marked && !internalSecret) {
-      throw new Error("Internal runtime authentication is required for marked execution");
+    const internalOnly = marked || plugin === "bash";
+    const internalSecret = internalOnly ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
+    if (internalOnly && !internalSecret) {
+      throw new Error("Internal runtime authentication is required for secure command execution");
     }
     const taskId = createExecutionTaskId(plugin, action);
     const startedAt = Date.now();
@@ -434,7 +400,7 @@ export class ExecutionService {
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
         {
           method: "POST",
-          ...(marked ? { redirect: "error" as const } : {}),
+          redirect: "manual",
           headers: {
             Authorization: `Bearer ${executionSession.token}`,
             "Content-Type": "application/json",
@@ -454,6 +420,9 @@ export class ExecutionService {
           }),
         },
       ).then(async response => {
+        if (response.status >= 300 && response.status < 400) {
+          throw new SecureExecutionContractViolationError("Unexpected secure execution redirect.", response.status);
+        }
         const outcome = await parseSecureExecutionResponse(response, async body => {
           const candidate = body && typeof body === "object" && "nativeCommandClosure" in body
             ? body.nativeCommandClosure : undefined;
@@ -653,9 +622,7 @@ export class ExecutionService {
   ): Promise<LegacyExecutionResult> {
     try {
       const request = parseGitPullRequestPayload(payload);
-      const token =
-        readString(payload.token) ??
-        (this.userId ? await this.getGitHubToken(this.userId) : null);
+      const token = readString(payload.token);
       if (!token) {
         return {
           success: false,
@@ -737,7 +704,7 @@ function normalizeExecutionAction(plugin: string, action: string): string {
 }
 
 function resolveExecutionTimeoutMs(plugin: string, action: string): number {
-  if (plugin !== "git") {
+  if (plugin !== "git" || action === "git_clone") {
     return DEFAULT_EXECUTION_TIMEOUT_MS;
   }
 

@@ -1,15 +1,16 @@
 import { DesktopSavedReads } from "./DesktopSavedRead";
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
-  WorkerAdmission, AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
+  WorkerAdmission, AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudDestinationToast, useCloudDraftCheckout, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
   ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   SubagentWorkspace, WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
-  clampRightSidebarWidth, useRightSidebarWidth,
+  clampRightSidebarWidth, useRightSidebarWidth, newChatProductMode, useDevicePreferences,
+  loadStoredProductMode, persistProductMode, readDevicePreferences,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
 import { DesktopProjectSidebar } from "./DesktopProjectNavigation";
 import { cloudDestination, RunIdSchema, sameConversationScope, type ConversationScope, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
-import type { HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
+import { runIdFromTurnId, type HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BYOKResolution } from "@repo/shared-types";
 import { DesktopBranchPicker } from "./DesktopBranchPicker";
@@ -182,6 +183,12 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   }, [pullRequestOwnerKey]);
   const selectedReview = review?.view === reviewView ? review.value : null;
   const summaryReview = selectedReview ?? (latestSavedReview?.view === reviewView ? latestSavedReview.value : null);
+  // A selected saved edit can belong to an earlier run than the live inspector.
+  const reviewRunId = useMemo(() => {
+    if (!summaryReview) return undefined;
+    try { return runIdFromTurnId(summaryReview.turnId); }
+    catch { return null; }
+  }, [summaryReview]);
   const rememberLatestReview = useCallback((value: DesktopHostedReviewTurn | null) => {
     if (current.current.reviewView === reviewView) setLatestSavedReview(value ? { view: reviewView, value } : null);
   }, [reviewView]);
@@ -233,7 +240,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
       if (!session && selectedWorkspaceId === workspaceId) await provider.refresh("reselect");
     });
   });
-  const { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
+  const { pickerOpen, openPicker, closePicker, restoreGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
     active, account, canOpen: Boolean(binding && !sessions.pendingCreation && !sessions.mutating), settings, setSettings,
   });
   const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
@@ -291,11 +298,27 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     placement="cloud" placementOptions={[{ value: "local" }, { value: "cloud" }]}
     onPlacementChange={onPlacementChange}
     disabledReason={!active ? "This view is not active." : undefined} />;
+  const { newChatPermissions } = useDevicePreferences();
+  // A real Cloud task survives sign-in generations. Welcome drafts must never
+  // seed another task, even when it uses the same project.
+  const permissionKey = binding && session ? JSON.stringify([binding.target, binding.accountId, session.id]) : null;
+  const savedMode = useMemo(() => permissionKey
+    ? loadStoredProductMode(permissionKey, newChatProductMode(readDevicePreferences().newChatPermissions))
+    : undefined, [permissionKey]);
+  const chosenMode = drafts[draftKey]?.productMode;
+  useEffect(() => {
+    if (permissionKey && chosenMode) persistProductMode(permissionKey, chosenMode);
+  }, [permissionKey, chosenMode]);
   const draft = drafts[draftKey] ?? (captured && captured.phase !== "accepted" ? {
     input: submittedDrafts.current.get(captured.draft.id)?.input ?? captured.draft.prompt, mode: captured.draft.configuration.mode ?? "build",
     productMode: captured.draft.configuration.productMode ?? "ask_always",
     reasoningEffort: captured.draft.configuration.reasoningEffort,
-  } : emptyDraft);
+  } : { ...emptyDraft, productMode: savedMode ?? newChatProductMode(newChatPermissions) });
+  const draftCheckout = useCloudDraftCheckout({
+    client: active ? workspaceClient : null, scope: viewKey, sessionId: session?.id, workspaceId,
+    repository: session?.repository, branch, destination, input: draft.input, mode: draft.mode, productMode: draft.productMode,
+    reload: () => { setDestination(undefined); refreshDestination(n => n + 1); void sessions.reload(); },
+  });
   const changeDraft = (patch: Partial<DesktopHostedComposerDraft>) => {
     draftRevisions.current.set(draftKey, (draftRevisions.current.get(draftKey) ?? 0) + 1);
     setDrafts((previous) => ({ ...previous, [draftKey]: { ...(previous[draftKey] ?? draft), ...patch } }));
@@ -328,6 +351,15 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const cloudError = sessions.error ?? (sidebarOpen ? null : actionError);
 
   return <>
+    {active && draftCheckout.notice}
+    {active && !session && captured?.phase === "destination-rejected" && captured.error &&
+      <CloudDestinationToast message={captured.error}
+        onDismiss={() => handoff.dismissDestinationError(captured.draft.id)}
+        onReload={() => {
+          setDestination(undefined);
+          refreshDestination(n => n + 1);
+          void sessions.reload();
+        }} />}
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
       <DesktopSavedReads thread={session ? "cloud/" + session.id : undefined} scope={viewKey} show={setRightOpen}>
@@ -339,6 +371,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         onShowRightPanel={() => setRightOpen(true)}
         inspector={active && accountKey && workspaceClient && session?.repository ? {
           client: workspaceClient, account: accountKey, sessionId: session.id, repository: session.repository,
+          workspaceId, turnId: summaryReview?.turnId ?? session.lastTerminalTurnId, reviewRunId,
           runId: session.threadId || session.lastTerminalTurnId ? runId ?? undefined : undefined,
         } : undefined} className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
@@ -375,7 +408,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
             branch={branch} readOnlyBranch reviewFiles={summaryReview?.files}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={pullRequestResult}
-            onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)} /> : null}
+            onOpen={refreshPublishedPullRequests} onRetryPullRequests={refreshPublishedPullRequests} /> : null}
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
         rightPanel={active ? <DesktopHostedRightPanel browserDraft={browserDrafts.draft} browserImageDraft={binding ? imageDraft : undefined} review={summaryReview} selectedTurn={selectedReview !== null}
@@ -398,14 +431,8 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                 message="Your kept message belongs to an existing cloud task."
                 remediation="Open that task to send the unchanged message explicitly."
                 actionLabel="Open kept task" onOpen={() => sessions.selectSession(pendingWelcome.session!.id)} /> : null}
-              {captured?.phase === "cancelled" && !captured.session && captured.error ? <ChatErrorNotice
-                message={captured.error} remediation="Your draft is unchanged. Check GitHub access and the selected Cloud project."
-                actionLabel="Reload destination" onOpen={() => {
-                  setDestination(undefined);
-                  refreshDestination(n => n + 1);
-                  void sessions.reload();
-                }} /> : captured?.phase === "repository-mismatch" ? <ChatErrorNotice message={captured.error ?? "The selected repository or branch changed."}
-                actionLabel="New task" onOpen={() => createNewChat()} /> : captured?.error && captured.phase !== "creation-unconfirmed"
+              {captured?.phase === "repository-mismatch" ? <ChatErrorNotice message={captured.error ?? "The selected repository or branch changed."}
+                actionLabel="New task" onOpen={() => createNewChat()} /> : captured?.error && captured.phase !== "creation-unconfirmed" && captured.phase !== "destination-rejected"
                 ? <ChatErrorNotice message={captured.error} remediation={captured.phase === "cancelled"
                     ? "Review your draft before sending." : "The unchanged message is retained. Confirm delivery before sending another prompt."}
                   actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
@@ -454,7 +481,17 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     rememberDraft(outgoing, annotationIds);
                     return onFollowUpSubmit(outgoing, selection, delivery);
                   } : undefined}
-                  onSubmit={(outgoing, selection, annotationIds) => {
+                  onSubmit={async (outgoing, selection, annotationIds) => {
+                    // An idle task created in Web has a session but no first-turn checkout yet.
+                    if (session.repository && !session.threadId && !session.lastTerminalTurnId &&
+                        !controller.canonicalMessages.length && !captured?.locked) {
+                      if (!await draftCheckout.verify() || !destination || !workspaceId ||
+                          current.current.reviewView !== reviewView || !current.current.active) return false;
+                      outgoing = { ...outgoing, firstTurnRepository: {
+                        workspaceId, repositoryId: destination.repository.id,
+                        providerRepoId: destination.repository.providerRepoId, branch: destination.selectedBranch,
+                      } };
+                    }
                     rememberDraft(outgoing, annotationIds);
                     setSelections((previous) => ({ ...previous, [draftKey]: selection }));
                     return handoff.submit(controller, session, outgoing, selection);
@@ -500,7 +537,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     />}
     {active && pickerOpen && metadataClient && binding ? <PickerModal>
       <AuthorizedRepositoryPicker accountId={binding.accountId} readPort={metadataClient}
-        onManageGitHubAccess={manageGitHubAccess}
+        onRestoreGitHubAccess={restoreGitHubAccess}
         onClose={closePicker} onRepoSelect={async (repo, selectedBranch) => {
           invalidateWelcomeHandoff();
           await sessions.selectWorkspace({ repository: { owner: repo.owner.login, name: repo.name }, selectedBranch });

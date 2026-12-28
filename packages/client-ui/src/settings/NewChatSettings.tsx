@@ -61,8 +61,8 @@ export function NewChatSettings({ provider, localModels, isVisible, onConnect, o
       <div className="lc-preference-copy"><p>Sending opens a preview for the local agent’s terminal. The agent uses its own account.</p></div>
       <button type="button" className="lc-key-action" onClick={() => updateDevicePreferences({ newChatAgent: null })}>Use API models</button>
     </div>}
-    {local && !agent && <PreferenceControl field={{
-      id: "newChatPermissions", label: "Permissions", description: "Applied to new local chats when the workspace allows it.",
+    {!agent && <PreferenceControl field={{
+      id: "newChatPermissions", label: "Permissions", description: "Used for new LegionCode chats on this device. Workspace restrictions still apply.",
       options: { default: "Default", ask_always: "Ask for approval", auto_for_safe: "Approve for me" },
     }} value={settings.newChatPermissions} onChange={value => updateDevicePreferences({
       newChatPermissions: value === "ask_always" || value === "auto_for_safe" ? value : "default",

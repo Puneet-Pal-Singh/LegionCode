@@ -1,5 +1,5 @@
 import { nativePreparedArchive } from "./task-workspaces/NativeCheckoutBootstrap";
-import { prepareCloudCheckout, resolvePinnedCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
+import { describeCloudCheckout, prepareCloudCheckout, resolvePinnedCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
   IAgent,
@@ -30,7 +30,7 @@ import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
 import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckoutExecutionOrchestrator";
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
-import { resolveSecureCloudAuthority } from "../services/secure-execution/SecureExecutionSessionClient";
+import { resolveSecureCloudCapabilities } from "../services/secure-execution/SecureExecutionSessionClient";
 
 interface RuntimeExecutionResources {
   readonly agent: IAgent | undefined;
@@ -179,7 +179,7 @@ async function prepareOwnedRuntimeResources(
   // A deployment chooses its checkout authority before admission. A failed
   // signed preflight must never retry through the unmarked issuer.
   assertCanStartCheckout?.();
-  const authority = await resolveSecureCloudAuthority(env).catch(() => {
+  const { authority, workspaceChecks } = await resolveSecureCloudCapabilities(env).catch(() => {
     throw new DomainError("NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE",
       "Cloud checkout authorization is unavailable. Verify the secure deployment and retry.", 503, true, payload.correlationId);
   });
@@ -272,8 +272,29 @@ async function prepareOwnedRuntimeResources(
       nativeProviderCredentials: nativeCredentials,
     });
     const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
-    const prepared = await prepareCloudCheckout(env, scope, claimedCheckout,
+    // The lease, GitHub grant and immutable revision are already verified. Only
+    // fresh development checkouts with observer-only hooks can defer file I/O.
+    const deferCheckout = env.ENVIRONMENT === "development" && !native && issued.fresh &&
+      payload.input.mode !== "plan" && !issued.restoreWorkspaceProgress;
+    const prepare = () => prepareCloudCheckout(env, scope, claimedCheckout,
       bootstrapper, native, selection, onPhase);
+    const prepared = deferCheckout ? undefined : await prepare();
+    const prepareWorkspaceOnFirstTool = deferCheckout ? async (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      assertCanStartCheckout?.();
+      const restored = await prepare();
+      if (!restored) {
+        const result = await bootstrapper?.bootstrap({
+          runId, repositoryContext: scope.project, mode: "read_only",
+        });
+        if (result?.status !== "ready")
+          throw new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE",
+            "Could not prepare the pinned checkout. Check repository access and retry.",
+            409, false, payload.correlationId);
+      }
+      signal.throwIfAborted();
+      assertCanStartCheckout?.();
+    } : undefined;
     // Plan and Explore skip the engine's Build initialization. Signed leases
     // and published snapshots already have a checkout, default workspaces do not.
     if (payload.input.mode === "plan" && !native && !selection.snapshot) {
@@ -365,8 +386,10 @@ async function prepareOwnedRuntimeResources(
       cloudContext: [
         native
           ? "This verified Cloud checkout supports permitted shell commands in an isolated namespace with private loopback only. Runtime network, environment secrets, desktop and SSH are unavailable. Use installed dependencies and report blocked operations."
+          : workspaceChecks
+          ? "Bash runs each check on a fresh offline copy of the current edited files with setup dependencies. No Git metadata or credentials are copied. Use file tools for lasting edits and Git tools for status. Build outputs disappear after each command."
           : "This Cloud checkout has no authorized shell. Explicitly report unavailable command execution or verification if requested. Do not claim a build passed without tool evidence.",
-        prepared?.context,
+        deferCheckout ? describeCloudCheckout(scope, issued, selection) : prepared?.context,
       ].filter(Boolean).join("\n"),
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
@@ -408,7 +431,9 @@ async function prepareOwnedRuntimeResources(
         },
         approvalGrants: new BrainApprovalGrantReader(env),
         gitSnapshots: snapshots,
+        prepareWorkspaceOnFirstTool,
         ownsNativeCommands: native,
+        workspaceChecks,
         createTurnArtifactPort: ({ run, turnId, runAttemptId }) => {
           if (
             run.id !== runId ||

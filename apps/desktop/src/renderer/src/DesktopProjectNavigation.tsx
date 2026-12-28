@@ -5,7 +5,7 @@ import { desktopRecents, desktopProjectSidebar, type LocalProjects, type Locatio
 import { useCloudThreadLink } from "./useCloudThreadLink";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
-type Destination = { kind: "agent-settings"; request: DeviceAgentRequest } | { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
+type Destination = { kind: "worktrees"; id: string; grant: string } | { kind: "agent-settings"; request: DeviceAgentRequest } | { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
 type Pending = { owner: string | null; location: Location; destination: Destination };
 type Actions = Omit<ThreadSidebarProps, "model">;
 
@@ -53,9 +53,10 @@ export function useProjectNavigation() {
 
 /** Activate a view before invoking its commands so grant and draft checks
  * run against the destination controller, never a stale hidden callback. */
-export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgent, ...actions }: Actions & {
+export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgent, onOpenWorktrees, ...actions }: Actions & {
   location: Location;
   onNewProject?: () => void;
+  onOpenWorktrees?: (id: string, grant: string) => void;
   onOpenDeviceAgent?: (request: DeviceAgentRequest) => void;
 }) {
   const { cloud, lists, location: active, localActions, pending, open } = useProjectNavigation();
@@ -71,6 +72,7 @@ export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgen
     if (request.owner !== cloud.accountKey) return;
     const destination = request.destination;
     if (destination.kind === "thread") actions.onSelect(destination.id);
+    else if (destination.kind === "worktrees") onOpenWorktrees?.(destination.id, destination.grant);
     else if (destination.kind === "agent-settings") onOpenDeviceAgent?.(destination.request);
     else if (destination.kind === "picker") actions.onAddWorkspace?.();
     else actions.onCreate?.(destination.id);

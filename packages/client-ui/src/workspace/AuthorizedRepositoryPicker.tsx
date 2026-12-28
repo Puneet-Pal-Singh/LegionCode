@@ -4,7 +4,6 @@ import {
   BookMarked,
   Check,
   GitBranch,
-  ExternalLink,
   Github,
   Lock,
   Search,
@@ -20,7 +19,7 @@ export type AuthorizedRepositoryReadPort = Pick<AppServerClient, "listRepositori
 export interface AuthorizedRepositoryPickerProps {
   accountId: string | null;
   readPort: AuthorizedRepositoryReadPort;
-  onManageGitHubAccess: () => void;
+  onRestoreGitHubAccess: () => void;
   onRepoSelect: (repo: Repository, branch: string) => void | Promise<void>;
   onClose?: () => void;
 }
@@ -30,14 +29,14 @@ type LoadState = "loading" | "ready" | "error";
 export function AuthorizedRepositoryPicker({
   accountId,
   readPort,
-  onManageGitHubAccess,
+  onRestoreGitHubAccess,
   onRepoSelect,
   onClose,
 }: AuthorizedRepositoryPickerProps) {
   const [{ repositoryScope: type, repositorySort: sort, requireBranchChoice }] = useState(readDevicePreferences);
   const searchRef = useRef<HTMLInputElement>(null);
   const branchRequestRef = useRef(0);
-  const { repos, state: visibleRepoState, hasMore, loadMore, retry } = useCloudRepositories(
+  const { repos, state: visibleRepoState, errorMessage, hasMore, loadMore, retry } = useCloudRepositories(
     accountId, readPort.listRepositories, { type, sort },
   );
   const [query, setQuery] = useState("");
@@ -165,14 +164,14 @@ export function AuthorizedRepositoryPicker({
           ) : visibleRepoState === "denied" ? (
             <StatusRow
               icon={<Github size={17} />}
-              label="Allow GitHub repository access to choose a project."
-              action="Manage GitHub access"
-              onAction={onManageGitHubAccess}
+              label={errorMessage ?? "GitHub repository access is missing."}
+              action="Restore existing access"
+              onAction={onRestoreGitHubAccess}
             />
-          ) : visibleRepoState === "error" ? (
+          ) : errorMessage ? (
             <StatusRow
               icon={<AlertCircle size={17} />}
-              label="Repository access could not be loaded."
+              label={errorMessage}
               action="Retry"
               onAction={() => void retry()}
             />
@@ -187,17 +186,8 @@ export function AuthorizedRepositoryPicker({
               <p className="mt-1 text-sm text-zinc-400">
                 {repos.length > 0
                   ? "Try another repository name."
-                  : "Grant access on GitHub, then refresh this list."}
+                  : "Check the repository filter and your GitHub account in Settings."}
               </p>
-              {repos.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={onManageGitHubAccess}
-                  className="mt-5 inline-flex min-h-10 items-center gap-2 rounded-md border border-white/10 px-3 text-sm font-medium hover:bg-white/10"
-                >
-                  Manage GitHub access <ExternalLink size={13} />
-                </button>
-              ) : null}
             </div>
           ) : (
             filteredRepos.map((repo) => {
@@ -257,17 +247,7 @@ export function AuthorizedRepositoryPicker({
             </p>
           ) : null}
           <div className="flex items-center justify-between text-sm">
-            {(visibleRepoState === "ready" && repos.length > 0) || visibleRepoState === "error" ? (
-              <button
-                type="button"
-                onClick={onManageGitHubAccess}
-                className="inline-flex items-center gap-2 text-zinc-400 hover:text-white"
-              >
-                Manage GitHub access <ExternalLink size={13} />
-              </button>
-            ) : (
-              <span />
-            )}
+            <span />
             {hasMore && (
               <button type="button" disabled={isOpening} className="text-zinc-200 hover:underline" onClick={() => void loadMore()}>
                 Load more repositories

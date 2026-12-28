@@ -6,18 +6,18 @@ import {
 
 const PRODUCT_MODE_STORAGE_KEY_PREFIX = "legioncode:product-mode:";
 
-export function loadStoredProductMode(sessionId: string): ProductMode {
+export function loadStoredProductMode(sessionId: string, fallback: ProductMode = DEFAULT_PRODUCT_MODE): ProductMode {
   if (typeof window === "undefined") {
-    return DEFAULT_PRODUCT_MODE;
+    return fallback;
   }
 
   try {
     const stored = window.localStorage.getItem(
       `${PRODUCT_MODE_STORAGE_KEY_PREFIX}${sessionId}`,
     );
-    return isProductMode(stored) ? stored : DEFAULT_PRODUCT_MODE;
+    return isProductMode(stored) ? stored : fallback;
   } catch {
-    return DEFAULT_PRODUCT_MODE;
+    return fallback;
   }
 }
 

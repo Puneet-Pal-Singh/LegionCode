@@ -1,3 +1,4 @@
+import { SummaryGitActions } from "./GitActionSplit.js";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { InspectionContext, InspectionMenu } from "./CloudInspection.js";
 import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
@@ -22,7 +23,6 @@ import {
   ChevronDown,
   FileDiff,
   GitBranch,
-  GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -309,7 +309,7 @@ function EnvironmentPanel({
       tabIndex={inline ? undefined : -1}
       aria-label="Environment summary"
       className={cn(
-        "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain rounded-[10px] bg-[var(--lc-color-surface-elevated)] p-3",
+        "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain bg-[var(--lc-color-surface-elevated)] p-3",
         inline ? "w-full" : "fixed left-0 top-0 z-[120]",
       )}
       style={panelPosition}
@@ -365,12 +365,16 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
   const local = location.kind === "local";
   const inspector = useContext(InspectionContext);
   if (!local && inspector) {
+    const published = inspector.turnId && pullRequestResult?.status === "available" &&
+      pullRequestResult.sessionId === inspector.sessionId &&
+      pullRequestResult.pullRequests.some(pr => pr.publishedTurnId === inspector.turnId);
     return <InspectionMenu trigger={props.inspectionTrigger} close={props.onClose} branch={branch}>
       {openReview && <SummaryButton icon={<FileDiff size={16} />} label="Review changes" onClick={openReview}
         detail={showTotals ? <ChangeStats {...totals} /> : undefined} />}
       {repo && branchEnabled && <BranchAction repo={repo} branch={branch} onToggle={onOpenBranch}
         enabled expanded={props.isBranchOpen} readOnly={props.readOnlyBranch} triggerRef={props.branchTriggerRef} />}
-      {onOpenCommit && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16}/>} label="Commit or push" onClick={onOpenCommit}/>}
+      {files.length > 0 && !published && <SummaryGitActions commit={onOpenCommit}
+        draft={inspector.reviewDraft && (() => { props.onClose(); inspector.reviewDraft?.(); })} />}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;
@@ -395,9 +399,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
             readOnly={props.readOnlyBranch}
             triggerRef={props.branchTriggerRef}
           />
-          {onOpenCommit && files.length > 0 && (
-            <SummaryButton icon={<GitCommitHorizontal size={16} />} label="Commit or push" onClick={onOpenCommit} />
-          )}
+          {files.length > 0 && <SummaryGitActions commit={onOpenCommit} />}
           {openReview && (
             <SummaryButton icon={<FileDiff size={16} />} label="Review changes" onClick={openReview}
               detail={showTotals ? <ChangeStats {...totals} /> : undefined} />

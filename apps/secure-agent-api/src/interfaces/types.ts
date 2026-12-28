@@ -39,6 +39,7 @@ export interface PluginExecutionContext {
   workspaceScope: WorkspaceScope;
   borrowedLease?: boolean;
   nativeCommands?: NativeCommandCapability;
+  workspaceCheck?: (command: string, cwd: string) => Promise<import("../toolbox/contracts/ToolboxSession").ToolboxCommandResult>;
   cloudFiles?: import("../ports/CloudFiles").CloudFiles;
 }
 
