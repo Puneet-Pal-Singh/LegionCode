@@ -1,5 +1,6 @@
 import type { PlanAccess } from "../../runtime/Sandbox";
-import type { SavedPlanIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import type { SavedBuildIntent, SavedPlanIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import type { Sandbox as PhysicalSandbox } from "../../runtime/Sandbox";
 import type { Env } from "../../index";
 import type { Sandbox } from "../../ports/Sandbox";
 import { RestoreIndexId, type OriginalRestore, type RestoreCommand } from "../../schemas/original-restore";
@@ -34,10 +35,22 @@ export function publishedSandbox(box: Box, access: PlanAccess): Sandbox {
   };
 }
 
-export async function prepareSavedPlan(box: Box, input: {
-  intent: SavedPlanIntent; restoration: OriginalRestore; patch: string; gitToken: string;
+interface Preparation {
+  restoration: OriginalRestore; patch: string; gitToken: string;
   custody: string; generation: string; requestId: string; deadline: number; confirm(): Promise<void>; confirmMutation(): Promise<void>;
-}) {
+}
+
+export function prepareSavedPlan(box: Box, input: Preparation & { intent: SavedPlanIntent }) {
+  return prepareCheckout(box, input);
+}
+
+type PhysicalCommands = Pick<PhysicalSandbox, "execOriginal" | "settleOriginal" | "reconcileOriginal">;
+
+export function prepareSavedBuild(box: PhysicalCommands, input: Preparation & { intent: SavedBuildIntent }) {
+  return prepareCheckout(box, input);
+}
+
+async function prepareCheckout(box: Box | PhysicalCommands, input: Preparation & { intent: SavedPlanIntent | SavedBuildIntent }) {
   const { intent, custody, generation, requestId, confirm, deadline } = input;
   const { workspaceScope, repository } = intent;
   const { runId, root } = workspaceScope;
