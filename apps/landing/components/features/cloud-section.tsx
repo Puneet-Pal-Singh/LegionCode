@@ -23,14 +23,16 @@ const views = [
 ];
 
 export default function CloudSection() {
-  const { track, stage, active, select } = useCloudTour(views.length);
+  const { track, trackStyle, stage, active, select } = useCloudTour(
+    views.length,
+  );
   return (
     <section
       id="cloud"
       aria-labelledby="cloud-title"
       className="scroll-mt-16 border-t border-white/10 py-14 lg:py-20"
     >
-      <div ref={track}>
+      <div ref={track} className="cloud-tour" style={trackStyle}>
         <div ref={stage} className="cloud-stage sticky">
           <div className="cloud-heading mb-9 grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-3">
             <h2
@@ -56,7 +58,7 @@ export default function CloudSection() {
               </span>
             </p>
           </div>
-          <div className="cloud-showcase grid items-center gap-6 lg:grid-cols-[1.36fr_1fr] lg:gap-12 xl:gap-16">
+          <div className="cloud-showcase grid items-center gap-6 md:grid-cols-[1.2fr_1fr] lg:grid-cols-[1.36fr_1fr] lg:gap-12 xl:gap-16">
             <CloudWindow active={active} />
             <div
               role="group"

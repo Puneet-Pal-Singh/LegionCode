@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 
 // The page scrolls normally. A pinned stage gets extra travel only when it
 // fits below the navigation and the visitor allows motion.
@@ -12,11 +12,6 @@ export function useCloudTour(count: number) {
     const content = stage.current;
     if (!container || !content) return;
 
-    // On smaller screens the illustration and its controls can be a screen
-    // apart. Keep the chosen step active while the visitor scrolls between them.
-    const autoAdvance = window.matchMedia(
-      "(min-width: 64rem) and (prefers-reduced-motion: no-preference)",
-    );
     let start = 0;
     let travel = 0;
     let previous = -1;
@@ -47,25 +42,28 @@ export function useCloudTour(count: number) {
 
     function measure() {
       if (!container || !content) return;
+      // CSS reserves the scroll distance before the browser follows hash links.
       const height = content.offsetHeight;
+      travel = container.offsetHeight - height;
+      if (travel <= 0) {
+        travel = 0;
+        previous = -1;
+        content.style.removeProperty("top");
+        return;
+      }
+      // When space is tight, let the entire heading pass behind the navbar.
       const space = window.innerHeight - 64;
-      const fits = space >= height + 24;
-      const pin = fits && autoAdvance.matches;
-      const distance = Math.min(900, Math.round(space * 0.95));
-      const center = Math.round(64 + (space - height) / 2);
-      const top = Math.min(center, 64 + distance / 4);
-      // Sticky positioning is constrained by the content box, excluding padding.
-      container.style.height = pin ? height + distance + "px" : "";
-      content.style.top = pin ? top + "px" : "";
-      // When the stage cannot pin, keep the chat until the heading
-      // reaches the nav. Centering a tall stage skips it on #cloud links.
-      travel = !autoAdvance.matches ? 0 : pin ? distance : space * 0.65;
-      start = pin ? top : 64 + travel / count;
+      const showcase = content.querySelector<HTMLElement>(".cloud-showcase");
+      const intro = showcase && height + 48 > space ? showcase.offsetTop : 0;
+      const padding = Math.round((space - (height - intro)) / 2);
+      start = 64 - intro + Math.min(padding, intro ? 12 : travel / count / 2);
+      content.style.top = start + "px";
       onScroll();
     }
 
     const resize = new ResizeObserver(measure);
     resize.observe(content);
+    resize.observe(container);
     const visibility = new IntersectionObserver(([entry]) => {
       window.removeEventListener("scroll", onScroll);
       if (entry.isIntersecting) {
@@ -74,7 +72,6 @@ export function useCloudTour(count: number) {
       onScroll();
     });
     visibility.observe(container);
-    autoAdvance.addEventListener("change", measure);
     window.addEventListener("resize", measure);
     measure();
     return () => {
@@ -82,10 +79,10 @@ export function useCloudTour(count: number) {
       resize.disconnect();
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", measure);
-      autoAdvance.removeEventListener("change", measure);
       cancelAnimationFrame(frame);
     };
   }, [count]);
 
-  return { track, stage, active, select };
+  const trackStyle = { "--tour-steps": count } as CSSProperties;
+  return { track, trackStyle, stage, active, select };
 }

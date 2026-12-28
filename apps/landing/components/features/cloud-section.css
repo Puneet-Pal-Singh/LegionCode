@@ -1,3 +1,17 @@
+/* Reserve the sticky tour's travel in the initial layout so links below it
+   stay put during hydration. Short screens keep the manual controls. */
+@media (prefers-reduced-motion: no-preference) {
+  @media (width >= 48rem) and (height >= 40rem),
+    (width < 40rem) and (height >= 51rem),
+    (40rem <= width < 48rem) and (height >= 60rem) {
+    .cloud-tour::after {
+      content: "";
+      display: block;
+      height: calc(var(--tour-steps) * min(36svh, 360px));
+    }
+  }
+}
+
 .cloud-copy {
   display: grid;
   grid-template-rows: 1fr;
@@ -17,10 +31,6 @@
 
 /* Keep the illustration and all three controls together on narrow screens. */
 @media (width < 64rem) {
-  .cloud-stage {
-    max-width: 42rem;
-    margin-inline: auto;
-  }
   .cloud-heading {
     grid-template-columns: 1fr;
     margin-bottom: 1.25rem;
@@ -42,6 +52,13 @@
     font-size: 0.9375rem;
   }
 }
+@media (width < 48rem) {
+  .cloud-stage {
+    max-width: 42rem;
+    margin-inline: auto;
+  }
+}
+
 @media (width < 40rem) {
   .cloud-heading {
     gap: 0.625rem;
