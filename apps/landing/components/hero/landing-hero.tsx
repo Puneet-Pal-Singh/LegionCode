@@ -34,7 +34,7 @@ export default function LandingHero() {
   return (
     <section className="px-5 pt-14 pb-8 text-center sm:pt-20 sm:pb-12 lg:pb-16">
       <h1 className="text-balance text-[clamp(1.62rem,8.25vw,5.6rem)] font-medium leading-[1.05] tracking-[-0.06em] text-white sm:text-[clamp(3.5rem,5.45vw,5.6rem)]">
-        Build anything with your{" "}
+        Build anything with{" "}
         <span className="block">legion of coding agents</span>
       </h1>
       <p className="mx-auto mt-5 max-w-[45rem] text-balance text-base leading-[1.55] tracking-[-0.015em] text-zinc-400 sm:text-lg">
