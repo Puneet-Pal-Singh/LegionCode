@@ -448,14 +448,14 @@ if (!input.indexTransaction) {
   return result;
 `;
 
-const transactionScript = (selection: boolean) => `
-(async (input, executeContainedGit) => { ${transactionBody(selection)} })(JSON.parse(${selection ? 'process.argv.slice(1).join("")' : "process.argv[1]"}))
+const transactionScript = (selection: boolean, inspectIndex = false) => `
+(async (input, executeContainedGit) => { ${inspectIndex ? restoreIndexProbe : transactionBody(selection)} })(JSON.parse(${selection ? 'process.argv.slice(1).join("")' : "process.argv[1]"}))
 .then(result => process.stdout.write(JSON.stringify(result)))
 .catch(error => {
   process.stdout.write(JSON.stringify({ exitCode: 1, stdout: "", stderr: error.message, indexPublication: "indeterminate" }));
   process.exitCode = 1;
 });
-`;
+`.replace(/^\s*\/\/.*$/gm, "").replace(/\r?\n/g, " ");
 
 export function gitIndexTransactionHostSource(): string {
   return `return (async () => { ${transactionBody(false)} })();`;
@@ -568,16 +568,44 @@ export function gitProtectedWorktreeDiffRunnerArgs(input: {
 
 const snapshotObjectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/u;
 
+const checkoutRootPattern = /^\/home\/sandbox\/checkouts\/(?!\.{1,2}$)[A-Za-z0-9_.-]+(?![\s\S])/u;
+
 function validProtectedSnapshotLocation(input: { cwd: string; timeoutMs: number }): boolean {
-  return /^\/home\/sandbox\/checkouts\/(?!\.{1,2}$)[A-Za-z0-9_.-]+(?![\s\S])/u.test(input.cwd) &&
+  return checkoutRootPattern.test(input.cwd) &&
     Number.isSafeInteger(input.timeoutMs) && input.timeoutMs > 0 && input.timeoutMs <= 30_000;
 }
 
+// Inspect the real index without taking, removing or following a writer's lock.
+// Directory timestamps change when snapshot capture creates its private index.
+const restoreIndexProbe = String.raw`
+const fs = require("node:fs");
+const root = input.cwd + "/.git";
+const stat = name => fs.lstatSync(name, { bigint: true });
+const uid = BigInt(process.geteuid());
+if (process.platform !== "linux" || fs.realpathSync(root) !== root)
+  throw new Error("Restore requires a physical Git directory");
+const dir = stat(root);
+if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022n))
+  throw new Error("Restore Git directory ownership unavailable");
+for (const name of ["commondir", "gitdir", "index.lock"]) {
+  if (fs.lstatSync(root + "/" + name, { throwIfNoEntry: false }))
+    throw new Error("Restore index is locked or redirected");
+}
+const index = stat(root + "/index");
+if (!index.isFile() || index.nlink !== 1n || index.uid !== uid || (index.mode & 0o022n))
+  throw new Error("Restore index ownership unavailable");
+const identity = [dir.dev, dir.ino, index.dev, index.ino, index.size, index.ctimeNs];
+return { exitCode: 0, stdout: identity.join(":"), stderr: "" };
+`;
+
+export function gitRestoreIndexRunnerArgs(cwd: string): string[] {
+  if (!checkoutRootPattern.test(cwd))
+    throw new Error("Invalid restore checkout location");
+  return ["-e", transactionScript(false, true), JSON.stringify({ cwd })];
+}
+
 function gitRunnerArgs(wire: unknown, selectionArgs?: readonly string[]): string[] {
-  const script = transactionScript(selectionArgs !== undefined).replace(
-    /^\s*\/\/.*$/gm,
-    "",
-  ).replace(/\r?\n/g, " ");
+  const script = transactionScript(selectionArgs !== undefined);
   const json = JSON.stringify(wire);
   if (!selectionArgs) return ["-e", script, json];
   const encoder = new TextEncoder();

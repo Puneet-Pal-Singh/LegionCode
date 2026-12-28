@@ -1,5 +1,6 @@
 import {
   gitCommandRunnerArgs,
+  gitRestoreIndexRunnerArgs,
   gitCommandRunnerEnvironment,
   gitCommandEnvironment,
   parseGitIndexTransactionResult,
@@ -25,6 +26,14 @@ export class SandboxGitCommandExecutor implements GitCommandExecutor {
     private readonly operation: string,
   ) {}
 
+  async restoreIndexIdentity(cwd: string): Promise<string> {
+    const result = await this.run({ cwd, args: [] }, true);
+    if (result.exitCode !== 0 || result.indexPublication || result.stderr ||
+        !/^\d+(?::\d+){5}$/u.test(result.stdout))
+      throw new Error("Restore index identity unavailable");
+    return result.stdout;
+  }
+
   async execute(
     input: GitCommandExecutionInput,
   ): Promise<GitCommandExecutionResult> {
@@ -36,17 +45,21 @@ export class SandboxGitCommandExecutor implements GitCommandExecutor {
         "Unsupported canonical Git environment override",
       );
     }
+    return this.run(input, false);
+  }
+
+  private async run(input: GitCommandExecutionInput, inspectIndex: boolean): Promise<GitCommandExecutionResult> {
     try {
       const result = await runSafeCommand(
         this.sandbox,
         withToolboxCommandContext(
           {
             command: "node",
-            args: gitCommandRunnerArgs(input),
+            args: inspectIndex ? gitRestoreIndexRunnerArgs(input.cwd) : gitCommandRunnerArgs(input),
             env: gitCommandRunnerEnvironment(input),
             cwd: input.cwd,
             runId: input.runId,
-            timeoutMs: 0,
+            timeoutMs: inspectIndex ? 2000 : 0,
             borrowedLease: true,
           },
           this.toolboxContext,
@@ -54,6 +67,8 @@ export class SandboxGitCommandExecutor implements GitCommandExecutor {
         ),
         ["node"],
       );
+      if (inspectIndex && (result.exitCode !== 0 || result.stderr || result.status !== "completed"))
+        throw new Error("Restore index probe failed");
       const decoded = parseGitIndexTransactionResult(result.stdout);
       if (decoded.exitCode === 126)
         throw new GitServiceError(
@@ -62,6 +77,8 @@ export class SandboxGitCommandExecutor implements GitCommandExecutor {
         );
       return decoded;
     } catch (error) {
+      if (inspectIndex)
+        throw new GitServiceError("git_command_failed", "Restore requires a verified, unlocked Git index");
       if (error instanceof GitServiceError) throw error;
       throw new GitServiceError(
         "git_commit_indeterminate",

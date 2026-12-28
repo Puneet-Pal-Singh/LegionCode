@@ -26,7 +26,7 @@ import {
   withToolboxCommandContext,
 } from "./security/ToolboxCommandContext";
 import { SandboxGitCommandExecutor } from "./git/SandboxGitCommandExecutor";
-import { restoreOriginalProgress, type RestoreOperation } from "./git/OriginalRestore";
+import { restoreOriginalProgress, captureRestoreBase, type RestoreOperation } from "./git/OriginalRestore";
 import { clonePinnedWorkspace } from "@repo/git-service/pinned-checkout";
 
 const GIT_ACTIONS = [
@@ -77,6 +77,7 @@ const GitPayloadSchema = z.object({
     .regex(/^[a-f0-9]{40,64}$/u)
     .optional(),
   dryRun: z.boolean().optional(),
+  restoreCheckoutId: z.string().regex(/^checkout_[a-zA-Z0-9_-]{1,128}$/).optional(),
 });
 
 type GitPayload = z.infer<typeof GitPayloadSchema>;
@@ -143,6 +144,7 @@ export class GitPlugin implements IPlugin {
             worktree,
             toolboxContext,
             runId,
+            parsed.restoreCheckoutId,
           );
         case "git_snapshot_diff":
           return await this.diffWorktreeSnapshots(
@@ -651,19 +653,20 @@ export class GitPlugin implements IPlugin {
     worktree: string,
     toolboxContext: ReturnType<typeof readToolboxCommandContext>,
     runId: string,
+    restoreCheckoutId?: string,
   ): Promise<PluginResult> {
-    const gitService = this.createGitService(
-      sandbox,
-      toolboxContext,
-      "git.worktree_snapshot",
-    );
-    const snapshot = await gitService.captureSnapshot({
+    const git = new SandboxGitCommandExecutor(sandbox, toolboxContext, "git.worktree_snapshot");
+    const input = {
       workspace: { runId, filesystemRoot: worktree },
       snapshotKey: `turn-${crypto.randomUUID()}`,
-    });
+    };
+    const snapshot = restoreCheckoutId
+      ? await captureRestoreBase(git, input, restoreCheckoutId)
+      : await new DefaultGitService(git).captureSnapshot(input);
     return {
       success: true,
       output: JSON.stringify({
+        restoreCheckoutId,
         treeSha: snapshot.treeId,
         headSha: snapshot.headSha,
       }),
