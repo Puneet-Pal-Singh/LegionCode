@@ -101,7 +101,7 @@ function ActivityRow({
               src={agentIconSrc(task.agent)}
               width={14}
               height={14}
-              className="opacity-80"
+              className="shrink-0"
               unoptimized
             />
           )}

@@ -1,6 +1,6 @@
 export function agentIconSrc(name: string) {
   const id = name.toLowerCase().replaceAll(" ", "");
-  return id === "legioncode"
-    ? "/assets/legioncode-icon.svg"
-    : `/brands/${id}.svg`;
+  if (id === "legioncode") return "/assets/legioncode-icon.svg";
+  if (id === "claudecode") return "/brands/claude.svg";
+  return `/brands/${id}.svg`;
 }

@@ -1,24 +1,58 @@
 "use client";
 import { Check } from "lucide-react";
+import Image from "next/image";
 import { useState } from "react";
 import { AiOutlineOpenAI } from "react-icons/ai";
-import { SiClaude, SiDeepseek, SiGooglegemini } from "react-icons/si";
+import { SiDeepseek } from "react-icons/si";
+import { agentIconSrc } from "@/lib/agent-icon";
 import type { DemoTask } from "./mock-tasks";
 import DemoPopover from "./demo-popover";
 
 const models = [
-  { name: "GPT-6.3 Astra", short: "6.3 Astra", Icon: AiOutlineOpenAI },
-  { name: "Claude Opus 5.6", short: "Opus 5.6", Icon: SiClaude },
-  { name: "Gemini Neon", short: "Gemini Neon", Icon: SiGooglegemini },
-  { name: "DeepSeek-V4.1-Flash-1214", short: "V4.1 Flash", Icon: SiDeepseek },
+  {
+    name: "GPT-6.3 Astra",
+    short: "6.3 Astra",
+    icon: <AiOutlineOpenAI aria-hidden size={16} className="text-white" />,
+  },
+  {
+    name: "Claude Opus 5.6",
+    short: "Opus 5.6",
+    icon: (
+      <Image
+        src={agentIconSrc("Claude Code")}
+        alt=""
+        width={16}
+        height={16}
+        unoptimized
+      />
+    ),
+  },
+  {
+    name: "Gemini Neon",
+    short: "Gemini Neon",
+    icon: (
+      <Image
+        src="/brands/gemini.svg"
+        alt=""
+        width={16}
+        height={16}
+        unoptimized
+      />
+    ),
+  },
+  {
+    name: "DeepSeek-V4.1-Flash-1214",
+    short: "V4.1 Flash",
+    icon: <SiDeepseek aria-hidden size={16} color="#4D6BFE" />,
+  },
 ];
 const efforts = ["Low", "Medium", "High", "Extra High"];
 
 export function ModelLabel({ model = models[0], effort = "Extra High" }) {
-  const { Icon, short } = model;
+  const { icon, short } = model;
   return (
     <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-zinc-300">
-      <Icon aria-hidden size={16} className="mr-0.5 text-neutral-400" />
+      <span className="mr-0.5 shrink-0">{icon}</span>
       {short}
       <span className="text-neutral-400">{effort}</span>
     </span>
@@ -60,11 +94,7 @@ export default function ModelPicker({
                   close();
                 }}
               >
-                <item.Icon
-                  aria-hidden
-                  size={16}
-                  className="shrink-0 text-zinc-400"
-                />
+                <span className="shrink-0">{item.icon}</span>
                 {item.name}
                 {item === model && (
                   <Check size={14} className="ml-auto shrink-0" />
