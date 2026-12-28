@@ -1,12 +1,14 @@
 import { AppServerClientError, AppServerTransportError } from "@legioncode/sdk";
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
+export { PairedDraft } from "./DraftReviewForm.js";
 import { TurnIdSchema, type TurnDiffPayload } from "@repo/platform-protocol";
 import type { CloudHost } from "./cloudDispatch.js";
 
 export type WorkspaceTarget = { fullName: string; branch?: string };
-type Fields = { authorName: string; authorEmail: string; body: string };
+type Fields = { title: string; authorName: string; authorEmail: string; body: string };
 export type DraftReview = {
-  destination: string;
+  repository: string;
+  branch: string;
+  sha: string;
   workspace: boolean;
   title: string;
   retry?: Fields;
@@ -18,7 +20,7 @@ const publications = new WeakMap<object, Promise<string>>();
 // Both explicit entry points require confirmation of the server-provided
 // diff and destination. Never infer approval from a chat message.
 export async function reviewPairedDraft(
-  host: Pick<CloudHost, "client" | "workspaceId">, ticket: object, sessionId: string, turn: string, title: string,
+  host: Pick<CloudHost, "client" | "workspaceId">, ticket: object, sessionId: string, turn: string, initialTitle: string,
   present: (review?: DraftReview) => void, active: () => boolean, signal: AbortSignal,
   workspace?: WorkspaceTarget,
 ) {
@@ -38,7 +40,7 @@ export async function reviewPairedDraft(
     sessionId, turnId, artifactSha256, ...(workspace && workspaceId ? { draftWorkspaceId: workspaceId } : {}),
   });
   if (target?.state === "unavailable" && target.reason === "github_access")
-    return "GitHub repository access is required to publish. Your changes are saved. Check Settings → Git & worktrees → Choose repository.";
+    return "GitHub repository access is required to publish. Your changes are saved. Check Settings → Git & worktrees → Restore access.";
   if (!target || target.state === "unavailable" || target.turnId !== turnId || target.sessionId !== sessionId ||
       target.artifactSha256 !== artifactSha256 || !target.publicationBase)
     return "Couldn’t verify the original Cloud branch and repository access. Your changes are still saved.";
@@ -59,8 +61,8 @@ export async function reviewPairedDraft(
     if (signal.aborted || !active()) return resolve(undefined);
     const cancel = () => resolve(undefined);
     signal.addEventListener("abort", cancel, { once: true });
-    present({ workspace: !!workspace, destination: base.owner + "/" + base.repository + " · " + base.branch + " @ " + base.sha.slice(0, 12),
-      diff, title, retry, decide: value => {
+    present({ workspace: !!workspace, repository: base.owner + "/" + base.repository, branch: base.branch, sha: base.sha,
+      diff, title: initialTitle, retry, decide: value => {
         signal.removeEventListener("abort", cancel);
         resolve(value);
       } });
@@ -71,7 +73,7 @@ export async function reviewPairedDraft(
   if (!fields) return "Draft declined.";
   const pending = publications.get(ticket);
   if (pending) return pending;
-  const { body, ...author } = fields;
+  const { title, body, ...author } = fields;
   const input = { sessionId, turnId, artifactSha256, message: title, ...author };
   const draft = { title, body };
   const task = (async () => {
@@ -79,10 +81,10 @@ export async function reviewPairedDraft(
     if (workspace) {
       let confirmed: Fields | undefined = fields;
       while (confirmed && active() && !signal.aborted) {
-        const { body: description, ...identity } = confirmed;
+        const { title: confirmedTitle, body: description, ...identity } = confirmed;
         result = await client.publishHostedWorkspaceDraft?.({
-          sessionId, turnId, artifactSha256, message: title, ...identity,
-          base, draft: { title, body: description }, authority: "workspace",
+          sessionId, turnId, artifactSha256, message: confirmedTitle, ...identity,
+          base, draft: { title: confirmedTitle, body: description }, authority: "workspace",
         });
         // Only an explicit refusal before the ref write is safe to offer again.
         if (result?.state !== "unavailable") break;
@@ -123,29 +125,4 @@ export async function reviewPairedDraft(
   });
   publications.set(ticket, task);
   return task;
-}
-
-export function PairedDraft({ review, onConfirm }: { review: DraftReview; onConfirm?: () => void }) {
-  return <form className="space-y-2 rounded-xl border border-zinc-500/30 p-3 text-sm" onSubmit={event => {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const field = (name: string) => String(data.get(name) ?? "").trim();
-    if (!field("name") || !field("email")) return;
-    onConfirm?.();
-    review.decide({ authorName: field("name"), authorEmail: field("email"), body: field("body") });
-  }}>
-    <strong>{review.title}</strong>
-    <p className="text-zinc-400">{review.destination}</p>
-    {review.workspace && <p>Use your connected GitHub account to publish the reviewed text edits on a new branch.</p>}
-    {review.retry && <p role="alert">No branch was published. Check repository access and the original base before trying again.</p>}
-    {review.diff.files.map(file => <div key={file.path} className="break-all">{file.path}</div>)}
-    <pre className="max-h-60 overflow-auto text-xs">{review.diff.patch}</pre>
-    <input className="w-full rounded-lg border border-white/10 bg-transparent px-3 py-2" name="name" defaultValue={review.retry?.authorName} required maxLength={100} placeholder="Commit author" aria-label="Commit author"/>
-    <input className="w-full rounded-lg border border-white/10 bg-transparent px-3 py-2" name="email" defaultValue={review.retry?.authorEmail} type="email" required maxLength={200} placeholder="Commit email" aria-label="Commit email"/>
-    <textarea className="w-full rounded-lg border border-white/10 bg-transparent px-3 py-2" name="body" defaultValue={review.retry?.body} maxLength={8192} placeholder="Draft description" aria-label="Draft description"/>
-    <div className="flex justify-end gap-3">
-      <button type="button" className={SECONDARY_BUTTON} onClick={() => review.decide()}>Skip</button>
-      <button className={PRIMARY_BUTTON} type="submit">Commit, push &amp; open draft PR</button>
-    </div>
-  </form>;
 }

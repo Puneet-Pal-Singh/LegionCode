@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import { runIdFromTurnId, TurnIdSchema } from "@repo/platform-protocol";
 import { PairedDraft, reviewPairedDraft, type DraftReview } from "../conversation/hosted/PairedDraft.js";
@@ -14,52 +14,39 @@ export type CloudDraftTarget = {
 };
 
 export function CloudPullRequest({ target, close }: { target: CloudDraftTarget; close: () => void }) {
-  const [title, setTitle] = useState("");
   const [review, present] = useState<DraftReview>();
   const [result, report] = useState("");
-  const [loading, setLoading] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const pending = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => pending.current?.abort(), [target.client]);
 
-  async function prepare() {
-    if (pending.current || !title.trim()) return;
+  useLayoutEffect(() => {
     const request = new AbortController();
-    pending.current = request;
     const active = () => !request.signal.aborted;
-    setLoading(true);
     const { client, workspaceId, sessionId, turnId, repository, runId } = target;
-    try {
+    async function prepare() {
       if (runIdFromTurnId(TurnIdSchema.parse(turnId)) !== runId) throw new Error("Turn changed");
-      const message = await reviewPairedDraft({ client, workspaceId }, request, sessionId, turnId,
-        title.trim(), next => {
+      return reviewPairedDraft({ client, workspaceId }, request, sessionId, turnId,
+        "", next => {
           if (!active()) return;
           if (next) setPublishing(false);
           present(next);
         }, active, request.signal, { fullName: repository });
-      if (active()) report(message);
-    } catch {
-      if (active()) report("Could not confirm the saved turn. Reopen Changes and check the repository.");
-    } finally {
-      if (active()) {
-        pending.current = null;
-        setPublishing(false);
-        setLoading(false);
-      }
     }
-  }
+    void prepare().catch(() => "Could not confirm the saved turn. Reopen Changes and check the repository.")
+      .then(message => {
+        if (active()) {
+          setPublishing(false);
+          report(message);
+        }
+      });
+    return () => request.abort();
+  }, [target]);
+
   const link = result.match(/^\[(Draft PR #\d+)\]\((https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)\)(.*)$/);
   return <EnvironmentDialog title="Create GitHub draft PR" width={740}
-    close={() => { if (!publishing) close(); }}
-    save={loading || result ? undefined : () => void prepare()} action="Review saved changes" disabled={!title.trim()}>
+    close={close} closeDisabled={publishing} hideFooter={!result}>
     {result ? <p role="status">{link ? <><a className="underline" target="_blank" rel="noreferrer"
       href={link[2]}>{link[1]}</a>{link[3]}</> : result}</p> :
-      review ? <PairedDraft review={review} onConfirm={() => setPublishing(true)} /> :
-      loading ? <p role="status">{publishing ? "Publishing the reviewed patch…" : "Checking the saved turn…"}</p> :
-      <label className="grid gap-2 text-sm">Commit and draft title
-        <input className="rounded-lg border border-white/10 bg-transparent px-3 py-2" value={title}
-          onChange={event => setTitle(event.target.value)} maxLength={256} />
-        <span className="text-zinc-400">Review the latest saved turn in {target.repository} before confirming publication.</span>
-      </label>}
+      review ? <PairedDraft review={review} onConfirm={() => setPublishing(true)} onCancel={close} /> :
+      <p role="status">{publishing ? "Publishing the reviewed patch…" : "Checking the saved turn…"}</p>}
   </EnvironmentDialog>;
 }
