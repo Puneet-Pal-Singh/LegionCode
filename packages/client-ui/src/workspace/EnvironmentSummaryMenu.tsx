@@ -309,7 +309,7 @@ function EnvironmentPanel({
       tabIndex={inline ? undefined : -1}
       aria-label="Environment summary"
       className={cn(
-        "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain rounded-[10px] bg-[var(--lc-color-surface-elevated)] p-3",
+        "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain bg-[var(--lc-color-surface-elevated)] p-3",
         inline ? "w-full" : "fixed left-0 top-0 z-[120]",
       )}
       style={panelPosition}

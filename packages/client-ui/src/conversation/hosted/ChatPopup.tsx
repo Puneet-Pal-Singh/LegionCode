@@ -77,7 +77,7 @@ export function ChatPopup({ phases, children }: { phases: string[]; children: Re
     {typeof document !== "undefined" && createPortal(
       <div ref={panel} hidden={!shown} role="dialog" aria-label="Started chats" id={id}
         style={{ ...position, maxHeight: Math.min(position.maxHeight ?? 320, 320) }}
-        className="lc-composer-picker ui-surface-popover fixed z-[80] overflow-y-auto overscroll-contain rounded-xl p-1.5"
+        className="lc-composer-picker ui-surface-popover fixed z-[80] overflow-y-auto overscroll-contain p-1.5"
         onPointerEnter={() => clearTimeout(timer.current)} onPointerLeave={leave}
         onFocus={() => setMode("open")}
         onBlur={event => {

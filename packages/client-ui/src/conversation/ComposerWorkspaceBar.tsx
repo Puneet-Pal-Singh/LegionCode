@@ -229,7 +229,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       {isOpen && typeof document !== "undefined" ? createPortal(
         <div ref={panelRef} id={menuId} role="menu" aria-label="Work in" tabIndex={-1}
           className="lc-composer-picker fixed z-50 grid items-start gap-[4px] overflow-y-auto sm:grid-flow-col sm:auto-cols-fr" style={dialogOpen ? { display: "none" } : menuStyle} onKeyDown={handleMenuKeyDown}>
-          <div className="ui-surface-popover min-w-0 rounded-xl p-1.5">
+          <div className="ui-surface-popover min-w-0 p-1.5">
           <WorkspacePickerSearch label="Search locations" value={search} onChange={setSearch} />
           {placementOptions.filter(option => labelFor(option.value).toLowerCase().includes(search.trim().toLowerCase())).map((option) => {
             const selected = option.value === placement;
@@ -265,7 +265,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
               onClick={closeMenu}><Folder size={15} /> Current checkout <Check size={15} className="ml-auto" /></button>
           </>}
           </div>
-          {hasCloudMenu && submenu && <div className="ui-surface-popover min-w-0 rounded-xl p-1.5">
+          {hasCloudMenu && submenu && <div className="ui-surface-popover min-w-0 p-1.5">
             {currentCloudProject && <div className="mx-2 mb-1 flex items-center gap-2 border-b border-white/10 py-2 text-sm text-zinc-400">
               <Folder size={14} className="shrink-0" /><span className="truncate">{currentCloudProject.label}</span>
             </div>}
