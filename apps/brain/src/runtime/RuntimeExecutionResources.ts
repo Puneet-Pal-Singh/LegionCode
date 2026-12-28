@@ -395,15 +395,24 @@ async function prepareOwnedRuntimeResources(
             if (Date.now() >= validUntil) throw unavailable();
           },
         };
-        let phase: "initial" | "checking" | "ready" = "initial";
+        let phase: "initial" | "checking" | "ready" | "revoked" = "initial";
         buildGuard = {
           async assertActive() {
             assertCanDispatch();
             if (phase !== "ready" || !reservation) throw unavailable();
-            await guard.assertActive();
+            try {
+              await guard.assertActive();
+            } catch (error) {
+              phase = "revoked";
+              throw error;
+            }
           },
-          assertCanDispatch: guard.assertCanDispatch,
+          assertCanDispatch() {
+            guard.assertCanDispatch();
+            if (phase !== "ready") throw unavailable();
+          },
         };
+        dependencies.bindBuildGuard(buildGuard);
         workspaceBootstrapper = {
           async bootstrap(request) {
             assertCanDispatch();
