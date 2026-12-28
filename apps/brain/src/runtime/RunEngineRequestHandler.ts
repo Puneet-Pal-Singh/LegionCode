@@ -92,7 +92,7 @@ import {
   type RunInterruptRegistry,
 } from "./RunInterruptRegistry";
 import { settleEmptyRuntimeLifecycle, settleFencedNativeStop, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
-import { acknowledgePersistedNativeStop } from "./PersistedNativeStop";
+import { acknowledgePersistedNativeStop, reconcileFencedNativeStop } from "./PersistedNativeStop";
 import {
   InMemoryRunContextCompactionRegistry,
   type RunContextCompactionRegistry,
@@ -264,35 +264,66 @@ export class RunEngineRequestHandler {
       dependencies.threadInputRegistry ?? new InMemoryRunThreadInputRegistry();
   }
 
+  private nativeStopTarget(identity: TurnRuntimeIdentity) {
+    const { turnId, runId } = identity;
+    return {
+      hasActiveOriginal: () => this.interruptRegistry.hasActiveOwner(turnId) || this.approvalResolutionRegistry.has(turnId),
+      readAdmission: () => withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(turnId)),
+      interruptFenced: async (reason: string) => {
+        const result = await settleFencedNativeStop({
+          store: this.lifecycleStore, identity: settlementIdentity(identity), reason,
+        });
+        return "terminalEvent" in result ? result.terminalEvent : undefined;
+      },
+      reportUnresolved: () => console.warn(formatDiagnosticLogLine("run/runtime", "persisted-stop-delivery-unresolved", {
+        runId, turnId,
+      })),
+    };
+  }
+
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
   async reconcileRuntimeClaims(): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
-      if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
+      if (!claimId || !identity.ownerUserId) continue;
+      const target = this.nativeStopTarget(identity);
+      if (target.hasActiveOriginal()) continue;
       // Replay, Stop and Steer must not wait behind a running continuation
       // for a previous turn sharing its run ID. Revisit it on the next wake.
       if (this.withExecutionLock.hasQueuedOrActiveRun(identity.runId)) continue;
       await this.withExecutionLock(identity.runId, async () => {
-        if (this.interruptRegistry.hasActiveOwner(identity.turnId)) return;
-        const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
-        if (!sameRuntimeAdmission(identity, admission) || admission.executionState !== "running") return;
-        // An exact claim CAS is the only authority to mark lost ownership.
-        // Provider/tool/lease obligations remain unknown and unreleased.
-        const fenced = await withTurnAdmissionRepository(this.env, repository =>
-          repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
-        if (!fenced || !identity.preparing) return;
-        // Only new attempts carry this durable pre-runtime marker. Older
-        // claims and any attempt already handed to the runtime stay fenced.
+        if (target.hasActiveOriginal()) return;
+        const admission = await target.readAdmission();
+        if (!sameRuntimeAdmission(identity, admission) || target.hasActiveOriginal()) return;
+        const reason = identity.pendingInterruptReason;
+        if (reason && admission.harnessSelection?.selection != null) return;
+        if (admission.executionState === "running") {
+          // Only the recorded claim can fence lost ownership. Resource closure remains unknown.
+          const fenced = await withTurnAdmissionRepository(this.env, repository =>
+            repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
+          if (!fenced) return;
+        } else if (!reason || admission.executionState !== "recovery_required") {
+          return;
+        }
+
+        // A wake can follow either the durable Stop or the fence itself, before append.
+        if (reason) {
+          await reconcileFencedNativeStop(admission, {
+            ...target,
+            interruptFenced: () => target.interruptFenced(reason),
+          });
+          return;
+        }
+
+        if (!identity.preparing) return;
         await settleEmptyRuntimeLifecycle({
           store: this.lifecycleStore,
           identity: settlementIdentity(identity),
-          outcome: identity.pendingInterruptReason
-            ? { type: "interrupted", reason: identity.pendingInterruptReason }
-            : { type: "failed", failure: {
-                code: "workspace_prepare_failed", retryable: false, correlationId: null, details: null,
-                message: "Cloud workspace setup stopped before the agent started. Check the environment and start a new task.",
-              } },
+          outcome: { type: "failed", failure: {
+            code: "workspace_prepare_failed", retryable: false, correlationId: null, details: null,
+            message: "Cloud workspace setup stopped before the agent started. Check the environment and start a new task.",
+          } },
         });
       });
     }
@@ -522,30 +553,20 @@ export class RunEngineRequestHandler {
       ...(storedIdentity ?? durableIdentity), ownerUserId: admission.userId, pendingInterruptReason: payload.reason,
     });
 
+    const target = this.nativeStopTarget(durableIdentity);
     const receipt = await acknowledgePersistedNativeStop({
+      ...target,
       admission,
-      hasActiveOriginal: () => this.interruptRegistry.hasActiveOwner(payload.turnId) || this.approvalResolutionRegistry.has(payload.turnId),
       requestOriginalStop: () => this.interruptRegistry.request(payload.turnId, payload.reason),
       hasQueuedOrActiveRun: () => this.withExecutionLock.hasQueuedOrActiveRun(payload.runId),
       underRunLock: operation => this.withExecutionLock(payload.runId, operation),
-      readAdmission: () => withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(payload.turnId)),
       readTerminal: async () => (await readAllLifecycleEvents(store, payload.turnId)).find(isTerminalLifecycleEvent),
       markRecoveryRequired: current => withTurnAdmissionRepository(this.env, repository =>
         repository.markRecoveryRequiredForUnownedStop({
           userId: current.userId, sessionId: current.sessionId, workspaceId: current.workspaceId!,
           runId: current.runId, threadId: current.threadId, turnId: current.turnId, runAttemptId: current.runAttemptId,
         })),
-      interruptFenced: async () => {
-        const result = await settleFencedNativeStop({
-          store,
-          identity: settlementIdentity(durableIdentity),
-          reason: payload.reason,
-        });
-        return "terminalEvent" in result ? result.terminalEvent : undefined;
-      },
-      reportUnresolved: () => console.warn(formatDiagnosticLogLine("run/runtime", "persisted-stop-delivery-unresolved", {
-        runId: payload.runId, turnId: payload.turnId,
-      })),
+      interruptFenced: () => target.interruptFenced(payload.reason),
     });
     return runEngineJsonResponse(request, this.env, {
       runId: payload.runId,

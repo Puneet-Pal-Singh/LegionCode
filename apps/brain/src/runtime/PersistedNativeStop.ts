@@ -9,25 +9,49 @@ type PersistedStopReceipt =
   | { readonly status: "interrupt_requested" }
   | { readonly status: "settled"; readonly terminalEvent: LifecycleEvent };
 
+interface FencedStopTarget {
+  readonly hasActiveOriginal: () => boolean;
+  readonly readAdmission: () => Promise<TurnAdmissionRecord | null>;
+  readonly interruptFenced: () => Promise<LifecycleEvent | undefined>;
+  readonly reportUnresolved: () => void;
+}
+
+function reportUnresolved(target: FencedStopTarget): void {
+  try { target.reportUnresolved(); }
+  catch { console.warn("[run/interrupt] Persisted Stop diagnostic unavailable"); }
+}
+
+/** The caller holds the run lock. Recheck the durable fence even when a
+ * previous activation acquired it but stopped before the terminal append. */
+export async function reconcileFencedNativeStop(
+  admission: TurnAdmissionRecord,
+  target: FencedStopTarget,
+): Promise<Reconciliation> {
+  try {
+    const fenced = await target.readAdmission();
+    if (!sameAdmissionIdentity(admission, fenced) || fenced.executionState !== "recovery_required" ||
+        fenced.harnessSelection?.selection != null || target.hasActiveOriginal())
+      return { status: "superseded" };
+    const stopped = await target.interruptFenced();
+    if (stopped) return { status: "settled", terminalEvent: stopped };
+  } catch {
+    // An unavailable store or incompatible history must leave replay accessible.
+  }
+  reportUnresolved(target);
+  return { status: "requested" };
+}
+
 /** Called only AFTER the exact Stop command is durably committed. An unowned
  * attempt must be fenced before reconciling its canonical lifecycle.
  * Neither the Stop command nor its settlement proves resource closure. */
-export async function acknowledgePersistedNativeStop(input: {
+export async function acknowledgePersistedNativeStop(input: FencedStopTarget & {
   readonly admission: TurnAdmissionRecord;
-  readonly hasActiveOriginal: () => boolean;
   readonly requestOriginalStop: () => Promise<boolean>;
   readonly hasQueuedOrActiveRun: () => boolean;
   readonly underRunLock: (operation: () => Promise<Reconciliation>) => Promise<Reconciliation>;
-  readonly readAdmission: () => Promise<TurnAdmissionRecord | null>;
   readonly readTerminal: () => Promise<LifecycleEvent | undefined>;
   readonly markRecoveryRequired: (current: TurnAdmissionRecord) => Promise<boolean>;
-  readonly interruptFenced: () => Promise<LifecycleEvent | undefined>;
-  readonly reportUnresolved: () => void;
 }): Promise<PersistedStopReceipt> {
-  const reportUnresolved = () => {
-    try { input.reportUnresolved(); }
-    catch { console.warn("[run/interrupt] Persisted Stop diagnostic unavailable"); }
-  };
   try {
     if (input.hasActiveOriginal() && await input.requestOriginalStop())
       return { status: "interrupt_requested" };
@@ -39,20 +63,14 @@ export async function acknowledgePersistedNativeStop(input: {
       const terminal = await input.readTerminal();
       if (terminal) return { status: "settled", terminalEvent: terminal };
       if (input.hasActiveOriginal()) {
-        if (!(await input.requestOriginalStop())) reportUnresolved();
+        if (!(await input.requestOriginalStop())) reportUnresolved(input);
         return { status: "requested" };
       }
       // Registry/history absence cannot prove original provider or resource
       // closure. Preserve its claim and record uncertainty in the same PG row.
       if (current.harnessSelection?.selection != null) return { status: "superseded" };
       if (await input.markRecoveryRequired(current)) {
-        const fenced = await input.readAdmission();
-        if (!sameAdmissionIdentity(current, fenced) || fenced.executionState !== "recovery_required" ||
-            fenced.harnessSelection?.selection != null || input.hasActiveOriginal())
-          return { status: "superseded" };
-        const stopped = await input.interruptFenced();
-        if (!stopped) reportUnresolved();
-        return stopped ? { status: "settled", terminalEvent: stopped } : { status: "requested" };
+        return reconcileFencedNativeStop(current, input);
       }
       const afterConflict = await input.readTerminal();
       return afterConflict
@@ -60,10 +78,10 @@ export async function acknowledgePersistedNativeStop(input: {
         : { status: "superseded" };
     });
     if (observation.status === "settled") return observation;
-    if (observation.status === "superseded") reportUnresolved();
+    if (observation.status === "superseded") reportUnresolved(input);
   } catch {
     // Downstream availability cannot invalidate the already-persisted command.
-    reportUnresolved();
+    reportUnresolved(input);
   }
   return { status: "interrupt_requested" };
 }
