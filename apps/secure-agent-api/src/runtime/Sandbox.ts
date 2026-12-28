@@ -29,11 +29,17 @@ interface OriginalOperation {
   outcome?: "success" | "failure";
 }
 
+export interface PlanAccess {
+  leaseId: string;
+  generation: string;
+}
+
 interface OriginalCheckout {
+  plan?: { leaseId: string; requestId: string };
   leaseId: string;
   root: string;
   expiresAt: number;
-  phase: "issued" | "starting" | "ready" | "quarantined" | "closed";
+  phase: "issued" | "starting" | "ready" | "published" | "quarantined" | "closed";
   generation?: string;
 }
 
@@ -43,7 +49,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     // Restore the idle timer only after startup. Retrying a failed timer here
     // would block liveness checks and cleanup on every reload.
     const reservation = this.reservation;
-    if (this.container.running && reservation && reservation.starting === undefined) {
+    if (!this.#original?.plan && this.container.running && reservation && reservation.starting === undefined) {
       void ctx.blockConcurrencyWhile(() =>
         this.container.setInactivityTimeout(reservation.idleMs),
       );
@@ -58,7 +64,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   // Independent physical backstop if the session owner loses cleanup delivery.
   async alarm(): Promise<void> {
-    const owner = this.original;
+    const owner = this.#original;
     if (!owner) return;
     if (owner.expiresAt > Date.now()) return this.ctx.storage.setAlarm(owner.expiresAt);
     await this.terminateOriginal(owner.leaseId, owner.generation);
@@ -77,8 +83,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     this.#assertBootSettled();
     const container = this.container;
     if (this.originalOnly) {
-      const owner = this.original;
-      if (owner?.phase !== "ready" || owner.expiresAt <= Date.now() ||
+      const owner = this.#original;
+      if ((owner?.phase !== "ready" && owner?.phase !== "published") || owner.expiresAt <= Date.now() ||
           !owner.generation || owner.generation !== this.reservation?.generation)
         throw new Error("Original checkout unavailable");
     }
@@ -122,6 +128,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   async activateNetwork(access: RuntimeAccess) {
+    this.#checkAccess();
     this.#assertBootSettled();
     const { policy, values } = access;
     if (!this.container.running || this.ctx.storage.kv.get("network:mode") !== (policy.unrestricted ? "open" : "restricted"))
@@ -138,23 +145,74 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   // A separate name space makes even a never-started checkout ineligible for
   // ordinary provisioning. Keep its single-use record after capacity release.
   private get originalOnly() {
-    return this.ctx.id.name?.startsWith("oc-") || !!this.original;
+    return this.ctx.id.name?.startsWith("oc-") || !!this.#original;
   }
 
-  private get original() {
+  get #original() {
     return this.ctx.storage.kv.get<OriginalCheckout>("checkout:original");
   }
 
-  async issueOriginal(sandboxId: string, leaseId: string, checkoutId: string, expiresAt: number) {
+  // All ordinary generations register at generation zero before session storage.
+  // This tombstone also covers an issued session that never boots.
+  async registerOrdinary() {
     await this.withLifecycleLock(async () => {
-      if (!/^oc-[a-f0-9]{60}$/.test(sandboxId) ||
+      if (this.originalOnly) throw new Error("Checkout attempt already claimed");
+      this.ctx.storage.kv.put("checkout:ordinary", true);
+      await this.ctx.storage.sync();
+    });
+  }
+
+  async claimPlan(secret: string, sandboxId: string, custody: string, checkoutId: string,
+    expiresAt: number, plan: NonNullable<OriginalCheckout["plan"]>) {
+    if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() ||
+        !/^sb-[a-f0-9]{60}$/.test(sandboxId) || !/^checkout_[a-f0-9]{48}$/.test(checkoutId) ||
+        !custody || !plan?.leaseId || !plan.requestId)
+      throw new Error("Invalid Plan custody");
+    await this.#issue(sandboxId, custody, checkoutId, expiresAt, plan);
+  }
+
+  async publishPlan(custody: string, access: PlanAccess) {
+    await this.withLifecycleLock(async () => {
+      const owner = this.#original;
+      const seal = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
+      if (!owner?.plan || owner.plan.leaseId !== access.leaseId || owner.phase !== "ready" ||
+          this.observeOriginal(custody).generation !== access.generation ||
+          seal?.taskId !== owner.plan.requestId || seal.sequence !== 3 || seal.outcome !== "success" ||
+          seal.restoreState !== "started" || seal.scratch)
+        throw new Error("Plan restoration unconfirmed");
+      this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "published" });
+      await this.ctx.storage.sync();
+    });
+  }
+
+  verifyPlan(access: PlanAccess) {
+    const owner = this.#original;
+    if (!owner?.plan || owner.phase !== "published" || owner.plan.leaseId !== access.leaseId ||
+        owner.generation !== access.generation || !this.readyContainer.running)
+      throw new Error("Plan checkout unavailable");
+    return true;
+  }
+
+  #checkAccess(access?: PlanAccess) {
+    if (access) this.verifyPlan(access);
+    else if (this.#original?.plan) throw new Error("Private Plan checkout");
+  }
+
+  async issueOriginal(sandboxId: string, leaseId: string, checkoutId: string, expiresAt: number) {
+    if (!/^oc-[a-f0-9]{60}$/.test(sandboxId)) throw new Error("Original issuance unavailable");
+    await this.#issue(sandboxId, leaseId, checkoutId, expiresAt);
+  }
+
+  async #issue(sandboxId: string, leaseId: string, checkoutId: string, expiresAt: number, plan?: OriginalCheckout["plan"]) {
+    await this.withLifecycleLock(async () => {
+      if ((plan && this.ctx.storage.kv.get("checkout:ordinary")) ||
           this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString() ||
           !/^checkout_[a-zA-Z0-9_-]{1,128}$/.test(checkoutId) || !leaseId ||
           !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() ||
-          this.original || this.reservation || this.container.running)
+          this.#original || this.reservation || this.container.running)
         throw new Error("Original issuance unavailable");
       this.ctx.storage.kv.put("checkout:original", {
-        leaseId, expiresAt, root: "/home/sandbox/checkouts/" + checkoutId, phase: "issued",
+        leaseId, expiresAt, ...(plan ? { plan } : {}), root: "/home/sandbox/checkouts/" + checkoutId, phase: "issued",
       } satisfies OriginalCheckout);
       await this.ctx.storage.setAlarm(expiresAt);
       await this.ctx.storage.sync();
@@ -163,7 +221,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   async startOriginal(leaseId: string) {
     await this.withLifecycleLock(async () => {
-      const owner = this.original;
+      const owner = this.#original;
       if (owner?.phase !== "issued" || owner.leaseId !== leaseId || owner.expiresAt <= Date.now() ||
           this.container.running || this.reservation) throw new Error("Original start unavailable");
       this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "starting" });
@@ -180,8 +238,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   observeOriginal(leaseId: string) {
-    const owner = this.original;
-    if (!owner || owner.leaseId !== leaseId || !owner.generation || !this.readyContainer.running ||
+    const owner = this.#original;
+    if (!owner || owner.phase !== "ready" || owner.leaseId !== leaseId || !owner.generation || !this.readyContainer.running ||
         this.ctx.storage.kv.get("checkout:executing"))
       throw new Error("Original checkout unavailable");
     return { leaseId, generation: owner.generation, root: owner.root };
@@ -227,7 +285,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         this.ctx.storage.kv.delete("network:ports");
         this.ctx.storage.kv.delete("network:mode");
         // Survive eviction before any container effect, including network setup.
-        if (workspace) await this.ctx.storage.sync();
+        if (workspace) {
+          if (name?.startsWith("sb-")) this.ctx.storage.kv.put("checkout:ordinary", true);
+          await this.ctx.storage.sync();
+        }
         // Register HTTPS before startup so the container receives its CA certificate.
         const bootstrap = unrestricted === undefined ? undefined : this.ctx.exports.EnvironmentOutbound({
           props: { policy: { unrestricted: false, packages: false, domains: ["github.com"], secrets: [] }, values: [] },
@@ -288,7 +349,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     options: ToolboxCommandExecutionOptions = {},
   ) {
     if (this.originalOnly) throw new Error("Original lease required");
-    return this.executeRunning(argv, options);
+    return this.#executeRunning(argv, options);
+  }
+
+  async execPlan(access: PlanAccess, argv: string[], options: ToolboxCommandExecutionOptions = {}) {
+    this.verifyPlan(access);
+    return this.#executeRunning(argv, options);
   }
 
   private originalOperation(leaseId: string, generation: string, taskId: string, sequence: number) {
@@ -306,7 +372,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   async revokeOriginalRestore(leaseId: string, generation: string, taskId: string, sequence: number) {
     const { storage } = this.ctx;
-    const owner = this.original;
+    const owner = this.#original;
     if (!owner || owner.leaseId !== leaseId || !generation || owner.generation !== generation ||
         !this.readyContainer.running || !taskId || !Number.isSafeInteger(sequence))
       throw new Error("Original restoration unavailable");
@@ -326,14 +392,14 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   // The canonical Git runner only accepts alternate indexes beside .git/index.
   // GNU stat does not dereference the final component. Reject linked metadata
   // and retain the private file identity across gaps between commands.
-  private async restoreFiles(root: string, id?: string, releasing = false) {
+  async #restoreFiles(root: string, id?: string, releasing = false) {
     const options = { cwd: root, timeoutMs: 2_000 };
     if (!id || releasing) {
-      const resolved = await this.executeRunning(["/usr/bin/realpath", "-e", ".git"], options);
+      const resolved = await this.#executeRunning(["/usr/bin/realpath", "-e", ".git"], options);
       if (resolved.exitCode !== 0 || resolved.stdout !== root + "/.git\n")
         throw new Error("Original Git directory changed");
     }
-    const result = await this.executeRunning([
+    const result = await this.#executeRunning([
       "/usr/bin/stat", "-c", "%d:%i:%f:%h:%u:%s:%z", ".git", ".git/index", ...(id ? [restoreIndex(id)] : []),
     ], options);
     const [dir, index, file] = result.stdout.split("\n");
@@ -346,8 +412,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return { directory, index, file: file ?? "" };
   }
 
-  private async verifyRestoreFiles(root: string, scratch: NonNullable<OriginalOperation["scratch"]>, releasing = false) {
-    const observed = await this.restoreFiles(root, scratch.id, releasing);
+  async #verifyRestoreFiles(root: string, scratch: NonNullable<OriginalOperation["scratch"]>, releasing = false) {
+    const observed = await this.#restoreFiles(root, scratch.id, releasing);
     if (observed.directory !== scratch.directory || observed.index !== scratch.index || observed.file !== scratch.file)
       throw new Error("Original index identity changed");
   }
@@ -386,46 +452,46 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     const checkRestore = () => {
       const live = current();
       if (restoreDeadline === undefined || !Number.isSafeInteger(restoreDeadline) || Date.now() >= restoreDeadline ||
-          live.restoreState === "revoked" || this.original?.leaseId !== leaseId ||
-          this.original.generation !== generation || !this.readyContainer.running)
+          live.restoreState === "revoked" || this.#original?.leaseId !== leaseId ||
+          this.#original.generation !== generation || !this.readyContainer.running)
         throw new Error("Original restoration revoked");
       return live;
     };
     const scratch = operation.scratch;
-    const root = this.original?.root;
+    const root = this.#original?.root;
     if (!root) throw new Error("Original checkout unavailable");
     const gitExit = async () => {
       if (!scratch) return onExit();
       // Git publishes an index by rename. Only adopt a replacement immediately
       // after a confirmed Git exit under this exclusive command slot.
-      const observed = await this.restoreFiles(root, scratch.id);
+      const observed = await this.#restoreFiles(root, scratch.id);
       if (observed.directory !== scratch.directory || observed.index !== scratch.index)
         throw new Error("Original Git metadata changed");
       await onExit({ ...scratch, file: observed.file });
     };
     if (Array.isArray(input)) {
       if (restoreDeadline !== undefined) {
-        if (command === 1) await this.restoreFiles(root);
-        if (scratch) await this.verifyRestoreFiles(root, scratch);
+        if (command === 1) await this.#restoreFiles(root);
+        if (scratch) await this.#verifyRestoreFiles(root, scratch);
         try { checkRestore(); } catch (error) { await onExit(); throw error; }
       }
-      if (!scratch) return this.executeRunning(input, options, onExit);
-      const result = await this.executeRunning(input, options);
+      if (!scratch) return this.#executeRunning(input, options, onExit);
+      const result = await this.#executeRunning(input, options);
       if (result.exitCode !== 0 || parseGitIndexTransactionResult(result.stdout).indexPublication === "indeterminate")
         throw new Error("Original Git command exit unconfirmed");
       await gitExit();
       return result;
     }
 
-    const owner = this.original;
+    const owner = this.#original;
     if (!owner || !bound) throw new Error("Original command unavailable");
     if (bound.action === "restore") {
       // Uncertain ownership leaves the command pending for quarantine. Finish
       // all metadata I/O before asking the live producer to confirm dispatch.
       if (bound.phase === "reserve" ? !!scratch : scratch?.id !== bound.index)
         throw new Error("Original index reservation changed");
-      const before = bound.phase === "reserve" ? await this.restoreFiles(root) : undefined;
-      if (scratch) await this.verifyRestoreFiles(root, scratch);
+      const before = bound.phase === "reserve" ? await this.#restoreFiles(root) : undefined;
+      if (scratch) await this.#verifyRestoreFiles(root, scratch);
       try {
         if (!confirmRestore) throw new Error("Missing restoration owner");
         checkRestore();
@@ -441,12 +507,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         throw new Error("Original restoration revoked");
       }
       if (bound.phase === "reserve") {
-        const result = await this.executeRunning(
+        const result = await this.#executeRunning(
           ["/usr/bin/mktemp", restoreIndex("X".repeat(24))], { cwd: root, timeoutMs: 2_000 },
         );
         if (result.exitCode !== 0) throw new Error("Original index creation unconfirmed");
         const id = RestoreIndexId.parse(result.stdout.match(/^\.git\/index\.legioncode-restore-([a-zA-Z0-9]+)\n$/)?.[1]);
-        const observed = await this.restoreFiles(root, id);
+        const observed = await this.#restoreFiles(root, id);
         // mktemp exclusively created an empty regular file with mode 0600.
         if (before?.directory !== observed.directory || before.index !== observed.index ||
             !/^\d+:\d+:8180:1:\d+:0:/.test(observed.file))
@@ -455,7 +521,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         return { exitCode: 0, stdout: id, stderr: "" };
       }
       const mode = bound.phase === "preview" ? "--cached" : "--index";
-      const result = await this.executeRunning(
+      const result = await this.#executeRunning(
         ["git", "-c", "core.fsmonitor=false", "apply", mode, "--whitespace=nowarn", "-"],
         { cwd: owner.root, timeoutMs: 20_000, env: { GIT_INDEX_FILE: restoreIndex(bound.index) } },
         gitExit, new Response(bound.patch).body!,
@@ -471,7 +537,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       ...(search.action === "glob" ? { glob: search.pattern }
         : { pattern: search.pattern, glob: search.glob, caseSensitive: search.caseSensitive }),
     };
-    return this.executeRunning(
+    return this.#executeRunning(
       ["/usr/bin/python3", "-I", "/opt/legioncode/checkout-files.py", owner.root],
       { timeoutMs: 5_000 }, onExit, new Response(JSON.stringify(request)).body!,
     );
@@ -494,15 +560,15 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       // No pending command and the exact exit count are required above. Keep
       // the slot occupied on any ambiguity so reconciliation quarantines it.
       const { storage } = this.ctx;
-      const root = this.original?.root;
+      const root = this.#original?.root;
       if (!root) throw new Error("Original checkout unavailable");
       storage.kv.put("checkout:executing", { taskId, sequence, command: commands + 1 });
       await storage.sync();
-      await this.verifyRestoreFiles(root, operation.scratch, true);
-      const owner = this.original;
+      await this.#verifyRestoreFiles(root, operation.scratch, true);
+      const owner = this.#original;
       if (owner?.leaseId !== leaseId || owner.generation !== generation || owner.root !== root)
         throw new Error("Original cleanup binding changed");
-      const removed = await this.executeRunning(["/usr/bin/unlink", restoreIndex(operation.scratch.id)],
+      const removed = await this.#executeRunning(["/usr/bin/unlink", restoreIndex(operation.scratch.id)],
         { cwd: root, timeoutMs: 2_000 });
       if (removed.exitCode !== 0) throw new Error("Original index cleanup unconfirmed");
       storage.kv.delete("checkout:executing");
@@ -511,7 +577,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     // Exit and scratch cleanup prove quiescence, not the resulting tree.
     // Fence the destination in the same write turn as the failed receipt.
     if (operation.restoreState === "started" && !success) {
-      const owner = this.original;
+      const owner = this.#original;
       if (!owner || owner.phase !== "ready" || owner.leaseId !== leaseId || owner.generation !== generation)
         throw new Error("Original restoration binding changed");
       this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "quarantined" });
@@ -524,7 +590,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   // Called only after the runtime has lost its producer or observed quiescence.
   // Fence delayed commands before reporting an incomplete operation.
   async reconcileOriginal(leaseId: string, generation: string, taskId: string, sequence: number) {
-    const owner = this.original;
+    const owner = this.#original;
     const { storage } = this.ctx;
     if (!owner || owner.leaseId !== leaseId || (owner.phase !== "ready" && owner.phase !== "quarantined") ||
         owner.generation !== generation || this.reservation?.generation !== generation)
@@ -549,7 +615,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return pending ? "pending" as const : "incomplete" as const;
   }
 
-  private async executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>, stdin?: ReadableStream) {
+  async #executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>, stdin?: ReadableStream) {
     const container = this.readyContainer;
     const env: Record<string, string> = { HOME: "/root", LANG: "C.UTF-8" };
     // Never inject user variables into Git credential handling or trusted preparation helpers.
@@ -586,6 +652,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   async previewHttp(port: number) {
     if (!this.ctx.storage.kv.get<number[]>("network:ports")?.includes(port))
       throw new Error("Port unavailable");
+    this.#checkAccess();
     const response = await this.readyContainer.getTcpPort(port).fetch("http://localhost/", {
       redirect: "manual", signal: AbortSignal.timeout(5000),
     });
@@ -605,7 +672,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   /** Only the original running WorkspaceSandbox may service a file request. */
-  async checkoutFile(sandboxId: string, root: string, input: Parameters<CloudFiles>[0]) {
+  async checkoutFile(sandboxId: string, root: string, input: Parameters<CloudFiles>[0], access?: PlanAccess) {
+    this.#checkAccess(access);
     if (this.env.ENVIRONMENT !== "development" || !/^sb-[0-9a-f]{60}$/.test(sandboxId) ||
         this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString())
       throw new Error("Cloud checkout unavailable");
@@ -619,17 +687,20 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return CloudFileResult.parse(JSON.parse(new TextDecoder().decode(result.stdout)));
   }
 
-  async readFile(path: string): Promise<string> {
+  async readFile(path: string, access?: PlanAccess): Promise<string> {
+    this.#checkAccess(access);
     const response = await new Files(this.readyContainer).readFile(path);
     return response.text();
   }
 
-  async writeFile(path: string, content: string): Promise<void> {
+  async writeFile(path: string, content: string, access?: PlanAccess): Promise<void> {
+    this.#checkAccess(access);
     // Files only operate on a prepared workspace. A lost draft must fail closed.
     await new Files(this.readyContainer).writeFile(path, content);
   }
 
   private environmentStorage(owner: string) {
+    this.#checkAccess();
     return new DirectoryBackup(this.readyContainer, this.ctx.exports.DirectoryBackupGateway, {
       binding: "ARTIFACTS", prefix: archivePrefix(owner),
     });
@@ -670,20 +741,27 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     }, { signal: AbortSignal.timeout(180_000) });
   }
 
+  async closePlan(access: PlanAccess) {
+    const owner = this.#original;
+    if (!owner?.plan || owner.plan.leaseId !== access.leaseId || owner.generation !== access.generation)
+      throw new Error("Plan cleanup mismatch");
+    await this.#stopContainer(owner.leaseId, access.generation);
+  }
+
   async destroy(): Promise<void> {
-    await this.stopContainer();
+    await this.#stopContainer();
   }
 
   async terminateOriginal(leaseId: string, generation?: string) {
     if (!leaseId) throw new Error("Original lease required");
-    await this.stopContainer(leaseId, generation);
+    await this.#stopContainer(leaseId, generation);
     return this.originalTermination(leaseId, generation);
   }
 
   // Closure is permanent. A lost termination reply or independent expiry
   // must not erase a task seal, or turn an individual command into one.
   originalTermination(leaseId: string, generation?: string) {
-    const owner = this.original;
+    const owner = this.#original;
     if (!owner || owner.leaseId !== leaseId || (generation !== undefined && owner.generation !== generation) ||
         owner.phase !== "closed" || this.container.running || this.reservation)
       throw new Error("Original termination unconfirmed");
@@ -694,10 +772,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return { leaseId: owner.leaseId, generation: owner.generation, stopped: true as const, sealed };
   }
 
-  private async stopContainer(originalLeaseId?: string, generation?: string): Promise<void> {
+  async #stopContainer(originalLeaseId?: string, generation?: string): Promise<void> {
     await this.withLifecycleLock(async () => {
       if (this.originalOnly || originalLeaseId !== undefined) {
-        const owner = this.original;
+        const owner = this.#original;
         if (!owner || owner.leaseId !== originalLeaseId ||
             (generation !== undefined && owner.generation !== generation) ||
             (this.reservation && owner.generation && owner.generation !== this.reservation.generation) ||
