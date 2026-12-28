@@ -31,11 +31,9 @@ async function digest(text: string) {
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export async function savedCheckoutId(workspaceId: string, runAttemptId: string) {
+export async function savedPlanCheckoutId(workspaceId: string, runAttemptId: string) {
   return TaskCheckoutIdSchema.parse("checkout_" + (await digest(JSON.stringify([workspaceId, runAttemptId]))).slice(0, 48));
 }
-
-export const savedPlanCheckoutId = savedCheckoutId;
 
 export function savedPlanRequestId(intent: SavedPlanIntent) {
   return digest(JSON.stringify(SavedPlanIntentSchema.parse(intent)));

@@ -1,5 +1,5 @@
-import { SavedPlanIntentSchema, savedPlanRequestId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
-import { SavedBuildIntentSchema, savedBuildRequestId, savedCheckoutId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { SavedPlanIntentSchema, savedPlanCheckoutId, savedPlanRequestId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { SavedBuildIntentSchema, savedBuildRequestId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { PlanRestoreSchema, OriginalRestoreSchema, RestorePatchSchema, type OriginalRestore } from "./original-restore";
 import { NativeSandboxPhysicalBindingSchema } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitAuthorizationSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
@@ -487,7 +487,7 @@ async function validateSavedBinding(request: SavedPlanRequest | SavedBuildReques
     checkoutId, userId, brainSessionId, repository });
   if (!matchesRestoreScope(owner, restoration) ||
       (snapshot.byteLength === 0 && !await matchesPatch(restoration, "")) ||
-      checkoutId !== await savedCheckoutId(scope.workspaceId, scope.runAttemptId) ||
+      checkoutId !== await savedPlanCheckoutId(scope.workspaceId, scope.runAttemptId) ||
       ("patch" in request && !await matchesPatch(restoration, request.patch)))
     throw new Error(request.intent.mode === "plan" ? "Saved Plan binding mismatch" : "Saved Build binding mismatch");
   return restoration;
