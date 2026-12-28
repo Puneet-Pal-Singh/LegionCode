@@ -194,6 +194,7 @@ export { ArchivedChatsSettingsView, type ArchivedSettingsItem } from "./settings
 export { HooksSettingsView } from "./settings/HooksSettingsView.js";
 
 export { DeviceAppearance } from "./settings/DeviceAppearance.js";
+export { loadStoredProductMode, persistProductMode } from "./settings/sessionProductMode.js";
 export { newChatProductMode, useDevicePreferences, readDevicePreferences, updateDevicePreferences } from "./settings/devicePreferences.js";
 export { SharedSettingsDialog, SettingsGeneralPanel, type SharedSettingsDialogProps, type SettingsSection } from "./settings/SettingsDialog.js";
 

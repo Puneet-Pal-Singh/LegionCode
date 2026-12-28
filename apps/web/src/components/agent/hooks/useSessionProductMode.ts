@@ -1,10 +1,6 @@
-import { newChatProductMode, useDevicePreferences } from "@legioncode/client-ui";
+import { loadStoredProductMode, newChatProductMode, persistProductMode, readDevicePreferences, useDevicePreferences } from "@legioncode/client-ui";
 import { useCallback, useEffect, useState } from "react";
 import { DEFAULT_PRODUCT_MODE, type ProductMode } from "@repo/shared-types";
-import {
-  loadStoredProductMode,
-  persistProductMode,
-} from "../../../lib/product-mode-storage";
 
 /** One mounted session owner, with an explicit setup-to-conversation handoff. */
 export function useSessionProductMode(
@@ -13,7 +9,9 @@ export function useSessionProductMode(
 ) {
   const createSelection = () => ({
     sessionId,
-    productMode: initialMode ?? (sessionId ? loadStoredProductMode(sessionId) : DEFAULT_PRODUCT_MODE),
+    productMode: initialMode ?? (sessionId
+      ? loadStoredProductMode(sessionId, newChatProductMode(readDevicePreferences().newChatPermissions))
+      : DEFAULT_PRODUCT_MODE),
     initialMode,
   });
   const [selection, setSelection] = useState(createSelection);

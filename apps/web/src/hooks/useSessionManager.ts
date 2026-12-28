@@ -11,8 +11,7 @@ import * as SessionMetadata from "../services/api/sessionMetadata";
  */
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
-import { persistProductMode } from "../lib/product-mode-storage";
-import { cloudSessionPollMs, newChatProductMode, readDevicePreferences, useForegroundRefresh } from "@legioncode/client-ui";
+import { cloudSessionPollMs, newChatProductMode, persistProductMode, readDevicePreferences, useForegroundRefresh } from "@legioncode/client-ui";
 import { DEFAULT_RUN_MODE, type RunMode } from "@repo/shared-types";
 import type { AgentSession } from "../types/session";
 import { normalizeSessionRunMode } from "../services/sessionRunMode";

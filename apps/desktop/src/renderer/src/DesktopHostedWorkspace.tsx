@@ -5,6 +5,7 @@ import {
   ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   SubagentWorkspace, WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, useRightSidebarWidth, newChatProductMode, useDevicePreferences,
+  loadStoredProductMode, persistProductMode, readDevicePreferences,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
 import { DesktopProjectSidebar } from "./DesktopProjectNavigation";
@@ -292,11 +293,21 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     onPlacementChange={onPlacementChange}
     disabledReason={!active ? "This view is not active." : undefined} />;
   const { newChatPermissions } = useDevicePreferences();
+  // A real Cloud task survives sign-in generations. Welcome drafts must never
+  // seed another task, even when it uses the same project.
+  const permissionKey = binding && session ? JSON.stringify([binding.target, binding.accountId, session.id]) : null;
+  const savedMode = useMemo(() => permissionKey
+    ? loadStoredProductMode(permissionKey, newChatProductMode(readDevicePreferences().newChatPermissions))
+    : undefined, [permissionKey]);
+  const chosenMode = drafts[draftKey]?.productMode;
+  useEffect(() => {
+    if (permissionKey && chosenMode) persistProductMode(permissionKey, chosenMode);
+  }, [permissionKey, chosenMode]);
   const draft = drafts[draftKey] ?? (captured && captured.phase !== "accepted" ? {
     input: submittedDrafts.current.get(captured.draft.id)?.input ?? captured.draft.prompt, mode: captured.draft.configuration.mode ?? "build",
     productMode: captured.draft.configuration.productMode ?? "ask_always",
     reasoningEffort: captured.draft.configuration.reasoningEffort,
-  } : savedRunId ? emptyDraft : { ...emptyDraft, productMode: newChatProductMode(newChatPermissions) });
+  } : { ...emptyDraft, productMode: savedMode ?? newChatProductMode(newChatPermissions) });
   const draftCheckout = useCloudDraftCheckout({
     client: active ? workspaceClient : null, scope: viewKey, sessionId: session?.id, workspaceId,
     repository: session?.repository, branch, destination, input: draft.input, mode: draft.mode, productMode: draft.productMode,
