@@ -4,7 +4,7 @@ import type { Env } from "../../index";
 import type { Sandbox } from "../../ports/Sandbox";
 import { RestoreIndexId, type OriginalRestore, type RestoreCommand } from "../../schemas/original-restore";
 import { GitPlugin } from "../GitPlugin";
-import type { RestoreOperation } from "./OriginalRestore";
+import { captureRestoreBase, type RestoreOperation } from "./OriginalRestore";
 import { SandboxGitCommandExecutor } from "./SandboxGitCommandExecutor";
 
 type Box = ReturnType<Env["Sandbox"]["getByName"]>;
@@ -47,7 +47,7 @@ export async function prepareSavedPlan(box: Box, input: {
     { action: "git_clone", url: "https://github.com/" + repository.owner + "/" + repository.name + ".git",
       token: input.gitToken, startPoint },
     { action: "git_branch_create", branch: intent.branch, startPoint },
-    { action: "git_restore_progress" },
+    { action: intent.snapshot.byteLength === 0 ? "verify_base" : "git_restore_progress" },
   ];
   for (const [offset, stage] of stages.entries()) {
     const sequence = offset + 1;
@@ -64,10 +64,18 @@ export async function prepareSavedPlan(box: Box, input: {
     const plugin = new GitPlugin(restoring ? () => restoreOperation(input.restoration, input.patch, dispatch) : undefined);
     const context = { borrowedLease: true, workspaceScope };
     const git = new SandboxGitCommandExecutor(sandbox, { borrowedLease: true, runId }, "git.restore_progress");
-    const index = restoring ? await git.restoreIndexIdentity(root) : undefined;
-    const result = await plugin.execute(sandbox, { ...stage, runId }, undefined, context);
-    if (!result.success || result.error || (restoring && await git.restoreIndexIdentity(root) !== index))
-      throw new Error("Private Git preparation failed");
+    if (stage.action === "verify_base") {
+      const current = await captureRestoreBase(git, {
+        workspace: { runId, filesystemRoot: root }, snapshotKey: requestId,
+      }, intent.checkoutId);
+      if (current.headSha !== startPoint || current.treeId !== intent.baseTreeSha)
+        throw new Error("Unchanged Plan base mismatch");
+    } else {
+      const index = restoring ? await git.restoreIndexIdentity(root) : undefined;
+      const result = await plugin.execute(sandbox, { ...stage, runId }, undefined, context);
+      if (!result.success || result.error || (restoring && await git.restoreIndexIdentity(root) !== index))
+        throw new Error("Private Git preparation failed");
+    }
     // Toolbox completion alone cannot attest that every physical dispatch exited.
     await Promise.all(pending);
     await confirm();

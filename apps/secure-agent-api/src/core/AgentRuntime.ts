@@ -1949,7 +1949,9 @@ export class AgentRuntime extends DurableObject<Env> {
       // Neither credentials nor patch bytes belong in the durable claim.
       await this.ctx.storage.put(key, { requestId, custody, state: "preparing" } satisfies PlanClaim);
       await this.ctx.storage.sync();
-      await box.claimPlan(secret, sandboxId, custody, checkoutId, expiresAt, { leaseId, requestId });
+      await box.claimPlan(secret, sandboxId, custody, checkoutId, expiresAt, {
+        leaseId, requestId, preparation: intent.snapshot.byteLength === 0 ? "verify" : "apply",
+      });
       return undefined;
     });
     if (claim !== undefined) return claim;

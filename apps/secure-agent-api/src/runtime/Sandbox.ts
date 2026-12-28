@@ -36,7 +36,7 @@ export interface PlanAccess {
 }
 
 interface OriginalCheckout {
-  plan?: { leaseId: string; requestId: string; accessId?: string };
+  plan?: { leaseId: string; requestId: string; preparation: "verify" | "apply"; accessId?: string };
   leaseId: string;
   root: string;
   expiresAt: number;
@@ -169,7 +169,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     expiresAt: number, plan: NonNullable<OriginalCheckout["plan"]>) {
     if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() ||
         !/^sb-[a-f0-9]{60}$/.test(sandboxId) || !/^checkout_[a-f0-9]{48}$/.test(checkoutId) ||
-        !custody || !plan?.leaseId || !plan.requestId)
+        !custody || !plan?.leaseId || !plan.requestId || !["verify", "apply"].includes(plan.preparation))
       throw new Error("Invalid Plan custody");
     await this.#issue(sandboxId, custody, checkoutId, expiresAt, plan);
   }
@@ -181,7 +181,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       if (!access.accessId || !owner?.plan || owner.plan.leaseId !== access.leaseId || owner.phase !== "ready" ||
           this.observeOriginal(custody).generation !== access.generation ||
           seal?.taskId !== owner.plan.requestId || seal.sequence !== 3 || seal.outcome !== "success" ||
-          seal.restoreState !== "started" || seal.scratch)
+          seal.restoreState !== (owner.plan.preparation === "verify" ? undefined : "started") || seal.scratch)
         throw new Error("Plan restoration unconfirmed");
       // Receipt fields are evidence, never the capability used for ordinary RPC.
       this.ctx.storage.kv.put("checkout:original", {
@@ -431,6 +431,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     const bound = Array.isArray(input) ? undefined : input.action === "restore"
       ? RestoreCommandSchema.parse(input) : OriginalSearchSchema.parse(input);
     const { storage } = this.ctx;
+    if (this.#original?.plan?.preparation === "verify" && (restoreDeadline !== undefined || bound))
+      throw new Error("Unchanged Plan cannot dispatch restoration");
     if (restoreDeadline !== undefined) {
       storage.kv.put("checkout:operation", { ...operation, restoreState: operation.restoreState ?? "pending" });
     } else if (operation.restoreState || bound?.action === "restore") {
