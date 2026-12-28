@@ -1107,14 +1107,23 @@ export class AgentRuntime extends DurableObject<Env> {
           const runner = this.env.Sandbox.getByName(name);
           const stop = () => { this.ctx.waitUntil(this.env.Sandbox.getByName(name).destroy()); };
           signal.addEventListener("abort", stop, { once: true });
+          let phase = "copy";
           try {
             await original.copyForCheck(lease.sandboxId, lease.workspaceScope.root, name, deadline);
             await originalWorkspace();
             signal.throwIfAborted();
+            phase = "execute";
             const result = await runner.executeCheck(command, cwd, deadline);
+            phase = "confirm";
             await originalWorkspace();
             signal.throwIfAborted();
             return result;
+          } catch (error) {
+            // The toolbox intentionally withholds transport errors from the model.
+            // Keep diagnostics independent of the command, paths and RPC payload.
+            const cause = signal.aborted ? "cancelled" : Date.now() >= deadline ? "timeout" : "failed";
+            console.warn(`[workspace-check] phase=${phase} status=${cause}`);
+            throw error;
           } finally {
             signal.removeEventListener("abort", stop);
             await this.env.Sandbox.getByName(name).destroy();
