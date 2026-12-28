@@ -15,11 +15,8 @@ import {
   BudgetExceededError,
   SessionBudgetExceededError,
 } from "../cost/index.js";
-import {
-  LLMUnusableResponseError,
-  type ILLMGateway,
-  type LLMTextResponse,
-} from "../llm/index.js";
+import { LLMUnusableResponseError } from "../llm/ProviderUsageErrors.js";
+import type { ILLMGateway, LLMTextResponse } from "../llm/types.js";
 import { finalizeTranscriptParts } from "../llm/TranscriptPartNormalizer.js";
 import {
   projectVisibleTranscriptText,

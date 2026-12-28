@@ -31,7 +31,8 @@ import type {
 } from "../types.js";
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
-import { bindNativeDispatch, UsageSettlementError } from "../llm/LLMGateway.js";
+import { UsageSettlementError } from "../llm/ProviderUsageErrors.js";
+import { bindNativeDispatch } from "../llm/LLMGateway.js";
 import type { ILLMGateway, LLMTextRequest, LLMTextResponse, NativeDispatchScope } from "../llm/types.js";
 import {
   BudgetExceededError,

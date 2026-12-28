@@ -1,4 +1,5 @@
 import type { CoreMessage } from "ai";
+import { LLMUnusableResponseError, UsageSettlementError } from "./ProviderUsageErrors.js";
 import type { NativeProviderRequests } from "./NativeProviderRequests.js";
 import { observeProviderRequest } from "./ObserveProviderRequest.js";
 import type { BudgetPolicy } from "../cost/BudgetManager.js";
@@ -30,6 +31,8 @@ import { normalizeProviderTextResponse } from "./ProviderTextResponse.js";
 import { describeLLMFailure } from "./LLMFailureDiagnostic.js";
 
 import { estimateInputUsage, estimateRequest, pricedReceipt, reconcileFailureUsage, reconcileUsage } from "./RequestAccounting.js";
+
+export { LLMUnusableResponseError, UsageSettlementError };
 
 const DEFAULT_COMPLETION_TOKENS = 500;
 const DEFAULT_TEXT_TIMEOUT_MS = 20_000;
@@ -68,14 +71,6 @@ export interface LLMGatewayDependencies {
   transcriptPartNormalizer?: TranscriptPartNormalizer;
 }
 
-/** Settlement failures must bypass transport recovery, including storage timeouts. */
-export class UsageSettlementError extends Error {
-  constructor(cause: unknown) {
-    super("Provider usage settlement failed", { cause });
-    this.name = "UsageSettlementError";
-  }
-}
-
 export class LLMTimeoutError extends Error {
   readonly timeoutMs: number;
   readonly phase: LLMCallContext["phase"];
@@ -94,43 +89,6 @@ export class LLMTimeoutError extends Error {
     this.timeoutMs = timeoutMs;
     this.phase = phase;
     this.operation = operation;
-  }
-}
-
-export class LLMUnusableResponseError extends Error {
-  readonly providerId: string;
-  readonly modelId: string;
-  readonly anomalyCode: string;
-  readonly finishReason?: string;
-  readonly statusCode?: number;
-  readonly usage?: LLMUsage;
-
-  constructor(input: {
-    providerId: string;
-    modelId: string;
-    anomalyCode: string;
-    finishReason?: string;
-    statusCode?: number;
-    usage?: LLMUsage;
-  }) {
-    const {
-      providerId,
-      modelId,
-      anomalyCode,
-      finishReason,
-      statusCode,
-      usage,
-    } = input;
-    super(
-      `[llm/gateway] Unusable response from ${providerId}:${modelId} (${anomalyCode})`,
-    );
-    this.name = "LLMUnusableResponseError";
-    this.providerId = providerId;
-    this.modelId = modelId;
-    this.anomalyCode = anomalyCode;
-    this.finishReason = finishReason;
-    this.statusCode = statusCode;
-    this.usage = usage;
   }
 }
 
