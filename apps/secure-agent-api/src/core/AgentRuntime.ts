@@ -1947,6 +1947,7 @@ export class AgentRuntime extends DurableObject<Env> {
         const row = await this.getExecutionSession(prior.receipt.sessionId);
         if (!row?.planAccess || row.lease.expiresAt <= Date.now() ||
             !sameWorkspaceScope(row.workspaceScope, workspaceScope)) throw new Error("Plan receipt expired");
+        await this.ctx.storage.transaction(tx => this.#ensurePlanAlarm(tx, row.lease.expiresAt));
         return prior.receipt;
       }
       if (request.action === "stop") {
@@ -2034,6 +2035,11 @@ export class AgentRuntime extends DurableObject<Env> {
     await this.ctx.storage.sync();
   }
 
+  async #ensurePlanAlarm(tx: DurableObjectTransaction, expiresAt: number) {
+    const earlier = await tx.getAlarm();
+    if (earlier === null || earlier > expiresAt) await tx.setAlarm(expiresAt);
+  }
+
   async #publishPlan(intent: SavedPlanRequest["intent"], verified: VerifiedPlan, token: string, lookup: boolean) {
     const { requestId, custody, generation, createdAt, lease, receipt, planAccess } = verified;
     const { sessionId, expiresAt, sandboxId } = receipt;
@@ -2069,10 +2075,13 @@ export class AgentRuntime extends DurableObject<Env> {
         throw error;
       }
       try {
-        await this.ctx.storage.put({
-          [key]: { requestId, custody, generation, state: "published", receipt } satisfies PlanClaim,
-          [this.getExecutionSessionKey(sessionId)]: { runId, taskId: "brain-session-" + brainSessionId,
-            repoPath: ".", workspaceScope, createdAt, expiresAt, token, lease, planAccess } satisfies RuntimeSessionRecord,
+        await this.ctx.storage.transaction(async tx => {
+          await this.#ensurePlanAlarm(tx, expiresAt);
+          await tx.put({
+            [key]: { requestId, custody, generation, state: "published", receipt } satisfies PlanClaim,
+            [this.getExecutionSessionKey(sessionId)]: { runId, taskId: "brain-session-" + brainSessionId,
+              repoPath: ".", workspaceScope, createdAt, expiresAt, token, lease, planAccess } satisfies RuntimeSessionRecord,
+          });
         });
         await this.ctx.storage.sync();
       } catch {
@@ -2081,7 +2090,6 @@ export class AgentRuntime extends DurableObject<Env> {
         await this.ctx.storage.sync();
         throw new Error("Private Plan publication unconfirmed");
       }
-      await this.scheduleExecutionSessionAlarm();
       return receipt;
     });
   }
