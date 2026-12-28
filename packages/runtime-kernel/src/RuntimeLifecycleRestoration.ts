@@ -1,10 +1,14 @@
 import { HookInvocationLifecycleAuditSchema } from "@repo/hook-protocol";
-import { JsonRecordSchema, TurnWorkspaceSnapshotSchema } from "@repo/platform-protocol";
+import {
+  JsonRecordSchema, TurnWorkspaceSnapshotSchema, UserIdSchema,
+  UserInputRequestSchema, normalizeUserInputResponse,
+} from "@repo/platform-protocol";
 import type {
   ItemId,
   JsonRecord,
   ProtocolError,
   ToolCallBatchId,
+  UserInputRequest,
 } from "@repo/platform-protocol";
 import {
   LifecycleTransitionError,
@@ -80,6 +84,8 @@ export interface RestoredLifecycleState {
   approvalStatuses: Record<string, ApprovalStatus>;
   approvalItems: Record<string, ItemId>;
   approvalParents: Record<string, ItemId>;
+  userInputItems: Record<string, ItemId>;
+  userInputStatuses: Record<string, "pending" | "responded">;
   pendingItemSettlements: Record<string, RestoredItemSettlement>;
   activeCompactions: Record<string, ContextCompactionPayload>;
   accepted: boolean;
@@ -105,6 +111,8 @@ export function restoreRuntimeLifecycle(
     approvalStatuses: {},
     approvalItems: {},
     approvalParents: {},
+    userInputItems: {},
+    userInputStatuses: {},
     pendingItemSettlements: {},
     activeCompactions: {},
     accepted: false,
@@ -115,6 +123,7 @@ export function restoreRuntimeLifecycle(
   let queued = false;
   let started = false;
   let lastEvent: LifecycleEvent | undefined;
+  let question: UserInputRequest | undefined;
 
   for (const event of events) {
     if (policy === "process_loss") {
@@ -216,6 +225,36 @@ export function restoreRuntimeLifecycle(
       previousStatus = transitionTurnStatus(previousStatus, "in_progress");
       started = true;
       state.accepted = true;
+    } else if (policy === "process_loss" && event.type === "user_input.requested") {
+      // One-based sequences index the next receipt. Only a complete question
+      // can be cancelled, and earlier answers must have settled in full.
+      const focus = events[event.sequence];
+      if (lastEvent?.type !== "item.started" || lastEvent.itemId !== event.itemId ||
+          state.itemKinds[event.itemId] !== "user_input_request" || state.userInputItems[event.requestId] ||
+          focus?.type !== "turn.blocking_changed" ||
+          !equalJson(focus.payload.blockingState, {
+            kind: "waiting_for_user_input", itemId: event.itemId, requestId: event.requestId,
+          }))
+        throw invalid(event, "Question requires a fresh item and blocking receipt");
+      question = UserInputRequestSchema.parse(event.payload);
+      state.userInputItems[event.requestId] = event.itemId;
+      state.userInputStatuses[event.requestId] = "pending";
+    } else if (policy === "process_loss" && event.type === "user_input.responded") {
+      const focus = state.blockingState;
+      const completed = events[event.sequence];
+      const cleared = events[event.sequence + 1];
+      if (focus.kind !== "waiting_for_user_input" || focus.requestId !== event.requestId ||
+          focus.itemId !== event.itemId || !question ||
+          completed?.type !== "item.completed" || completed.itemId !== event.itemId ||
+          !equalJson(completed.payload, { result: {} }) || cleared?.type !== "turn.blocking_changed" ||
+          !equalJson(cleared.payload.blockingState, { kind: "none" }))
+        throw invalid(event, "Question response lacks matching completion and unblock receipts");
+      const response = normalizeUserInputResponse(question, event.payload.response);
+      const respondedBy = UserIdSchema.nullable().parse(event.payload.respondedBy);
+      if (!equalJson(event.payload, { response, respondedBy }))
+        throw invalid(event, "Noncanonical question response");
+      state.userInputStatuses[event.requestId] = "responded";
+      question = undefined;
     } else if (event.type === "turn.blocking_changed") {
       if (!started) {
         throw new LifecycleTransitionError(
@@ -228,7 +267,11 @@ export function restoreRuntimeLifecycle(
       const blocking = TurnBlockingStateSchema.parse(
         event.payload.blockingState,
       );
-      if (
+      if (policy === "process_loss" && blocking.kind === "waiting_for_user_input") {
+        const next = events[event.sequence];
+        if (lastEvent?.type !== "user_input.requested" || (next && next.type !== "user_input.responded"))
+          throw invalid(event, "Question focus does not match the pending request");
+      } else if (
         blocking.kind !== "none" &&
         blocking.kind !== "waiting_for_approval"
       ) {
@@ -289,6 +332,11 @@ export function restoreRuntimeLifecycle(
       );
     } else if (event.type === "item.started") {
       const kind = ItemKindSchema.parse(event.payload.kind);
+      if (policy === "process_loss" && kind === "user_input_request" &&
+          (state.blockingState.kind !== "none" || !equalJson(event.payload, { kind }) ||
+           events[event.sequence]?.type !== "user_input.requested" ||
+           Object.values(state.itemStatuses).includes("active")))
+        throw invalid(event, "Expected an isolated native question");
       if (state.itemStatuses[event.itemId]) {
         throw new LifecycleTransitionError(
           "item",
@@ -634,6 +682,8 @@ const NATIVE_PROCESS_LOSS_EVENT_TYPES = new Set([
   "tool_call.interrupted",
   "approval.requested",
   "approval.decided",
+  "user_input.requested",
+  "user_input.responded",
   "context_budget.updated",
   "usage.updated",
   "context_compaction.requested",
@@ -658,6 +708,7 @@ function assertNativeProcessLossEvent(
       "assistant_message",
       "tool_call",
       "approval_request",
+      "user_input_request",
       "context_compaction",
       "warning",
     ].includes(String(event.payload.kind))
