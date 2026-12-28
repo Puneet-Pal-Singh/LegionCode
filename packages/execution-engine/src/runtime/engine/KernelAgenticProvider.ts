@@ -3,6 +3,10 @@ import type { CoreMessage, CoreTool } from "ai";
 import {
   toPublicProtocolError,
   ItemIdSchema,
+  RunAttemptIdSchema,
+  RunIdSchema,
+  ThreadIdSchema,
+  TurnIdSchema,
   ToolCallBatchIdSchema,
   ToolCallItemContentSchema,
   UsageCostSnapshotSchema,
@@ -27,8 +31,8 @@ import type {
 } from "../types.js";
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
-import { UsageSettlementError } from "../llm/LLMGateway.js";
-import type { ILLMGateway, LLMTextRequest, LLMTextResponse } from "../llm/index.js";
+import { bindNativeDispatch, UsageSettlementError } from "../llm/LLMGateway.js";
+import type { ILLMGateway, LLMTextRequest, LLMTextResponse, NativeDispatchScope } from "../llm/types.js";
 import {
   BudgetExceededError,
   SessionBudgetExceededError,
@@ -349,6 +353,15 @@ export class KernelAgenticProvider implements ProviderPort {
 
   async generateNext(input: ProviderCallInput): Promise<ProviderStep> {
     assertSignalNotAborted(input.signal);
+    const sessionId = this.options.conversationId;
+    const runId = RunIdSchema.parse(input.run.id);
+    const threadId = ThreadIdSchema.parse(input.run.threadId);
+    const turnId = TurnIdSchema.parse(input.turn.id);
+    const runAttemptId = RunAttemptIdSchema.parse(input.runAttemptId);
+    if (runId !== this.options.runId || input.turn.runId !== runId ||
+        input.turn.threadId !== threadId || !sessionId.trim()) {
+      throw new Error("Native provider identity mismatch");
+    }
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (this.limit) throw this.limit;
     await this.collectNewToolResults(input.toolResults);
@@ -379,15 +392,17 @@ export class KernelAgenticProvider implements ProviderPort {
       const finalRecovery = this.recoveryAttempt > 0;
       // A staged steering input isn't canonical until provider acknowledgement.
       const onVisibleDelta = this.threadInputBuffer.hasStaged() ? undefined : input.onVisibleDelta;
+      const dispatchSequence = ++this.dispatchSequence;
       const context = {
-        runId: this.options.runId,
-        turnId: input.turn.id,
-        sessionId: this.options.conversationId,
+        runId,
+        turnId,
+        dispatch: { threadId, turnId, runAttemptId, dispatchSequence },
+        sessionId,
         agentType: this.options.agentType,
         phase: finalRecovery ? ("synthesis" as const) : ("task" as const),
         idempotencyKey: [
-          "runtime-kernel-native", this.options.runId, "turn", input.turn.id,
-          "attempt", input.runAttemptId, "dispatch", ++this.dispatchSequence,
+          "runtime-kernel-native", runId, "turn", turnId,
+          "attempt", runAttemptId, "dispatch", dispatchSequence,
         ].join(":"),
       };
       const contextMessages = buildProviderContextMessages({
@@ -741,7 +756,9 @@ export class KernelAgenticProvider implements ProviderPort {
 
   private async requestWithProviderRecovery(
     input: ProviderCallInput,
-    context: NativeProviderCallContext,
+    { dispatch, ...context }: NativeProviderCallContext & {
+      dispatch: Omit<NativeDispatchScope, "retryCount">;
+    },
     buildRequest: (context: NativeProviderCallContext) => LLMTextRequest,
   ): Promise<LLMTextResponse> {
     let result;
@@ -756,14 +773,12 @@ export class KernelAgenticProvider implements ProviderPort {
           assertSignalNotAborted(input.signal);
           // Attach exactly one receipt continuation to this keyed request
           // before polling can detach it. Equal measurements remain distinct.
+          const attemptContext = bindNativeDispatch({
+            ...context,
+            idempotencyKey: buildProviderRecoveryIdempotencyKey(context.idempotencyKey, retryCount),
+          }, { ...dispatch, retryCount });
           return runWithNativeCancellationPolling(
-            this.receiveAttempt(input, buildRequest({
-              ...context,
-              idempotencyKey: buildProviderRecoveryIdempotencyKey(
-                context.idempotencyKey,
-                retryCount,
-              ),
-            })),
+            this.receiveAttempt(input, buildRequest(attemptContext)),
             async () => input.signal?.aborted || this.options.isRunCancelled(),
           );
         },
