@@ -28,6 +28,7 @@ export const HostedSessionWorkspaceContextSchema = z.object({
   runBranch: z.string().min(1).nullable(),
 }).strict();
 export const HostedSessionPullRequestSchema = z.object({
+  publishedTurnId: TurnIdSchema.optional(),
   number: z.number().int().positive().safe(),
   title: z.string().min(1),
   url: z.string().url(),
