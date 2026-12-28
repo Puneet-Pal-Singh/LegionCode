@@ -54,6 +54,7 @@ import {
 import type { Env } from "../types/ai";
 import { parseExecuteRunRequest } from "./parsing/RunEngineRequestParser";
 import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
+import type { NativeTitleExecution } from "../services/thread-titles/ThreadTitleGenerationCoordinator";
 import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/InitialThreadTitleScheduler";
 import { prepareRuntimeExecutionResources } from "./RuntimeExecutionResources";
 import { RunAdmissionService, settledAdmissionRejection } from "./RunAdmissionService";
@@ -1709,7 +1710,26 @@ export class RunEngineRequestHandler {
             await runtimeRunner.compact(turnId);
           });
           this.userInputResponses.register(turnId, input => runtimeRunner.respondUserInput(input));
-          const titleService = nativeObserver && resources.runEngineDeps.aiService;
+          const { buildGuard } = resources;
+          const service = nativeObserver && resources.runEngineDeps.aiService;
+          const titleCancellation = buildGuard && service ? new AbortController() : undefined;
+          // Title metadata awaits storage. Check the original lease at provider dispatch,
+          // including retries, and let startup observe a failed first check.
+          let titleCheck: Promise<void> | undefined;
+          const titleService: NativeTitleExecution["service"] | undefined = service && buildGuard ? {
+            async generateText(request) {
+              await (titleCheck = buildGuard.assertActive());
+              buildGuard.assertCanDispatch();
+              request.signal?.throwIfAborted();
+              return service.generateText(request);
+            },
+            async generateStructured(request) {
+              await (titleCheck = buildGuard.assertActive());
+              buildGuard.assertCanDispatch();
+              request.abortSignal?.throwIfAborted();
+              return service.generateStructured(request);
+            },
+          } : service;
           const scheduleTitle = titleService && !attemptController.signal.aborted ? async () => {
             if (attemptController.signal.aborted) return;
             await scheduleClaimedInitialThreadTitle(this.env, {
@@ -1722,7 +1742,9 @@ export class RunEngineRequestHandler {
               } : {}),
               modelCapabilities: effectivePayload.input.metadata?.modelCapabilities,
               execution: Object.freeze({ service: titleService,
-                scope: nativeCredentials.scope, signal: attemptController.signal }),
+                scope: nativeCredentials.scope, signal: titleCancellation
+                  ? AbortSignal.any([attemptController.signal, titleCancellation.signal])
+                  : attemptController.signal }),
               owner: { waitUntil: operation => {
                 if (titleOperation) throw new Error("Native title operation was registered twice");
                 titleOperation = operation;
@@ -1730,11 +1752,22 @@ export class RunEngineRequestHandler {
               } },
             });
           } : undefined;
-          if (!resources.ordinaryBuild && scheduleTitle) await scheduleTitle();
+          if (!buildGuard && scheduleTitle) await scheduleTitle();
           // Kernel observers can settle before the original provider body. Keep
           // this attempt's checkout and execution ownership until that body drains.
           const executionResponse = await runtimeRunner.execute({
-            ...(resources.ordinaryBuild ? { onBuildPrepared: scheduleTitle } : {}),
+            beforeBuildInference: buildGuard ? async () => {
+              try {
+                if (scheduleTitle) await scheduleTitle();
+                // Wait for authority only. The existing drain owns the provider body.
+                if (titleCheck) await titleCheck;
+                await buildGuard.assertActive();
+                buildGuard.assertCanDispatch();
+              } catch (error) {
+                titleCancellation?.abort();
+                return buildGuard.settleFailure(error, this.lifecycleStore);
+              }
+            } : undefined,
             input: effectivePayload.input,
             messages: resources.cloudContext
               ? [{ role: "user", content: resources.cloudContext }, ...effectivePayload.messages as CoreMessage[]]

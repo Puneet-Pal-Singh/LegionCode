@@ -45,7 +45,11 @@ interface RuntimeExecutionResources {
   readonly checkoutLifecycle?: TaskCheckoutRunLifecycle;
   readonly checkoutId?: string;
   readonly cloudContext?: string;
-  readonly ordinaryBuild?: boolean;
+  readonly buildGuard?: {
+    assertActive(): Promise<void>;
+    assertCanDispatch(): void;
+    settleFailure(error: unknown, store: RuntimeKernelNativeRunnerInput["lifecycleEvents"]): Promise<"interrupted">;
+  };
   readonly hooks?: ProductionHookOrchestrator;
 }
 
@@ -526,10 +530,34 @@ async function prepareOwnedRuntimeResources(
           "Build interruption could not be confirmed.", 502, false, payload.correlationId);
       return "interrupted" as const;
     };
+    const settlePreparationFailure = async (error: unknown, store: RuntimeKernelNativeRunnerInput["lifecycleEvents"]) => {
+      const stopped = attemptSignal?.aborted && error instanceof DOMException && error.name === "AbortError";
+      if (stopped) {
+        return await settleBuildStop(store, "Build stopped during workspace preparation.")
+          .catch(() => { throw error; });
+      }
+      await settleEmptyRuntimeLifecycle({
+        store,
+        identity: { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
+        outcome: { type: "failed", failure: {
+          code: "workspace_prepare_failed",
+          message: error instanceof DomainError && error.code === "BUILD_CHECKOUT_UNAVAILABLE"
+            ? "Build checkout verification is unavailable."
+            : "Saved Build workspace progress could not be restored.",
+          retryable: false,
+          correlationId: null,
+          details: null,
+        } },
+      }).catch(() => {
+        // An unreadable receipt cannot replace the restore error.
+        throw error;
+      });
+      throw error;
+    };
     return {
       agent: dependencies.agent,
       cloudContext: prepared?.context,
-      ordinaryBuild,
+      buildGuard: buildGuard && { ...buildGuard, settleFailure: settlePreparationFailure },
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
         ...dependencies.runEngineDeps,
@@ -579,28 +607,7 @@ async function prepareOwnedRuntimeResources(
               }
             } catch (error) {
               if (!store) throw error;
-              const stopped = attemptSignal?.aborted && error instanceof DOMException && error.name === "AbortError";
-              if (stopped) {
-                return await settleBuildStop(store, "Build stopped during workspace restoration.")
-                  .catch(() => { throw error; });
-              }
-              await settleEmptyRuntimeLifecycle({
-                store,
-                identity: { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
-                outcome: { type: "failed", failure: {
-                  code: "workspace_prepare_failed",
-                  message: error instanceof DomainError && error.code === "BUILD_CHECKOUT_UNAVAILABLE"
-                    ? "Build checkout verification is unavailable."
-                    : "Saved Build workspace progress could not be restored.",
-                  retryable: false,
-                  correlationId: null,
-                  details: null,
-                } },
-              }).catch(() => {
-                // An unreadable receipt cannot replace the restore error.
-                throw error;
-              });
-              throw error;
+              return settlePreparationFailure(error, store);
             }
             return;
           }

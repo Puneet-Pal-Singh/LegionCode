@@ -149,8 +149,8 @@ type KernelWorkspaceManifest = NonNullable<
 >;
 
 export interface RuntimeKernelNativeRunnerInput {
-  /** Runs once after repository bootstrap and saved work preparation, before Build activation. */
-  onBuildPrepared?: () => Promise<void>;
+  /** Verify the prepared repository claim before Build activation, even without a title request. */
+  beforeBuildInference?: () => Promise<void | "interrupted">;
   input: RunInput;
   messages: CoreMessage[];
   /** Only names constrain selection. Definitions always come from the registry. */
@@ -340,15 +340,19 @@ export class RuntimeKernelNativeRunner {
         if (!interruption || !signal?.aborted || error !== signal.reason) throw error;
         return finishInterruptedPreparation(interruption);
       }
-      if (input.onBuildPrepared && run.metadata.workspaceBootstrap?.status !== "ready") {
+      if (input.beforeBuildInference && run.metadata.workspaceBootstrap?.status !== "ready") {
         throw new Error("Repository Build requires a verified workspace.");
       }
       if (await this.prepareMutationCapture?.(input.lifecycleEvents) === "interrupted") {
         this.interruptedTurns.delete(input.turnId);
         return createStreamResponse("");
       }
-      if (input.onBuildPrepared) {
-        if (!signal?.aborted && !this.interruptedTurns.has(input.turnId)) await input.onBuildPrepared();
+      if (input.beforeBuildInference) {
+        if (interruption && signal?.aborted) return finishInterruptedPreparation(interruption);
+        if (await input.beforeBuildInference() === "interrupted") {
+          this.interruptedTurns.delete(input.turnId);
+          return createStreamResponse("");
+        }
         if (interruption && signal?.aborted) return finishInterruptedPreparation(interruption);
       }
       await this.activateBuildRun(run);
