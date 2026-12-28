@@ -3,6 +3,7 @@ import { CloudInspectionResultSchema, archivePrefix, CloudFilesystemRequestSchem
 import type { Env } from "../index";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
 import { runSafeCommand } from "../plugins/security/SafeCommand";
+import { sameSandboxExecutionLease, sameWorkspaceScope } from "../ports/SandboxExecutionLease";
 import { authorizeSessionRequest } from "./SessionAPI";
 
 type Build = Extract<CloudFilesystemRequest, { action: "build" }>;
@@ -162,8 +163,31 @@ export async function handleCloudFilesystem(request: Request, env: Env, runtime:
         return Response.json({ configured: true });
       }
       if (Boolean(input.snapshot.access) !== Boolean(input.access)) throw new Error("Missing environment policy");
+      if (request.signal.aborted || workspaceScope.runId !== input.runId ||
+          !sameWorkspaceScope(workspaceScope, lease.workspaceScope)) return new Response(null, { status: 409 });
+
+      const expected = structuredClone(lease);
+      const { createdAt, expiresAt } = auth.session;
+      // Keep the final check synchronous with network dispatch or reporting readiness.
+      const validate = (current: Awaited<ReturnType<typeof authorizeSessionRequest>>) => {
+        if (!current.ok) return current.response;
+        const session = current.session;
+        const now = Date.now();
+        if (request.signal.aborted || session.executionDomain || session.cleanupInProgress ||
+            session.createdAt !== createdAt || session.expiresAt !== expiresAt || !(expiresAt > now) ||
+            session.runId !== input.runId || !(expected.expiresAt > now) ||
+            !sameSandboxExecutionLease(session.lease, expected) ||
+            !sameWorkspaceScope(session.workspaceScope, expected.workspaceScope))
+          return new Response(null, { status: 409 });
+      };
       await restore(box, input.owner, input.snapshot, input.root);
-      if (input.access) await box.activateNetwork(input.access);
+      const afterRestore = validate(await authorizeSessionRequest(request, runtime, input.sessionId));
+      if (afterRestore) return afterRestore;
+      if (input.access) {
+        await box.activateNetwork(input.access);
+        const afterActivation = validate(await authorizeSessionRequest(request, runtime, input.sessionId));
+        if (afterActivation) return afterActivation;
+      }
       return Response.json({ restored: input.snapshot.id });
     }
     if (input.action !== "build") return new Response(null, { status: 400 });
