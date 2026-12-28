@@ -60,10 +60,11 @@ export function composeHostedWorkspaceSelection(
   request: Request,
   env: Env,
   userId: string,
+  hasGitHubAccess: boolean,
 ): NonNullable<AppServerComposition["hostedWorkspaceService"]> {
   return {
     readConfiguration: (params) =>
-      workspaceOperation(() => readConfiguration(env, userId, params)),
+      workspaceOperation(() => readConfiguration(env, userId, params, hasGitHubAccess)),
     updateConfiguration: (params) =>
       workspaceOperation(() =>
         updateConfiguration(request, env, userId, params),
@@ -73,12 +74,7 @@ export function composeHostedWorkspaceSelection(
       const captured = { ...params, repository: { ...params.repository } };
       return workspaceOperation(async () => {
         const auth = await getGitHubClient(request, env);
-        if (!auth || auth.userId !== userId)
-          throw new AppServerOperationError(
-            401,
-            "unauthorized",
-            "Unauthorized",
-          );
+        if (!auth || auth.userId !== userId) throw githubAccessRequired();
         return {
           selection: await selectHostedWorkspace(
             env,
@@ -125,6 +121,7 @@ async function readConfiguration(
   env: Env,
   userId: string,
   input: HostedWorkspaceConfigurationReadRequest,
+  hasGitHubAccess = false,
 ) {
   const params = HostedWorkspaceConfigurationReadRequestSchema.parse(input);
   const view = await withWorkspaceRepository(env, async (repository) => {
@@ -141,7 +138,7 @@ async function readConfiguration(
   ]);
   return { ...view, catalog, checkoutAuthority,
     ...(params.includeDraftSupport ? {
-      workspaceDraftsAvailable: checkoutAuthority === "workspace" && env.ENVIRONMENT === "development",
+      workspaceDraftsAvailable: hasGitHubAccess && checkoutAuthority === "workspace" && env.ENVIRONMENT === "development",
     } : {}),
   };
 }
@@ -174,8 +171,7 @@ async function updateConfiguration(
       providerRepoId: savedRepository.providerRepoId,
     };
     const auth = await getGitHubClient(request, env);
-    if (!auth || auth.userId !== userId)
-      throw new AppServerOperationError(401, "unauthorized", "Unauthorized");
+    if (!auth || auth.userId !== userId) throw githubAccessRequired();
     const savedProviderRepoId = expectedRepository.providerRepoId;
     if (!savedProviderRepoId || !/^[1-9][0-9]*$/u.test(savedProviderRepoId)) {
       throw new AppServerOperationError(
@@ -264,6 +260,12 @@ function workspaceNotFound() {
   );
 }
 
+function githubAccessRequired() {
+  return new AppServerOperationError(403, "forbidden",
+    "GitHub repository access is required. Check Settings → Git & worktrees → Choose repository.",
+    "GITHUB_AUTHENTICATION_REQUIRED", false);
+}
+
 function mapWorkspaceGitHubValidationError(
   error: GitHubAPIError,
 ): AppServerOperationError {
@@ -276,15 +278,7 @@ function mapWorkspaceGitHubValidationError(
       true,
     );
   }
-  if (error.status === 401) {
-    return new AppServerOperationError(
-      401,
-      "unauthorized",
-      "GitHub authentication is unavailable; reconnect GitHub",
-      "GITHUB_AUTHENTICATION_REQUIRED",
-      false,
-    );
-  }
+  if (error.status === 401) return githubAccessRequired();
   if (error.status === 403) {
     return new AppServerOperationError(
       403,
