@@ -19,6 +19,10 @@ export interface AccountActions {
 
 const Context = createContext<(AccountActions & { requestLogout(): void }) | null>(null);
 
+export function hasRepositoryScope(user: AppAccount) {
+  return user.githubScopes?.some(scope => scope === "repo" || scope === "public_repo");
+}
+
 export function useAppAccount() {
   return useContext(Context);
 }

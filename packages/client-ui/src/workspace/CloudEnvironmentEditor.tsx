@@ -78,7 +78,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
         })}
         {listRepositories && state === "loading" && <p role="status">Loading GitHub repositories…</p>}
         {state === "error" && <p role="alert">Couldn’t load GitHub repositories. <button type="button" className="underline" onClick={() => void retry()}>Retry</button></p>}
-        {state === "denied" && <p role="alert">Manage GitHub access in Settings → Git, then <button type="button" className="underline" onClick={() => void retry()}>retry</button>.</p>}
+        {state === "denied" && <p role="alert">Check Settings → Git &amp; worktrees → Choose repository, then <button type="button" className="underline" onClick={() => void retry()}>retry</button>.</p>}
         {state === "ready" && !matches.length && <p>No matching repositories{hasMore ? " in the loaded list" : ""}.</p>}
       </div>
       {hasMore && !selectedOnly && <button type="button" className={secondary + " mt-2"} onClick={() => void loadMore()}>Load more repositories</button>}

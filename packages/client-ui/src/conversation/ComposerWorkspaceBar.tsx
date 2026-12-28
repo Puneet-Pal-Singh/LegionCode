@@ -1,4 +1,5 @@
 import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
+import { CloudTaskAccess } from "./CloudTaskAccess.js";
 import { EnvironmentTabContext } from "../workspace/EnvironmentTabContext.js";
 import { CloudEnvironments, type EnvironmentControls } from "../workspace/CloudEnvironments.js";
 import { Check, ChevronDown, ChevronRight, Cloud, Folder, Folders, Plus, LaptopMinimal, type LucideIcon } from "lucide-react";
@@ -56,6 +57,8 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const menuId = useId();
   const placementReasonId = useId();
   const isOpen = openScope === scopeKey && !disabledReason;
+  const [checkingRunner, setCheckingRunner] = useState(false);
+  const [runnerCheck, setRunnerCheck] = useState(0);
   const [choice, setChoice] = useState<{ scope: string; name: string; authority?: HostedWorkspaceConfiguration["checkoutAuthority"] }>();
   const [search, setSearch] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -88,9 +91,10 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       setChoice({ scope: environmentScope, name: name ?? (id ? "Environment unavailable" : "Default environment"),
         authority: config.checkoutAuthority });
       if (config.checkoutAuthority !== null && (!id || name)) latest.current.onDestination?.(config);
-    }, () => { if (active) setChoice({ scope: environmentScope, name: "Environment unavailable" }); });
+    }, () => { if (active) setChoice({ scope: environmentScope, name: "Environment unavailable" }); })
+      .finally(() => { if (active) setCheckingRunner(false); });
     return () => { active = false; };
-  }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision]);
+  }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision, runnerCheck]);
   const label = choice?.scope === environmentScope ? choice.name : undefined;
   const closeMenu = useCallback(() => { setOpenScope(null); setDialogOpen(false); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
@@ -205,10 +209,11 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
         renderTrigger={props.renderProjectTrigger}
         onClick={props.renderProjectTrigger ? closeMenu : openProject} />
       {props.branchControl}
-      {placement === "cloud" && props.onDestination && choice?.scope === environmentScope && choice.authority !== undefined &&
-        <small className="text-xs text-zinc-400" role="status">{choice.authority === "signed"
-          ? "Commands subject to permissions" : choice.authority === "workspace"
-            ? "Repository access only · No shell" : "Checkout unavailable · Reopen Cloud to retry"}</small>}
+      {placement === "cloud" && props.onDestination && choice?.scope === environmentScope &&
+        <CloudTaskAccess key={environmentScope} authority={choice.authority} checking={checkingRunner} recheck={() => {
+          setCheckingRunner(true);
+          setRunnerCheck(check => check + 1);
+        }} />}
       {placement === "cloud" && props.projectless &&
         <small className="text-xs text-zinc-400">Chat only. Choose a project for files and commands.</small>}
       {isOpen && typeof document !== "undefined" ? createPortal(
