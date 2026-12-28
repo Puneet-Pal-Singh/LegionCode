@@ -2,7 +2,7 @@ import { SavedPlanReceiptSchema, type SavedPlanReceipt } from "@repo/worker-prot
 import { SavedPlanRequestSchema, validateSavedPlan, type SavedPlanRequest } from "../schemas/http-api";
 import { prepareSavedPlan, publishedSandbox, restoreOperation } from "../plugins/git/SavedPlan";
 import type { PlanAccess } from "../runtime/Sandbox";
-import { createRuntimeEventClient, publishTaskEvent } from "../services/runtime-events/InternalRuntimeEventClient";
+import { createRuntimeEventClient, PlanProducerDenied, publishTaskEvent } from "../services/runtime-events/InternalRuntimeEventClient";
 import { resolveScopedWorkspaceRoot } from "../plugins/security/WorkspaceScope";
 import { OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema, verifyOriginalRestore,
   type OriginalCheckoutRequest, type OriginalCheckoutScope } from "../schemas/http-api";
@@ -1950,8 +1950,11 @@ export class AgentRuntime extends DurableObject<Env> {
         return prior.receipt;
       }
       if (request.action === "stop") {
-        await this.ctx.storage.put(key, { requestId, custody, ...prior, state: "stopped" } satisfies PlanClaim);
-        if (prior) await box.terminateOriginal(prior.custody, prior.generation);
+        if (prior) await this.#closePlan(sandboxId, prior);
+        else {
+          await this.ctx.storage.put(key, { requestId, custody, state: "stopped" } satisfies PlanClaim);
+          await this.ctx.storage.sync();
+        }
         return null;
       }
       const bindings = await this.ctx.storage.list<PhysicalExecutionSessionRecord>({ prefix: EXECUTION_SESSION_KEY_PREFIX });
@@ -1972,38 +1975,63 @@ export class AgentRuntime extends DurableObject<Env> {
       return claim;
     }
     if (request.action !== "acquire") throw new Error("Plan acquisition required");
-    const publisher = this.#originalPublisher();
-    await publisher.confirmPlan(runId, requestId);
-    const { generation, root } = await box.startOriginal(custody);
-    const confirm = async () => {
-      const current = await read();
-      if (current?.state !== "preparing" || current.custody !== custody || current.requestId !== requestId ||
-          current.generation !== generation || expiresAt <= Date.now()) throw new Error("Plan acquisition revoked");
-    };
-    await this.underSessionLock(async () => {
-      const current = await read();
-      if (current?.state !== "preparing" || current.custody !== custody || root !== workspaceScope.root)
-        throw new Error("Plan startup revoked");
-      await this.ctx.storage.put(key, { ...current, generation });
-    });
-    await prepareSavedPlan(box, { intent, restoration, patch: request.patch, gitToken: request.gitToken,
-      custody, generation, requestId, deadline: Math.min(expiresAt, Date.now() + 90_000), confirm,
-      confirmMutation: async () => {
-        await publisher.confirmPlan(runId, requestId);
-        await confirm();
-      } });
-    await confirm();
-    const receipt = SavedPlanReceiptSchema.parse({ sessionId, requestId, leaseId, sandboxId, expiresAt,
-      generation: lease.generation, reservationId: generation, headSha: intent.repository.authorizedCommitId,
-      treeSha: intent.snapshot.terminalTreeSha });
-    const verified: VerifiedPlan = { state: "verified", requestId, custody, generation, createdAt, lease, receipt,
-      planAccess: { generation, leaseId, accessId: crypto.randomUUID() } };
-    await this.underSessionLock(async () => {
+    let verified: VerifiedPlan;
+    try {
+      const publisher = this.#originalPublisher();
+      await publisher.confirmPlan(runId, requestId);
+      const { generation, root } = await box.startOriginal(custody);
+      const confirm = async () => {
+        const current = await read();
+        if (current?.state !== "preparing" || current.custody !== custody || current.requestId !== requestId ||
+            current.generation !== generation || expiresAt <= Date.now()) throw new Error("Plan acquisition revoked");
+      };
+      await this.underSessionLock(async () => {
+        const current = await read();
+        if (current?.state !== "preparing" || current.custody !== custody || root !== workspaceScope.root)
+          throw new Error("Plan startup revoked");
+        await this.ctx.storage.put(key, { ...current, generation });
+      });
+      await prepareSavedPlan(box, { intent, restoration, patch: request.patch, gitToken: request.gitToken,
+        custody, generation, requestId, deadline: Math.min(expiresAt, Date.now() + 90_000), confirm,
+        confirmMutation: async () => {
+          await publisher.confirmPlan(runId, requestId);
+          await confirm();
+        } });
       await confirm();
-      await this.ctx.storage.put(key, verified);
-      await this.ctx.storage.sync();
-    });
+      const receipt = SavedPlanReceiptSchema.parse({ sessionId, requestId, leaseId, sandboxId, expiresAt,
+        generation: lease.generation, reservationId: generation, headSha: intent.repository.authorizedCommitId,
+        treeSha: intent.snapshot.terminalTreeSha });
+      verified = { state: "verified", requestId, custody, generation, createdAt, lease, receipt,
+        planAccess: { generation, leaseId, accessId: crypto.randomUUID() } };
+      await this.underSessionLock(async () => {
+        await confirm();
+        await this.ctx.storage.put(key, verified);
+        await this.ctx.storage.sync();
+      });
+    } catch (error) {
+      await this.underSessionLock(async () => {
+        const current = await read();
+        if (current?.state === "preparing" && current.requestId === requestId && current.custody === custody)
+          await this.#closePlan(sandboxId, current);
+      });
+      throw error;
+    }
     return this.#publishPlan(intent, verified, token, false);
+  }
+
+  // Called under the session lock. Keep the attempt spent even when termination loses its reply.
+  async #closePlan(sandboxId: string, claim: PlanClaim) {
+    if (claim.state === "stopped") return;
+    const { requestId, custody, generation } = claim;
+    const key = "checkout:plan:" + sandboxId;
+    const identity = { requestId, custody, generation };
+    await this.ctx.storage.put(key, { ...identity, state: "quarantined" } satisfies PlanClaim);
+    await this.ctx.storage.sync();
+    const result = await this.env.Sandbox.getByName(sandboxId).terminateOriginal(custody, generation);
+    if (result.stopped !== true || result.leaseId !== custody || (generation && result.generation !== generation))
+      throw new Error("Plan termination unconfirmed");
+    await this.ctx.storage.put(key, { ...identity, state: "stopped" } satisfies PlanClaim);
+    await this.ctx.storage.sync();
   }
 
   async #publishPlan(intent: SavedPlanRequest["intent"], verified: VerifiedPlan, token: string, lookup: boolean) {
@@ -2033,8 +2061,13 @@ export class AgentRuntime extends DurableObject<Env> {
           current.generation !== generation || current.planAccess.accessId !== planAccess.accessId)
         throw new Error("Plan publication revoked");
       await box.publishPlan(custody, planAccess);
-      await publisher.confirmPlan(runId, requestId);
-      if (expiresAt <= Date.now()) throw new Error("Plan expired");
+      try {
+        await publisher.confirmPlan(runId, requestId);
+        if (expiresAt <= Date.now()) throw new Error("Plan expired");
+      } catch (error) {
+        if (error instanceof PlanProducerDenied || expiresAt <= Date.now()) await this.#closePlan(sandboxId, current);
+        throw error;
+      }
       try {
         await this.ctx.storage.put({
           [key]: { requestId, custody, generation, state: "published", receipt } satisfies PlanClaim,

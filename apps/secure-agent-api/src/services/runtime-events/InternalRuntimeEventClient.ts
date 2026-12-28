@@ -27,6 +27,8 @@ export interface RuntimeEventPublisher {
   publish(event: InternalRuntimeEventRequest): Promise<void>;
 }
 
+export class PlanProducerDenied extends Error {}
+
 export class InternalRuntimeEventClient implements RuntimeEventPublisher {
   private readonly now: () => number;
 
@@ -45,6 +47,7 @@ export class InternalRuntimeEventClient implements RuntimeEventPublisher {
         [INTERNAL_RUNTIME_EVENT_SIGNATURE_HEADER]: await signRuntimeEvent(this.config.secret, timestamp, rawBody),
       },
     });
+    if (!response.redirected && response.status === 409) throw new PlanProducerDenied("Plan producer revoked");
     if (response.redirected || response.status !== 204 || response.headers.get("X-Plan-Confirmation") !== requestId)
       throw new Error("Plan producer unavailable");
   }
