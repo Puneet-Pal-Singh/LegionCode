@@ -116,7 +116,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       const id = this.ctx.id.toString();
       const generation = await this.capacity.reserve(id);
       try {
-        const check = this.ctx.id.name?.startsWith("check-");
+        const name = this.ctx.id.name;
+        const check = name?.startsWith("check-");
         if (check && (!developmentWorkspace(this.env) || unrestricted !== undefined)) throw new Error("Invalid check");
         const idleMs = check ? 120_000 : this.ctx.id.name?.startsWith("draft-")
           ? DRAFT_IDLE_MS
@@ -130,7 +131,11 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           props: { policy: { unrestricted: false, packages: false, domains: ["github.com"], secrets: [] }, values: [] },
         });
         if (bootstrap) await container.interceptOutboundHttps("*", bootstrap);
-        container.start({ image, instance, enableInternet: check ? false : unrestricted ?? true });
+        // Git pack inflation, indexing and monorepo builds are CPU-bound.
+        // Keep previews and the signed runner on their existing profiles.
+        const workspace = name && (/^sb-[0-9a-f]{60}$/.test(name) || name.startsWith("draft-") || check);
+        const profile = workspace && developmentWorkspace(this.env) ? "standard-2" : instance;
+        container.start({ image, instance: profile, enableInternet: check ? false : unrestricted ?? true });
         if (bootstrap) {
           // DirectoryBackup needs its own hostname before the HTTP catch-all.
           // Initially deny all requests. Only restore() can grant a scoped read.
