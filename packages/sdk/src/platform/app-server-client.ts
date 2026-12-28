@@ -626,6 +626,13 @@ export function createAppServerClient(
           method: "turn/lifecycleEvents", params: verified,
         }, AppServerResultSchemas["turn/lifecycleEvents"], signal);
         signal?.throwIfAborted();
+        const summary = result.nativeReceipts;
+        const selection = verified.receiptSelection;
+        if (summary && (!selection || summary.turnId !== verified.turnId ||
+            summary.threadId !== selection.threadId || summary.sessionId !== selection.sessionId ||
+            summary.runAttemptId !== selection.runAttemptId)) {
+          throw invalidResponse("turn/lifecycleEvents", "Native receipts did not match the selected turn");
+        }
         return result;
       } catch (error) {
         signal?.throwIfAborted();

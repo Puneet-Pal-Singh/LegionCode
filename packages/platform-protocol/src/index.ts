@@ -146,6 +146,8 @@ export {
   LifecycleEventBytesRequiredMetadataSchema,
   ReadLifecycleEventChunkRequestSchema,
   ReadLifecycleEventChunkResponseSchema,
+  NativeReceiptSummarySchema,
+  type NativeReceiptSummary,
   ReplayLifecycleEventsRequestSchema,
   ReplayLifecycleEventsResponseSchema,
   NativeExecutionRecoveryProjectionSchema,

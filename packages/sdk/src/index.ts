@@ -212,6 +212,8 @@ export {
   InterruptTurnResponseSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
+  NativeReceiptSummarySchema,
+  type NativeReceiptSummary,
   ReplayLifecycleEventsRequestSchema,
   ReplayLifecycleEventsResponseSchema,
   StartTurnRequestSchema,
