@@ -765,7 +765,9 @@ export async function handleBorrowSession(
       expiresAt: session.expiresAt,
       lease: session.lease,
       ...(session.nativeSandboxBinding ? { nativeSandboxBinding: session.nativeSandboxBinding } : {}),
-    }, 200);
+    }, 200, session.planAccess ? {
+      "Cache-Control": "private, no-store", "X-Plan-Reservation": session.planAccess.generation,
+    } : undefined);
   } catch (error) {
     const message = sanitizeUnknownError(error);
     console.error(`[api/session/borrow] Failed: ${sanitizeLogText(message)}`);
