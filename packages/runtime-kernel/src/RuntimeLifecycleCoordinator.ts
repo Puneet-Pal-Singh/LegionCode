@@ -4,6 +4,8 @@ import { createStableEventFingerprint } from "@repo/event-store/fingerprint";
 import type { HarnessObservationCommitPort } from "./harness/DelegatedHarnessPort.js";
 import {
   EventIdSchema,
+  UserIdSchema,
+  normalizeUserInputResponse,
   toPublicProtocolError,
   type HarnessActivityMeasuredPayload,
   type HarnessProviderLimitNotifiedPayload,
@@ -288,6 +290,8 @@ export class RuntimeLifecycleCoordinator {
     if (draft.isTerminal || draft.runAttemptStatus !== "running")
       throw new Error("Native Stop requires a nonterminal attempt");
 
+    await draft.finishFencedAnswer(events);
+
     // Never overwrite a durable work receipt with a conflicting item outcome.
     // An unfinished compaction also needs its own settlement owner.
     if (Object.entries(draft.itemKinds).some(([id, kind]) =>
@@ -303,6 +307,36 @@ export class RuntimeLifecycleCoordinator {
     if (needsSnapshotDisposition) await draft.markWorkspaceSnapshotUnavailable("worker_not_quiescent");
     await draft.interrupt(reason);
     return batch;
+  }
+
+  /** An earlier writer could commit the answer and lose its acknowledgement
+   * before closing the item. Only repair that exact prefix in the Stop draft. */
+  private async finishFencedAnswer(events: readonly LifecycleEvent[]): Promise<void> {
+    const receipt = events.at(-1);
+    if (receipt?.type !== "user_input.responded") return;
+
+    const { itemId, requestId, payload } = receipt;
+    const start = events.at(-4);
+    const request = events.at(-3);
+    const focus = this.blockingState;
+    if (start?.type !== "item.started" || start.itemId !== itemId ||
+        request?.type !== "user_input.requested" || request.itemId !== itemId || request.requestId !== requestId ||
+        events.at(-2)?.type !== "turn.blocking_changed" ||
+        focus.kind !== "waiting_for_user_input" || focus.itemId !== itemId || focus.requestId !== requestId ||
+        this.userInputStatuses[requestId] !== "responded" || this.itemStatuses[itemId] !== "active" ||
+        events.some(event => event.sequence < start.sequence &&
+          (("requestId" in event && event.requestId === requestId) || ("itemId" in event && event.itemId === itemId))) ||
+        Object.values(this.userInputStatuses).includes("pending") ||
+        Object.entries(this.itemStatuses).some(([id, status]) => id !== itemId && status === "active"))
+      throw new Error("Native Stop cannot prove an isolated answered question");
+
+    const response = normalizeUserInputResponse(request.payload, payload.response);
+    const respondedBy = UserIdSchema.parse(payload.respondedBy);
+    if (createStableEventFingerprint(payload) !== createStableEventFingerprint({ response, respondedBy }))
+      throw new Error("Native Stop requires a canonical answer receipt");
+
+    await this.settleItem(itemId, "completed", { result: {} });
+    await this.changeBlocking(this.selectPendingBlocking());
   }
 
   static restoreForInterruption(
