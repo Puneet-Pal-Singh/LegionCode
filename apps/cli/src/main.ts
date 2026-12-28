@@ -197,6 +197,7 @@ async function main() {
   if (!diagnostic) emit({ type: watch ? "thread.watching" : resume ? "thread.resumed" : "thread.started", thread_id: session.id });
   failure = "Could not confirm the latest turn. Check this thread before retrying.";
   const scope = async () => {
+    let followUpTo: ReturnType<typeof hostedConversationScope> | undefined;
     if (watch || resume) {
       const saved = await client.getTurnScope({ sessionId: session.id, runId }, signal.signal);
       if (!saved) throw new UsageError("The chat has no confirmed turn yet. Do not resubmit automatically.");
@@ -205,10 +206,11 @@ async function main() {
       const current = hostedConversationScope(identity, saved, await client.getSessionWorkspaceContext(session.id, runId));
       if (watch) return current;
       if (current.turnId !== session.lastTerminalTurnId) throw new UsageError("This task changed. Check the latest turn.");
+      followUpTo = current;
     }
     const requestId = target.worker?.dispatch.requestId ?? crypto.randomUUID();
     emit({ type: "turn.submitting", message_id: requestId });
-    return executeCloudTurn({ client, session, owner, runId, requestId, prompt: target.worker?.prompt ?? prompt, first, active,
+    return executeCloudTurn({ client, session, owner, runId, requestId, prompt: target.worker?.prompt ?? prompt, first, active, followUpTo,
       selection: { providerId: values.provider, modelId: values.model } });
   };
   const receipt = await scope();

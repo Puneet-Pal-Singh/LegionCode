@@ -1,4 +1,4 @@
-import { isCloudExploreRun, RunIdSchema, turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
+import { isCloudExploreRun, runIdFromTurnId, RunIdSchema, turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
 import { z } from "zod";
 import { findSubmissionAttempt } from "./submission-attempt-registry.js";
 import type { AppServerClient } from "./app-server-client.js";
@@ -27,6 +27,8 @@ interface CloudExecution {
   requestId: string;
   prompt: string;
   first?: HostedTextDraft["firstTurnRepository"];
+  /** Latest authenticated turn/scope for an explicit follow-up on the saved run. */
+  followUpTo?: ConversationScope;
   selection?: CloudModel;
   active: () => boolean;
 }
@@ -40,7 +42,16 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
   const prompt = input.prompt.trim();
   const runId = RunIdSchema.parse(input.runId);
   const explore = isCloudExploreRun(runId);
-  if (explore && (session.dispatch?.runId !== runId || session.dispatch.requestId !== requestId))
+  const prior = input.followUpTo;
+  if (prior && (first || session.activeRunId || session.waitingForInputTurnId ||
+      !["idle", "completed", "failed"].includes(session.status) || session.latestRunId !== runId ||
+      prior.sessionId !== sessionId || prior.workspaceId !== workspaceId || prior.threadId !== session.threadId ||
+      prior.turnId !== session.lastTerminalTurnId || prior.runId !== runId || runIdFromTurnId(prior.turnId) !== runId ||
+      requestId === session.dispatch?.requestId || turnIdFromRunId(runId, requestId) === prior.turnId))
+    throw new Error("The previous Cloud turn changed.");
+  const dispatch = session.dispatch;
+  if ((explore || (prior && dispatch && isCloudExploreRun(dispatch.runId))) &&
+      (dispatch?.runId !== runId || dispatch.owner !== owner || (!prior && dispatch.requestId !== requestId)))
     throw new Error("The Cloud Explore assignment changed.");
   const guard = () => {
     if (!active() || !owner || session.userId !== owner || session.archivedAt)
@@ -57,6 +68,7 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
   });
   if (!identity.enabled || context.sessionId !== sessionId || context.workspaceId !== workspaceId ||
     context.workspaceStatus !== "active" || !context.repository || context.repository.fullName !== session.repository ||
+    (prior && dispatch && context.repository.providerRepoId !== dispatch.destination.repositoryId) ||
     (first && context.repository.id !== first.repositoryId)) throw new Error("The worker destination has changed.");
   const scopeFor = (value: unknown) => hostedConversationScope(identity, value, context);
   const lifecycleClient = hostedLifecycleClient(client, undefined, identity);
@@ -95,7 +107,9 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
     isInvocationActive: active, isStopPending: () => false,
     onInactiveScopeAfterProviderResolution: () => undefined,
     onReservationCancelled: () => undefined, onAttemptAcquired: () => undefined,
-    onReserved: active, interruptAcceptedTurn: stop,
+    onReserved: scope => active() && (!prior || (scope.turnId === turnIdFromRunId(runId, requestId) &&
+      scope.runAttemptId !== prior.runAttemptId)),
+    interruptAcceptedTurn: stop,
     interruptUnconfirmedTurn: async (attempt, scope) => { await stop(attempt, scope); return true; },
     readAdmission: async (id, run, signal) => {
       const saved = await client.getTurnScope({ sessionId: id, runId: RunIdSchema.parse(run) }, signal);
