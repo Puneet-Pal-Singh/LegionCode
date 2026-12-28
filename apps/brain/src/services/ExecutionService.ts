@@ -374,9 +374,10 @@ export class ExecutionService {
     const timeoutMs = resolveExecutionTimeoutMs(plugin, action);
     const executionSession = await this.getExecutionSession(scope);
     const marked = executionSession.lease.executionDomainDigest !== undefined;
-    const internalSecret = marked ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
-    if (marked && !internalSecret) {
-      throw new Error("Internal runtime authentication is required for marked execution");
+    const internalOnly = marked || plugin === "bash";
+    const internalSecret = internalOnly ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
+    if (internalOnly && !internalSecret) {
+      throw new Error("Internal runtime authentication is required for secure command execution");
     }
     const taskId = createExecutionTaskId(plugin, action);
     const startedAt = Date.now();
@@ -399,7 +400,7 @@ export class ExecutionService {
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
         {
           method: "POST",
-          ...(marked ? { redirect: "error" as const } : {}),
+          ...(internalOnly ? { redirect: "error" as const } : {}),
           headers: {
             Authorization: `Bearer ${executionSession.token}`,
             "Content-Type": "application/json",
