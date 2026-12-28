@@ -125,6 +125,10 @@ export function AccountPanel({ section, onChooseRepository }: { section: Setting
           : hasGitHub ? action(connected ? "Reauthorize" : "Authorize on GitHub", account.connectGit)
           : action("Link GitHub", () => account.link("github"))}
       </Row>
+      {hasGitHub && <Row title="Restore existing GitHub access"
+        detail="Check for repository permissions you already granted to LegionCode. This won’t request new permissions.">
+        {action("Restore access", account.restoreGit)}
+      </Row>}
       {connected && <Row title="Disconnect repositories" detail="Keep GitHub sign-in and agent connections.">
         {action("Disconnect", () => {
           if (window.confirm("Disconnect GitHub repositories from " + label + "?")) return account.remove("repositories");

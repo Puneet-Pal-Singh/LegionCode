@@ -103,6 +103,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     remove: method => account.perform(method === "repositories" ? "remove-repositories" :
       method === "github" ? "unlink-github" : "unlink-google"),
     connectGit: () => account.perform("reauthorize"),
+    restoreGit: () => account.perform("restore"),
     deleteAccount: async confirmation => {
       const result = await account.perform({ operation: "delete-account", owner: profile.id, confirmation });
       if (result?.deletionBlocked) return result.deletionBlocked;

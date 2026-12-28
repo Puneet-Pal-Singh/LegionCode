@@ -5,7 +5,7 @@ import { EnvironmentDialog } from "../workspace/EnvironmentDialog.js";
 
 const repositoryStatus = {
   readable: "Cloud can read this branch. Publishing requires a separate write check.",
-  missing_grant: "Cloud needs permission to read this repository. Check Settings → Git & worktrees → Choose repository.",
+  missing_grant: "Cloud couldn’t use a repository grant. Try Settings → Git & worktrees → Restore access.",
   denied: "GitHub couldn’t open this repository or branch. Check the branch and repository permissions.",
   changed: "The saved repository or revision has changed. Check the project in Git & worktrees.",
   unavailable: "Couldn’t verify this repository. Try again shortly.",

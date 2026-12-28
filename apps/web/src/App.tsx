@@ -49,7 +49,7 @@ import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
 import { useSessionPullRequests, Welcome, CloudPending, AccountProvider, PendingMenu } from "@legioncode/client-ui";
 import { rememberCloudThreadForSignIn, useCloudThreadLink } from "./hooks/useCloudThreadLink";
-import { beginSignIn, chooseGitHubAccount, removeConnection, initiateGitHubReauthorization } from "./services/GitHubService";
+import { beginSignIn, chooseGitHubAccount, removeConnection, initiateGitHubReauthorization, restoreGitHubAccess } from "./services/GitHubService";
 import {
   subscribeToOpenSettingsDialog,
   type SettingsSection,
@@ -149,6 +149,7 @@ function AccountGate() {
   const message = failure === "cancelled" ? "Sign-in was cancelled." :
     failure === "github-mismatch" ? "Choose the GitHub account linked to your LegionCode sign-in." :
     failure === "repository-denied" ? "GitHub repository access was cancelled." :
+    failure === "restore-failed" ? "Couldn’t restore repository access for the linked GitHub account. No new permissions were requested." :
     failure === "repository-failed" ? "Couldn’t connect your GitHub repositories. Try again from Settings → Git & worktrees → Choose repository." :
     failure === "conflict" ? "That login belongs to another account. Use your original sign-in or contact support." :
     failure ? "Sign-in could not be completed. Please try again." : null;
@@ -162,6 +163,7 @@ function AccountGate() {
     link: provider => beginSignIn(provider, "link"),
     remove: async method => { await removeConnection(user.id, method); await refreshSession(); },
     connectGit: initiateGitHubReauthorization,
+    restoreGit: restoreGitHubAccess,
     cloudClient: () => createHostedAppServerClient(),
   }}>
     {message && <div className="lc-account-alert" role="alert">
