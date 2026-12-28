@@ -150,7 +150,8 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
   };
 }
 
-export function DispatchReview({ host, review, close, accepted, canSend }: {
+export function DispatchReview({ host, review, close, accepted, canSend, stopControl, stopping }: {
+  stopControl?: React.ReactNode; stopping?: boolean;
   host: CloudHost; review: Review; close: (accepted: string[], uncertain: string[]) => void; accepted: (ids: string[]) => void; canSend?: () => boolean;
 }) {
   const [open, setOpen] = useState(!review.proposal);
@@ -159,11 +160,11 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
   const title = useId();
   useLayoutEffect(() => {
     const element = dialog.current;
-    if (!open || !element) return;
+    if (stopping || !open || !element) return;
     element.showModal();
     element.querySelector<HTMLTextAreaElement>("textarea:enabled")?.focus();
     return () => element.close();
-  }, [open]);
+  }, [open, stopping]);
   const [project, setProject] = useState<HostedWorkspaceConfiguration>();
   const [tasks, setTasks] = useState(() => review.assignments ?? [
     review.original.replace(/^\/cloud\s*/iu, "").trim(),
@@ -220,9 +221,11 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
     if (review.proposal && !pending) return setOpen(false);
     close([...launched.current], pending?.map(job => job.sessionId) ?? []);
   };
+  if (stopping) return stopControl;
   if (!open) return <div className="mb-2 flex flex-wrap items-center gap-2 px-2 text-sm text-zinc-200">
     <Cloud size={16} aria-hidden="true" />
     <span className="mr-auto">Delegate to {tasks.length === 1 ? "a Cloud worker" : "two Cloud workers"}?</span>
+    {stopControl}
     <button type="button" className={SECONDARY_BUTTON} onClick={() => close([], [])}>Decline</button>
     <button type="button" className={PRIMARY_BUTTON} onClick={() => setOpen(true)}>Review</button>
   </div>;
@@ -268,6 +271,7 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
       <footer className="shrink-0 border-t border-white/10 px-5 py-3">
         {error && <p role="alert" className="mb-3 max-h-[16dvh] overflow-auto text-xs text-amber-200 [overflow-wrap:anywhere]">{error}</p>}
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {stopControl}
           <button type="button" disabled={sending} className={SECONDARY_BUTTON} onClick={dismiss}>{pending ? "Dismiss" : "Cancel"}</button>
           {!workspaceId && host.chooseProject ? <button type="button" className={PRIMARY_BUTTON}
             onClick={() => { dismiss(); host.chooseProject?.(); }}>Choose project</button> :

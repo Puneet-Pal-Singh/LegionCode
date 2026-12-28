@@ -5,6 +5,7 @@ import { useContext, useEffect, useId, useRef, useState } from "react";
 import { cn } from "../../classnames.js";
 import { ICON_BUTTON, PRIMARY_BUTTON, REQUEST_PANEL, SECONDARY_BUTTON } from "./approvalStyles.js";
 
+import { cancelProposalReport } from "../hosted/cloudSupervision.js";
 import { CloudWorkerHost, DispatchReview } from "../hosted/CloudWorkers.js";
 import { ChatExchangeRequest } from "../hosted/ChatExchangeRequest.js";
 import type { CloudHost, LocalPeer } from "../hosted/cloudDispatch.js";
@@ -44,7 +45,7 @@ export function QuestionDock({ projection, client, canRespond, onStop, workerHos
   if (request.form.cloudAssignments) return <CloudQuestion
     key={JSON.stringify([projection.turnId, projection.runtimeAttempt, pending.itemId, request.requestId])}
     client={client} projection={projection} workerHost={workerHost ?? context} itemId={pending.itemId}
-    assignments={request.form.cloudAssignments} requestId={request.requestId} canRespond={canRespond} />;
+    onStop={onStop} assignments={request.form.cloudAssignments} requestId={request.requestId} canRespond={canRespond} />;
   return <QuestionForm key={JSON.stringify([projection.turnId, projection.runtimeAttempt, pending.itemId, request.requestId])}
     client={client} projection={projection} itemId={pending.itemId} form={request.form}
     requestId={request.requestId} canRespond={canRespond} onStop={onStop} />;
@@ -243,18 +244,43 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
 
 // The model may propose text. Only the host resolves the destination and
 // returns identifiers after an explicit human action and confirmed admission.
-function CloudQuestion({ workerHost: host, client, projection, assignments, requestId, itemId, canRespond }: Props & {
+function CloudQuestion({ workerHost: host, client, projection, assignments, requestId, itemId, canRespond, onStop }: Props & {
   projection: LifecycleProjection; assignments: string[]; requestId: string; itemId: ItemId;
 }) {
   const attempt = projection.runtimeAttempt;
+  const proposal = attempt && { turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId };
   const [reply, setReply] = useState<string>();
   const [error, setError] = useState(false);
   const sending = useRef(false);
+  // Each in-flight delivery keeps its own guard, even if Stop fails and the user retries.
+  const [delivery, setDelivery] = useState(() => new AbortController());
+  const [stopState, setStopState] = useState<"idle" | "sending" | "requested" | "failed">("idle");
+  const stopping = stopState === "sending" || stopState === "requested";
+  const canSend = () => !delivery.signal.aborted && canRespond();
+  const stop = async () => {
+    if (!onStop || stopState === "sending" || !canRespond()) return;
+    delivery.abort();
+    if (host && proposal) cancelProposalReport(host, proposal);
+    setStopState("sending");
+    try {
+      await onStop();
+      setStopState("requested");
+    } catch {
+      setDelivery(new AbortController());
+      setStopState("failed");
+    }
+  };
+  const stopControl = <>
+    {stopping && <span role="status">Stop requested for this turn. Check Recents for worker status.</span>}
+    {stopState === "failed" && <span role="alert">Couldn’t confirm stop. Check the task status.</span>}
+    {onStop && <button type="button" disabled={stopState === "sending"} className={ICON_BUTTON} aria-label="Stop task" title="Stop parent turn"
+      onClick={() => void stop()}><Square size={12} fill="currentColor" /></button>}
+  </>;
   const [existing] = useState(() => host?.sessions.filter(session => session.dispatch?.owner === host.owner &&
     session.dispatch.source.id === host.source.id && session.dispatch.turnId === projection.turnId &&
     session.dispatch.attemptId === attempt?.runAttemptId && session.dispatch.proposalId === requestId));
   const answer = async (value: string) => {
-    if (sending.current || !canRespond()) return;
+    if (sending.current || !canSend()) return;
     sending.current = true;
     setReply(value);
     setError(false);
@@ -272,21 +298,25 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       setError(true);
     }
   };
+  if (stopping && (reply || !host || !attempt || existing?.length)) return stopControl;
   if (reply) return <div className={REQUEST_PANEL} role="status">
     {error ? <button type="button" onClick={() => void answer(reply)}>Retry sending the result to this chat</button> : "Returning the result to this chat…"}
+    {stopControl}
   </div>;
   const decline = () => void answer("Declined. Do not start this work.");
   if (!host || !attempt) return <div className={REQUEST_PANEL}>
     Cloud delegation is unavailable here. <button type="button" onClick={decline}>Continue without workers</button>
+    {stopControl}
   </div>;
   if (existing?.length) return <div className={REQUEST_PANEL}>
     <p>This proposal already has a Cloud request. Review its status in Recents.</p>
     <button type="button" onClick={() => void answer("Existing requests. Check admission separately. " +
       existing.map(s => s.id).join(", "))}>Return existing requests to this chat</button>
+    {stopControl}
   </div>;
   return <DispatchReview host={host} review={{ key: requestId, original: "", count: assignments.length === 2 ? 2 : 1,
-    assignments, proposal: { turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId } }}
-    canSend={canRespond} close={(ids, uncertain) => {
+    assignments, proposal }}
+    canSend={canSend} stopControl={stopControl} stopping={stopping} close={(ids, uncertain) => {
       if (!uncertain.length) return decline();
       void answer((ids.length ? "Admitted workers " + ids.join(", ") + ". " : "") +
         "Unconfirmed requests " + uncertain.join(", ") + ". Check Recents before retrying. Do not start additional work.");

@@ -1,9 +1,11 @@
 import { z } from "zod";
-import type { CloudHost, CloudJob } from "./cloudDispatch.js";
+import { CloudDispatchSchema } from "@repo/platform-protocol";
+import type { CloudHost, CloudJob, Proposal } from "./cloudDispatch.js";
 
 // A scoped delivery ticket contains only IDs. A saved worker from an earlier
 // visit or a different tab is never enough to initiate a new model turn.
 const receipt = z.object({
+  proposal: CloudDispatchSchema.pick({ turnId: true, attemptId: true, proposalId: true }).optional(),
   id: z.string().uuid(), request: z.string().uuid(),
 }).strict();
 const batches = z.array(z.array(receipt).min(1).max(2)).max(20);
@@ -30,8 +32,20 @@ function store(host: CloudHost, value: z.infer<typeof batches>) {
 }
 
 export function rememberCloudBatch(host: CloudHost, jobs: CloudJob[]) {
-  const next = jobs.map(job => ({ id: job.sessionId, request: job.dispatch.requestId }));
+  const next = jobs.map(({ sessionId, dispatch: { requestId, turnId, attemptId, proposalId } }) => ({
+    id: sessionId, request: requestId, ...(proposalId && { proposal: { turnId, attemptId, proposalId } }),
+  }));
   store(host, batches.parse([...cloudBatches(host), next].slice(-20)));
+}
+
+export function cancelProposalReport(host: CloudHost, proposal: Required<Proposal>) {
+  const current = cloudBatches(host);
+  const remaining = current.filter(batch => !batch.some(({ id, request, proposal: saved }) => {
+    const origin = saved ?? host.sessions.find(s => s.id === id && s.dispatch?.requestId === request)?.dispatch;
+    return origin?.turnId === proposal.turnId && origin.attemptId === proposal.attemptId &&
+      origin.proposalId === proposal.proposalId;
+  }));
+  if (remaining.length !== current.length) store(host, remaining);
 }
 
 export function retireCloudBatch(host: CloudHost, request: string) {

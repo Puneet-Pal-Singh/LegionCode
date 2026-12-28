@@ -43,8 +43,9 @@ export function CloudReports(props: Props) {
         parent.waitingForInputTurnId || parent.status === "running" || parent.status === "paused" ||
         parent.status === "waiting_for_approval" : !host.reportLocal) return;
     const { ticket, rows } = pending;
-    const active = () => mounted.current && current.current.host.owner === host.owner &&
+    const sameHost = () => mounted.current && current.current.host.owner === host.owner &&
       current.current.host.source.id === host.source.id && current.current.host.workspaceId === host.workspaceId;
+    const active = () => sameHost() && cloudBatches(host).some(batch => batch[0]?.request === ticket.request);
     busy.current = true;
     setState("sending");
     void (async () => {
@@ -57,9 +58,13 @@ export function CloudReports(props: Props) {
         await sendCloudMessage({ ...host, source: { kind: "hosted", id: ticket.id } }, parent, text, id, active);
       } else throw new Error("Parent unavailable");
       retireCloudBatch(host, ticket.request);
-      if (active() && parent) await host.refresh(parent.id).catch(() => undefined);
-      if (active()) setState("ready");
-    })().catch(() => { if (active()) setState("failed"); }).finally(() => { busy.current = false; });
+      if (sameHost() && parent) await host.refresh(parent.id).catch(() => undefined);
+    })().catch(() => {
+      if (active()) setState("failed");
+    }).finally(() => {
+      busy.current = false;
+      if (sameHost() && !active()) setState("ready");
+    });
   });
   if (state === "ready") {
     // A fresh chat may not have an admitted parent turn to receive mail yet.
