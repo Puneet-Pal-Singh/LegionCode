@@ -10,6 +10,7 @@ import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, us
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
 import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
+import { runIdFromTurnId } from "@repo/platform-protocol";
 import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, summarySectionsClass } from "./SummaryRows.js";
 import { CloudDesktop } from "./CloudDesktop.js";
 
@@ -46,7 +47,14 @@ export function useCloudInspection(target?: CheckoutInspector) {
   // Bind panels and cached results to the exact authenticated client and checkout.
   const scope = inspect;
   const [draft, setDraft] = useState<CloudDraftTarget>();
-  const { workspaceId, turnId, reviewRunId = runId } = target ?? {};
+  const { workspaceId, turnId, reviewRunId: expectedRunId = runId } = target ?? {};
+  const reviewRunId = useMemo(() => {
+    if (!turnId || !expectedRunId) return null;
+    try {
+      const derived = runIdFromTurnId(turnId);
+      return derived === expectedRunId ? derived : null;
+    } catch { return null; }
+  }, [turnId, expectedRunId]);
   const reviewDraft = useMemo(() => client && sessionId && repository && reviewRunId && workspaceId && turnId &&
     client.publishHostedWorkspaceDraft
     ? () => setDraft({ client, sessionId, repository, runId: reviewRunId, workspaceId, turnId })
