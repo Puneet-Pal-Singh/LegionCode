@@ -73,17 +73,25 @@ export async function readChatPin(env: Env, userId: string, sessionId: string) {
   return object ? CloudFilesystemSnapshotSchema.nullable().parse(await object.json()) : undefined;
 }
 
+export function matchesResumeBase(base: WorkspaceSnapshot, ref: ResumeWorkspaceSnapshotRef) {
+  return base.provenance.kind === "authorized_repository" && base.provenance.authorizedByUserId === ref.userId &&
+    base.workspaceId === ref.workspaceId && base.snapshotId === ref.baseSnapshotId &&
+    base.authorizedCommitId === ref.baseCommitSha;
+}
+
+export function matchesResumeRepository(base: WorkspaceSnapshot, owner: string, name: string) {
+  return base.repository.owner?.toLowerCase() === owner.toLowerCase() &&
+    base.repository.name.toLowerCase() === name.toLowerCase();
+}
+
 // A fresh signed or prepared checkout can only reproduce the authorized base.
 // Existing checkouts instead require live evidence and may already contain edits.
 export function matchesFreshPlanBase(base: WorkspaceSnapshot, ref: ResumeWorkspaceSnapshotRef,
   signed: boolean, prepared: CloudFilesystemSnapshot | null | undefined) {
   const primary = prepared?.repositories[0];
-  return base.provenance.kind === "authorized_repository" && base.provenance.authorizedByUserId === ref.userId &&
-    base.workspaceId === ref.workspaceId && base.snapshotId === ref.baseSnapshotId &&
-    base.authorizedCommitId === ref.baseCommitSha && base.authorizedTreeId === ref.terminalTreeSha &&
+  return base.authorizedTreeId === ref.terminalTreeSha &&
     (!prepared || (!signed && primary?.commit === ref.baseCommitSha && primary.tree === ref.terminalTreeSha &&
-      primary.owner.toLowerCase() === base.repository.owner?.toLowerCase() &&
-      primary.name.toLowerCase() === base.repository.name.toLowerCase()));
+      matchesResumeRepository(base, primary.owner, primary.name)));
 }
 
 export async function defaultEnvironment(env: Env, userId: string, project: Project) {

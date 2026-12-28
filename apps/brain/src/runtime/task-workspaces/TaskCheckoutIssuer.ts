@@ -1,6 +1,6 @@
 import { SavedPlanIntentSchema, savedPlanCheckoutId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { ExecutionService } from "../../services/ExecutionService";
-import { matchesFreshPlanBase, pin, readChatPin } from "./CloudCheckout";
+import { matchesFreshPlanBase, matchesResumeBase, matchesResumeRepository, pin, readChatPin } from "./CloudCheckout";
 import { toPersistedReference, validateNativeOriginalSessionReference } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { nativeCheckoutBootstrapIntent, bootstrapNativeCheckoutBeforeReady } from "./NativeCheckoutBootstrap";
 import type { NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -613,14 +613,7 @@ export class TaskCheckoutIssuer {
         const snapshot = await taskWorkspaces.getBySnapshotId(
           ref.baseSnapshotId,
         );
-        if (
-          !snapshot ||
-          snapshot.workspaceId !== ref.workspaceId ||
-          snapshot.authorizedCommitId !== ref.baseCommitSha ||
-          snapshot.provenance.kind !== "authorized_repository" ||
-          snapshot.provenance.authorizedByUserId !==
-            userIdFromExternalId(payload.userId!)
-        ) {
+        if (!snapshot || !matchesResumeBase(snapshot, ref)) {
           throw new DomainError(
             "RESUME_WORKSPACE_BASE_UNAVAILABLE",
             "The authorized base for this saved workspace progress is unavailable.",
@@ -634,10 +627,7 @@ export class TaskCheckoutIssuer {
           !selection ||
           !selection.owner ||
           !selection.repo ||
-          snapshot.repository.owner?.toLowerCase() !==
-            selection.owner.toLowerCase() ||
-          snapshot.repository.name.toLowerCase() !==
-            selection.repo.toLowerCase()
+          !matchesResumeRepository(snapshot, selection.owner, selection.repo)
         ) {
           throw new DomainError(
             "RESUME_WORKSPACE_REPOSITORY_MISMATCH",
