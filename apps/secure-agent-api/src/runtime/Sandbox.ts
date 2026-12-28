@@ -253,7 +253,15 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           if (!container.running || current?.generation !== generation || current.starting !== true)
             throw new Error("Workspace reservation changed during startup");
           this.ctx.storage.kv.put("sandbox:reservation", reservation);
-          await this.ctx.storage.sync();
+          try {
+            await this.ctx.storage.sync();
+          } catch {
+            // The lifecycle lock catches exceptions to keep this actor alive.
+            // Do not expose its optimistic write after an unconfirmed flush.
+            this.ctx.storage.kv.put("sandbox:reservation", current);
+            await this.ctx.storage.sync();
+            throw new Error("Workspace startup publication unconfirmed");
+          }
         }
         return generation;
       } catch (error) {
@@ -700,6 +708,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         await this.ctx.storage.sync();
       }
       if (this.container.running) await this.container.destroy();
+      if (this.reservation?.starting && this.container.running)
+        throw new Error("Workspace startup cleanup unconfirmed");
       if (originalLeaseId !== undefined) {
         if (this.container.running) throw new Error("Original termination unconfirmed");
         this.ctx.storage.kv.delete("checkout:executing");
