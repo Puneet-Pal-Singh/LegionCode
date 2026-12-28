@@ -435,12 +435,7 @@ export class LocalTurnExecutor<
       );
     }
     if (owned.isTerminal()) return "already_settled";
-    if (owned.finished)
-      throw new RuntimeKernelError(
-        "turn_not_active",
-        "Execution stopped without durable terminal settlement",
-      );
-    owned.controller.abort(new DOMException(reason, "AbortError"));
+    if (!owned.finished) owned.controller.abort(new DOMException(reason, "AbortError"));
     let kernel: RuntimeKernel;
     try {
       kernel = await owned.kernel;
@@ -452,12 +447,13 @@ export class LocalTurnExecutor<
       throw error;
     }
     if (owned.isTerminal()) return "already_settled";
-    if (owned.finished)
+    const retry = kernel.hasInterruptedAnswer(identity.turnId);
+    if (owned.finished && !retry)
       throw new RuntimeKernelError(
         "turn_not_active",
         "Execution stopped without durable terminal settlement",
       );
-    if (kernel.isTurnReady(identity.turnId)) {
+    if (retry || kernel.isTurnReady(identity.turnId)) {
       await kernel.interruptTurn(identity.turnId, reason);
     } else {
       kernel.requestInterruptBeforeStart(identity.turnId, reason);

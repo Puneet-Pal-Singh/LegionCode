@@ -1,3 +1,4 @@
+import { UserInputConfirmationRequired } from "@repo/runtime-kernel/errors";
 import { isDeviceChat, type TurnAdmission, type TurnId } from "@repo/platform-protocol";
 import type { LocalNativeFileIdentity } from "@repo/event-store";
 import type { LocalTurnExecutor } from "./local-turns.js";
@@ -119,10 +120,13 @@ export class LocalTurnResources {
         markStarted();
       }
     });
+    const deviceChat = isDeviceChat(admission.run.harnessSelection?.selection);
+    let unconfirmedAnswer = false;
     const finished = execution
       .then(
         () => undefined,
-        () => {
+        (error: unknown) => {
+          unconfirmedAnswer = error instanceof UserInputConfirmationRequired;
           console.error(
             "Local runtime execution rejected; canonical replay remains authoritative",
           );
@@ -164,28 +168,29 @@ export class LocalTurnResources {
     const cleanup = release();
     const owned: OwnedTurnExecution = {
       admission,
-      executor: isDeviceChat(admission.run.harnessSelection?.selection) ? {
-        ...executor,
-        interrupt: async (id, reason) => {
-          await executor.interrupt(id, reason);
-          if (!(await executor.awaitResourceRelease(id))) return;
-          // Join the original cleanup before retrying a missing proof.
-          // Concurrent Stops share the retry. Never repeat a close or capture.
-          try {
-            await cleanup;
-          } catch {
-            if (awaitingProof) {
-              awaitingProof = false;
-              retryCleanup = release();
-            }
-            await owned.cleanup;
-          }
-        },
-      } : executor,
+      get executor() { return deviceChat || unconfirmedAnswer ? recoveryExecutor : executor; },
       binding,
       started,
       execution,
       get cleanup() { return retryCleanup ?? cleanup; },
+    };
+    const recoveryExecutor: LocalTurnExecutor = {
+      ...executor,
+      interrupt: async (id, reason) => {
+        await executor.interrupt(id, reason);
+        if (deviceChat && !(await executor.awaitResourceRelease(id))) return;
+        // Join the original cleanup before retrying a missing proof.
+        // Concurrent Stops share the retry. Never repeat a close or capture.
+        try {
+          await cleanup;
+        } catch {
+          if (awaitingProof) {
+            awaitingProof = false;
+            retryCleanup = release();
+          }
+          await owned.cleanup;
+        }
+      },
     };
     this.executors.set(admission.turn.id, owned);
     preparation.binding = undefined;

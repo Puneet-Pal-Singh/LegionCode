@@ -546,11 +546,11 @@ export class RuntimeKernel {
         `Turn ${turnId} is not owned by this runtime kernel`,
       );
     }
+    const retry = this.interruptedAnswers.get(turnId);
+    if (retry) return retry;
     if (lifecycle.isTerminalDecided) return;
 
-    const retry = this.interruptedAnswers.get(turnId);
-    if (retry !== undefined) {
-      if (retry) return retry;
+    if (retry === null) {
       const settlement = (async () => {
         try {
           await this.settleArtifacts(turnId, lifecycle, this.artifactSettlements.get(turnId) ?? null,
@@ -617,6 +617,11 @@ export class RuntimeKernel {
 
   isTurnTerminal(turnId: Turn["id"]): boolean {
     return this.getTurnTerminalStatus(turnId) !== null;
+  }
+
+  /** Settlement only. No prepared execution or workspace authority survives. */
+  hasInterruptedAnswer(turnId: Turn["id"]): boolean {
+    return this.interruptedAnswers.has(turnId);
   }
 
   isTurnReady(turnId: Turn["id"]): boolean {
