@@ -14,6 +14,17 @@ import { matchSetupChat, nextEnvironmentName, resolveSetupTarget, setupHeading, 
 import { PRIMARY_BUTTON as primary, SECONDARY_BUTTON as secondary } from "../actionStyles.js";
 import { CloudEnvironmentEditor, repoName } from "./CloudEnvironmentEditor.js";
 
+/** Match the published snapshot that cloudDestination will pin on submission. */
+export function publishedEnvironmentName(config: HostedWorkspaceConfiguration) {
+  const { catalog, repository } = config;
+  const repoId = repository.providerRepoId;
+  if (!catalog || !repoId) return undefined;
+  const id = catalog.defaults?.[repoId];
+  if (!id) return "Default environment";
+  const entry = catalog.environments.find(item => item.id === id);
+  return entry?.snapshot?.repositories[0]?.id === repoId ? entry.published?.name : undefined;
+}
+
 export type EnvironmentProject = {
   client: Pick<AppServerClient, "readHostedWorkspaceConfiguration" | "updateHostedWorkspaceConfiguration"> &
     Partial<Pick<AppServerClient, "inspectCheckout" | "listRepositories" | "listHostedWorkspaces" | "selectHostedWorkspace">>;
@@ -86,7 +97,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
     setError("");
     void client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true }).then(result => {
       if (!active) return;
-      if (!result.catalog || !result.repository.providerRepoId) setError("Cloud environments are unavailable for this project.");
+      if (result.workspaceId !== workspaceId || !result.catalog || !result.repository.providerRepoId) setError("Cloud environments are unavailable for this project.");
       else {
         setConfig(result);
         const target = initial.current;
@@ -229,11 +240,11 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   }
   const selected = current && catalog?.defaults?.[current.id];
   useEffect(() => {
-    if (catalog) labelRef.current?.(selected
-      ? catalog.environments.find(item => item.id === selected)?.published?.name ?? "Environment unavailable"
-      : "Default environment", config);
-    else if (error) labelRef.current?.("Environment unavailable");
-  }, [catalog, selected, error, config]);
+    if (config) {
+      const name = publishedEnvironmentName(config);
+      labelRef.current?.(name ?? "Environment unavailable", name ? config : undefined);
+    } else if (error) labelRef.current?.("Environment unavailable");
+  }, [error, config]);
   const create = () => current && openEditor({ name: "", repositories: [], installScript: "", startInstructions: "",
     access: defaultEnvironmentAccess });
   const select = (id: string | null) => {

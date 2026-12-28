@@ -1,10 +1,10 @@
 import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import { CloudTaskAccess } from "./CloudTaskAccess.js";
 import { EnvironmentTabContext } from "../workspace/EnvironmentTabContext.js";
-import { CloudEnvironments, type EnvironmentControls } from "../workspace/CloudEnvironments.js";
+import { CloudEnvironments, publishedEnvironmentName, type EnvironmentControls } from "../workspace/CloudEnvironments.js";
 import { Check, ChevronDown, ChevronRight, Cloud, Folder, Folders, Plus, LaptopMinimal, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
@@ -69,6 +69,10 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const environmentTab = useContext(EnvironmentTabContext);
   const environmentScope = JSON.stringify([scopeKey, environments?.project.scopeKey, environments?.project.workspaceId]);
   const showAccess = accessScope === environmentScope;
+  // Only opening or explicitly rechecking the dialog should trigger a probe.
+  // Dismissal must leave the confirmed destination available to Send.
+  const needsProbe = useEffectEvent(() => showAccess);
+  useEffect(() => { setAccessScope(undefined); }, [environmentScope]);
   const hasCloudMenu = Boolean(environments || cloudProjects);
   const currentCloudProject = cloudProjects?.items.find(item => item.id === environments?.project.workspaceId);
   const showCloud = () => {
@@ -80,25 +84,25 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   useEffect(() => {
     if (!projectClient || !workspaceId || isOpen) return;
     let active = true;
-    latest.current.onDestination?.(undefined);
-    if (showAccess) setCheckingAccess(true);
+    const probe = needsProbe();
+    if (!probe) latest.current.onDestination?.(undefined);
+    setCheckingAccess(probe);
     void projectClient.readHostedWorkspaceConfiguration({
-      workspaceId, includeEnvironments: true, ...(showAccess && { checkRepositoryAccess: true }),
+      workspaceId, includeEnvironments: true, ...(probe && { checkRepositoryAccess: true }),
     }).then(config => {
       if (!active) return;
-      const { catalog, repository } = config;
-      if (!catalog || !repository.providerRepoId || workspaceId !== config.workspaceId) {
-        setChoice({ scope: environmentScope, name: "Environment unavailable" });
-        return;
-      }
-      const id = catalog?.defaults?.[repository.providerRepoId];
-      const name = catalog?.environments.find(item => item.id === id)?.published?.name;
-      setChoice({ scope: environmentScope, name: name ?? (id ? "Environment unavailable" : "Default environment"), config });
-      if (config.checkoutAuthority !== null && (!id || name)) latest.current.onDestination?.(config);
-    }, () => { if (active) setChoice({ scope: environmentScope, name: "Environment unavailable" }); })
+      const current = workspaceId === config.workspaceId ? config : undefined;
+      const name = current && publishedEnvironmentName(current);
+      setChoice({ scope: environmentScope, name: name ?? "Environment unavailable", config: current });
+      latest.current.onDestination?.(current?.checkoutAuthority && name ? current : undefined);
+    }, () => {
+      if (!active) return;
+      setChoice({ scope: environmentScope, name: "Environment unavailable" });
+      latest.current.onDestination?.(undefined);
+    })
       .finally(() => { if (active) setCheckingAccess(false); });
     return () => { active = false; };
-  }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision, runnerCheck, showAccess]);
+  }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision, runnerCheck]);
   const label = choice?.scope === environmentScope ? choice.name : undefined;
   const closeMenu = useCallback(() => { setOpenScope(null); setDialogOpen(false); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
@@ -267,7 +271,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
             </div>}
             {environments ? <CloudEnvironments {...environments} onChanged={environmentTab?.refresh} onDialogOpen={() => setDialogOpen(true)} onLabel={(name, config) => {
               setChoice({ scope: environmentScope, name, config });
-              props.onDestination?.(config?.checkoutAuthority === null ? undefined : config);
+              props.onDestination?.(config?.checkoutAuthority ? config : undefined);
             }} menu={name => {
               if (name) {
                 setChoice({ scope: environmentScope, name });
