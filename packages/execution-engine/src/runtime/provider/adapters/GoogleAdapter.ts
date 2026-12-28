@@ -22,6 +22,7 @@ interface GoogleAdapterConfig {
   apiKey: string;
   baseURL?: string;
   defaultModel?: string;
+  fetch?: typeof globalThis.fetch;
   providerId?: string;
 }
 
@@ -38,7 +39,7 @@ export class GoogleAdapter implements ProviderAdapter {
     this.client = createGoogleGenerativeAI({
       apiKey: config.apiKey,
       baseURL: config.baseURL,
-      fetch: createGeminiThoughtSignatureFetchBridge(),
+      fetch: createGeminiThoughtSignatureFetchBridge(config.fetch),
     });
     this.provider = config.providerId ?? "google";
     this.defaultModel = config.defaultModel ?? "gemini-2.5-flash-lite";

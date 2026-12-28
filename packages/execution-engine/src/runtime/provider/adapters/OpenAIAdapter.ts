@@ -11,6 +11,7 @@ interface OpenAIConfig {
   apiKey: string;
   baseURL?: string;
   defaultModel?: string;
+  fetch?: typeof globalThis.fetch;
   providerId?: string;
   headers?: Record<string, string>;
 }
@@ -26,7 +27,7 @@ export class OpenAIAdapter extends OpenAICompatibleAdapter {
       defaultModel: config.defaultModel ?? "gpt-4o-mini",
       supportedModels: [],
       headers: config.headers,
-      ...(config.providerId === "openrouter" ? { fetch: fetchOpenRouter } : {}),
+      fetch: config.providerId === "openrouter" ? openRouterFetch(config.fetch) : config.fetch,
     };
     super(adapterConfig);
     this.provider = config.providerId ?? "openai";
@@ -50,9 +51,9 @@ export class OpenAIAdapter extends OpenAICompatibleAdapter {
 
 // The pinned OpenAI SDK serializes reasoning as a top-level field. OpenRouter
 // uses the nested effort field on this same Chat Completions route.
-const fetchOpenRouter: typeof globalThis.fetch = (input, init) => {
-  if (typeof init?.body !== "string") return fetch(input, init);
+const openRouterFetch = (send: typeof globalThis.fetch = fetch): typeof globalThis.fetch => (input, init) => {
+  if (typeof init?.body !== "string") return send(input, init);
   const { reasoning_effort: effort, ...body } = JSON.parse(init.body) as Record<string, unknown>;
-  if (typeof effort !== "string") return fetch(input, init);
-  return fetch(input, { ...init, body: JSON.stringify({ ...body, reasoning: { effort } }) });
+  if (typeof effort !== "string") return send(input, init);
+  return send(input, { ...init, body: JSON.stringify({ ...body, reasoning: { effort } }) });
 };
