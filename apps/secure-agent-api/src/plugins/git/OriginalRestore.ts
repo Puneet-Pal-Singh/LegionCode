@@ -53,11 +53,20 @@ export async function captureRestoreBase(
   input: GitSnapshotInput,
   checkoutId: string,
 ) {
-  const cwd = input.workspace.filesystemRoot;
+  return verifyRestoreBase(git, input.workspace.filesystemRoot, checkoutId,
+    () => captureGitWorkspaceSnapshot(git, input));
+}
+
+export async function verifyRestoreBase<T extends { headSha: string; treeId: string }>(
+  git: SandboxGitCommandExecutor,
+  cwd: string,
+  checkoutId: string,
+  expected: () => Promise<T> | T,
+) {
   if (cwd !== "/home/sandbox/checkouts/" + checkoutId)
     throw new Error("Restore checkout scope mismatch");
   const original = await git.restoreIndexIdentity(cwd);
-  const snapshot = await captureGitWorkspaceSnapshot(git, input);
+  const snapshot = await expected();
   const run: Probe = args => runProbe(git, cwd, args);
   await assertPinnedCheckout(run, cwd, checkoutId, snapshot.headSha, snapshot.treeId);
   await assertCleanCheckout(run);

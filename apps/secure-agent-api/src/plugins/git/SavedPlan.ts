@@ -4,7 +4,7 @@ import type { Env } from "../../index";
 import type { Sandbox } from "../../ports/Sandbox";
 import { RestoreIndexId, type OriginalRestore, type RestoreCommand } from "../../schemas/original-restore";
 import { GitPlugin } from "../GitPlugin";
-import { captureRestoreBase, type RestoreOperation } from "./OriginalRestore";
+import { verifyRestoreBase, type RestoreOperation } from "./OriginalRestore";
 import { SandboxGitCommandExecutor } from "./SandboxGitCommandExecutor";
 
 type Box = ReturnType<Env["Sandbox"]["getByName"]>;
@@ -65,11 +65,9 @@ export async function prepareSavedPlan(box: Box, input: {
     const context = { borrowedLease: true, workspaceScope };
     const git = new SandboxGitCommandExecutor(sandbox, { borrowedLease: true, runId }, "git.restore_progress");
     if (stage.action === "verify_base") {
-      const current = await captureRestoreBase(git, {
-        workspace: { runId, filesystemRoot: root }, snapshotKey: requestId,
-      }, intent.checkoutId);
-      if (current.headSha !== startPoint || current.treeId !== intent.baseTreeSha)
-        throw new Error("Unchanged Plan base mismatch");
+      await verifyRestoreBase(git, root, intent.checkoutId, () => ({
+        headSha: startPoint, treeId: intent.baseTreeSha,
+      }));
     } else {
       const index = restoring ? await git.restoreIndexIdentity(root) : undefined;
       const result = await plugin.execute(sandbox, { ...stage, runId }, undefined, context);
