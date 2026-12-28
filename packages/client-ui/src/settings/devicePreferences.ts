@@ -1,3 +1,4 @@
+import { DEFAULT_PRODUCT_MODE } from "@repo/shared-types";
 import { z } from "zod";
 import { resetComposerPreferences } from "../conversation/composerPreferences.js";
 import { resetSidebarView } from "../navigation/sidebarViewPreference.js";
@@ -82,6 +83,10 @@ const device = preferenceStore<DevicePreferences>(
   schema.parse({}),
   (raw) => schema.parse(JSON.parse(raw)),
 );
+
+export function newChatProductMode(permissions: DevicePreferences["newChatPermissions"]) {
+  return permissions === "default" ? DEFAULT_PRODUCT_MODE : permissions;
+}
 
 export const useDevicePreferences = device.useValue;
 export const useDevicePreference = device.useField;

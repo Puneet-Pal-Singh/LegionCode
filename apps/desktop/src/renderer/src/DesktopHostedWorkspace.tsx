@@ -4,7 +4,7 @@ import {
   WorkerAdmission, AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudDestinationToast, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
   ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   SubagentWorkspace, WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
-  clampRightSidebarWidth, useRightSidebarWidth,
+  clampRightSidebarWidth, useRightSidebarWidth, newChatProductMode, useDevicePreferences,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
 import { DesktopProjectSidebar } from "./DesktopProjectNavigation";
@@ -291,11 +291,12 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     placement="cloud" placementOptions={[{ value: "local" }, { value: "cloud" }]}
     onPlacementChange={onPlacementChange}
     disabledReason={!active ? "This view is not active." : undefined} />;
+  const { newChatPermissions } = useDevicePreferences();
   const draft = drafts[draftKey] ?? (captured && captured.phase !== "accepted" ? {
     input: submittedDrafts.current.get(captured.draft.id)?.input ?? captured.draft.prompt, mode: captured.draft.configuration.mode ?? "build",
     productMode: captured.draft.configuration.productMode ?? "ask_always",
     reasoningEffort: captured.draft.configuration.reasoningEffort,
-  } : emptyDraft);
+  } : savedRunId ? emptyDraft : { ...emptyDraft, productMode: newChatProductMode(newChatPermissions) });
   const changeDraft = (patch: Partial<DesktopHostedComposerDraft>) => {
     draftRevisions.current.set(draftKey, (draftRevisions.current.get(draftKey) ?? 0) + 1);
     setDrafts((previous) => ({ ...previous, [draftKey]: { ...(previous[draftKey] ?? draft), ...patch } }));
