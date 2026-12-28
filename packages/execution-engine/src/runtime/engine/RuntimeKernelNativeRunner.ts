@@ -327,7 +327,7 @@ export class RuntimeKernelNativeRunner {
     }
     const requested = input.tools && Object.keys(input.tools);
     const buildTools = input.workspace && !planMode
-      ? selectHostedBuildTools(input.input.metadata, requested, this.dependencies.ownsNativeCommands === true, Boolean(this.dependencies.pullRequests))
+      ? selectHostedBuildTools(input.input.metadata, requested, this.dependencies.ownsNativeCommands === true, Boolean(this.dependencies.pullRequests), this.dependencies.workspaceChecks)
       : undefined;
     const runtimeTools = repositoryPlan ? planTools() : buildTools?.tools ?? {};
     const availableToolIds = buildTools?.available ?? new Set(Object.keys(runtimeTools));
@@ -383,7 +383,7 @@ export class RuntimeKernelNativeRunner {
             : "The task branch is isolated. Compare the observed HEAD with the authorized base when checking the checkout.",
           buildTools.available.has("bash")
             ? "This checkout has a bounded Bash worker. Check the project runtime and dependencies before relying on a build."
-            : "No Bash worker is available for this checkout. Shell commands require a signed command-capable Cloud checkout. Continue permitted file work and flag unavailable checks.",
+            : "No Bash worker is available for this checkout. Continue permitted file work and flag unavailable checks.",
           "Tool discovery covers only available integrations. Do not retry discovery for missing capabilities.",
         ].join(" "),
       } : {}),

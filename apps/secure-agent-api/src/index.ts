@@ -9,7 +9,7 @@ import { SandboxCapacity } from "./runtime/SandboxCapacity";
 import { AGENT_DRAFT_PATH } from "@repo/shared-types";
 import { handleAgentDraft } from "./api/AgentDraft";
 import {
-  CLOUD_AUTHORITY_QUERY, WORKSPACE_ONLY_PREFLIGHT_VERSION,
+  CLOUD_AUTHORITY_QUERY, WORKSPACE_ONLY_PREFLIGHT_VERSION, WORKSPACE_CHECK_HEADER,
   NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
   NATIVE_CHECKOUT_SNAPSHOT_PATH,
 } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -408,6 +408,7 @@ async function handleNativeCheckoutPreflight(request: Request, env: Env): Promis
   if (new URL(request.url).searchParams.get(CLOUD_AUTHORITY_QUERY) === "1" &&
       developmentWorkspace(env)) {
     headers.set(NATIVE_CHECKOUT_PREFLIGHT_HEADER, WORKSPACE_ONLY_PREFLIGHT_VERSION);
+    headers.set(WORKSPACE_CHECK_HEADER, "offline-v1");
     return new Response(null, { status: 204, headers });
   }
   try {
