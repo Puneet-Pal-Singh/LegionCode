@@ -100,15 +100,17 @@ export const HostedReceiptLookupSchema = ReviewedGitRequestSchema.omit({ intent:
 export type HostedReceiptLookup = z.infer<typeof HostedReceiptLookupSchema>;
 
 const operationId = z.string().uuid();
+const confirmation = z.object({
+  kind: z.literal("confirm"), intent: CommitIntentSchema, operationId,
+  acknowledgment: z.string().regex(/^git_commit:[a-f0-9]{64}$/),
+}).strict();
 export const HostedCommitPayloadSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("prepare"), intent: CommitIntentSchema,
     author: CommitAuthorSchema.extend({ email: z.string().email().max(4096) }).optional(),
   }).strict(),
-  z.object({
-    kind: z.literal("confirm"), intent: CommitIntentSchema, operationId,
-    acknowledgment: z.string().regex(/^git_commit:[a-f0-9]{64}$/),
-  }).strict(),
+  confirmation,
+  confirmation.extend({ kind: z.literal("cancel") }),
   z.object({ kind: z.literal("lookup"), operationId }).strict(),
 ]);
 export type HostedCommitPayload = z.infer<typeof HostedCommitPayloadSchema>;

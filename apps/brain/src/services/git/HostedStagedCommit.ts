@@ -9,6 +9,7 @@ import type { Env } from "../../types/ai";
 import { postReviewedGit } from "./ReviewedGitClient";
 
 const refusal = z.object({ kind: z.literal("conflict") }).strict();
+const cancelled = z.object({ cancelled: z.literal(true) }).strict();
 
 export async function hostedStagedCommit(
   env: Env, execution: OwnedCheckoutExecution, owner: string, payload: HostedCommitPayload,
@@ -34,10 +35,14 @@ export async function hostedStagedCommit(
     ? HostedReceiptLookupSchema.parse({ ...identity, action: { kind: "lookup" } })
     : ReviewedGitRequestSchema.parse({ ...identity, intent: payload.intent,
         action: payload.kind === "prepare" ? { kind: "prepare", author }
-          : { kind: "publish", decidedBy: actor, acknowledgment: payload.acknowledgment } });
+          : { kind: payload.kind === "cancel" ? "cancel" : "publish",
+              decidedBy: actor, acknowledgment: payload.acknowledgment } });
 
   try {
     const value = await postReviewedGit(env, brainSessionId, session.token, body, signal);
+    if (payload.kind === "cancel") {
+      return cancelled.safeParse(value).success ? { kind: "conflict", operationId } : { kind: "unknown", operationId };
+    }
     if (payload.kind !== "prepare") {
       if (refusal.safeParse(value).success) return { kind: "conflict", operationId };
       return { kind: "committed", operationId, receipt: ReviewedGitReceiptSchema.parse(value) };
