@@ -95,6 +95,9 @@ export class ThreadTitleGenerationCoordinator<TScope extends ThreadTitleScope = 
         !input.signal?.aborted &&
         !outcome.ok && !outcome.originalPending &&
         this.fallbackGenerator &&
+        // Never repeat the selected route or bypass a provider denial.
+        (input.providerId !== "openrouter" ||
+          (outcome.retryable && input.modelId !== OPENROUTER_FREE_MODEL_ID)) &&
         prompt &&
         Date.now() < deadline
       ) {

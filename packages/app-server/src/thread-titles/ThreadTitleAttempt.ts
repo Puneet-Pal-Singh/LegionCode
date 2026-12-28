@@ -26,12 +26,22 @@ export function classifyTitleProviderError(error: unknown): {
       return { reason: "authentication_failed", retryable: false };
     if (status === 400 || status === 404 || status === 422)
       return { reason: "unsupported_request", retryable: false };
-    if (status === 429) return { reason: "rate_limited", retryable: true };
     if (
       ("isRetryable" in error && error.isRetryable === false) ||
       ("retryable" in error && error.retryable === false)
     )
       return { reason: "provider_unavailable", retryable: false };
+    // This job only supports immediate retries. A pending or invalid
+    // deadline rules out another attempt on this provider.
+    const retryAt = "retryAtMs" in error ? error.retryAtMs : undefined;
+    if (
+      retryAt !== undefined &&
+      (typeof retryAt !== "number" || !Number.isSafeInteger(retryAt) ||
+        retryAt <= 0 || retryAt > Date.now())
+    ) {
+      return { reason: "provider_cooldown", retryable: false };
+    }
+    if (status === 429) return { reason: "rate_limited", retryable: true };
   }
   if (
     error instanceof Error &&
