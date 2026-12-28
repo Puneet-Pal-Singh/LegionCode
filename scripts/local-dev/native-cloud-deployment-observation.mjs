@@ -1,5 +1,9 @@
 import { NATIVE_DEV_OCI_REPOSITORY } from "./native-oci-publisher.mjs";
 
+export const nativeDevRequiredSecrets = Object.freeze([
+  "INTERNAL_RUNTIME_EVENT_SECRET", "NATIVE_PLACEMENT_READ_TOKEN",
+]);
+
 const WORKER_NAME = "legioncode-api-dev";
 const APPLICATION_NAME = NATIVE_DEV_OCI_REPOSITORY;
 const ARTIFACT_BUCKET = "legioncode-artifacts-dev";
@@ -81,6 +85,8 @@ function readReleaseBindings(result, { workerVersionId, accountId, applicationId
       (binding.script_name !== undefined && binding.script_name !== WORKER_NAME) ||
       !matches(binding.namespace_id, accountOrNamespace)) throw unavailable();
   requireBinding(bindings, "CF_VERSION_METADATA", "version_metadata");
+  // Check the exact version being signed, including inherited bindings.
+  for (const name of nativeDevRequiredSecrets) requireBinding(bindings, name, "secret_text");
   const artifacts = requireBinding(bindings, "ARTIFACTS", "r2_bucket");
   const placementAccount = requireBinding(bindings, "NATIVE_PLACEMENT_ACCOUNT_ID", "plain_text");
   const placementApplication = requireBinding(bindings, "NATIVE_PLACEMENT_APPLICATION_ID", "plain_text");
