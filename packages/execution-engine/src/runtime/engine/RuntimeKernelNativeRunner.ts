@@ -512,7 +512,8 @@ export class RuntimeKernelNativeRunner {
       signal: this.activeTurn?.abortController.signal,
     });
     this.resolveActiveKernel(protocol.turn.id, kernel);
-    const result = await this.startKernelTurn(kernel, protocol, run, agenticProvider, repositoryPlan);
+    const result = await this.startKernelTurn(kernel, protocol, run, agenticProvider, repositoryPlan,
+      input.beforeBuildInference !== undefined);
     const interrupted = this.interruptedTurns.delete(protocol.turn.id);
     if (repositoryPlan) {
       if (interrupted) agenticProvider.recordCancelled();
@@ -738,6 +739,7 @@ export class RuntimeKernelNativeRunner {
     run: Run,
     provider: KernelAgenticProvider,
     repositoryPlan: boolean,
+    guardedBuild: boolean,
   ) {
     try {
       const activeTurn = this.activeTurn;
@@ -787,14 +789,20 @@ export class RuntimeKernelNativeRunner {
         if (!repositoryPlan) recordAgenticLoopMetadata(run, provider.buildResult());
         return createStreamResponse("");
       }
-      provider.recordTerminalError(error);
+      // The kernel has already failed the turn. A denied model dispatch
+      // did not execute a tool and must not create a synthetic tool failure.
+      const checkoutDenied = guardedBuild && error instanceof RuntimeKernelError &&
+        error.code === "workspace_not_executable";
+      if (!checkoutDenied) provider.recordTerminalError(error);
       // Plan projects the canonical terminal exactly once in finalizeCanonicalPlanTurn.
       if (repositoryPlan) return createStreamResponse("");
-      recordAgenticLoopMetadata(run, provider.buildResult());
+      if (!checkoutDenied) recordAgenticLoopMetadata(run, provider.buildResult());
       const limit = error instanceof RuntimeKernelError && isExecutionLimitCode(error.code)
         ? toPublicProtocolError(error) : undefined;
-      const terminalState = limit ? RUN_TERMINAL_STATES.FAILED_RUNTIME : resolveNativeKernelTerminalState(error);
-      const message = limit?.message ?? buildNativeKernelTerminalMessage(error, terminalState);
+      const terminalState = limit || checkoutDenied ? RUN_TERMINAL_STATES.FAILED_RUNTIME : resolveNativeKernelTerminalState(error);
+      const message = checkoutDenied
+        ? "Build stopped because the original checkout could no longer be verified."
+        : limit?.message ?? buildNativeKernelTerminalMessage(error, terminalState);
       console.error(
         formatRuntimeDiagnosticLogLine("runtime-kernel/native", "turn-failed", {
           runId: run.id,
