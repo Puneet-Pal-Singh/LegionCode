@@ -1409,6 +1409,7 @@ export class RunEngineRequestHandler {
     let retainedOwnerClaimed = false;
     let startupPhase = "provider-binding";
     let startupOwner = false;
+    let signedPlanPreparing = false;
     const attemptController = new AbortController();
     let payload: ExecuteRunPayload;
     try {
@@ -1619,10 +1620,19 @@ export class RunEngineRequestHandler {
           admission: claimedAdmission, correlationId: payload.correlationId, claimId,
           admissionLease: payload.admissionLease ? Object.freeze({ ...payload.admissionLease }) : undefined,
         }));
-        startupInterruptReason = this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ??
-          this.interruptRegistry.takePendingRequest(turnId);
-        if (startupInterruptReason) {
+        const cancelAttempt = (reason: string) => {
+          startupInterruptReason = reason;
           attemptController.abort(new DOMException("Run cancelled", "AbortError"));
+        };
+        // The original signed capture can suspend before a runtime runner exists.
+        signedPlanPreparing = this.env.NATIVE_CHECKOUT_MODE === "signed" &&
+          effectivePayload.input.mode === "plan" && Boolean(effectivePayload.resumeSnapshotRef);
+        const pendingStop = signedPlanPreparing
+          ? this.interruptRegistry.register(turnId, async reason => cancelAttempt(reason))
+          : this.interruptRegistry.takePendingRequest(turnId);
+        startupInterruptReason = this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ?? pendingStop;
+        if (startupInterruptReason) {
+          cancelAttempt(startupInterruptReason);
           // This creator has not called the resource preparation owner at all.
           // This is factual no-exposure, never an inference from an Error.
           preparationCleanup = { kind: "no_exposure" };
@@ -1634,7 +1644,7 @@ export class RunEngineRequestHandler {
           startupInterruptReason ??= this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ??
             this.interruptRegistry.takePendingRequest(turnId);
           if (!startupInterruptReason) return;
-          attemptController.abort(new DOMException("Run cancelled", "AbortError"));
+          cancelAttempt(startupInterruptReason);
           throw new DOMException("Run cancelled before Native checkout reservation", "AbortError");
         };
         startupPhase = "workspace-scope";
@@ -1674,14 +1684,13 @@ export class RunEngineRequestHandler {
           const pendingInterruptReason = this.interruptRegistry.register(
             turnId,
             async (reason) => {
-              startupInterruptReason = reason;
-              attemptController.abort(new DOMException("Run cancelled", "AbortError"));
+              cancelAttempt(reason);
               await runtimeRunner.interrupt(turnId, reason);
             },
           );
+          signedPlanPreparing = false;
           if (pendingInterruptReason) {
-            startupInterruptReason = pendingInterruptReason;
-            attemptController.abort(new DOMException("Run cancelled", "AbortError"));
+            cancelAttempt(pendingInterruptReason);
             await runtimeRunner.interrupt(turnId, pendingInterruptReason);
           }
           this.approvalResolutionRegistry.register(
@@ -1874,7 +1883,7 @@ export class RunEngineRequestHandler {
             startupInterruptReason =
               this.interruptRegistry.takePendingRequest(turnId) ??
               startupInterruptReason;
-            this.interruptRegistry.unregister(turnId);
+            if (!signedPlanPreparing) this.interruptRegistry.unregister(turnId);
             this.approvalResolutionRegistry.unregister(turnId);
             this.userInputResponses.unregister(turnId);
             this.permissionOwners.delete(turnId);
@@ -1907,7 +1916,8 @@ export class RunEngineRequestHandler {
         startupInterruptReason =
           this.interruptRegistry.takePendingRequest(claimedExecution.turnId) ??
           startupInterruptReason;
-        this.interruptRegistry.unregister(claimedExecution.turnId);
+        // Keep the preparation owner through failure settlement. The outer finally releases it.
+        if (!signedPlanPreparing) this.interruptRegistry.unregister(claimedExecution.turnId);
         try {
           const identity = payload.identity;
           if (identity && payload.userId && startupPhase !== "runtime") {
