@@ -1,4 +1,4 @@
-import { AppServerTransportError, createAppServerHttpTransport } from "@legioncode/sdk";
+import { AppServerTransportError, cloudCheckoutTimeoutMs, createAppServerHttpTransport } from "@legioncode/sdk";
 import { WorkspaceScopeIdSchema } from "@repo/platform-protocol";
 import {
   CancelHostedDraftSchema,
@@ -61,7 +61,7 @@ export class DesktopHostedAppServer {
         const listing = request.method === "session/list" || request.method === "workspace/list";
         const transport = createAppServerHttpTransport({
           baseUrl: BRAIN, credentials: "include",
-          timeoutMs: listing ? 30_000 : request.method === "harness/generate" ? 300_000 : null,
+          timeoutMs: listing ? 30_000 : request.method === "harness/generate" ? 300_000 : cloudCheckoutTimeoutMs(request) ?? null,
           signal: controller?.signal,
           acceptThreadInputConflict: true,
           requestHeaders: (envelope) => ({

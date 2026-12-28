@@ -9,6 +9,21 @@ import {
   assertLocalAppServerRequestBudget,
 } from "@legioncode/app-server/protocol";
 
+// Pinning checks storage, runner authority and live GitHub access before a
+// conditional write. The same operation occurs at different points on each host.
+export function cloudCheckoutTimeoutMs(request: AppServerRequest): number | undefined {
+  switch (request.method) {
+    case "workspace/configuration/read":
+      return request.params.includeEnvironments || request.params.checkRepositoryAccess ? 30_000 : undefined;
+    case "workspace/configuration/update":
+      return request.params.patch.pin ? 90_000 : undefined;
+    case "session/create":
+      return request.params.destination || request.params.dispatch ? 90_000 : undefined;
+    default:
+      return undefined;
+  }
+}
+
 export type AppServerHttpTransportOptions = {
   baseUrl: string;
   credential?: string;
@@ -89,7 +104,7 @@ export function createAppServerHttpTransport(
       const timeout = options.timeoutMs === null ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, options.timeoutMs ?? (building ? 900_000 : agentRequest || inspecting || publishing ? 300_000 : inspection || envelope.method === "git/hostedSavedCommitTarget" ? 20_000 : 5_000));
+      }, options.timeoutMs ?? cloudCheckoutTimeoutMs(envelope) ?? (building ? 900_000 : agentRequest || inspecting || publishing ? 300_000 : inspection || envelope.method === "git/hostedSavedCommitTarget" ? 20_000 : 5_000));
 
       try {
         const assertPreparedRequest = options.prepareRequest?.(envelope);
