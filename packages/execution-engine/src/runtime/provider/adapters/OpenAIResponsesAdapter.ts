@@ -122,7 +122,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
     if (payload.status === "incomplete") return incompleteResult(payload, usage, "buffered");
 
     const toolCalls = finalToolCalls(payload, "buffered");
-    if (!toolCalls) throw invalidBufferedResponse(usage);
+    if (!toolCalls) throw invalidToolResponse(usage);
     return {
       content: extractResponsesText(payload),
       usage,
@@ -258,15 +258,21 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
           result = incompleteResult(payload, normalizeResponsesUsage(payload.usage, this.provider, model), "stream");
           break;
         } else if (event.type === "response.completed") {
+          const invalidFinal = () => {
+            const usage = rejectedToolUsage(event.response, this.provider, model, incompleteTool || calls.size > 0);
+            return usage && (usage.measurementSource === "provider" || usage.reportedSide)
+              ? invalidToolResponse(usage)
+              : invalidResponsesStream();
+          };
           const parsed = ResponsesPayloadSchema.safeParse(event.response);
-          if (!parsed.success) throw invalidResponsesStream();
+          if (!parsed.success) throw invalidFinal();
           const payload = parsed.data;
           if (
             incompleteTool || payload.status !== "completed" ||
             !payload.output ||
             extractResponsesText(payload) !== content
           ) {
-            throw invalidResponsesStream();
+            throw invalidFinal();
           }
           const finalCalls = finalToolCalls(payload, "stream");
           if (
@@ -277,7 +283,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
                 JSON.stringify(call),
             )
           ) {
-            throw invalidResponsesStream();
+            throw invalidFinal();
           }
           result = {
             content,
@@ -312,7 +318,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
       };
       return result;
     } catch (error) {
-      if (error instanceof ProviderError) throw error;
+      if (error instanceof ProviderError || error instanceof LLMUnusableResponseError) throw error;
       const interrupted = params.signal?.aborted === true;
       const timedOut = controller.signal.aborted && !interrupted;
       throw new ProviderError(
@@ -359,7 +365,7 @@ function incompleteResult(
     return { content: "", finishReason: "max_output_tokens", usage };
   }
   if (mode === "buffered" && payload.output?.some(item => item.type === "function_call")) {
-    throw invalidBufferedResponse(usage);
+    throw invalidToolResponse(usage);
   }
   throw new ProviderError(
     "openai-responses",
@@ -420,7 +426,7 @@ function invalidResponsesStream(): ProviderError {
   );
 }
 
-function invalidBufferedResponse(usage: LLMUsage): LLMUnusableResponseError {
+function invalidToolResponse(usage: LLMUsage): LLMUnusableResponseError {
   const counts = { ...usage };
   delete counts.raw;
   return Object.assign(new LLMUnusableResponseError({
@@ -428,7 +434,7 @@ function invalidBufferedResponse(usage: LLMUsage): LLMUnusableResponseError {
     modelId: usage.model,
     anomalyCode: "INVALID_RESPONSE_CONTRACT",
     usage: counts,
-  }), { retryable: false });
+  }), { code: "INVALID_RESPONSE_CONTRACT", retryable: false });
 }
 
 // Validate the entire final batch before exposing any buffered calls.
@@ -757,24 +763,35 @@ function stringifyCoreMessageContent(content: CoreMessage["content"]): string {
   return JSON.stringify(content);
 }
 
+// A malformed final batch can still carry valid usage. Never use partial stream items as counts.
+function rejectedToolUsage(
+  payload: unknown,
+  provider: string,
+  model: string,
+  sawTool = false,
+): LLMUsage | undefined {
+  const receipt = z.object({
+    usage: ResponsesUsageSchema.optional(),
+    output: z.unknown(),
+  }).safeParse(payload);
+  if (!receipt.success) return;
+  const { output, usage } = receipt.data;
+  if (sawTool || (Array.isArray(output) && output.some((item: unknown) =>
+    item && typeof item === "object" && "type" in item && item.type === "function_call"
+  ))) {
+    return normalizeResponsesUsage(usage, provider, model);
+  }
+}
+
 function parseResponsesPayload(
   payload: unknown,
   buffered?: { provider: string; model: string },
 ): ResponsesPayload {
   const parsed = ResponsesPayloadSchema.safeParse(payload);
   if (!parsed.success) {
-    // Invalid tool fields can fail schema validation before the batch is read.
     if (buffered) {
-      const receipt = ResponsesPayloadSchema.pick({ usage: true }).extend({
-        output: z.array(z.unknown()),
-      }).safeParse(payload);
-      if (receipt.success && receipt.data.output.some(item =>
-        item && typeof item === "object" && "type" in item && item.type === "function_call"
-      )) {
-        throw invalidBufferedResponse(normalizeResponsesUsage(
-          receipt.data.usage, buffered.provider, buffered.model,
-        ));
-      }
+      const usage = rejectedToolUsage(payload, buffered.provider, buffered.model);
+      if (usage) throw invalidToolResponse(usage);
     }
     throw new ProviderError(
       "openai-responses",

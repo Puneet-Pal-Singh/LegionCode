@@ -13,6 +13,7 @@ export interface GenerationParams {
   /** Protected inference strips vendor errors before returning control to the gateway. */
   onFailureUsage?: (counts: Pick<LLMUsage,
     "promptTokens" | "completionTokens" | "totalTokens" | "measurementSource" | "reportedSide"
+    | "cachedInputTokens" | "cacheWriteTokens" | "reasoningTokens"
   >) => void;
   messages: CoreMessage[];
   system?: string;

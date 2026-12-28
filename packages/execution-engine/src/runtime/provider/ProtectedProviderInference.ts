@@ -198,8 +198,14 @@ function publicFailure(
 ): ProviderError {
   assertNotAborted(signal);
   if (error instanceof LLMUnusableResponseError && error.usage) {
-    const { promptTokens, completionTokens, totalTokens, measurementSource, reportedSide } = error.usage;
-    onFailureUsage?.({ promptTokens, completionTokens, totalTokens, measurementSource, reportedSide });
+    const {
+      promptTokens, completionTokens, totalTokens, measurementSource, reportedSide,
+      cachedInputTokens, cacheWriteTokens, reasoningTokens,
+    } = error.usage;
+    onFailureUsage?.({
+      promptTokens, completionTokens, totalTokens, measurementSource, reportedSide,
+      cachedInputTokens, cacheWriteTokens, reasoningTokens,
+    });
   }
   const failure = error instanceof ProviderError ? error : undefined;
   const status = failure?.statusCode;
