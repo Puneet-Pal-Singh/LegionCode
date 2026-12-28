@@ -286,6 +286,7 @@ async function prepareOwnedRuntimeResources(
       assertCanDispatch();
     }
     const ordinaryBuild = !native && !prepared && payload.input.mode === "build";
+    let buildGuard: { assertActive(): Promise<void>; assertCanDispatch(): void } | undefined;
     let workspaceBootstrapper = prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper;
     if (!native && !prepared) {
       if (!ordinaryBuild) onPhase?.("environment-bootstrap");
@@ -310,19 +311,30 @@ async function prepareOwnedRuntimeResources(
           expected.workingBranch !== `task/${expected.checkoutId}`) throw unavailable();
 
       const { verify, borrow } = checkoutAuthority(env, sessionId, runId, claimedCheckout, unavailable, "serialized");
+      let validUntil = 0;
       const assertActive = async (live?: SecureExecutionSessionHandle) => {
         assertCanDispatch();
         const original = await executionSession.acquire();
         assertCanDispatch();
         const current = await resolveActiveCheckout();
         assertCanDispatch();
-        const now = Date.now();
-        const originalLease = verify(original, now);
-        if (live && (live.token !== original.token || live.expiresAt !== original.expiresAt ||
-            live.reservationId !== original.reservationId ||
-            verify(live, now).expiresAt !== originalLease.expiresAt)) throw unavailable();
         if (current.status !== "active" || !sameCheckout(issued.checkout, expected) ||
             !sameCheckout(current, expected)) throw unavailable();
+        // The session client caches acquisition. Borrow the stored physical generation anew.
+        if (ordinaryBuild) {
+          live = await borrow();
+          assertCanDispatch();
+          if (!live) throw unavailable();
+        }
+        const now = Date.now();
+        const originalLease = verify(original, now);
+        if (live) {
+          const lease = verify(live, now);
+          if (live.token !== original.token || live.expiresAt !== original.expiresAt ||
+              live.reservationId !== original.reservationId || lease.expiresAt !== originalLease.expiresAt ||
+              (ordinaryBuild && lease.correlationId !== originalLease.correlationId)) throw unavailable();
+          validUntil = Math.min(live.expiresAt, lease.expiresAt);
+        }
       };
       if (ordinaryBuild) {
         if (!sameCheckout(issued.checkout, expected) ||
@@ -330,7 +342,23 @@ async function prepareOwnedRuntimeResources(
             expected.workspaceId !== workspaceIdFromExternalId(identity.workspaceId) ||
             expected.threadId !== identity.threadId || expected.turnId !== identity.turnId ||
             expected.runAttemptId !== identity.runAttemptId) throw unavailable();
-        const guard = { issuance: issuance.kind, assertCanDispatch };
+        const guard = {
+          issuance: issuance.kind,
+          async assertActive() {
+            try {
+              await assertActive();
+              assertCanDispatch();
+            } catch {
+              assertCanDispatch();
+              throw unavailable();
+            }
+          },
+          assertCanDispatch() {
+            assertCanDispatch();
+            if (Date.now() >= validUntil) throw unavailable();
+          },
+        };
+        buildGuard = guard;
         workspaceBootstrapper = { bootstrap: request => bootstrapper.bootstrap(request, guard) };
       } else {
         // Derive the clone URL from the authenticated GitHub selection. A client
@@ -541,10 +569,14 @@ async function prepareOwnedRuntimeResources(
         } : {}),
         prepareMutationCapture: async (store) => {
           if (artifacts) {
-            if (!issued.restoreWorkspaceProgress) return;
+            if (!issued.restoreWorkspaceProgress && !buildGuard) return;
             try {
-              await issued.restoreWorkspaceProgress(assertCanDispatch);
-              assertCanDispatch();
+              if (buildGuard) await buildGuard.assertActive();
+              if (issued.restoreWorkspaceProgress) {
+                await issued.restoreWorkspaceProgress(buildGuard?.assertCanDispatch ?? assertCanDispatch);
+                assertCanDispatch();
+                if (buildGuard) await buildGuard.assertActive();
+              }
             } catch (error) {
               if (!store) throw error;
               const stopped = attemptSignal?.aborted && error instanceof DOMException && error.name === "AbortError";
@@ -557,7 +589,9 @@ async function prepareOwnedRuntimeResources(
                 identity: { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
                 outcome: { type: "failed", failure: {
                   code: "workspace_prepare_failed",
-                  message: "Saved Build workspace progress could not be restored.",
+                  message: error instanceof DomainError && error.code === "BUILD_CHECKOUT_UNAVAILABLE"
+                    ? "Build checkout verification is unavailable."
+                    : "Saved Build workspace progress could not be restored.",
                   retryable: false,
                   correlationId: null,
                   details: null,

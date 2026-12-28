@@ -21,6 +21,7 @@ type GitAction =
 
 interface BuildBootstrapGuard {
   readonly issuance: "new" | "existing";
+  assertActive(): Promise<void>;
   assertCanDispatch: () => void;
 }
 
@@ -205,7 +206,8 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     plan?: { issuance: "new" | "existing"; assertActive: () => Promise<void>; assertCanDispatch: () => void },
     build?: BuildBootstrapGuard,
   ): Promise<WorkspaceBootstrapResult> {
-    const assertCanDispatch = (plan ?? build)?.assertCanDispatch;
+    const guard = plan ?? build;
+    const assertCanDispatch = guard?.assertCanDispatch;
     const bootstrapStartedAt = Date.now();
     let bootstrapResult: WorkspaceBootstrapResult | null = null;
     const bootstrapMode = request.mode;
@@ -247,6 +249,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       normalized,
       bootstrapMode,
     );
+    if (build) await build.assertActive();
     const statusResult = plan
       ? await this.executeGit("git_status", {}, request.runId, plan.assertCanDispatch)
       : await this.executeGitStatusWithRetry(request.runId, assertCanDispatch);
@@ -262,10 +265,10 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
         return bootstrapResult;
       }
 
-      if (plan || build) {
-        if ((plan ?? build)?.issuance !== "new" || !/^fatal: not a git repository(?: \(or any of the parent directories\): \.git)?$/i.test(statusError.trim()))
+      if (guard) {
+        if (guard.issuance !== "new" || !/^fatal: not a git repository(?: \(or any of the parent directories\): \.git)?$/i.test(statusError.trim()))
           return { status: "sync-failed" };
-        if (plan) await plan.assertActive();
+        await guard.assertActive();
       }
       const cloneResult = await this.executeGit(
         "git_clone",
@@ -291,7 +294,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       }
 
       if (this.pinnedCheckout) {
-        if (plan) await plan.assertActive();
+        if (guard) await guard.assertActive();
         const pinnedResult = await this.executeGit(
           "git_branch_create",
           {
@@ -302,8 +305,8 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
           assertCanDispatch,
         );
         // A fresh branch must start at the pin. Only retained checkouts can be descendants.
-        if ((plan || build) && pinnedResult.success) {
-          if (plan) await plan.assertActive();
+        if (guard && pinnedResult.success) {
+          await guard.assertActive();
           const readback = await this.executeGit("git_status", {}, request.runId, assertCanDispatch);
           return this.verifyExactPinnedStatus(readback, normalized, true);
         }
