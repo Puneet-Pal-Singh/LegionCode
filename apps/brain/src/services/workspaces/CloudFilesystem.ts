@@ -40,7 +40,7 @@ class RepositoryError extends GitHubAPIError {
   }
 }
 
-async function inspectRepository(client: GitHubAPIClient, repo: Target, ref?: string) {
+export async function inspectRepository(client: GitHubAPIClient, repo: Target, ref?: string) {
   try {
     const found = await client.getRepository(repo.owner, repo.name);
     if (String(found.id) !== repo.id || found.owner.login !== repo.owner || found.name !== repo.name)

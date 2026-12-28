@@ -1,10 +1,11 @@
 import { resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
-import { githubAccessRequired } from "../../services/workspaces/CloudFilesystem";
+import { githubAccessRequired, inspectRepository } from "../../services/workspaces/CloudFilesystem";
 import { pinCloudDestination } from "../../services/workspaces/CloudDestination";
 import { RepositoryIdentityConflictError } from "@repo/persistence";
 import {
   HostedWorkspaceConfigurationReadRequestSchema,
   HostedWorkspaceConfigurationUpdateRequestSchema,
+  type HostedWorkspaceConfiguration,
   type HostedWorkspaceConfigurationReadRequest,
   type HostedWorkspaceConfigurationUpdateRequest,
   type HostedWorkspaceSelectRequest,
@@ -65,7 +66,11 @@ export function composeHostedWorkspaceSelection(
 ): NonNullable<AppServerComposition["hostedWorkspaceService"]> {
   return {
     readConfiguration: (params) =>
-      workspaceOperation(() => readConfiguration(env, userId, params, hasGitHubAccess)),
+      workspaceOperation(async () => {
+        const view = await readConfiguration(env, userId, params, hasGitHubAccess);
+        if (!params.checkRepositoryAccess) return view;
+        return { ...view, repositoryAccess: await probeRepository(request, env, userId, view) };
+      }),
     updateConfiguration: (params) =>
       workspaceOperation(() =>
         updateConfiguration(request, env, userId, params),
@@ -115,6 +120,28 @@ async function workspaceOperation<T>(operation: () => Promise<T>): Promise<T> {
       "server_unavailable",
       "Failed to persist workspace state",
     );
+  }
+}
+
+// This is a read against the current request's grant, never a replacement
+// for destination pinning or a write check. Only use the saved project identity.
+async function probeRepository(request: Request, env: Env, userId: string, view: HostedWorkspaceConfiguration):
+  Promise<NonNullable<HostedWorkspaceConfiguration["repositoryAccess"]>> {
+  const { owner, name, providerRepoId: id } = view.repository;
+  if (!id || !/^[1-9][0-9]{0,19}$/.test(id) ||
+      [owner, name].some(part => !/^[a-zA-Z0-9_.-]{1,100}$/.test(part) || part === "." || part === "..")) return "changed";
+  try {
+    const auth = await getGitHubClient(request, env);
+    if (!auth || auth.userId !== userId) return "missing_grant";
+    await inspectRepository(auth.client, { id, owner, name }, view.selectedBranch);
+    return "readable";
+  } catch (error) {
+    if (error instanceof GitHubAPIError && !error.rateLimited) {
+      if (error.status === 401) return "missing_grant";
+      if (error.status === 403 || error.status === 404) return "denied";
+    }
+    if (error instanceof AppServerOperationError && error.statusCode === 409) return "changed";
+    return "unavailable";
   }
 }
 
