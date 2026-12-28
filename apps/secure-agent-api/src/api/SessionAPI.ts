@@ -77,6 +77,7 @@ const commitId = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const observedStatus = z.object({
   gitAvailable: z.literal(true), repoIdentity: z.string().trim().min(1),
   branch: z.string().trim().min(1), headSha: commitId, verifiedBaseSha: commitId.nullish(),
+  ahead: z.number().int().nonnegative().optional(),
   files: z.array(z.unknown()), hasStaged: z.boolean(), hasUnstaged: z.boolean(),
 });
 const buildUnavailable = () => errorResponse("Build reservation unavailable", "BUILD_RESERVATION_UNAVAILABLE", 409);
@@ -438,6 +439,32 @@ function extractBorrowedSessionIdFromPath(pathname: string): string | null {
 function parseExecutionResponse(result: unknown): ExecuteTaskResponse | null {
   const parsed = ExecuteTaskResponseSchema.safeParse(result);
   return parsed.success ? parsed.data : null;
+}
+
+function buildStatusFailure(input: TaskExecutionInput, status: Exclude<ExecuteTaskResponse["status"], "success">): ExecuteTaskResponse {
+  return {
+    taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
+    status, retryable: false,
+    error: status === "cancelled"
+      ? { code: "SANDBOX_ABORTED", message: "Build status cancelled" }
+      : { code: "BUILD_STATUS_UNCONFIRMED", message: "Build status unconfirmed" },
+  };
+}
+
+// Only a bound, structurally valid observation may publish success. Never
+// forward an untrusted error or use the returned identity to settle a task.
+function buildStatusResult(input: TaskExecutionInput, raw: unknown): ExecuteTaskResponse {
+  const result = parseExecutionResponse(raw);
+  if (!result || result.taskId !== input.taskId || result.leaseId !== input.lease.leaseId ||
+      result.correlationId !== input.lease.correlationId) return buildStatusFailure(input, "failure");
+  if (result.status !== "success") return buildStatusFailure(input, result.status);
+  if (result.error || result.nativeCommandClosure || !result.output) return buildStatusFailure(input, "failure");
+  try {
+    observedStatus.parse(JSON.parse(result.output));
+    return result;
+  } catch {
+    return buildStatusFailure(input, "failure");
+  }
 }
 
 function toTaskExecutionInput(
@@ -1428,20 +1455,12 @@ export async function handleExecuteTask(
       }
       await publishStart();
       if (observation) {
-        // Once started, even a cancelled dispatch or lost RPC needs a terminal task event.
-        const unavailable = {
-          taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
-          retryable: false,
-        };
-        if (request.signal.aborted) {
-          runtimeResult = { ...unavailable, status: "cancelled",
-            error: { code: "SANDBOX_ABORTED", message: "Build status cancelled" } } satisfies ExecuteTaskResponse;
-        } else {
+        if (!request.signal.aborted) {
           try {
             runtimeResult = await executionPort.executeTask(sessionId, input);
           } catch {
-            runtimeResult = { ...unavailable, status: "failure",
-              error: { code: "BUILD_STATUS_UNCONFIRMED", message: "Build status unconfirmed" } } satisfies ExecuteTaskResponse;
+            // An unconfirmed dispatch still needs a terminal event for the original task.
+            runtimeResult = null;
           }
         }
       } else runtimeResult = await executionPort.executeTask(sessionId, input, {
@@ -1457,8 +1476,10 @@ export async function handleExecuteTask(
         },
       });
     }
-    const executionResult = parseExecutionResponse(runtimeResult);
-    if (!executionResult || ((original || observation) && (executionResult.taskId !== input.taskId ||
+    const executionResult = observation
+      ? request.signal.aborted ? buildStatusFailure(input, "cancelled") : buildStatusResult(input, runtimeResult)
+      : parseExecutionResponse(runtimeResult);
+    if (!executionResult || (original && (executionResult.taskId !== input.taskId ||
         executionResult.leaseId !== input.lease.leaseId || executionResult.correlationId !== input.lease.correlationId))) {
       console.error(
         `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${validation.data.taskId} action=${validation.data.action} status=invalid-runtime-response elapsedMs=${Date.now() - startedAt}`,
@@ -1496,12 +1517,6 @@ export async function handleExecuteTask(
       `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${executionResult.taskId} action=${validation.data.action} status=${executionResult.status} outputLength=${executionResult.output?.length ?? 0} durationMs=${executionResult.metrics?.duration ?? "none"} elapsedMs=${Date.now() - startedAt}`,
     );
     if (observation && executionResult.status === "success") {
-      if (executionResult.error || !executionResult.output) return buildUnavailable();
-      try {
-        observedStatus.parse(JSON.parse(executionResult.output));
-      } catch {
-        return buildUnavailable();
-      }
       const proof = await buildProof(request, runtime, sessionId, auth.session);
       if (!proof || !constantTimeEqual(proof, observation.proof)) return buildUnavailable();
       return jsonResponse(executionResult, 200, buildHeaders(proof));
