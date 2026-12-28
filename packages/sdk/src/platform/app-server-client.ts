@@ -628,6 +628,9 @@ export function createAppServerClient(
         signal?.throwIfAborted();
         const summary = result.nativeReceipts;
         const selection = verified.receiptSelection;
+        if (result.nativeReceiptError && !selection) {
+          throw invalidResponse("turn/lifecycleEvents", "Unexpected native receipt error");
+        }
         if (summary && (!selection || summary.turnId !== verified.turnId ||
             summary.threadId !== selection.threadId || summary.sessionId !== selection.sessionId ||
             summary.runAttemptId !== selection.runAttemptId)) {

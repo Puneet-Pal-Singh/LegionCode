@@ -155,7 +155,7 @@ async function replay(
         ReplayLifecycleEventsResponseSchema,
       );
       const summary = page.nativeReceipts;
-      if (!before && summary) throw notFound("Run not found");
+      if (!before && (summary || page.nativeReceiptError)) throw notFound("Run not found");
       if (selection) {
         const after = await authorizeReceiptReplay(request, env, userId, params.turnId, selection);
         if (before && (!after || after.workspaceId !== before.workspaceId || after.admittedAt !== before.admittedAt ||

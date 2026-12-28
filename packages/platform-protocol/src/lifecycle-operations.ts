@@ -78,7 +78,7 @@ export type NativeReceiptSummary = z.infer<typeof NativeReceiptSummarySchema>;
 export const ReplayLifecycleEventsRequestSchema = z.object({
   turnId: TurnIdSchema,
   afterSequence: EventSequenceSchema.nullable().optional(),
-  /** Hosted terminal replay only. Selection must match the durable admission. */
+  /** Only settled native turns return receipts. Other authorized turns replay normally. */
   receiptSelection: ReceiptSelectionSchema.optional(),
   /** Opt in to bounded runtime failure metadata. Never changes execution. */
   includeDiagnostics: z.literal(true).optional(),
@@ -120,14 +120,17 @@ export const ReplayLifecycleEventsResponseSchema = z.object({
   events: z.array(LifecycleEventSchema),
   nextSequence: EventSequenceSchema.nullable(),
   nativeReceipts: NativeReceiptSummarySchema.optional(),
+  nativeReceiptError: z.enum(["read_failed", "limit_exceeded", "invalid_measurement"]).optional(),
   recovery: NativeExecutionRecoveryProjectionSchema.optional(),
   diagnostic: RuntimeDiagnosticSchema.optional(),
   runCache: RunCacheSizeSchema.optional(),
-}).strict();
+}).strict().refine(page => !(page.nativeReceipts && page.nativeReceiptError),
+  "Unavailable receipts cannot include a partial summary");
 export interface ReplayLifecycleEventsResponse {
   readonly events: readonly LifecycleEvent[];
   readonly nextSequence: EventSequence | null;
   readonly nativeReceipts?: NativeReceiptSummary;
+  readonly nativeReceiptError?: z.infer<typeof ReplayLifecycleEventsResponseSchema>["nativeReceiptError"];
   readonly recovery?: NativeExecutionRecoveryProjection;
   readonly diagnostic?: RuntimeDiagnostic;
   readonly runCache?: z.infer<typeof RunCacheSizeSchema>;

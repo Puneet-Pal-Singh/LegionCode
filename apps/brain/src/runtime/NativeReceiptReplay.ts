@@ -1,13 +1,29 @@
 import type { DurableObjectState } from "@cloudflare/workers-types";
-import { CostLedger } from "@legioncode/execution-engine/runtime";
+import { z } from "zod";
+import { CostLedger, type CostEvent } from "@legioncode/execution-engine/runtime";
 import {
   NativeReceiptSummarySchema, ReplayLifecycleEventsRequestSchema, ReplayLifecycleEventsResponseSchema,
-  runIdFromTurnId,
+  runIdFromTurnId, type ReplayLifecycleEventsResponse,
 } from "@repo/platform-protocol";
 import type { Env } from "../types/ai";
 import { runEngineJsonResponse } from "./RunEngineHttpResponse";
 
 export const RECEIPT_SELECTION_HEADER = "x-legioncode-receipt-selection";
+
+// The existing storage API returns one complete run value. Bound work after that single read.
+const MAX_RECEIPT_ROWS = 1_000;
+const tokens = z.number().int().safe().nonnegative();
+const Measurement = z.object({
+  promptTokens: tokens, completionTokens: tokens, totalTokens: tokens,
+  cachedInputTokens: tokens.optional(), cacheWriteTokens: tokens.optional(), reasoningTokens: tokens.optional(),
+  calculatedCostUsd: z.number().finite().nonnegative(),
+  pricingSource: z.enum(["provider", "registry", "litellm", "unknown"]),
+}).refine(row => row.promptTokens + row.completionTokens === row.totalTokens &&
+  (row.cachedInputTokens ?? 0) + (row.cacheWriteTokens ?? 0) <= row.promptTokens);
+
+function addKnown(sum: number | null, value: number | undefined): number | null {
+  return sum === null || value === undefined ? null : sum + value;
+}
 
 /** Only the existing hosted replay request supplies this internal, admission-checked selection. */
 export async function projectNativeReceipts(
@@ -28,34 +44,48 @@ export async function projectNativeReceipts(
   }
 
   const runId = runIdFromTurnId(turnId);
-  const events = await new CostLedger(ctx).getEvents(runId);
+  const unavailable = (nativeReceiptError: NonNullable<ReplayLifecycleEventsResponse["nativeReceiptError"]>) =>
+    runEngineJsonResponse(request, env, { ...page, nativeReceiptError });
+  let events: CostEvent[];
+  try {
+    events = await new CostLedger(ctx).getEvents(runId);
+  } catch {
+    return unavailable("read_failed");
+  }
+  if (!Array.isArray(events)) return unavailable("invalid_measurement");
+  if (events.length > MAX_RECEIPT_ROWS) return unavailable("limit_exceeded");
+
   const seen = new Set<string>();
-  const measured = events.filter(event => {
-    // Match the gateway's first committed receipt, including across index repair.
-    if (typeof event.idempotencyKey !== "string" || !event.idempotencyKey || seen.has(event.idempotencyKey)) return false;
+  let receiptCount = 0, promptTokens = 0, completionTokens = 0;
+  let cachedInputTokens: number | null = 0, cacheWriteTokens: number | null = 0;
+  let reasoningTokens: number | null = 0, costUsd: number | null = 0;
+  for (const event of events) {
+    // The gateway treats the first committed row as authoritative, including across index repair.
+    if (typeof event?.idempotencyKey !== "string" || !event.idempotencyKey) return unavailable("invalid_measurement");
+    if (seen.has(event.idempotencyKey)) continue;
     seen.add(event.idempotencyKey);
     const scope = event.nativeDispatch;
-    return event.runId === runId && event.sessionId === receiptSelection.sessionId &&
-      scope?.turnId === turnId && scope.threadId === receiptSelection.threadId &&
-      scope.runAttemptId === receiptSelection.runAttemptId &&
-      Number.isSafeInteger(scope.dispatchSequence) && scope.dispatchSequence > 0 &&
-      Number.isSafeInteger(scope.retryCount) && scope.retryCount >= 0 &&
-      event.measurementSource === "provider" && event.reportedSide === undefined;
-  });
-  if (!measured.length) return runEngineJsonResponse(request, env, page);
+    if (event.runId !== runId || event.sessionId !== receiptSelection.sessionId ||
+        scope?.turnId !== turnId || scope.threadId !== receiptSelection.threadId ||
+        scope.runAttemptId !== receiptSelection.runAttemptId ||
+        event.measurementSource !== "provider" || event.reportedSide !== undefined) continue;
+    if (!Number.isSafeInteger(scope.dispatchSequence) || scope.dispatchSequence < 1 ||
+        !Number.isSafeInteger(scope.retryCount) || scope.retryCount < 0 ||
+        !Measurement.safeParse(event).success) return unavailable("invalid_measurement");
 
-  const breakdown = (key: "cachedInputTokens" | "cacheWriteTokens" | "reasoningTokens") =>
-    measured.reduce<number | null>((sum, row) =>
-      sum === null || row[key] === undefined ? null : sum + row[key], 0);
-  const nativeReceipts = NativeReceiptSummarySchema.parse({
-    ...receiptSelection, turnId, receiptCount: measured.length,
-    promptTokens: measured.reduce((sum, row) => sum + row.promptTokens, 0),
-    completionTokens: measured.reduce((sum, row) => sum + row.completionTokens, 0),
-    cachedInputTokens: breakdown("cachedInputTokens"),
-    cacheWriteTokens: breakdown("cacheWriteTokens"),
-    reasoningTokens: breakdown("reasoningTokens"),
-    costUsd: measured.some(row => !["provider", "registry", "litellm"].includes(row.pricingSource))
-      ? null : measured.reduce((sum, row) => sum + row.calculatedCostUsd, 0),
+    receiptCount++;
+    promptTokens += event.promptTokens;
+    completionTokens += event.completionTokens;
+    cachedInputTokens = addKnown(cachedInputTokens, event.cachedInputTokens);
+    cacheWriteTokens = addKnown(cacheWriteTokens, event.cacheWriteTokens);
+    reasoningTokens = addKnown(reasoningTokens, event.reasoningTokens);
+    costUsd = event.pricingSource === "unknown" ? null : addKnown(costUsd, event.calculatedCostUsd);
+  }
+  if (!receiptCount) return runEngineJsonResponse(request, env, page);
+  const summary = NativeReceiptSummarySchema.safeParse({
+    ...receiptSelection, turnId, receiptCount, promptTokens, completionTokens,
+    cachedInputTokens, cacheWriteTokens, reasoningTokens, costUsd,
   });
-  return runEngineJsonResponse(request, env, { ...page, nativeReceipts });
+  if (!summary.success) return unavailable("invalid_measurement");
+  return runEngineJsonResponse(request, env, { ...page, nativeReceipts: summary.data });
 }
