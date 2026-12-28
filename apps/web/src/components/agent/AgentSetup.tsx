@@ -1,6 +1,7 @@
 import {
   useState,
   useRef,
+  useMemo,
   useCallback,
   useImperativeHandle,
   type Ref,
@@ -17,7 +18,7 @@ import { useFileLoader } from "../layout/workspace/useFileLoader";
 import type { FileExplorerHandle } from "../FileExplorer";
 import {
   type EnvironmentProject,
-  CloudEnvironments, ConversationHero, ResumeCloudSetup,
+  CloudDestinationToast, CloudEnvironments, ConversationHero, ResumeCloudSetup,
   useChatImageAttachmentDraft,
   type ChatSubmitAttachments,
   ProjectChooser,
@@ -124,12 +125,13 @@ export function AgentSetup({
   const hasRepositoryContext = Boolean(repo?.full_name);
   const missingRepository = requiresRepository && !hasRepositoryContext;
 
-  const projectScope = JSON.stringify([sessionId, repo?.full_name, branch, environmentProject?.scopeKey]);
+  const projectScope = JSON.stringify([sessionId, repo?.full_name, branch, environmentProject?.scopeKey, environmentProject?.workspaceId, requiresRepository]);
+  const projectView = useMemo(() => ({ projectScope }), [projectScope]);
   const [destination, setDestination] = useState<HostedWorkspaceConfiguration>();
-  const [destinationError, setDestinationError] = useState<string>();
+  const [destinationError, setDestinationError] = useState<{ view: typeof projectView; message: string }>();
   const [refresh, setRefresh] = useState(0);
-  const latestProject = useRef(projectScope);
-  latestProject.current = projectScope;
+  const latestProject = useRef(projectView);
+  latestProject.current = projectView;
 
   const submit = async (attachments?: ChatSubmitAttachments) => {
     if (starting.current || missingRepository) return false;
@@ -140,7 +142,7 @@ export function AgentSetup({
       if (requiresRepository) {
         if (!environmentProject || !destination || destination.workspaceId !== environmentProject.workspaceId ||
             destination.repository.fullName !== repo?.full_name || destination.selectedBranch !== branch) {
-          setDestinationError("Confirm the Cloud project, branch and environment before sending.");
+          setDestinationError({ view: projectView, message: "Confirm the Cloud project, branch and environment before sending." });
           return false;
         }
         try {
@@ -149,11 +151,13 @@ export function AgentSetup({
             patch: { pin: { sessionId, destination: cloudDestination(destination) } },
           });
         } catch (error) {
-          setDestinationError(error instanceof AppServerClientError && error.serverError
-            ? error.message : "Couldn’t verify the Cloud checkout. Check your connection and retry.");
+          if (latestProject.current === projectView) {
+            setDestinationError({ view: projectView, message: error instanceof AppServerClientError && error.serverError
+              ? error.message : "Couldn’t verify the Cloud checkout. Check your connection and retry." });
+          }
           return false;
         }
-        if (latestProject.current !== projectScope) return false;
+        if (latestProject.current !== projectView) return false;
       }
       await onStart({
         repo: repo?.full_name || "",
@@ -194,6 +198,9 @@ export function AgentSetup({
       isReviewDataEnabled={isGitReviewOpen}
       onReviewOpenChange={setIsGitReviewOpen}
     >
+      {destinationError?.view === projectView && <CloudDestinationToast message={destinationError.message}
+        onDismiss={() => setDestinationError(undefined)}
+        onReload={() => { setDestination(undefined); setRefresh(n => n + 1); }} />}
       <motion.div
         className="flex-1 flex bg-black relative overflow-hidden"
         initial={{ opacity: 0 }}
@@ -211,12 +218,6 @@ export function AgentSetup({
             {recover && sessionTitle && environmentProject && <ResumeCloudSetup project={environmentProject} title={sessionTitle} sessionId={sessionId}
               restore={(prompt, request) => { setLaunch(request); setTask(prompt); }} />}
             {cloudSetup && !recover && environmentProject && <CloudEnvironments project={environmentProject} composer={{ input: task, onChange: setTask }} />}
-            {destinationError && <p role="alert" className="mb-3 text-sm text-rose-300">
-              {destinationError} Your draft is unchanged.{" "}
-              <button type="button" className="underline" onClick={() => {
-                setDestination(undefined); setDestinationError(undefined); setRefresh(n => n + 1);
-              }}>Reload destination</button>
-            </p>}
             <WebChatInputBar
               layout="hero"
               setupLaunch={destination && environmentProject && repo?.full_name === launch?.repository &&
