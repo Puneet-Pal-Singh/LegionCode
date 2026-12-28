@@ -56,6 +56,7 @@ export class RuntimeEventProcessor implements RuntimeEventProcessorPort {
 
 function isInternalRuntimeLifecycleEvent(eventType: string): boolean {
   return (
+    eventType === "runtime.plan.prepared" ||
     eventType === "runtime.task.started" ||
     eventType === "runtime.task.finished"
   );

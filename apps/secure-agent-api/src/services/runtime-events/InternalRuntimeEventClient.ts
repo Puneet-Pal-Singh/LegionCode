@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   buildRuntimeEventSignatureBase,
   formatRuntimeEventSignature,
@@ -51,6 +52,16 @@ export class InternalRuntimeEventClient implements RuntimeEventPublisher {
       body: rawBody,
     });
 
+    // Only a newly processed, matching signed insertion can release custody.
+    // An ambiguous delivery leaves the physical checkout private.
+    if (event.eventType === "runtime.plan.prepared") {
+      if (response.redirected || response.status !== 202 || !z.object({
+        accepted: z.literal(true), inserted: z.literal(true), status: z.literal("processed"),
+        eventId: z.string().min(1), receiptKey: z.literal(event.idempotencyKey),
+      }).strict().safeParse(await response.json()).success)
+        throw new Error("Saved Plan completion unconfirmed");
+      return;
+    }
     if (!response.ok) {
       console.error(
         `[runtime-event/client] eventType=${formatLogValue(event.eventType)} idempotencyKey=${formatLogValue(event.idempotencyKey)} runId=${formatLogValue(readPayloadString(event.payload, "runId") ?? "missing")} sessionId=${formatLogValue(readPayloadString(event.payload, "sessionId") ?? "missing")} status=failed httpStatus=${response.status} elapsedMs=${Date.now() - startedAt}`,

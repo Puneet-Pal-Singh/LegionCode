@@ -52,6 +52,8 @@ function toResponseBody(result: RuntimeEventInboxAcceptResult): {
     inserted: result.inserted,
     eventId: result.entry.id,
     status: result.entry.status,
+    ...(result.entry.eventType === "runtime.plan.prepared"
+      ? { receiptKey: result.entry.idempotencyKey } : {}),
   };
 }
 
