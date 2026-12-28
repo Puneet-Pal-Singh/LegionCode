@@ -1,4 +1,5 @@
 import { resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
+import { githubAccessRequired } from "../../services/workspaces/CloudFilesystem";
 import { pinCloudDestination } from "../../services/workspaces/CloudDestination";
 import { RepositoryIdentityConflictError } from "@repo/persistence";
 import {
@@ -258,12 +259,6 @@ function workspaceNotFound() {
     "not_found",
     "Workspace configuration not found",
   );
-}
-
-function githubAccessRequired() {
-  return new AppServerOperationError(403, "forbidden",
-    "GitHub repository access is required. Check Settings → Git & worktrees → Choose repository.",
-    "GITHUB_AUTHENTICATION_REQUIRED", false);
 }
 
 function mapWorkspaceGitHubValidationError(

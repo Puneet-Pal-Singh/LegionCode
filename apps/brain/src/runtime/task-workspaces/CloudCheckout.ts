@@ -3,7 +3,7 @@ import { CloudFilesystemSnapshotSchema, type CloudFilesystemSnapshot } from "@re
 import type { WorkspaceBootstrapper } from "@legioncode/execution-engine/runtime";
 import { DomainError } from "../../domain/errors";
 import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
-import { authorizeSnapshotRepositories } from "../../services/workspaces/CloudFilesystem";
+import { authorizeSnapshotRepositories, repositoryAccessMessage } from "../../services/workspaces/CloudFilesystem";
 import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "./TaskCheckoutIssuer";
@@ -100,7 +100,7 @@ export async function resolvePinnedCloudCheckout(env: Env, scope: Scope, authori
       await authorizeSnapshotRepositories(env, scope.userId, selection.snapshot.repositories);
     } catch (error) {
       if (error instanceof AppServerOperationError && error.operationCode === "GITHUB_AUTHENTICATION_REQUIRED")
-        throw new DomainError("TASK_SNAPSHOT_AUTH_REQUIRED", "Reconnect GitHub to open this Cloud environment.", 401, false, scope.correlationId);
+        throw new DomainError("TASK_SNAPSHOT_AUTH_REQUIRED", repositoryAccessMessage, 403, false, scope.correlationId);
       if (error instanceof AppServerOperationError && [403, 404, 409].includes(error.statusCode))
         throw new DomainError("CLOUD_REPOSITORY_ACCESS_DENIED", error.message, error.statusCode, false, scope.correlationId);
       throw new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE", "Could not verify repository access. Retry when GitHub is available.",

@@ -8,7 +8,7 @@ import {
   type WorkspaceSnapshot,
 } from "@repo/platform-protocol";
 import { DomainError } from "../../domain/errors";
-import { withCloudGitHubAccess } from "../../services/workspaces/CloudFilesystem";
+import { repositoryAccessMessage, withCloudGitHubAccess } from "../../services/workspaces/CloudFilesystem";
 import type { Env } from "../../types/ai";
 
 export interface AuthorizedRepositorySelection {
@@ -105,11 +105,11 @@ export class AuthorizedWorkspaceSnapshotCaptureService implements WorkspaceSnaps
       if (error instanceof DomainError) throw error;
       if ((error instanceof AppServerOperationError && error.operationCode === "GITHUB_AUTHENTICATION_REQUIRED") ||
           (error instanceof GitHubAPIError && error.status === 401))
-        throw new DomainError("TASK_SNAPSHOT_AUTH_REQUIRED", "Reconnect GitHub in Settings → Git → Manage GitHub access.",
-          401, false, input.correlationId);
+        throw new DomainError("TASK_SNAPSHOT_AUTH_REQUIRED", repositoryAccessMessage,
+          403, false, input.correlationId);
       if (error instanceof GitHubAPIError && !error.rateLimited && [403, 404].includes(error.status))
         throw new DomainError("CLOUD_REPOSITORY_ACCESS_DENIED",
-          `Cannot read ${owner}/${repo}. Check the selected revision and grant access in Settings → Git → Manage GitHub access.`,
+          `Cannot read ${owner}/${repo}. Check the revision and repository access in Settings → Git & worktrees → Choose repository.`,
           403, false, input.correlationId);
       throw new DomainError(
         "TASK_SNAPSHOT_RESOLUTION_FAILED",

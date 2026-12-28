@@ -5,8 +5,10 @@ import { filesystemOperation } from "../secure-execution/SecureExecutionSessionC
 import type { Env } from "../../types/ai";
 import { getUserSessionByUserId } from "../AuthService";
 
-function reconnect() {
-  return new AppServerOperationError(403, "forbidden", "Reconnect GitHub in Settings → Git → Manage GitHub access.",
+export const repositoryAccessMessage = "GitHub repository access is required. Check Settings → Git & worktrees → Choose repository.";
+
+export function githubAccessRequired() {
+  return new AppServerOperationError(403, "forbidden", repositoryAccessMessage,
     "GITHUB_AUTHENTICATION_REQUIRED", false);
 }
 
@@ -17,9 +19,9 @@ export async function withCloudGitHubAccess<T>(env: Env, owner: string,
   for (let attempt = 0; ; attempt++) {
     try {
       const session = await getUserSessionByUserId(env, owner);
-      if (session?.userId !== owner || !session.encryptedToken) throw reconnect();
+      if (session?.userId !== owner || !session.encryptedToken) throw githubAccessRequired();
       const token = await decryptToken(session.encryptedToken, env.GITHUB_TOKEN_ENCRYPTION_KEY)
-        .catch(() => { throw reconnect(); });
+        .catch(() => { throw githubAccessRequired(); });
       return await operation(new GitHubAPIClient(token), token);
     } catch (error) {
       const canRefresh = error instanceof GitHubAPIError && !error.rateLimited && [401, 403, 404].includes(error.status)
@@ -70,7 +72,7 @@ export async function authorizeSnapshotRepositories(env: Env, owner: string, rep
         throw new AppServerOperationError(429, "server_unavailable", `GitHub rate limit reached for ${name}. Retry later.`, "GITHUB_RATE_LIMITED", true);
       if ([401, 403, 404].includes(error.status))
         throw new AppServerOperationError(403, "forbidden",
-          `Cannot read ${name}. Confirm the branch and grant repository access in Settings → Git → Manage GitHub access.`,
+          `Cannot read ${name}. Check the branch and repository access in Settings → Git & worktrees → Choose repository.`,
           "GITHUB_ACCESS_DENIED", false);
       throw new AppServerOperationError(503, "server_unavailable", `Could not verify ${name} with GitHub. Retry later.`, "GITHUB_UNAVAILABLE", true);
     }
