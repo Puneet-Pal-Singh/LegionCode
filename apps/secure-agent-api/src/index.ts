@@ -4,6 +4,7 @@ import { CLOUD_FILESYSTEM_PATH } from "@repo/worker-protocol/private/cloud-files
 import { handleCloudFilesystem } from "./api/CloudFilesystem";
 import { AgentRuntime } from "./core/AgentRuntime";
 import { Sandbox } from "./runtime/Sandbox";
+import { developmentWorkspace } from "./runtime/WorkspaceCheck";
 import { SandboxCapacity } from "./runtime/SandboxCapacity";
 import { AGENT_DRAFT_PATH } from "@repo/shared-types";
 import { handleAgentDraft } from "./api/AgentDraft";
@@ -405,9 +406,7 @@ async function handleNativeCheckoutPreflight(request: Request, env: Env): Promis
   // advertise the workspace-only lane. Broken or expired qualification is
   // always unavailable, never a reason to downgrade an execution.
   if (new URL(request.url).searchParams.get(CLOUD_AUTHORITY_QUERY) === "1" &&
-      env.ENVIRONMENT === "development" && env.Sandbox && env.ARTIFACTS &&
-      [env.NATIVE_PLACEMENT_ACCOUNT_ID, env.NATIVE_PLACEMENT_APPLICATION_ID,
-        env.NATIVE_PLACEMENT_READ_TOKEN, env.NATIVE_DEPLOYMENT_RECEIPT_PUBLIC_KEY].every(value => value === undefined)) {
+      developmentWorkspace(env)) {
     headers.set(NATIVE_CHECKOUT_PREFLIGHT_HEADER, WORKSPACE_ONLY_PREFLIGHT_VERSION);
     return new Response(null, { status: 204, headers });
   }
