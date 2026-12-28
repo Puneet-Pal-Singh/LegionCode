@@ -89,7 +89,7 @@ export function createAppServerHttpTransport(
       const timeout = options.timeoutMs === null ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, options.timeoutMs ?? (building ? 900_000 : agentRequest || inspecting || publishing ? 300_000 : inspection ? 20_000 : 5_000));
+      }, options.timeoutMs ?? (building ? 900_000 : agentRequest || inspecting || publishing ? 300_000 : inspection || envelope.method === "git/hostedSavedCommitTarget" ? 20_000 : 5_000));
 
       try {
         const assertPreparedRequest = options.prepareRequest?.(envelope);

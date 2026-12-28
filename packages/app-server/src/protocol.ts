@@ -137,12 +137,17 @@ const HostedArtifactIdSchema = z.string().regex(/^art_[a-f0-9]{64}$/u);
 const HostedArtifactDigestSchema = z.string().regex(/^[a-f0-9]{64}$/u);
 const HostedSavedCommitApprovalLineSchema = z.string().min(1).max(512)
   .refine((value) => value === value.trim() && !/[\x00-\x1f\x7f<>]/u.test(value));
-export const HostedSavedCommitTargetRequestSchema = z.object({
+const SavedTurnIdentitySchema = z.object({
   sessionId: z.string().min(1).max(160),
   turnId: TurnIdSchema,
   artifactSha256: HostedArtifactDigestSchema,
 }).strict();
-export const HostedSavedCommitRecoveryRequestSchema = HostedSavedCommitTargetRequestSchema.extend({
+// Only a target lookup can request the workspace publication path. Never
+// propagate its selector into the Native commit or recovery contracts.
+export const HostedSavedCommitTargetRequestSchema = SavedTurnIdentitySchema.extend({
+  draftWorkspaceId: z.string().min(1).max(200).optional(),
+});
+export const HostedSavedCommitRecoveryRequestSchema = SavedTurnIdentitySchema.extend({
   artifactId: HostedArtifactIdSchema,
 }).strict();
 export const HostedSavedCommitRequestSchema = HostedSavedCommitRecoveryRequestSchema.extend({
@@ -211,8 +216,13 @@ export type HostedSavedPublicationResult = z.infer<typeof HostedSavedPublication
 
 const HostedSavedCommitBranchSchema = z.string().regex(/^task\/[A-Za-z0-9_.-]+$/u);
 export const HostedSavedCommitTargetSchema = z.discriminatedUnion("state", [
-  z.object({ state: z.literal("unavailable") }).strict(),
-  HostedSavedCommitTargetRequestSchema.extend({
+  z.object({ state: z.literal("unavailable"), reason: z.literal("github_access").optional() }).strict(),
+  SavedTurnIdentitySchema.extend({
+    state: z.literal("workspace"),
+    draftWorkspaceId: z.string().min(1).max(200),
+    publicationBase: HostedPublicationBaseSchema.extend({ sha: HostedPublicationCommitShaSchema }),
+  }),
+  SavedTurnIdentitySchema.extend({
     state: z.literal("available"),
     artifactId: HostedArtifactIdSchema,
     branch: HostedSavedCommitBranchSchema,
