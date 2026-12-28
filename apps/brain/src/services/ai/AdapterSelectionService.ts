@@ -55,7 +55,11 @@ export async function selectAdapter(
   providerConfigService?: ProviderConfigService,
   correlationId?: string,
   route?: ProviderTransportRoute,
+  fetch?: typeof globalThis.fetch,
 ): Promise<ProviderAdapter> {
+  if (fetch && (selection.fallback || !selection.providerId)) {
+    throw new ValidationError("Guarded inference requires a selected provider.", "INVALID_PROVIDER_SELECTION");
+  }
   // If fallback mode or same as default, use default
   if (selection.fallback) {
     return defaultAdapter;
@@ -95,7 +99,7 @@ export async function selectAdapter(
 
   if (route) {
     const connectionConfig = credential?.connectionConfig;
-    return createTransportAdapter(route, env, overrideApiKey, connectionConfig);
+    return createTransportAdapter(route, env, overrideApiKey, connectionConfig, fetch);
   }
 
   return createAdapterForProvider(
@@ -103,6 +107,7 @@ export async function selectAdapter(
     selection.runtimeProvider,
     env,
     overrideApiKey,
+    fetch,
   );
 }
 
@@ -118,6 +123,7 @@ function createAdapterForProvider(
   provider: RuntimeProvider,
   env: Env,
   overrideApiKey: string,
+  fetch?: typeof globalThis.fetch,
 ): ProviderAdapter {
   const familyFactory = ADAPTER_FAMILY_FACTORIES[provider];
   if (!familyFactory) {
@@ -126,7 +132,7 @@ function createAdapterForProvider(
       "UNKNOWN_PROVIDER",
     );
   }
-  return familyFactory(providerId, env, overrideApiKey);
+  return familyFactory(providerId, env, overrideApiKey, fetch);
 }
 
 const providerRegistryService = new ProviderRegistryService();
@@ -137,11 +143,12 @@ const ADAPTER_FAMILY_FACTORIES: Record<
     providerId: string | undefined,
     env: Env,
     overrideApiKey: string,
+    fetch?: typeof globalThis.fetch,
   ) => ProviderAdapter
 > = {
-  "anthropic-native": (_providerId, env, overrideApiKey) =>
-    createAnthropicAdapter(env, overrideApiKey),
-  "openai-compatible": (providerId, env, overrideApiKey) => {
+  "anthropic-native": (_providerId, env, overrideApiKey, fetch) =>
+    createAnthropicAdapter(env, overrideApiKey, fetch),
+  "openai-compatible": (providerId, env, overrideApiKey, fetch) => {
     if (!providerId) {
       throw new ValidationError(
         "OpenAI-compatible runtime dispatch requires an explicit provider ID.",
@@ -160,9 +167,11 @@ const ADAPTER_FAMILY_FACTORIES: Record<
       overrideApiKey,
       providerEntry.baseUrl,
       providerId,
+      undefined,
+      fetch,
     );
   },
-  "google-native": (providerId, env, overrideApiKey) => {
+  "google-native": (providerId, env, overrideApiKey, fetch) => {
     const resolvedProviderId = providerId ?? "google";
     const providerEntry =
       providerRegistryService.getProvider(resolvedProviderId);
@@ -172,7 +181,7 @@ const ADAPTER_FAMILY_FACTORIES: Record<
         "INVALID_PROVIDER_SELECTION",
       );
     }
-    return createGoogleAdapter(env, overrideApiKey, providerEntry.baseUrl);
+    return createGoogleAdapter(env, overrideApiKey, providerEntry.baseUrl, undefined, fetch);
   },
   "custom-http": () => {
     throw new ValidationError(
