@@ -114,8 +114,9 @@ export async function evaluateWorkspaceBootstrap(
   prompt: string,
   repositoryContext: RepositoryContext | undefined,
   workspaceBootstrapper: WorkspaceBootstrapper | undefined,
-  options?: { force?: boolean },
+  options?: { force?: boolean; signal?: AbortSignal },
 ): Promise<WorkspaceBootstrapEvaluation> {
+  options?.signal?.throwIfAborted();
   if (!options?.force && !requiresWorkspaceBootstrap(prompt)) {
     return {
       status: "skipped",
@@ -164,6 +165,8 @@ export async function evaluateWorkspaceBootstrap(
       clonedDuringBootstrap: bootstrapResult.clonedDuringBootstrap ?? false,
     };
   } catch (error) {
+    // A transport AbortError alone is an ordinary bootstrap failure.
+    options?.signal?.throwIfAborted();
     const errorMessage =
       error instanceof Error ? error.message : "workspace bootstrap failed";
     const repoRef = describeRepositoryRef(repositoryContext);

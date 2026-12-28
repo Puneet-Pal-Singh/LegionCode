@@ -101,9 +101,16 @@ export async function finalizeCanonicalPlanTurn(params: {
       metadata: { terminalState: RUN_TERMINAL_STATES.FAILED_RUNTIME },
     });
   }
+  return finalizeInterruptedRun(run, deps, observed.output);
+}
+
+/** Project a confirmed interruption without publishing an assistant final. */
+export async function finalizeInterruptedRun(
+  run: Run, deps: RunCompletionDependencies, output: string,
+): Promise<Response> {
   const previousStatus = run.status;
   applyFinalRunStatus(run, run.id, "CANCELLED", []);
-  run.output = { content: observed.output, finalSummary: observed.output };
+  run.output = { content: output, finalSummary: output };
   run.metadata.terminalState = RUN_TERMINAL_STATES.INTERRUPTED;
   run.metadata.terminalMessage = { terminalState: RUN_TERMINAL_STATES.INTERRUPTED, outcomeCode: "INTERRUPTED" };
   recordLifecycleStep(run, "TERMINAL", "status=CANCELLED");
@@ -111,8 +118,6 @@ export async function finalizeCanonicalPlanTurn(params: {
   if (await deps.runRepo.updateUnlessStatus(run, ["PAUSED", "COMPLETED", "FAILED", "CANCELLED"])) {
     await deps.runEventRecorder.recordRunStatusChanged(previousStatus, run.status, RUN_WORKFLOW_STEPS.PLANNING, "canonical_turn_interrupted");
   }
-  // Partial output is already persisted by canonical lifecycle. Do not invent
-  // another assistant final merely because its read-only planner was stopped.
   return createStreamResponse("");
 }
 
