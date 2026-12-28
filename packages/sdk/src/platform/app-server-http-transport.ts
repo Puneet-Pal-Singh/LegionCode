@@ -13,6 +13,10 @@ import {
 // conditional write. The same operation occurs at different points on each host.
 export function cloudCheckoutTimeoutMs(request: AppServerRequest): number | undefined {
   switch (request.method) {
+    case "session/pullRequests":
+      // A pending publication can spend five seconds reconciling its receipt
+      // before the server verifies the PR with GitHub.
+      return 30_000;
     case "workspace/configuration/read":
       return request.params.includeEnvironments || request.params.checkRepositoryAccess ? 30_000 : undefined;
     case "workspace/configuration/update":
