@@ -168,7 +168,7 @@ function AccountGate() {
   }}>
     {message && <div className="lc-account-alert" role="alert">
       {message}
-      {failure === "github-mismatch" && <button onClick={chooseGitHubAccount}>Switch GitHub account</button>}
+      {(failure === "github-mismatch" || failure === "restore-failed") && <button onClick={chooseGitHubAccount}>Choose linked GitHub account</button>}
       <button onClick={dismissError}>Dismiss</button>
     </div>}
     {user.cloudAccess ? <GitHubContextProvider><AppContent /></GitHubContextProvider>

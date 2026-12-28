@@ -87,7 +87,7 @@ export async function removeConnection(owner: string, method: SignInProvider | "
 
 // A top-level form POST binds this action to the signed-in app and lets
 // the browser follow the OAuth redirect without exposing credentials to JS.
-function requestRepositoryAccess(selectAccount: boolean, mode: "restore" | "reauthorize" = "reauthorize") {
+function requestRepositoryAccess(selectAccount: boolean, mode: "restore" | "reauthorize") {
   const form = document.createElement("form");
   form.method = "post";
   form.action = BRAIN_API_URL + "/auth/github/" + mode;
@@ -108,11 +108,11 @@ export function restoreGitHubAccess() {
 }
 
 export function initiateGitHubReauthorization() {
-  requestRepositoryAccess(false);
+  requestRepositoryAccess(false, "reauthorize");
 }
 
 export function chooseGitHubAccount() {
-  requestRepositoryAccess(true);
+  requestRepositoryAccess(true, "restore");
 }
 
 /**

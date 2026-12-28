@@ -81,7 +81,8 @@ export async function beginOAuth(
     if (options.restoreOnly) {
       authUrl.searchParams.delete("scope");
       authUrl.searchParams.set("allow_signup", "false");
-    } else if (options.selectAccount) authUrl.searchParams.set("prompt", "select_account");
+    }
+    if (!google && options.selectAccount) authUrl.searchParams.set("prompt", "select_account");
 
     return new Response(null, {
       status: options.desktopRequestId || request.method === "POST" ? 303 : 302,
