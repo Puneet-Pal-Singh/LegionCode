@@ -163,6 +163,7 @@ interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessi
   cleanupAttempts?: number;
   cleanupFailureCode?: "SANDBOX_CLEANUP_FAILED" | "ORIGINAL_COMMAND_CLOSURE_UNKNOWN";
   cleanupRetryAt?: number;
+  recoveryExhausted?: boolean;
   cleanupInProgress?: boolean;
 }
 
@@ -1563,10 +1564,48 @@ export class AgentRuntime extends DurableObject<Env> {
     return originalOperation;
   }
 
+  /** No runtime composition, lease acquisition or commands on this read path. */
+  async observeBuildReservation(sessionId: string, lease: SandboxExecutionLease,
+    token: string, expiresAt: number): Promise<string> {
+    this.assertProductPlane();
+    const scope = lease.workspaceScope;
+    const unavailable = () => new Error("Build reservation unavailable");
+    const assertOwner = async () => {
+      const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
+      if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) ||
+          row.cleanupInProgress || row.recoveryExhausted || row.originalCheckout || row.planAccess ||
+          hasExecutionDomain(row) || row.nativeSandboxBinding || row.nativeCheckoutIntent ||
+          row.nativeWorkspace || row.nativeCommand || row.nativeCheckout ||
+          !token || token !== row.token || expiresAt !== row.expiresAt || !(expiresAt > Date.now()) ||
+          !(lease.expiresAt > Date.now()) || lease.owner !== sessionId || lease.mutationMode !== "serialized" ||
+          row.runId !== scope.runId || !sameWorkspaceScope(row.workspaceScope, scope) ||
+          !sameSandboxExecutionLease(row.lease, lease)) throw unavailable();
+    };
+    if (![sessionId, lease.leaseId, lease.correlationId, scope.runId, scope.workspaceId,
+          scope.threadId, scope.turnId, scope.runAttemptId, scope.root].every(value => typeof value === "string" && value.trim()) ||
+        !Number.isSafeInteger(expiresAt) || !Number.isSafeInteger(lease.expiresAt)) throw unavailable();
+    if (!Number.isSafeInteger(lease.generation) || lease.generation < 0 ||
+        lease.sandboxId !== await createSandboxId(scope.workspaceId, scope.runAttemptId, lease.generation))
+      throw unavailable();
+    await assertOwner();
+    const box = this.env.Sandbox.getByName(lease.sandboxId);
+    const generation = await box.observeBuildReservation(lease.sandboxId);
+    if (!generation) throw unavailable();
+    // Keep the physical nonce private and prevent transfer across credentials or attempts.
+    const bytes = new TextEncoder().encode(JSON.stringify(["build-v1", generation, sessionId, token, expiresAt,
+      lease.leaseId, lease.sandboxId, lease.generation, lease.correlationId, lease.expiresAt,
+      scope.runId, scope.workspaceId, scope.threadId, scope.turnId, scope.runAttemptId, scope.root]));
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    if (generation !== await box.observeBuildReservation(lease.sandboxId)) throw unavailable();
+    await assertOwner();
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  }
+
   async executeTask(
     sessionId: string,
     input: TaskExecutionInput,
     hooks?: TaskExecutionHooks,
+    buildObservation?: { proof: string; token: string; expiresAt: number },
   ): Promise<TaskExecutionResult> {
     this.assertProductPlane();
     if (!input.lease) {
@@ -1631,6 +1670,14 @@ export class AgentRuntime extends DurableObject<Env> {
           message: "The persisted sandbox lease is unavailable for execution",
         },
       };
+    }
+    if (buildObservation) {
+      // The legacy runtime cache is keyed only by workspace and attempt.
+      if (!input.borrowedLease || input.action !== "git.execute" || input.params.action !== "git_status" ||
+          !sameSandboxExecutionLease(execution.runtime.lease, input.lease) ||
+          buildObservation.proof !== await this.observeBuildReservation(sessionId, input.lease,
+            buildObservation.token, buildObservation.expiresAt))
+        throw new Error("Build status reservation changed");
     }
     const { runtime, nativeDomain } = execution;
     const commandKey = `${input.lease.leaseId}:${input.taskId}`;
