@@ -7,10 +7,15 @@ export interface RestoreOperation {
   dispatch(phase: "preview" | "apply", index: string): Promise<void>;
 }
 
-async function runProbe(git: GitCommandExecutor, cwd: string, args: string[], index?: string) {
+async function runProbe(
+  git: GitCommandExecutor,
+  cwd: string,
+  args: string[],
+  environment?: { GIT_INDEX_FILE: string },
+) {
   const result = await git.execute({
     args, cwd, timeoutMs: 20_000, readOnlyProbe: true,
-    environment: index ? { GIT_INDEX_FILE: restoreIndex(index) } : undefined,
+    environment,
   });
   if (result.exitCode !== 0 || result.indexPublication === "indeterminate")
     throw new Error("Original Git command unconfirmed");
@@ -63,8 +68,7 @@ export async function restoreOriginalProgress(
   const { snapshot, baseTreeSha, checkoutId } = operation.evidence;
   const { baseCommitSha, terminalTreeSha } = snapshot;
   const cwd = workspace.filesystemRoot;
-  const run = (args: string[], isolated = false) =>
-    runProbe(git, cwd, args, isolated ? index : undefined);
+  const run: Probe = args => runProbe(git, cwd, args);
   const pinnedIndex = async () => {
     await assertPinnedCheckout(run, cwd, checkoutId, baseCommitSha, baseTreeSha);
     const hash = await run(["hash-object", "--no-filters", ".git/index"]);
@@ -74,14 +78,15 @@ export async function restoreOriginalProgress(
   const original = await pinnedIndex();
   await assertCleanCheckout(run);
   const index = await operation.reserveIndex();
+  const isolated: Probe = args => runProbe(git, cwd, args, { GIT_INDEX_FILE: restoreIndex(index) });
   // Preview against the authorized tree. Neither phase opens the user's
   // index for writing, even when the patch adds or removes files.
-  await run(["read-tree", baseTreeSha], true);
+  await isolated(["read-tree", baseTreeSha]);
   await operation.dispatch("preview", index);
-  if (await run(["write-tree"], true) !== terminalTreeSha + "\n")
+  if (await isolated(["write-tree"]) !== terminalTreeSha + "\n")
     throw new Error("Saved progress preview mismatch");
-  await run(["read-tree", baseTreeSha], true);
-  await run(["update-index", "--refresh"], true);
+  await isolated(["read-tree", baseTreeSha]);
+  await isolated(["update-index", "--refresh"]);
   await assertCleanCheckout(run);
   if (await pinnedIndex() !== original) throw new Error("Original index changed");
   await operation.dispatch("apply", index);
