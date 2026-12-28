@@ -1,6 +1,7 @@
 import { z, type ZodSchema } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import type { CoreMessage, CoreTool } from "ai";
+import { LLMUnusableResponseError } from "../../llm/LLMGateway.js";
 import type { LLMUsage } from "../../cost/types.js";
 import type {
   GenerationParams,
@@ -110,20 +111,23 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
 
   async generate(params: GenerationParams): Promise<GenerationResult> {
     const model = this.resolveModel(params.model);
-    const payload = await requestResponsesCompletion({
+    const raw = await requestResponsesCompletion({
       endpoint: this.endpoint,
       apiKey: this.apiKey,
       body: buildResponsesRequestBody(params, model),
       signal: params.signal,
     });
+    const payload = parseResponsesPayload(raw, { provider: this.provider, model });
     const usage = normalizeResponsesUsage(payload.usage, this.provider, model);
-    if (payload.status === "incomplete") return incompleteResult(payload, usage);
+    if (payload.status === "incomplete") return incompleteResult(payload, usage, "buffered");
 
+    const toolCalls = finalToolCalls(payload, "buffered");
+    if (!toolCalls) throw invalidBufferedResponse(usage);
     return {
       content: extractResponsesText(payload),
       usage,
       finishReason: payload.status,
-      toolCalls: extractResponsesToolCalls(payload.output),
+      toolCalls: toolCalls.length ? toolCalls : undefined,
       transcriptParts: extractResponsesReasoningSummary(payload.output),
     };
   }
@@ -145,7 +149,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
           { code: "INVALID_PROVIDER_CONFIGURATION", retryable: false });
       }
       const model = this.resolveModel(params.model);
-      const payload = await requestResponsesCompletion({
+      const payload = parseResponsesPayload(await requestResponsesCompletion({
         endpoint: this.endpoint,
         apiKey: this.apiKey,
         body: {
@@ -153,7 +157,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
           text: { format: { type: "json_schema", name: "legioncode_response", schema: jsonSchema, strict: false } },
         },
         signal: params.signal,
-      });
+      }));
       const usage = normalizeResponsesUsage(payload.usage, this.provider, model);
       // A received completion can be billable even if its object is rejected.
       onUsage?.(usage);
@@ -239,18 +243,19 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
             incompleteTool = true;
             continue;
           }
-          const call = completeStreamToolCall(item);
-          const previous = calls.get(call.toolCallId!);
+          const call = completeToolCall(item, "stream");
+          if (!call) throw invalidResponsesStream();
+          const previous = calls.get(call.toolCallId);
           if (previous) {
             if (JSON.stringify(previous) !== JSON.stringify(call))
               throw invalidResponsesStream();
             continue;
           }
-          calls.set(call.toolCallId!, call);
+          calls.set(call.toolCallId, call);
           yield { type: "tool-call", toolCall: call };
         } else if (event.type === "response.incomplete") {
           const payload = parseResponsesPayload(event.response);
-          result = incompleteResult(payload, normalizeResponsesUsage(payload.usage, this.provider, model));
+          result = incompleteResult(payload, normalizeResponsesUsage(payload.usage, this.provider, model), "stream");
           break;
         } else if (event.type === "response.completed") {
           const parsed = ResponsesPayloadSchema.safeParse(event.response);
@@ -263,16 +268,12 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
           ) {
             throw invalidResponsesStream();
           }
-          const finalCalls = payload.output
-            .filter((item) => item.type === "function_call")
-            .map(completeStreamToolCall);
+          const finalCalls = finalToolCalls(payload, "stream");
           if (
-            new Set(finalCalls.map((call) => call.toolCallId)).size !==
-              finalCalls.length ||
-            finalCalls.length !== calls.size ||
+            !finalCalls || finalCalls.length !== calls.size ||
             finalCalls.some(
               (call) =>
-                JSON.stringify(calls.get(call.toolCallId!)) !==
+                JSON.stringify(calls.get(call.toolCallId)) !==
                 JSON.stringify(call),
             )
           ) {
@@ -349,9 +350,16 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
 
 /** A token stop can arrive during reasoning or a function call. Preserve
  * billable usage without exposing a partial answer or executable arguments. */
-function incompleteResult(payload: ResponsesPayload, usage: LLMUsage): GenerationResult {
+function incompleteResult(
+  payload: ResponsesPayload,
+  usage: LLMUsage,
+  mode: "buffered" | "stream",
+): GenerationResult {
   if (payload.status === "incomplete" && payload.incomplete_details?.reason === "max_output_tokens") {
     return { content: "", finishReason: "max_output_tokens", usage };
+  }
+  if (mode === "buffered" && payload.output?.some(item => item.type === "function_call")) {
+    throw invalidBufferedResponse(usage);
   }
   throw new ProviderError(
     "openai-responses",
@@ -412,25 +420,54 @@ function invalidResponsesStream(): ProviderError {
   );
 }
 
-function completeStreamToolCall(
-  item: ResponsesOutputItem,
-): NonNullable<GenerationResult["toolCalls"]>[number] {
-  if (
-    item.status !== "completed" ||
-    !item.call_id ||
-    !item.name ||
-    typeof item.arguments !== "string"
-  ) {
-    throw invalidResponsesStream();
+function invalidBufferedResponse(usage: LLMUsage): LLMUnusableResponseError {
+  const counts = { ...usage };
+  delete counts.raw;
+  return Object.assign(new LLMUnusableResponseError({
+    providerId: usage.provider,
+    modelId: usage.model,
+    anomalyCode: "INVALID_RESPONSE_CONTRACT",
+    usage: counts,
+  }), { retryable: false });
+}
+
+// Validate the entire final batch before exposing any buffered calls.
+function finalToolCalls(payload: ResponsesPayload, mode: "buffered" | "stream") {
+  const calls = [];
+  const callIds = new Set<string>();
+  const itemIds = new Set<string>();
+  for (const item of payload.output ?? []) {
+    if (item.type !== "function_call") continue;
+    if (
+      (payload.status !== undefined && payload.status !== "completed") ||
+      payload.error != null || payload.incomplete_details != null
+    ) return null;
+    const call = completeToolCall(item, mode);
+    if (!call || callIds.has(call.toolCallId)) return null;
+    callIds.add(call.toolCallId);
+    if (item.id !== undefined) {
+      if (!item.id || item.id.trim() !== item.id || itemIds.has(item.id)) return null;
+      itemIds.add(item.id);
+    }
+    calls.push(call);
   }
+  return calls;
+}
+
+function completeToolCall(item: ResponsesOutputItem, mode: "buffered" | "stream") {
+  if (
+    (item.status !== "completed" && (mode === "stream" || item.status !== undefined)) ||
+    !item.call_id || item.call_id.trim() !== item.call_id ||
+    !item.name || item.name.trim() !== item.name ||
+    typeof item.arguments !== "string"
+  ) return null;
   let args: unknown;
   try {
     args = JSON.parse(item.arguments);
   } catch {
-    throw invalidResponsesStream();
+    return null;
   }
-  if (!args || typeof args !== "object" || Array.isArray(args))
-    throw invalidResponsesStream();
+  if (!args || typeof args !== "object" || Array.isArray(args)) return null;
   return { toolCallId: item.call_id, toolName: item.name, args };
 }
 
@@ -524,7 +561,7 @@ async function requestResponsesCompletion(input: {
   apiKey: string;
   body: Record<string, unknown>;
   signal?: AbortSignal;
-}): Promise<ResponsesPayload> {
+}): Promise<unknown> {
   if (input.signal?.aborted) {
     throw new ProviderError(
       "openai-responses",
@@ -567,7 +604,7 @@ async function requestResponsesCompletion(input: {
         },
       );
     }
-    return parseResponsesPayload(payload);
+    return payload;
   } catch (error) {
     if (error instanceof ProviderError) {
       throw error;
@@ -720,9 +757,25 @@ function stringifyCoreMessageContent(content: CoreMessage["content"]): string {
   return JSON.stringify(content);
 }
 
-function parseResponsesPayload(payload: unknown): ResponsesPayload {
+function parseResponsesPayload(
+  payload: unknown,
+  buffered?: { provider: string; model: string },
+): ResponsesPayload {
   const parsed = ResponsesPayloadSchema.safeParse(payload);
   if (!parsed.success) {
+    // Invalid tool fields can fail schema validation before the batch is read.
+    if (buffered) {
+      const receipt = ResponsesPayloadSchema.pick({ usage: true }).extend({
+        output: z.array(z.unknown()),
+      }).safeParse(payload);
+      if (receipt.success && receipt.data.output.some(item =>
+        item && typeof item === "object" && "type" in item && item.type === "function_call"
+      )) {
+        throw invalidBufferedResponse(normalizeResponsesUsage(
+          receipt.data.usage, buffered.provider, buffered.model,
+        ));
+      }
+    }
     throw new ProviderError(
       "openai-responses",
       "Responses payload failed schema validation.",
@@ -746,19 +799,6 @@ function extractResponsesText(payload: ResponsesPayload): string {
       .filter((text): text is string => typeof text === "string")
       .join("") ?? ""
   );
-}
-
-function extractResponsesToolCalls(
-  output: ResponsesOutputItem[] | undefined,
-): GenerationResult["toolCalls"] {
-  const toolCalls = output
-    ?.filter((item) => item.type === "function_call" && item.name)
-    .map((item) => ({
-      toolCallId: item.call_id ?? item.id,
-      toolName: item.name ?? "",
-      args: parseToolArguments(item.arguments),
-    }));
-  return toolCalls && toolCalls.length > 0 ? toolCalls : undefined;
 }
 
 function extractResponsesReasoningSummary(
@@ -892,17 +932,6 @@ function stringifyToolResult(value: unknown): string {
     return value;
   }
   return JSON.stringify(value ?? null);
-}
-
-function parseToolArguments(value: unknown): unknown {
-  if (typeof value !== "string") {
-    return value ?? {};
-  }
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return {};
-  }
 }
 
 function normalizeResponsesUsage(
