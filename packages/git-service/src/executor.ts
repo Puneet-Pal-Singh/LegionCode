@@ -46,6 +46,7 @@ export interface GitCommandExecutor {
 export {
   gitIndexTransactionArgs,
   gitCommandRunnerArgs,
+  gitRestoreIndexRunnerArgs,
   gitReviewedPackRunnerArgs,
   gitProtectedWorktreeSnapshotRunnerArgs,
   gitProtectedWorktreeDiffRunnerArgs,

@@ -1,4 +1,5 @@
-import { captureGitWorkspaceSnapshot, type GitCommandExecutor } from "@repo/git-service";
+import { captureGitWorkspaceSnapshot, type GitCommandExecutor, type GitSnapshotInput } from "@repo/git-service";
+import type { SandboxGitCommandExecutor } from "./SandboxGitCommandExecutor";
 import { restoreIndex, type OriginalRestore } from "../../schemas/original-restore";
 
 export interface RestoreOperation {
@@ -47,17 +48,22 @@ async function assertCleanCheckout(run: Probe) {
 
 // A worktree snapshot uses a disposable index. Its tree alone cannot
 // establish that the checkout's real index is safe for restoration.
-export async function verifyRestoreBase(
-  git: GitCommandExecutor,
-  cwd: string,
+export async function captureRestoreBase(
+  git: SandboxGitCommandExecutor,
+  input: GitSnapshotInput,
   checkoutId: string,
-  snapshot: { headSha: string; treeId: string },
 ) {
+  const cwd = input.workspace.filesystemRoot;
   if (cwd !== "/home/sandbox/checkouts/" + checkoutId)
     throw new Error("Restore checkout scope mismatch");
+  const original = await git.restoreIndexIdentity(cwd);
+  const snapshot = await captureGitWorkspaceSnapshot(git, input);
   const run: Probe = args => runProbe(git, cwd, args);
   await assertPinnedCheckout(run, cwd, checkoutId, snapshot.headSha, snapshot.treeId);
   await assertCleanCheckout(run);
+  if (await git.restoreIndexIdentity(cwd) !== original)
+    throw new Error("Restore index changed during preflight");
+  return snapshot;
 }
 
 export async function restoreOriginalProgress(

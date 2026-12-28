@@ -26,7 +26,7 @@ import {
   withToolboxCommandContext,
 } from "./security/ToolboxCommandContext";
 import { SandboxGitCommandExecutor } from "./git/SandboxGitCommandExecutor";
-import { restoreOriginalProgress, verifyRestoreBase, type RestoreOperation } from "./git/OriginalRestore";
+import { restoreOriginalProgress, captureRestoreBase, type RestoreOperation } from "./git/OriginalRestore";
 import { clonePinnedWorkspace } from "@repo/git-service/pinned-checkout";
 
 const GIT_ACTIONS = [
@@ -655,23 +655,14 @@ export class GitPlugin implements IPlugin {
     runId: string,
     restoreCheckoutId?: string,
   ): Promise<PluginResult> {
-    const gitService = this.createGitService(
-      sandbox,
-      toolboxContext,
-      "git.worktree_snapshot",
-    );
-    const snapshot = await gitService.captureSnapshot({
+    const git = new SandboxGitCommandExecutor(sandbox, toolboxContext, "git.worktree_snapshot");
+    const input = {
       workspace: { runId, filesystemRoot: worktree },
       snapshotKey: `turn-${crypto.randomUUID()}`,
-    });
-    if (restoreCheckoutId) {
-      await verifyRestoreBase(
-        new SandboxGitCommandExecutor(sandbox, toolboxContext, "git.worktree_snapshot"),
-        worktree,
-        restoreCheckoutId,
-        snapshot,
-      );
-    }
+    };
+    const snapshot = restoreCheckoutId
+      ? await captureRestoreBase(git, input, restoreCheckoutId)
+      : await new DefaultGitService(git).captureSnapshot(input);
     return {
       success: true,
       output: JSON.stringify({
