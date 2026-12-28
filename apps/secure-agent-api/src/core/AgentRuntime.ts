@@ -2,6 +2,7 @@ import { SavedPlanReceiptSchema, type SavedPlanReceipt } from "@repo/worker-prot
 import { SavedPlanRequestSchema, validateSavedPlan, type SavedPlanRequest } from "../schemas/http-api";
 import { prepareSavedPlan, publishedSandbox, restoreOperation } from "../plugins/git/SavedPlan";
 import type { PlanAccess } from "../runtime/Sandbox";
+import { isEmergencyModeActive } from "../services/LaunchSafetyService";
 import { createRuntimeEventClient, PlanProducerDenied, publishTaskEvent } from "../services/runtime-events/InternalRuntimeEventClient";
 import { resolveScopedWorkspaceRoot } from "../plugins/security/WorkspaceScope";
 import { OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema, verifyOriginalRestore,
@@ -1918,7 +1919,11 @@ export class AgentRuntime extends DurableObject<Env> {
     );
   }
 
-  async savedPlan(secret: string, raw: SavedPlanRequest, sessionId: string, token: string) {
+  #assertPlanLaunch() {
+    if (isEmergencyModeActive(this.env)) throw new Error("Plan launch suspended");
+  }
+
+  async savedPlan(secret: string, raw: SavedPlanRequest, sessionId = "", token = "") {
     this.assertProductPlane();
     const request = SavedPlanRequestSchema.parse(raw);
     const { intent } = request;
@@ -1942,7 +1947,11 @@ export class AgentRuntime extends DurableObject<Env> {
       if (prior && prior.requestId !== requestId) throw new Error("Plan identity changed");
       if (request.action === "lookup") {
         if (!prior) return { absent: true, requestId };
-        if (prior.state === "verified") return { verified: prior };
+        if (prior.state === "verified") {
+          if (!token) return { requiresLaunch: true };
+          this.#assertPlanLaunch();
+          return { verified: prior };
+        }
         if (prior.state !== "published") throw new Error("No published Plan");
         const row = await this.getExecutionSession(prior.receipt.sessionId);
         if (!row?.planAccess || row.lease.expiresAt <= Date.now() ||
@@ -1962,6 +1971,7 @@ export class AgentRuntime extends DurableObject<Env> {
       if (prior || !token || !/^sess_[0-9]+_[a-f0-9]{16}$/.test(sessionId) || [...bindings.values()].some(row => isQualificationRecord(row) ||
           row.lease.owner === sessionId || workspaceLeaseKey(row.lease) === workspaceLeaseKey(lease)))
         throw new Error("Plan attempt already used");
+      this.#assertPlanLaunch();
       // Neither credentials nor patch bytes belong in the durable claim.
       await this.ctx.storage.put(key, { requestId, custody, state: "preparing" } satisfies PlanClaim);
       await this.ctx.storage.sync();
@@ -2066,6 +2076,7 @@ export class AgentRuntime extends DurableObject<Env> {
       if (current?.state !== "verified" || current.custody !== custody || current.requestId !== requestId ||
           current.generation !== generation || current.planAccess.accessId !== planAccess.accessId)
         throw new Error("Plan publication revoked");
+      this.#assertPlanLaunch();
       await box.publishPlan(custody, planAccess);
       try {
         await publisher.confirmPlan(runId, requestId);
@@ -2077,6 +2088,7 @@ export class AgentRuntime extends DurableObject<Env> {
       try {
         await this.ctx.storage.transaction(async tx => {
           await this.#ensurePlanAlarm(tx, expiresAt);
+          this.#assertPlanLaunch();
           await tx.put({
             [key]: { requestId, custody, generation, state: "published", receipt } satisfies PlanClaim,
             [this.getExecutionSessionKey(sessionId)]: { runId, taskId: "brain-session-" + brainSessionId,

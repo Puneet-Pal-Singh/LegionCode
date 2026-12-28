@@ -539,14 +539,18 @@ export async function handleSavedPlan(request: Request, runtime: Pick<AgentRunti
   const sessions = new URL(request.url).searchParams.getAll("session");
   if (!parsed.success || sessions.length !== 1 || sessions[0] !== parsed.data.intent.brainSessionId)
     return errorResponse("Invalid saved Plan request", "INVALID_REQUEST", 400);
-  // Lookup and Stop never launch work and must survive a launch shutoff.
-  if (parsed.data.action === "acquire") {
+  try {
+    // Read and Stop without credentials. Only verified, unpublished custody needs promotion.
+    if (parsed.data.action !== "acquire") {
+      const result = await runtime.savedPlan(secret, parsed.data);
+      if (!result || !("requiresLaunch" in result))
+        return jsonResponse(result ?? { stopped: true }, 200, { "Cache-Control": "private, no-store" });
+    }
     const denied = await authorizeLaunch();
     if (denied) return denied;
-  }
-  try {
     const receipt = await runtime.savedPlan(secret, parsed.data, generateSessionId(), generateToken());
-    return jsonResponse(receipt ?? { stopped: true }, 200, { "Cache-Control": "private, no-store" });
+    if (!receipt || "requiresLaunch" in receipt) throw new Error("Plan publication incomplete");
+    return jsonResponse(receipt, 200, { "Cache-Control": "private, no-store" });
   } catch {
     return errorResponse("Saved Plan unavailable or unconfirmed", "PLAN_UNAVAILABLE", 409);
   }
