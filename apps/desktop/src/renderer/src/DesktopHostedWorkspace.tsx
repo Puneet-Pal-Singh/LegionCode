@@ -233,7 +233,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
       if (!session && selectedWorkspaceId === workspaceId) await provider.refresh("reselect");
     });
   });
-  const { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
+  const { pickerOpen, openPicker, closePicker, restoreGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
     active, account, canOpen: Boolean(binding && !sessions.pendingCreation && !sessions.mutating), settings, setSettings,
   });
   const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
@@ -503,7 +503,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     />}
     {active && pickerOpen && metadataClient && binding ? <PickerModal>
       <AuthorizedRepositoryPicker accountId={binding.accountId} readPort={metadataClient}
-        onManageGitHubAccess={manageGitHubAccess}
+        onRestoreGitHubAccess={restoreGitHubAccess}
         onClose={closePicker} onRepoSelect={async (repo, selectedBranch) => {
           invalidateWelcomeHandoff();
           await sessions.selectWorkspace({ repository: { owner: repo.owner.login, name: repo.name }, selectedBranch });

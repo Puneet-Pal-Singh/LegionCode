@@ -117,17 +117,21 @@ export function AccountPanel({ section, onChooseRepository }: { section: Setting
     {section === "git" && <>
       <Row title="GitHub repositories" detail={!hasGitHub
         ? "Link GitHub first. You can grant repository access separately."
-        : !connected ? "GitHub sign-in is connected. LegionCode separately requests read and write access to public and private repositories for Cloud projects."
+        : !connected ? "GitHub sign-in is connected. Restore existing access first if you’ve used Cloud before."
         : user.githubScopes?.includes("repo")
           ? "Choose a repository to check access for this Cloud project. Local Git uses your existing setup."
           : "GitHub access is limited to public repositories. Local Git uses your existing setup."}>
         {hasGitHub && onChooseRepository ? action("Choose repository", onChooseRepository)
-          : hasGitHub ? action(connected ? "Reauthorize" : "Authorize on GitHub", account.connectGit)
+          : hasGitHub ? null
           : action("Link GitHub", () => account.link("github"))}
       </Row>
       {hasGitHub && <Row title="Restore existing GitHub access"
         detail="Check for repository permissions you already granted to LegionCode. This won’t request new permissions.">
         {action("Restore access", account.restoreGit)}
+      </Row>}
+      {hasGitHub && (!connected || !user.githubScopes?.includes("repo")) && <Row title="Authorize repositories"
+        detail="Only if you need new permissions. GitHub will request read and write access to public and private repositories.">
+        {action("Authorize on GitHub", account.connectGit)}
       </Row>}
       {connected && <Row title="Disconnect repositories" detail="Keep GitHub sign-in and agent connections.">
         {action("Disconnect", () => {
