@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, useRef, type SetStateAction } from "react";
-import { Github, Sparkles, Upload } from "lucide-react";
 import {
   GitCommitDialogView,
   pullRequestDefaults,
@@ -168,7 +167,6 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
             ? `Includes ${unstagedCount} unstaged`
             : "Staged changes only",
         enabled: true,
-        icon: Sparkles,
       },
       {
         id: "commit-and-push" as const,
@@ -177,7 +175,6 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
           ? "Create or use a branch, then push it"
           : "Select a GitHub repo first",
         enabled: Boolean(user && repo),
-        icon: Upload,
       },
       {
         id: "commit-and-pr" as const,
@@ -186,7 +183,6 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
           ? `Push branch and open PR to ${defaultBranch}`
           : "Select a GitHub repo first",
         enabled: Boolean(user && repo),
-        icon: Github,
       },
     ],
     [defaultBranch, includeUnstaged, repo, unstagedCount, user],

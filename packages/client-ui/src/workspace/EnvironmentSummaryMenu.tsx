@@ -1,3 +1,4 @@
+import { SummaryGitActions } from "./GitActionSplit.js";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { InspectionContext, InspectionMenu } from "./CloudInspection.js";
 import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
@@ -22,7 +23,6 @@ import {
   ChevronDown,
   FileDiff,
   GitBranch,
-  GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -370,9 +370,8 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
         detail={showTotals ? <ChangeStats {...totals} /> : undefined} />}
       {repo && branchEnabled && <BranchAction repo={repo} branch={branch} onToggle={onOpenBranch}
         enabled expanded={props.isBranchOpen} readOnly={props.readOnlyBranch} triggerRef={props.branchTriggerRef} />}
-      {onOpenCommit && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16}/>} label="Commit or push" onClick={onOpenCommit}/>}
-      {inspector.reviewDraft && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16} />}
-        label="Create GitHub draft PR" onClick={() => { props.onClose(); inspector.reviewDraft?.(); }} />}
+      {files.length > 0 && <SummaryGitActions commit={onOpenCommit}
+        draft={inspector.reviewDraft && (() => { props.onClose(); inspector.reviewDraft?.(); })} />}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;
@@ -397,9 +396,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
             readOnly={props.readOnlyBranch}
             triggerRef={props.branchTriggerRef}
           />
-          {onOpenCommit && files.length > 0 && (
-            <SummaryButton icon={<GitCommitHorizontal size={16} />} label="Commit or push" onClick={onOpenCommit} />
-          )}
+          {files.length > 0 && <SummaryGitActions commit={onOpenCommit} />}
           {openReview && (
             <SummaryButton icon={<FileDiff size={16} />} label="Review changes" onClick={openReview}
               detail={showTotals ? <ChangeStats {...totals} /> : undefined} />
