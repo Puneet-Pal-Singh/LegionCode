@@ -126,6 +126,9 @@ export function useConversationInputCommands(input: {
           live.onRunIdChange?.(receipt.runId);
           live.commitScope(nextScope);
         }
+        if (sameAttempt && receipt.status === "unconfirmed") {
+          live.setError("Your steering input was saved. The turn ended before application was confirmed. Check its history before sending more.");
+        }
         if (sameThread && live.inputVersionRef.current === capturedDraftVersion &&
             live.latestInputRef.current === capturedText) {
           live.clearInput();

@@ -160,9 +160,11 @@ export class GitHubAPIClient {
     type: "all" | "owner" | "member" = "all",
     sort: "created" | "updated" | "pushed" | "full_name" = "updated",
     perPage: number = 30,
+    page: number = 1,
   ): Promise<Repository[]> {
+    if (!Number.isSafeInteger(page) || page < 1) throw new Error("Invalid repository page");
     return this.request(
-      `/user/repos?type=${type}&sort=${sort}&per_page=${perPage}`,
+      `/user/repos?type=${type}&sort=${sort}&per_page=${normalizePageSize(perPage)}&page=${page}`,
     );
   }
 
@@ -253,6 +255,31 @@ export class GitHubAPIClient {
     }>(`/repos/${owner}/${repo}/git/trees/${encodedSha}?recursive=1`);
 
     return response.tree;
+  }
+
+  /** Create only unreferenced objects. A separate approval owner controls ref creation. */
+  async createReviewedCommit(
+    repositoryId: number, base: { sha: string; tree: string }, expectedTree: string,
+    files: readonly { path: string; content: string }[],
+    author: { name: string; email: string; date: string }, message: string, signal: AbortSignal,
+  ): Promise<string> {
+    if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0 || !files.length ||
+        ![base.tree, base.sha, expectedTree].every(value => /^[a-f0-9]{40}$/u.test(value)) ||
+        expectedTree === base.tree) throw new Error("Invalid reviewed GitHub snapshot");
+    const root = `/repositories/${repositoryId}/git`;
+    const tree = await this.request<{ sha: string }>(root + "/trees", {
+      method: "POST", redirect: "error", signal,
+      body: JSON.stringify({ base_tree: base.tree,
+        tree: files.map(({ path, content }) => ({ path, content, mode: "100644", type: "blob" })) }),
+    });
+    if (tree.sha !== expectedTree) throw new Error("GitHub tree differs from the reviewed snapshot");
+    const commit = await this.request<GitCommit & { parents: { sha: string }[] }>(root + "/commits", {
+      method: "POST", redirect: "error", signal,
+      body: JSON.stringify({ message, tree: expectedTree, parents: [base.sha], author, committer: author }),
+    });
+    if (commit.tree.sha !== expectedTree || commit.parents.length !== 1 || commit.parents[0]?.sha !== base.sha ||
+        !/^[a-f0-9]{40}$/u.test(commit.sha)) throw new Error("GitHub commit verification failed");
+    return commit.sha;
   }
 
   /**

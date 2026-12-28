@@ -7,6 +7,7 @@ import {
   toPublicProtocolError,
   type HarnessActivityMeasuredPayload,
   type HarnessProviderLimitNotifiedPayload,
+  type ObservedDelegation,
   JsonRecordSchema,
   type ApprovalId,
   type ItemId,
@@ -1092,6 +1093,12 @@ export class RuntimeLifecycleCoordinator {
     }));
   }
 
+  async recordObservedDelegation(payload: ObservedDelegation): Promise<void> {
+    await this.enqueue(async () => this.emit({
+      type: "delegation.observed", payload,
+    }));
+  }
+
   private assertHarnessMeasurementScope(value: { threadId: ThreadId; turnId: TurnId; runAttemptId: RunAttemptId }): void {
     if (value.threadId !== this.options.threadId || value.turnId !== this.options.turnId || value.runAttemptId !== this.options.runAttemptId)
       throw new Error("Harness measurement does not belong to this canonical attempt");
@@ -1194,7 +1201,7 @@ export class RuntimeLifecycleCoordinator {
   async declineToolCall(toolCallId: ToolCallId, _reason: string): Promise<void> {
     // Caller diagnostics never become the public catalog reason.
     void _reason;
-    const reason = toPublicProtocolError({ code: "policy_denied" }).message;
+    const reason = toPublicProtocolError({ code: "policy_denied", details: { reason: "approval_denied" } }).message;
     await this.enqueue(async () =>
       this.settleToolCall(toolCallId, "declined", { reason }),
     );

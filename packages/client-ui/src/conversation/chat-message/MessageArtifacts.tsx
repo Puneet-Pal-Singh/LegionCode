@@ -1,5 +1,6 @@
 import type { Message } from "@ai-sdk/react";
 import { z } from "zod";
+import { DocumentCards, type ReplyDocument } from "./DocumentCards.js";
 import { ArtifactPreview } from "../ArtifactPreview.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
@@ -28,11 +29,16 @@ export function MessageArtifacts({
         status: invocation.state,
       })) ?? [];
 
-  return calls.map((call, index) => {
+  const documents: ReplyDocument[] = [];
+  const previews = calls.map((call, index) => {
       const args = toArtifactArgs(call.args);
       const path = args.path || "untitled";
       const content = args.content;
       if (content === undefined || content === "") return null;
+      if (call.status === "result" && typeof content === "string" && /\.(html?|md)$/iu.test(path)) {
+        documents.push({ name: path.split(/[\\/]/u).pop() || path, source: content });
+        return null;
+      }
       return (
         <ArtifactPreview
           key={call.toolCallId || `tool-${index}`}
@@ -40,10 +46,11 @@ export function MessageArtifacts({
           content={content}
           loadContent={loadArtifactContent}
           status={call.status}
-          onOpen={onArtifactOpen ?? (() => undefined)}
+          onOpen={onArtifactOpen}
         />
       );
     });
+  return <>{previews}{documents.length > 0 && <DocumentCards documents={documents} open={onArtifactOpen} />}</>;
 }
 
 function toArtifactArgs(value: unknown): {

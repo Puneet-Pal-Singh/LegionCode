@@ -147,6 +147,8 @@ const config: Configuration = {
     "!**/node_modules/{@pierre,@shikijs,@xterm}/*/**/*",
     "!**/node_modules/{framer-motion,motion-dom,motion-utils,tailwind-merge}/**/*",
     "!**/node_modules/{prismjs,highlight.js,refractor,oniguruma-to-es,oniguruma-parser}/**/*",
+    // Linked workspace logs can change size while ASAR offsets are being computed.
+    "!**/node_modules/**/.turbo/**/*",
     // Declaration files are consumed at type-check time only.
     "!**/node_modules/**/*.d.{ts,mts,cts}",
     // Keep native binaries and loaders. Compilation sources are build inputs.

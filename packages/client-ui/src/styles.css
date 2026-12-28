@@ -284,8 +284,19 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
 .lc-workspace-topbar-title { display: flex; align-items: center; gap: 0.75rem; min-width: 0; max-width: 52vw; overflow: hidden; margin: 0; color: var(--lc-color-text-primary); font-size: var(--lc-text-body); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .lc-workspace-topbar-spacer { flex: 1; }
 .lc-workspace-content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+.lc-summary-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: start;
+  mask-image: linear-gradient(to right, black calc(100% - 1.25em), transparent);
+}
+.lc-summary-title:dir(rtl) {
+  mask-image: linear-gradient(to left, black calc(100% - 1.25em), transparent);
+}
 .lc-workspace-summary-layout {
-  --lc-summary-card-width: 288px;
+  --lc-summary-card-width: 300px;
   --lc-summary-chat-min-width: 40rem;
   --lc-summary-card-clearance: 2rem;
   --lc-summary-edge-gap: 0.75rem;
@@ -551,6 +562,11 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
 }
 .composer-surface textarea::placeholder { color: var(--lc-color-text-secondary); }
 .lc-composer-welcome-surface textarea { min-height: 3.5rem; }
+/* Fade only the transcript. At scroll origin even the first line stays fully visible. */
+[data-thread-surface] > [data-transcript] {
+  scroll-padding-top: 2rem;
+  mask-image: linear-gradient(to bottom, transparent, black min(2rem, var(--lc-transcript-edge, 0px)));
+}
 .lc-composer-toolbar { container: lc-composer-toolbar / inline-size; margin-top: 1rem; }
 .lc-composer-toolbar button { font-size: var(--lc-text-body); }
 .lc-composer-toolbar button:focus-visible { outline: 1px solid var(--lc-color-focus); outline-offset: -2px; }

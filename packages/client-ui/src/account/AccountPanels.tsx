@@ -130,7 +130,7 @@ export function AccountPanel({ section, onChooseRepository }: { section: Setting
         })}
       </Row>}
     </>}
-    {section === "cloud" && <section className="lc-preference-group">
+    {(section === "account" || section === "cloud") && <section className="lc-preference-group">
       <h3>Cloud access</h3>
       <div className="lc-preference-rows">
         <Row title={label} detail={offline ? "Offline. Reconnect to check access." : user.cloudAccess
@@ -139,7 +139,7 @@ export function AccountPanel({ section, onChooseRepository }: { section: Setting
         </Row>
       </div>
     </section>}
-    {offline && section !== "cloud" && <p className="lc-settings-note">Offline · Account details may be out of date.</p>}
+    {offline && section !== "account" && section !== "cloud" && <p className="lc-settings-note">Offline · Account details may be out of date.</p>}
     {(failure || account.error) && <p className="lc-settings-note" role="alert">
       {failure || account.error}
       {section === "account" && <> Need help?{" "}

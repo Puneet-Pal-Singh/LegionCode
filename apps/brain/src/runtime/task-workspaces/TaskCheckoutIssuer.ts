@@ -1,6 +1,6 @@
 import { SavedPlanIntentSchema, savedPlanCheckoutId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { ExecutionService } from "../../services/ExecutionService";
-import { matchesFreshPlanBase, matchesResumeBase, matchesResumeRepository, pin, readChatPin } from "./CloudCheckout";
+import { matchesFreshPlanBase, matchesResumeBase, matchesResumeRepository, readChatPin, type CloudCheckoutPin } from "./CloudCheckout";
 import { toPersistedReference, validateNativeOriginalSessionReference } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { nativeCheckoutBootstrapIntent, bootstrapNativeCheckoutBeforeReady } from "./NativeCheckoutBootstrap";
 import type { NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -92,6 +92,8 @@ type BeforeNewTaskCheckout = () => Promise<(() => void) | undefined>;
 
 interface TaskCheckoutCommonIssueOptions {
   readonly planGuard?: PlanGuard;
+  /** Server-owned frozen selection, never derived from a provider or request body. */
+  readonly selection?: CloudCheckoutPin;
   readonly resumeSnapshot?: ResumeWorkspaceSnapshotRef;
   readonly failureCleanup?: (receipt: NativePreparationCleanupReceipt) => void;
 }
@@ -195,6 +197,7 @@ export class TaskCheckoutIssuer {
         ? Object.freeze({
             failureCleanup,
             planGuard: options.planGuard,
+            selection: options.selection,
             resumeSnapshot: options.resumeSnapshot
               ? Object.freeze(
                   ResumeWorkspaceSnapshotRefSchema.parse(
@@ -279,6 +282,7 @@ export class TaskCheckoutIssuer {
         existing.checkout,
         existing.snapshot,
         mode.kind,
+        options?.selection,
         resumeSnapshot,
       );
     }
@@ -288,6 +292,7 @@ export class TaskCheckoutIssuer {
     const capturedSnapshot = resumeSnapshot
       ? await this.findResumeBaseSnapshot(payload, resumeSnapshot)
       : await this.capture.capture({
+          pin: options?.selection,
           userId: payload.userId,
           workspaceId: payload.workspaceId,
           repository: {
@@ -305,10 +310,8 @@ export class TaskCheckoutIssuer {
     });
     const resumedPlan = payload.input.mode === "plan" ? resumeSnapshot : undefined;
     if (resumedPlan) options?.planGuard?.check();
-    const environment = resumedPlan && await pin(this.env, {
-      userId: payload.userId, sessionId: payload.sessionId, runId: payload.runId,
-      correlationId: payload.correlationId, project: { ...repository, owner: repository.owner, repo: repository.repo },
-    });
+    const environment = options?.selection?.snapshot;
+    if (resumedPlan && environment === undefined) throw new Error("Saved Plan selection unavailable");
     const savedPlan = mode.kind === "legacy" && environment === null ? resumedPlan : undefined;
     if (resumedPlan && !savedPlan && !matchesFreshPlanBase(snapshot, resumedPlan, mode.kind === "admitted", environment)) {
       throw new DomainError("RESUME_WORKSPACE_RESTORE_FAILED",
@@ -398,7 +401,7 @@ export class TaskCheckoutIssuer {
         );
       }
       const bootstrapIntent = executionDomain?.domain === "legioncode_native"
-        ? nativeCheckoutBootstrapIntent(snapshot, checkoutId, filesystemRoot) : undefined;
+        ? nativeCheckoutBootstrapIntent(snapshot, checkoutId, filesystemRoot, options?.selection?.snapshot) : undefined;
       executionSession = this.sessionFactory({
         nativeCheckoutIntent: bootstrapIntent,
         sessionId: payload.sessionId,
@@ -787,6 +790,7 @@ export class TaskCheckoutIssuer {
     checkout: TaskCheckout,
     snapshot: WorkspaceSnapshot,
     mode: CheckoutIssuanceMode["kind"],
+    selection?: CloudCheckoutPin,
     resumeSnapshot?: ResumeWorkspaceSnapshotRef,
   ): Promise<IssuedTaskCheckout> {
     const identity = payload.identity!;
@@ -940,7 +944,7 @@ export class TaskCheckoutIssuer {
     }
     if (executionDomain?.domain === "legioncode_native") {
       if (!executionSession.verifyNativeCheckoutReady) throw new Error("NATIVE_BOOTSTRAP_OWNER_REQUIRED");
-      await executionSession.verifyNativeCheckoutReady(nativeCheckoutBootstrapIntent(snapshot, checkout.checkoutId, checkout.filesystemRoot));
+      await executionSession.verifyNativeCheckoutReady(nativeCheckoutBootstrapIntent(snapshot, checkout.checkoutId, checkout.filesystemRoot, selection?.snapshot));
     }
     // The unmarked response must also remain unmarked; never adopt a marked
     // response just because a legacy caller omitted the domain expectation.

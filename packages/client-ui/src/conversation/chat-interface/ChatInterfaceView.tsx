@@ -13,7 +13,7 @@ import type { ChatMessageProps } from "../ChatMessage.js";
 import type { ChatMessageMetadata } from "../chat-message/types.js";
 
 import { conversationDateMarkers } from "./conversationDateMarkers.js";
-import { Fragment, forwardRef, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, forwardRef, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { warmMarkdown } from "../../DeferredMarkdown.js";
 import {
   ConversationNoticeMarker,
@@ -40,6 +40,12 @@ import {
 import { ChatImageGallery } from "../ChatImageGallery.js";
 import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
+import { getVisibleMessageContent } from "../AssistantMessageParts.js";
+import type { LocalPeer } from "../hosted/cloudDispatch.js";
+import { ConversationChats, StartedChats } from "../chat-message/StartedChats.js";
+import { ChatSources } from "../chat-message/ChatLink.js";
+import { AgentReport, reportSource } from "../chat-message/AgentReport.js";
+import { CloudWorkerHost } from "../hosted/CloudWorkers.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
 import { WorkflowImageRow } from "../workflow/WorkflowImageRow.js";
@@ -50,12 +56,14 @@ import {
   resolveChangedFilesSummary,
   resolveTerminalChangedFilesSummary,
 } from "./changedFiles.js";
-import type { ChatInterfaceEntry } from "./chatEntries.js";
+import { isRepresentedByWorkflow, type ChatInterfaceEntry } from "./chatEntries.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { ChevronDown, Cloud, Folder } from "lucide-react";
 
 export interface ChatInterfaceViewProps {
   summaryActive?: boolean;
+  localReportIds?: ReadonlyMap<string, string>;
+  localReportPeer?: LocalPeer;
   sidebarChatId?: string;
   workspaceId: string | null;
   threadId: string | null;
@@ -150,6 +158,9 @@ export const ChatInterfaceView = forwardRef<
   }, [props.chatEntries, props.hydrationStatus]);
   const navigation = useThreadNavigation();
   const { sidebarChatId, hydrationStatus, chatEntries } = props;
+  const directoryRevision = useMemo(() => chatEntries.reduce((count, entry) =>
+    count + (entry.projection?.items.filter(item => item.request?.form?.chatExchange?.action === "start_child_chats" &&
+      item.request.state === "answered").length ?? 0), props.localReportIds?.size ?? 0), [chatEntries, props.localReportIds]);
   useEffect(() => {
     if (!navigation || !sidebarChatId || hydrationStatus === "loading") return;
     const replies = navigation.replies;
@@ -173,11 +184,17 @@ export const ChatInterfaceView = forwardRef<
     >
       {props.lifecycleProjection ? (
         <span data-testid="lifecycle-terminal-settled" className="sr-only">
-          {props.lifecycleProjection.recovery ? "Recovery required" : lifecyclePhaseLabel(props.lifecycleProjection.phase)}
+          {props.lifecycleProjection.recovery ? "Recovery required" : lifecyclePhaseLabel(props.lifecycleProjection.phase, props.lifecycleProjection.items)}
         </span>
       ) : null}
       <div
         ref={scrollRef}
+        data-transcript={!props.showHeroComposer || undefined}
+        onScroll={({ currentTarget }) => {
+          // An inactive scroll timeline can retain the previous thread's fade.
+          const top = Math.max(0, Math.min(64, currentTarget.scrollTop));
+          currentTarget.style.setProperty("--lc-transcript-edge", top + "px");
+        }}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4"
       >
         {props.showHeroComposer ? (
@@ -245,7 +262,12 @@ export const ChatInterfaceView = forwardRef<
             ) : null}
             {props.debugPanel}
             {!props.showSessionPlaceholder || props.chatEntries.length > 0 ? (
-              <Transcript {...props} />
+              <ChatSources revision={directoryRevision} peer={props.localReportPeer && (
+                Array.from(props.localReportIds?.values() ?? []).some(id => id.startsWith("agent-report-thr_")) ||
+                props.chatEntries.some(entry => entry.projection?.items.some(item => item.request?.form?.chatExchange))
+              ) ? props.localReportPeer : undefined}>
+                <Transcript {...props} />
+              </ChatSources>
             ) : null}
           </div>
         )}
@@ -262,6 +284,7 @@ export const ChatInterfaceView = forwardRef<
 });
 
 function Transcript(props: ChatInterfaceViewProps) {
+  const workerHost = useContext(CloudWorkerHost);
   const showTimeMarkers = useDevicePreference("showTimeMarkers");
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -299,6 +322,10 @@ function Transcript(props: ChatInterfaceViewProps) {
             />
           );
         }
+        // Hosted history exposes clientMessageId as the message ID. Local
+        // history uses the persisted item ID paired with its admission.
+        const sender = entry.message.role === "user" &&
+          reportSource((props.localReportIds ?? workerHost?.reportIds)?.get(entry.message.id) ?? entry.message.id);
         const hasArtifacts = Boolean(entry.message.toolInvocations?.length);
         const changes = resolveMessageChangedFilesSummary(props, entry.message.id);
         return (
@@ -315,7 +342,7 @@ function Transcript(props: ChatInterfaceViewProps) {
             {dateMarkers?.has(entry.message.id) ? (
               <ConversationTimeMarker at={entry.message.createdAt} />
             ) : null}
-            <ChatMessage
+            {sender ? <AgentReport sender={sender} text={getVisibleMessageContent(entry.message)} /> : <ChatMessage
               resolveHydratedImageSource={props.resolveHydratedImageSource}
               loadArtifactContent={hasArtifacts ? props.loadArtifactContent : undefined}
               message={entry.message}
@@ -326,10 +353,11 @@ function Transcript(props: ChatInterfaceViewProps) {
               hookAudits={entry.projection?.hookAudits}
               onEdit={resolveUserMessageEdit(props, entry)}
               historyStatus={entry.historyStatus}
-            />
+            />}
           </Fragment>
         );
       })}
+      <ConversationChats entries={props.chatEntries} />
       {props.outgoingMessage ? (
         <OutgoingMessage key={props.outgoingMessage.clientRequestId} message={props.outgoingMessage} host={props} />
       ) : props.pendingWorkflow && !props.lifecycleProjection?.recovery &&
@@ -346,13 +374,14 @@ function OutgoingMessage({ message, host }: {
   host: ChatInterfaceViewProps;
 }) {
   const { prompt, images, stream } = message;
+  const sender = reportSource(message.clientRequestId);
   return <>
-    <div className="ml-auto flex w-fit max-w-[92%] flex-col items-end gap-2 sm:max-w-[62%]">
+    {sender ? <AgentReport sender={sender} text={prompt} /> : <div className="ml-auto flex w-fit max-w-[92%] flex-col items-end gap-2 sm:max-w-[62%]">
       {images?.length ? <ChatImageGallery className="justify-end" images={images.map((image, index) => ({
         id: String(index), name: image.name, mediaType: image.mediaType, src: image.dataUrl,
       }))} /> : null}
       <MessageContent content={prompt} isUser />
-    </div>
+    </div>}
     {stream ? (
       <TurnWorkflowEntry props={host} entry={{ kind: "workflow", key: stream.turnId, turnId: stream.turnId, projection: stream }} />
     ) : host.pendingWorkflow && !host.lifecycleProjection?.recovery ? <PendingWorkflowSurface /> : null}
@@ -502,6 +531,7 @@ function TurnWorkflowEntry({
           <TerminalMessage
             {...props}
             terminalViewModel={terminalViewModel}
+            savedAnswer={entry.assistantMessage}
             includeCurrentTurnReview={isCurrentTurn}
             projection={entry.projection}
             hookAudits={entry.projection.hookAudits}
@@ -551,6 +581,7 @@ function resolveMessageChangedFilesSummary(
 function TerminalMessage(
   props: ChatInterfaceViewProps & {
     terminalViewModel: LifecycleTerminalViewModel;
+    savedAnswer?: ChatMessageProps["message"];
     includeCurrentTurnReview: boolean;
     projection: LifecycleProjection;
     hookAudits: LifecycleProjection["hookAudits"];
@@ -559,9 +590,13 @@ function TerminalMessage(
 ) {
   const terminal = props.terminalViewModel;
   const completedTurnReview = useCompletedTurnReview(props.projection, null);
+  const saved = props.savedAnswer;
+  const invocations = saved?.toolInvocations?.length && saved.content.trim() === terminal.content.trim() &&
+    isRepresentedByWorkflow(saved, props.projection)
+    ? saved.toolInvocations : undefined;
   const message = useMemo(
-    () => ({ id: terminal.id, role: "assistant" as const, content: terminal.content }),
-    [terminal.id, terminal.content],
+    () => ({ id: terminal.id, role: "assistant" as const, content: terminal.content, toolInvocations: invocations }),
+    [terminal.id, terminal.content, invocations],
   );
 
   const openCanonicalTurnReview = () => {
@@ -586,6 +621,7 @@ function TerminalMessage(
         {terminal.state !== "interrupted" && !redundant ? (
           <ConversationTerminalMarker interrupted={false} content={terminal.content} />
         ) : null}
+        <StartedChats projection={props.projection} />
         {!props.projection.assistantText.trim() && props.hookAudits.length > 0 ? (
           <div className="flex"><HookAuditAction audits={props.hookAudits} /></div>
         ) : null}
@@ -603,6 +639,8 @@ function TerminalMessage(
   return (
     <ChatMessage
       message={message}
+      chatLinks={<StartedChats projection={props.projection} />}
+      loadArtifactContent={props.loadArtifactContent}
       onArtifactOpen={props.onArtifactOpen}
       changedFilesSummary={
         props.projection.workspaceSnapshotState === "unavailable"

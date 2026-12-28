@@ -11,6 +11,7 @@ import type { BYOKPreference, BYOKPreferencesUpdateRequest, BYOKResolution, BYOK
 import type { DiffContent, GitBranchMutationResult, GitMutationErrorCode, GitMutationErrorMetadata, GitPullRequestMutationResult, GitPushMutationResult, GitStatusResponse } from "@repo/shared-types";
 import type { BYOKCredential, BYOKCredentialConnectRequest, BYOKCredentialUpdateRequest, BYOKCredentialValidateRequest, BYOKCredentialValidateResponse } from "@repo/shared-types";
 import {
+  localChildThreadId, type LocalChildRequest,
   LocalWorkspaceListFilesParamsSchema,
   LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult,
   LocalWorkspaceFileMentionsParamsSchema,
@@ -35,12 +36,14 @@ import {
   type LocalThreadHistoryResult,
   HostedSavedCommitRequestSchema,
   HostedSavedCommitTargetRequestSchema,
+  HostedWorkspaceDraftRequestSchema,
   HostedSavedPublicationRequestSchema,
   HostedSavedCommitRecoveryRequestSchema,
   HostedRecoveredSavedPublicationRequestSchema,
   type HostedSavedCommitRecoveryRequest,
   type HostedSavedCommitRecoveryResult,
   type HostedRecoveredSavedPublicationRequest,
+  type HostedWorkspaceDraftRequest,
   type HostedSavedPublicationRequest,
   type HostedSavedPublicationResult,
   type HostedSavedCommitRequest,
@@ -303,6 +306,7 @@ export type AppServerClient = {
   getHostedSavedCommitTarget?(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
   commitHostedSavedArtifact?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
   lookupHostedSavedCommit?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+  publishHostedWorkspaceDraft?(params: HostedWorkspaceDraftRequest): Promise<HostedSavedPublicationResult>;
   publishHostedSavedArtifact?(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
   recoverHostedSavedCommit?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
   publishRecoveredHostedSavedArtifact?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
@@ -334,7 +338,11 @@ export type AppServerClient = {
   selectWorkspaceGrant(workspaceId: LocalWorkspaceGrant["workspaceId"]): Promise<LocalWorkspaceGrant>;
   revokeWorkspace(workspaceId?: LocalWorkspaceGrant["workspaceId"]): Promise<void>;
   listThreads(): Promise<Thread[]>;
-  createThread(title?: string, expectedWorkspace?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">): Promise<Thread>;
+  createThread(
+    title?: string,
+    expectedWorkspace?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">,
+    child?: LocalChildRequest,
+  ): Promise<Thread>;
   getThread(threadId: Thread["id"], signal?: AbortSignal): Promise<Thread>;
   renameThread(threadId: Thread["id"], title: string): Promise<Thread>;
   setThreadActivityReview(params: {
@@ -456,23 +464,35 @@ export function createAppServerClient(
       method: "handoff/reviewed", params,
     }, AppServerResultSchemas["handoff/reviewed"]),
     listSessions: async (params) => {
-      const list = (fields: { includeActivity?: boolean; includeActivityContext?: boolean }) => request(options, {
+      const list = (fields: { includeActivity?: boolean; includeActivityContext?: boolean; includeDispatch?: boolean }) => request(options, {
         method: "session/list", params: fields,
       }, AppServerResultSchemas["session/list"]);
       // Strict older servers reject unknown request fields. Keep their activity
       // receipts even when they cannot describe the execution environment yet.
-      if (params?.includeActivity) {
-        for (const fields of [{ includeActivity: true, includeActivityContext: true }, { includeActivity: true }]) {
-          try {
-            return (await list(fields)).sessions;
-          } catch (error) {
-            if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
-          }
+      const activity = { includeActivity: true, includeActivityContext: true };
+      const optionsByVersion = params?.includeActivity
+        ? [{ ...activity, includeDispatch: true }, activity, { includeActivity: true }]
+        : [{ includeDispatch: true }];
+      for (const fields of optionsByVersion) {
+        try {
+          return (await list(fields)).sessions;
+        } catch (error) {
+          if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
         }
       }
       return (await list({})).sessions;
     },
-    listArchivedSessions: async () => (await request(options, { method: "session/archived", params: {} }, AppServerResultSchemas["session/archived"])).sessions,
+    listArchivedSessions: async () => {
+      const list = (params: { includeDispatch?: boolean }) => request(options, {
+        method: "session/archived", params,
+      }, AppServerResultSchemas["session/archived"]);
+      try {
+        return (await list({ includeDispatch: true })).sessions;
+      } catch (error) {
+        if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
+        return (await list({})).sessions;
+      }
+    },
     getSessionWorkspaceContext: async (sessionId, runId, signal) => request(options, {
       method: "session/workspaceContext", params: { sessionId, ...(runId ? { runId } : {}) },
     }, AppServerResultSchemas["session/workspaceContext"], signal),
@@ -694,6 +714,9 @@ export function createAppServerClient(
     lookupHostedSavedCommit: (params) => request(options, {
       method: "git/lookupHostedSavedCommit", params: HostedSavedCommitRequestSchema.parse(params),
     }, AppServerResultSchemas["git/lookupHostedSavedCommit"]),
+    publishHostedWorkspaceDraft: (params) => request(options, {
+      method: "git/publishHostedWorkspaceDraft", params: HostedWorkspaceDraftRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/publishHostedWorkspaceDraft"]),
     publishHostedSavedArtifact: (params) => request(options, {
       method: "git/publishHostedSavedArtifact", params: HostedSavedPublicationRequestSchema.parse(params),
     }, AppServerResultSchemas["git/publishHostedSavedArtifact"]),
@@ -790,12 +813,21 @@ export function createAppServerClient(
       const result = await request(options, { method: "thread/list", params: {} }, AppServerResultSchemas["thread/list"]);
       return result.threads;
     },
-    createThread: async (title, expectedWorkspace) => {
-      const result = await request(options, {
+    createThread: async (title, expectedWorkspace, child) => {
+      const { thread } = await request(options, {
         method: "thread/create",
-        params: { ...(title === undefined ? {} : { title }), ...(expectedWorkspace ? { expectedWorkspace } : {}) },
+        params: {
+          ...(title === undefined ? {} : { title }),
+          ...(expectedWorkspace ? { expectedWorkspace } : {}),
+          ...(child ? { child } : {}),
+        },
       }, AppServerResultSchemas["thread/create"]);
-      return result.thread;
+      if (thread.parentThreadId !== child?.parentThreadId ||
+          (expectedWorkspace && thread.workspaceId !== expectedWorkspace.workspaceId) ||
+          (child && thread.id !== localChildThreadId(child))) {
+        throw invalidResponse("thread/create", "Created chat did not match its requested origin.");
+      }
+      return thread;
     },
     getThread: async (threadId, signal) => {
       const result = await request(options, {

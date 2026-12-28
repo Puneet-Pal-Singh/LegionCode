@@ -9,11 +9,11 @@ import {
   ClientShell,
   ClientShellLoading,
   readDevicePreferences,
-  getInitialRightSidebarWidth,
+  useRightSidebarWidth,
   clampRightSidebarWidth,
   EnvironmentSummaryMenu,
   WorkspaceReviewControls,
-  WorkspaceFrame,
+  SubagentWorkspace, WorkspaceFrame,
   WorkspaceSummaryLayout,
   WorkspaceTopBar,
   type DeviceAgentRequest,
@@ -46,7 +46,7 @@ import { DesktopComposer } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
 import { DesktopLinkedWorktreePicker } from "./DesktopLinkedWorktreePicker";
 import { useDesktopProjectNavigation, type DesktopProjectIntent } from "./useDesktopProjectNavigation";
-import { useDesktopComposerDraft } from "./useDesktopComposerDraft";
+import { DesktopThreadDraftContext, useDesktopComposerDraft, useDesktopDraftScope } from "./useDesktopComposerDraft";
 import { useDesktopPendingTitleProjectionRefresh } from "./useDesktopPendingTitleProjectionRefresh";
 import { DesktopWorkspaceReview } from "./DesktopWorkspaceReview";
 import type { DesktopReviewSource } from "@legioncode/client-ui/review";
@@ -180,7 +180,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const [rightPanelOpen, setRightPanelOpen] = useState(
     () => window.matchMedia("(min-width: 1280px)").matches,
   );
-  const [rightPanelWidth, setRightPanelWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
+  const [rightPanelWidth, setRightPanelWidth] = useRightSidebarWidth();
   const agentLauncher = useRef<OpenLocalAgent>(null);
   const rightPanelToggleRef = useRef<HTMLButtonElement>(null);
   const [changesRequestId, setChangesRequestId] = useState(0);
@@ -294,6 +294,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     unboundGrant.grantedAt === workspace.grantedAt);
   useEffect(() => { if (!projectless) setUnboundGrant(null); }, [projectless]);
   const boundDraft = workspace?.readiness === "ready" && sdkReady && selectedThread;
+  const draftOwner = JSON.stringify([account?.target, account?.account?.id, account?.generation, initialization?.environmentId]);
+  const threadDraft = useDesktopDraftScope(draftOwner, workspace?.grantedAt, selectedThread);
   const draftScope = boundDraft ? `${boundDraft.workspaceId}:${workspace.grantedAt}:${boundDraft.id}` : "welcome";
   const reviewDraftScope = !boundDraft && workspace?.readiness === "ready"
     ? unboundReviewDraftScope(workspace) : draftScope;
@@ -511,7 +513,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       if (scope !== threadScope.current || created.workspaceId !== workspaceId) return;
       place?.(created.id);
       if (request === selectionRequest.current) {
-        if (ticket && !drafts.adoptCreatedThread(ticket, created)) return;
+        if (!drafts.adoptCreatedThread(ticket, created, turnConfigurationOptions)) return;
         if (ticket) {
           const destination = `${created.workspaceId}:${granted.grantedAt}:${created.id}`;
           browserDrafts.move("welcome", destination, unboundReviewDraftScope(granted));
@@ -1100,6 +1102,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       >
         <PreviewComparison.Provider value={previewComparison}>
         <DesktopSavedReads thread={selectedThread ? "local/" + selectedThread.id : undefined} scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
+        <SubagentWorkspace scope={JSON.stringify([active, cloud.accountKey, workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={() => setRightPanelOpen(true)}>
         <WorkspaceFrame
           className="desktop-workspace-frame"
           sidebarOpen={active && sidebarOpen}
@@ -1290,7 +1293,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           selectedThread &&
           appServerClient &&
           sdkReady ? (
+            <DesktopThreadDraftContext.Provider value={threadDraft.scope} key={threadDraft.owner}>
             <DesktopConversation
+              threads={sidebarThreads}
               active={active}
               onPlacementChange={onPlacementChange}
               key={`${workspace.workspaceId}:${workspace.grantedAt}:${workspace.readiness}`}
@@ -1340,6 +1345,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 setRightPanelOpen(true);
               } : undefined}
             />
+            </DesktopThreadDraftContext.Provider>
           ) : (
             <DesktopWorkspaceBootstrapHero
               showProjectChip={false}
@@ -1397,6 +1403,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           )}
           </WorkspaceSummaryLayout>
         </WorkspaceFrame>
+        </SubagentWorkspace>
         </DesktopSavedReads>
         </PreviewComparison.Provider>
       </ClientShell>
@@ -1452,6 +1459,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       )}
       {settingsTarget !== undefined && <Suspense fallback={null}>
         <DesktopSettingsDialog
+          localModels={pickerHarnesses}
           deviceAgent={settingsTarget === "agents" ? deviceAgent : undefined}
           onChooseRepository={() => navigation.open("cloud", { kind: "picker" })}
           localAgents={active && sdkReady && workspace?.readiness === "ready" ? {

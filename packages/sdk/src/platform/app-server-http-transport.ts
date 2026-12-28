@@ -97,7 +97,7 @@ export function createAppServerHttpTransport(
           headers.set(name, value);
         }
         if (
-          envelope.method === "harness/generate" || envelope.method === "turn/userInput" ||
+          envelope.method === "turn/submit" || envelope.method === "harness/generate" || envelope.method === "turn/userInput" ||
           envelope.method === "git/stage" || envelope.method === "git/commit"
         ) {
           headers.set("X-LegionCode-AppServer-Method", envelope.method);
