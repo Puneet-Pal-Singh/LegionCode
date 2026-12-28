@@ -28,7 +28,7 @@ export default function CloudSection() {
     <section
       id="cloud"
       aria-labelledby="cloud-title"
-      className="scroll-mt-16 border-t border-white/10 py-14 max-lg:-order-1 lg:py-20"
+      className="scroll-mt-16 border-t border-white/10 py-14 lg:py-20"
     >
       <div ref={track}>
         <div ref={stage} className="cloud-stage sticky">

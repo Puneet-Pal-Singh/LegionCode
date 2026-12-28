@@ -162,7 +162,7 @@ function HarnessBoard({
 export default function Harnesses() {
   const [active, choose] = useState(harnesses[0]);
   return (
-    <section className="contents lg:flex lg:flex-col lg:py-24">
+    <section className="flex flex-col lg:py-24">
       <div
         id="integrations"
         className="mb-7 grid scroll-mt-20 items-end gap-4 max-lg:border-t max-lg:border-white/10 max-lg:pt-14 lg:mb-10 lg:grid-cols-2 lg:gap-5"
@@ -204,7 +204,7 @@ export default function Harnesses() {
             {active.description}
           </p>
         </div>
-        <div className="flex flex-col justify-center max-lg:-order-2 max-lg:mb-10 max-lg:-mx-5 max-lg:items-center sm:max-lg:-mx-8">
+        <div className="flex flex-col justify-center max-lg:order-first max-lg:mb-10 max-lg:-mx-5 max-lg:items-center sm:max-lg:-mx-8">
           <HarnessBoard active={active} choose={choose} />
         </div>
       </div>
