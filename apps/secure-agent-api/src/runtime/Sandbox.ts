@@ -1,7 +1,10 @@
-import { savedPlanLeaseId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { type BuildCommitDispatch, lookupHostedReceipt, reviewedCommit } from "../core/ReviewedCommit";
+import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
+import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";
+import { SavedBuildIntentSchema, savedBuildRequestId, savedPlanLeaseId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { OriginalSearchSchema, type OriginalSearch } from "../schemas/filesystem";
 import { SavedBuildAccessSchema, type SavedBuildAccess, SavedBuildRequestSchema, validateSavedBuild, type SavedBuildRequest } from "../schemas/http-api";
-import { createSandboxId, MAX_SANDBOX_LEASE_TTL_MS } from "../ports/SandboxExecutionLease";
+import { createSandboxId, MAX_SANDBOX_LEASE_TTL_MS, sameWorkspaceScope } from "../ports/SandboxExecutionLease";
 import { prepareSavedBuild } from "../plugins/git/SavedPlan";
 import { RestoreCommandSchema, RestoreIndexId, restoreIndex, type RestoreCommand } from "../schemas/original-restore";
 import { parseGitIndexTransactionResult } from "@repo/git-service/executor";
@@ -15,6 +18,13 @@ import { z } from "zod";
 import type { Env } from "../index";
 import type { Sandbox as SandboxPort } from "../ports/Sandbox";
 import type { ToolboxCommandExecutionOptions } from "../toolbox/contracts/ToolboxSession";
+
+export const BuildReviewBindingSchema = z.object({
+  intent: SavedBuildIntentSchema,
+  access: SavedBuildAccessSchema,
+  owner: z.string().min(1),
+}).strict();
+export type BuildReviewBinding = z.infer<typeof BuildReviewBindingSchema>;
 
 const WORKSPACE_IDLE_MS = 10 * 60_000;
 const DRAFT_IDLE_MS = 5 * 60_000;
@@ -382,6 +392,63 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     const access = this.#matchBuildAccess(input);
     this.#sealedBuild(access.receipt.requestId, access.root, access.preparation === "apply", "published");
     return true;
+  }
+
+  // Keep the claim, cancellation and receipt together on the original actor.
+  // Only the reviewed Git service can construct commands inside this boundary.
+  async reviewBuildGit(secret: string, binding: BuildReviewBinding, value: unknown, confirm: () => Promise<void>) {
+    if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim())
+      throw new Error("Build review unavailable");
+    const { access, intent, owner } = BuildReviewBindingSchema.parse(binding);
+    const request = ReviewedGitRequestSchema.or(HostedReceiptLookupSchema).parse(value);
+    if (request.actor !== intent.userId || request.owner !== owner || request.checkoutId !== intent.checkoutId ||
+        request.generation !== 0 || request.sessionId !== access.sessionId || request.leaseId !== access.leaseId ||
+        request.sandboxId !== access.sandboxId || access.root !== request.scope.root ||
+        !sameWorkspaceScope(request.scope, intent.workspaceScope) ||
+        access.receipt.requestId !== await savedBuildRequestId(intent))
+      throw new Error("Build review mismatch");
+
+    const check = async () => {
+      await confirm();
+      this.verifyBuild(access);
+    };
+    await check();
+    const verify = async (tx: DurableObjectTransaction) => {
+      const current = buildOwner.parse(await tx.get("checkout:original"));
+      if (current.phase !== "published" || current.expiresAt <= Date.now() ||
+          JSON.stringify(current.build.access) !== JSON.stringify(access))
+        throw new Error("Build review expired");
+      return current.expiresAt;
+    };
+    if (!("intent" in request)) {
+      const receipt = await this.ctx.storage.transaction(async tx => {
+        await verify(tx);
+        return lookupHostedReceipt(tx, request);
+      });
+      await check();
+      return receipt;
+    }
+
+    const deny = async () => { throw new Error("Reviewed Git only"); };
+    const dispatch: BuildCommitDispatch | undefined = request.action.kind === "publish" ? { state: "pending" } : undefined;
+    const sandbox: SandboxPort = {
+      exec: deny, readFile: deny, writeFile: deny, destroy: deny,
+      execIfRunning: async (argv, options) => {
+        if (argv[0] !== "node" || options?.cwd !== access.root || !options.borrowedLease)
+          throw new Error("Invalid review command");
+        await check();
+        const result = await this.#executeRunning(argv, options, undefined, undefined, { access, dispatch });
+        // Publish returns one verified index transaction. Let reviewedCommit persist
+        // its outcome before the final session and reservation check below.
+        if (request.action.kind !== "publish") await check();
+        return result;
+      },
+    };
+    const executor = new SandboxGitCommandExecutor(sandbox,
+      { runId: request.scope.runId, callId: request.toolCallId, borrowedLease: true }, "git.commit");
+    const result = await reviewedCommit(this.ctx.storage, executor, request, verify, undefined, intent.branch, dispatch);
+    await check();
+    return result;
   }
 
   async claimPlan(secret: string, sandboxId: string, custody: string, checkoutId: string,
@@ -912,7 +979,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return pending ? "pending" as const : "incomplete" as const;
   }
 
-  async #executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>, stdin?: ReadableStream) {
+  async #executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>, stdin?: ReadableStream,
+    review?: { access: SavedBuildAccess; dispatch: BuildCommitDispatch | undefined }) {
     const container = this.readyContainer;
     const env: Record<string, string> = { HOME: "/root", LANG: "C.UTF-8" };
     // Never inject user variables into Git credential handling or trusted preparation helpers.
@@ -927,7 +995,14 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       options.timeoutMs && options.timeoutMs > 0
         ? AbortSignal.timeout(options.timeoutMs)
         : undefined;
-    if (this.#confirmBuild) this.#confirmBuild();
+    if (review) {
+      this.verifyBuild(review.access);
+      if (review.dispatch) {
+        if (review.dispatch.state !== "pending") throw new Error("Review no longer available");
+        review.dispatch.state = "started";
+      }
+    }
+    else if (this.#confirmBuild) this.#confirmBuild();
     else if (this.#original?.build) throw new Error("Build producer unavailable");
     const process = await container.exec(argv, {
       ...(stdin ? { stdin } : {}),
