@@ -201,33 +201,59 @@ function publicFailure(
     const { promptTokens, completionTokens, totalTokens, measurementSource, reportedSide } = error.usage;
     onFailureUsage?.({ promptTokens, completionTokens, totalTokens, measurementSource, reportedSide });
   }
+  const failure = error instanceof ProviderError ? error : undefined;
+  const status = failure?.statusCode;
   const statusCode =
-    error instanceof ProviderError ? error.statusCode : undefined;
-  const aborted = error instanceof ProviderError && error.code === "ABORTED";
-  const code = aborted
-    ? "ABORTED"
-    : error instanceof ProviderError && error.code === "TIMEOUT"
-      ? "TIMEOUT"
-      : error instanceof ProviderError &&
-          error.code === "INVALID_RESPONSE_CONTRACT"
-        ? "INVALID_RESPONSE_CONTRACT"
-        : statusCode === 401 || statusCode === 403
-          ? "AUTH_FAILED"
-          : error instanceof ProviderError && error.code === "NETWORK_ERROR"
-            ? "NETWORK_ERROR"
-            : "PROVIDER_UNAVAILABLE";
+    typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599
+      ? status
+      : undefined;
+  const code =
+    error instanceof LLMUnusableResponseError && error.anomalyCode === "INVALID_RESPONSE_CONTRACT"
+      ? "INVALID_RESPONSE_CONTRACT"
+      : publicFailureCode(failure?.code, statusCode);
+  const deadline = failure?.retryAtMs;
+  const validDeadline =
+    typeof deadline === "number" && deadline > 0 && new Date(deadline).getTime() === deadline;
+  // A malformed deadline must not turn into an earlier default retry.
+  const retryable =
+    failure?.retryable === true &&
+    (status === undefined || statusCode !== undefined) &&
+    (deadline === undefined || validDeadline) &&
+    (code === "TIMEOUT" || code === "NETWORK_ERROR" || code === "PROVIDER_UNAVAILABLE");
   // Do not retain provider body, transport message or cause: any may echo the credential.
   return new ProviderError(
     "native",
-    aborted
+    code === "ABORTED"
       ? "Provider request was aborted"
       : `Provider request failed${statusCode ? ` (HTTP ${statusCode})` : ""}`,
     undefined,
     {
       code,
       statusCode,
-      retryable:
-        !aborted && error instanceof ProviderError && error.retryable === true,
+      retryable,
+      ...(validDeadline ? { retryAtMs: deadline } : {}),
     },
   );
+}
+
+function publicFailureCode(
+  code: ProviderError["code"],
+  status: number | undefined,
+): NonNullable<ProviderError["code"]> {
+  if (code === "ABORTED") return code;
+  if (status === 401 || status === 403) return "AUTH_FAILED";
+  switch (code) {
+    case "AUTH_FAILED":
+    case "TIMEOUT":
+    case "NETWORK_ERROR":
+    case "INVALID_RESPONSE_CONTRACT":
+    case "PROVIDER_QUOTA":
+    case "PROVIDER_COOLDOWN":
+    case "PROVIDER_OFFLINE":
+    case "PAYLOAD_TOO_LARGE":
+    case "context_length_exceeded":
+      return code;
+    default:
+      return "PROVIDER_UNAVAILABLE";
+  }
 }
