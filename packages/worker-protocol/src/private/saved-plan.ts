@@ -9,14 +9,22 @@ const scope = z.object({
   turnId: TurnIdSchema, runAttemptId: RunAttemptIdSchema, root: z.string(),
 }).strict();
 
-export const SavedPlanIntentSchema = z.object({
-  mode: z.literal("plan"), environment: z.null(), brainSessionId: z.string().min(1).max(256),
+const savedIntent = <M extends "plan" | "build">(mode: M) => z.object({
+  mode: z.literal(mode), environment: z.null(), brainSessionId: z.string().min(1).max(256),
   userId: UserIdSchema, workspaceScope: scope, checkoutId: TaskCheckoutIdSchema,
   repository: z.object({ owner: z.string(), name: z.string(), authorizedCommitId: z.string() }).strict(),
   branch: z.string(), baseTreeSha: z.string(), snapshot: ResumeWorkspaceSnapshotRefSchema,
 }).strict().refine(input => input.branch === "task/" + input.checkoutId &&
   input.workspaceScope.root === "/home/sandbox/checkouts/" + input.checkoutId);
+export const SavedPlanIntentSchema = savedIntent("plan");
 export type SavedPlanIntent = z.infer<typeof SavedPlanIntentSchema>;
+
+export const SavedBuildIntentSchema = savedIntent("build");
+export type SavedBuildIntent = z.infer<typeof SavedBuildIntentSchema>;
+
+export function savedBuildRequestId(intent: SavedBuildIntent) {
+  return digest(JSON.stringify(SavedBuildIntentSchema.parse(intent)));
+}
 
 async function digest(text: string) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));

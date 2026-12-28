@@ -1,5 +1,8 @@
 import { savedPlanLeaseId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { OriginalSearchSchema, type OriginalSearch } from "../schemas/filesystem";
+import { SavedBuildRequestSchema, validateSavedBuild, type SavedBuildRequest } from "../schemas/http-api";
+import { createSandboxId, MAX_SANDBOX_LEASE_TTL_MS } from "../ports/SandboxExecutionLease";
+import { prepareSavedBuild } from "../plugins/git/SavedPlan";
 import { RestoreCommandSchema, RestoreIndexId, restoreIndex, type RestoreCommand } from "../schemas/original-restore";
 import { parseGitIndexTransactionResult } from "@repo/git-service/executor";
 import { CloudFileRequest, CloudFileResult, type CloudFiles } from "../ports/CloudFiles";
@@ -7,12 +10,29 @@ import type { Outbound } from "./EnvironmentOutbound";
 import { type RuntimeAccess, archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
 import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { DurableObject } from "cloudflare:workers";
+import { z } from "zod";
 import type { Env } from "../index";
 import type { Sandbox as SandboxPort } from "../ports/Sandbox";
 import type { ToolboxCommandExecutionOptions } from "../toolbox/contracts/ToolboxSession";
 
 const WORKSPACE_IDLE_MS = 10 * 60_000;
 const DRAFT_IDLE_MS = 5 * 60_000;
+const physicalGeneration = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+// Rejection requires exclusive durable ownership, even after physical cleanup.
+const buildOwner = z.object({
+  build: z.object({
+    requestId: z.string().regex(/^[a-f0-9]{64}$/),
+    sealed: z.literal(true).optional(),
+  }).strict(),
+  leaseId: z.string().regex(physicalGeneration),
+  root: z.string().regex(/^\/home\/sandbox\/checkouts\/checkout_[a-f0-9]{48}$/),
+  expiresAt: z.number().int().positive().safe(),
+  phase: z.enum(["issued", "starting", "ready", "quarantined", "closed"]),
+  generation: z.string().regex(physicalGeneration).optional(),
+}).strict().refine(({ build, phase, generation }) =>
+  (phase !== "issued" || !generation) && (phase !== "ready" || !!generation) &&
+  (!build.sealed || (!!generation && phase !== "starting")));
 
 interface Reservation {
   generation: string;
@@ -37,6 +57,7 @@ export interface PlanAccess {
 }
 
 interface OriginalCheckout {
+  build?: { requestId: string; sealed?: true };
   plan?: { requestId: string; preparation: "verify" | "apply"; accessId?: string };
   leaseId: string;
   root: string;
@@ -51,7 +72,11 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     // Restore the idle timer only after startup. Retrying a failed timer here
     // would block liveness checks and cleanup on every reload.
     const reservation = this.reservation;
-    if (!this.#original?.plan && this.container.running && reservation && reservation.starting === undefined) {
+    const owner = this.#original;
+    // A new actor cannot inherit an unfinished mutation producer.
+    if (owner?.build && !owner.build.sealed && owner.phase !== "closed")
+      ctx.storage.kv.put("checkout:original", { ...owner, phase: "quarantined" });
+    if (!owner?.plan && !owner?.build && this.container.running && reservation && reservation.starting === undefined) {
       void ctx.blockConcurrencyWhile(() =>
         this.container.setInactivityTimeout(reservation.idleMs),
       );
@@ -69,7 +94,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     const owner = this.#original;
     if (!owner) return;
     if (owner.expiresAt > Date.now()) return this.ctx.storage.setAlarm(owner.expiresAt);
-    await this.terminateOriginal(owner.leaseId, owner.generation);
+    try {
+      await this.terminateOriginal(owner.leaseId, owner.generation);
+    } catch (error) {
+      if (owner.build) await this.ctx.storage.setAlarm(Date.now() + 60_000);
+      throw error;
+    }
   }
 
   private get reservation(): Reservation | undefined {
@@ -97,8 +127,22 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   async #release(): Promise<void> {
     const reservation = this.reservation;
-    if (!reservation) return;
-    await this.capacity.release(this.ctx.id.toString(), reservation.generation);
+    const owner = this.#original;
+    if (owner?.build && owner.generation) {
+      const generation = owner.generation;
+      if (owner.phase !== "closed" || this.container.running ||
+          (reservation && reservation.generation !== generation))
+        throw new Error("Build capacity cleanup unavailable");
+      const release = async () => this.capacity.releaseBuild(this.ctx.id.toString(), generation);
+      // Reconcile a lost acknowledgement with a fresh stub and the same fence.
+      // On continued uncertainty keep both the durable intent and cleanup alarm.
+      const receipt = await release().catch(release);
+      if (receipt !== generation || this.reservation?.generation !== reservation?.generation)
+        throw new Error("Build capacity release unconfirmed");
+    } else {
+      if (!reservation) return;
+      await this.capacity.release(this.ctx.id.toString(), reservation.generation);
+    }
     this.ctx.storage.kv.delete("sandbox:reservation");
   }
 
@@ -114,7 +158,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         this.ctx.storage.kv.get("checkout:ordinary") !== true ||
         this.ctx.storage.kv.get("network:mode") !== undefined ||
         typeof generation !== "string" ||
-        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(generation) ||
+        !physicalGeneration.test(generation) ||
         !this.readyContainer.running)
       throw new Error("Ordinary Build reservation unavailable");
     return generation;
@@ -180,13 +224,103 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     });
   }
 
+  // Only the live producer may dispatch after asynchronous storage or filesystem work.
+  #confirmBuild?: () => void;
+
+  // This is a physical preparation receipt only. No session or command capability
+  // leaves this actor, including on reconciliation after a lost reply.
+  async savedBuild(secret: string, input: SavedBuildRequest) {
+    if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim())
+      throw new Error("Build admission denied");
+    const parsed = SavedBuildRequestSchema.safeParse(input);
+    if (!parsed.success) throw new Error("Invalid Build request");
+    const request = parsed.data;
+    const { intent } = request;
+    const { workspaceId, runAttemptId, root } = intent.workspaceScope;
+    const { restoration, requestId } = await validateSavedBuild(request);
+    const sandboxId = await createSandboxId(workspaceId, runAttemptId);
+    if (this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString())
+      throw new Error("Build destination mismatch");
+
+    if (request.action === "lookup") {
+      await this.ctx.storage.sync();
+      return this.#buildReceipt(requestId, intent);
+    }
+    if (request.action === "stop") {
+      // Fence even a delayed first delivery. Never terminate the winning
+      // ordinary session or another issuer on an admission conflict.
+      if (!this.#original) {
+        try {
+          await this.#issue(sandboxId, crypto.randomUUID(), intent.checkoutId,
+            Date.now() + MAX_SANDBOX_LEASE_TTL_MS, { build: { requestId }, stopped: true });
+        } catch {
+          if (!this.#original) throw new Error("Build cancellation unconfirmed");
+        }
+      }
+      const owner = this.#original;
+      if (owner?.build?.requestId !== requestId) throw new Error("Build cancellation mismatch");
+      await this.#stopContainer(owner.leaseId, owner.generation, requestId);
+      this.originalTermination(owner.leaseId, owner.generation);
+      return { state: "stopped" as const, requestId };
+    }
+
+    const custody = crypto.randomUUID();
+    const deadline = request.expiresAt;
+    if (deadline > Date.now() + MAX_SANDBOX_LEASE_TTL_MS) throw new Error("Invalid Build deadline");
+    await this.#issue(sandboxId, custody, intent.checkoutId, deadline, { build: { requestId } });
+    try {
+      const { generation } = await this.startOriginal(custody);
+      const check = () => {
+        const owner = this.#original;
+        if (owner?.build?.requestId !== requestId || owner.build.sealed || owner.root !== root ||
+            owner.phase !== "ready" || owner.leaseId !== custody || owner.generation !== generation ||
+            owner.expiresAt !== deadline || !this.readyContainer.running)
+          throw new Error("Build custody changed");
+      };
+      this.#confirmBuild = check;
+      const confirm = async () => check();
+      await prepareSavedBuild(this, { intent, restoration, patch: request.patch, gitToken: request.gitToken,
+        custody, generation, requestId, deadline, confirm, confirmMutation: confirm });
+      check();
+      const owner = this.#original;
+      if (owner?.build?.requestId !== requestId || owner.phase !== "ready" ||
+          this.observeOriginal(custody).generation !== generation)
+        throw new Error("Build settlement unavailable");
+      this.ctx.storage.kv.put("checkout:original", { ...owner, build: { requestId, sealed: true } });
+      await this.ctx.storage.sync();
+      return this.#buildReceipt(requestId, intent);
+    } catch {
+      const owner = this.#original;
+      if (owner?.leaseId === custody && owner.phase !== "closed") {
+        this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "quarantined" });
+        await this.ctx.storage.sync();
+      }
+      throw new Error("Build preparation unconfirmed");
+    } finally {
+      this.#confirmBuild = undefined;
+    }
+  }
+
+  #buildReceipt(requestId: string, intent: SavedBuildRequest["intent"]) {
+    const owner = this.#original;
+    const seal = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
+    if (owner?.build?.requestId !== requestId || owner.build.sealed !== true ||
+        owner.root !== intent.workspaceScope.root || !owner.generation ||
+        this.observeOriginal(owner.leaseId).generation !== owner.generation ||
+        seal?.taskId !== requestId || seal.sequence !== 3 || seal.outcome !== "success" ||
+        seal.restoreState !== (intent.snapshot.byteLength ? "started" : undefined) || seal.scratch)
+      throw new Error("Build preparation unavailable");
+    return { state: "prepared" as const, requestId, reservationId: owner.generation,
+      expiresAt: owner.expiresAt, headSha: intent.repository.authorizedCommitId, treeSha: intent.snapshot.terminalTreeSha };
+  }
+
   async claimPlan(secret: string, sandboxId: string, custody: string, checkoutId: string,
     expiresAt: number, plan: NonNullable<OriginalCheckout["plan"]>) {
     if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() ||
         !/^sb-[a-f0-9]{60}$/.test(sandboxId) || !/^checkout_[a-f0-9]{48}$/.test(checkoutId) ||
         !custody || !plan?.requestId || !["verify", "apply"].includes(plan.preparation))
       throw new Error("Invalid Plan custody");
-    await this.#issue(sandboxId, custody, checkoutId, expiresAt, plan);
+    await this.#issue(sandboxId, custody, checkoutId, expiresAt, { plan });
     return "claimed" as const;
   }
 
@@ -200,8 +334,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     const owner = this.#original;
     const ordinary = this.ctx.storage.kv.get("checkout:ordinary");
     await this.ctx.storage.sync();
-    if (!owner && ordinary === true) return "rejected" as const;
-    if (ordinary !== undefined || !owner?.plan || !owner.leaseId)
+    if (owner === undefined && ordinary === true) return "rejected" as const;
+    if (ordinary === undefined && owner?.leaseId !== custody && owner?.build?.requestId !== requestId &&
+        buildOwner.safeParse(owner).success) return "rejected" as const;
+    if (ordinary !== undefined || owner?.build !== undefined || !owner?.plan || !owner.leaseId)
       throw new Error("Plan admission unconfirmed");
     if (owner.leaseId !== custody) return "rejected" as const;
     if (owner.plan.requestId !== requestId) throw new Error("Plan admission mismatch");
@@ -241,6 +377,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   #checkAccess(access?: PlanAccess) {
+    if (this.#original?.build) throw new Error("Build checkout unavailable");
     if (access) this.verifyPlan(access);
     else if (this.#original?.plan) throw new Error("Private Plan checkout");
   }
@@ -250,16 +387,20 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     await this.#issue(sandboxId, leaseId, checkoutId, expiresAt);
   }
 
-  async #issue(sandboxId: string, leaseId: string, checkoutId: string, expiresAt: number, plan?: OriginalCheckout["plan"]) {
+  async #issue(sandboxId: string, leaseId: string, checkoutId: string, expiresAt: number,
+    binding?: { plan: NonNullable<OriginalCheckout["plan"]> } |
+      { build: NonNullable<OriginalCheckout["build"]>; stopped?: true }) {
     await this.withLifecycleLock(async () => {
-      if ((plan && this.ctx.storage.kv.get("checkout:ordinary")) ||
+      if ((binding && this.ctx.storage.kv.get("checkout:ordinary") !== undefined) ||
           this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString() ||
           !/^checkout_[a-zA-Z0-9_-]{1,128}$/.test(checkoutId) || !leaseId ||
           !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() ||
           this.#original || this.reservation || this.container.running)
         throw new Error("Original issuance unavailable");
       this.ctx.storage.kv.put("checkout:original", {
-        leaseId, expiresAt, ...(plan ? { plan } : {}), root: "/home/sandbox/checkouts/" + checkoutId, phase: "issued",
+        leaseId, expiresAt, ...(binding && "build" in binding ? { build: binding.build } : binding),
+        root: "/home/sandbox/checkouts/" + checkoutId,
+        phase: binding && "stopped" in binding && binding.stopped ? "closed" : "issued",
       } satisfies OriginalCheckout);
       await this.ctx.storage.setAlarm(expiresAt);
       await this.ctx.storage.sync();
@@ -275,6 +416,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       await this.ctx.storage.sync();
       const generation = await this.#startContainer("lite", undefined, owner.expiresAt);
       if (!generation || owner.expiresAt <= Date.now()) throw new Error("Original start unavailable");
+      if (owner.build && (this.ctx.storage.kv.get<Reservation>("sandbox:reservation")?.generation !== generation ||
+          this.#original?.generation !== generation || !this.container.running ||
+          this.#original?.phase !== "starting" || this.#original.leaseId !== leaseId))
+        throw new Error("Build startup changed");
       const process = await this.container.exec(["/bin/mkdir", "-p", "--", owner.root]);
       if ((await process.output()).exitCode !== 0 || !this.container.running ||
           owner.expiresAt <= Date.now()) throw new Error("Original workspace unavailable");
@@ -319,7 +464,30 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       const name = this.ctx.id.name;
       const workspace = deadline === undefined && (instance === "lite" || !name ||
         (name.startsWith("sb-") && this.env.Sandbox.idFromName(name).toString() === id));
-      const generation = await this.capacity.reserve(id);
+      const owner = this.#original;
+      let generation: string;
+      if (owner?.build) {
+        if (owner.phase !== "starting" || owner.generation || owner.expiresAt !== deadline || this.reservation)
+          throw new Error("Build capacity unavailable");
+        generation = crypto.randomUUID();
+        // Reserve may commit without returning. Persist the only identity that
+        // Stop and the expiry alarm can retire before sending the request.
+        this.ctx.storage.kv.put("checkout:original", { ...owner, generation });
+        this.ctx.storage.kv.put("sandbox:reservation", {
+          generation, idleMs: WORKSPACE_IDLE_MS, starting: true,
+        } satisfies Reservation);
+        await this.ctx.storage.sync();
+        if (this.#original?.phase !== "starting" || this.#original.generation !== generation ||
+            this.#original.leaseId !== owner.leaseId || deadline <= Date.now())
+          throw new Error("Build capacity revoked");
+        const confirmed = await this.capacity.reserveBuild(id, generation, deadline);
+        if (confirmed !== generation || this.#original?.generation !== generation ||
+            this.#original.phase !== "starting" || this.#original.leaseId !== owner.leaseId ||
+            this.ctx.storage.kv.get<Reservation>("sandbox:reservation")?.generation !== generation)
+          throw new Error("Build capacity unconfirmed");
+      } else {
+        generation = await this.capacity.reserve(id);
+      }
       try {
         const idleMs = this.ctx.id.name?.startsWith("draft-")
           ? DRAFT_IDLE_MS
@@ -345,6 +513,9 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           await this.ctx.storage.sync();
           if (deadline <= Date.now()) throw new Error("Original checkout expired");
         }
+        if (this.#original?.build && (!physicalGeneration.test(generation) ||
+            this.reservation?.generation !== generation || this.#original.phase !== "starting"))
+          throw new Error("Invalid Build reservation");
         container.start({ image, instance, enableInternet: unrestricted ?? true });
         if (bootstrap) {
           // DirectoryBackup needs its own hostname before the HTTP catch-all.
@@ -376,7 +547,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       } catch (error) {
         // A failed reply cannot prove the workspace did not start. Only the
         // normal lifecycle cleanup may retire this reservation.
-        if (workspace) throw error;
+        if (workspace || this.#original?.build) throw error;
         if (container.running) await container.destroy();
         await this.#release();
         throw error;
@@ -402,6 +573,9 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   private originalOperation(leaseId: string, generation: string, taskId: string, sequence: number) {
+    const build = this.#original?.build;
+    if (build && (build.sealed || build.requestId !== taskId || sequence > 3))
+      throw new Error("Build command unavailable");
     if (this.observeOriginal(leaseId).generation !== generation || !taskId || !Number.isSafeInteger(sequence))
       throw new Error("Original operation unavailable");
     const previous = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
@@ -546,8 +720,13 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         // the slot already or observes that apply may have started.
         const live = checkRestore();
         if (live.restoreState === "started") throw new Error("Original restoration spent");
-        if (bound.phase === "apply")
+        if (bound.phase === "apply") {
           storage.kv.put("checkout:operation", { ...live, restoreState: "started" });
+          if (owner.build) {
+            await storage.sync();
+            if (checkRestore().restoreState !== "started") throw new Error("Build mutation unavailable");
+          }
+        }
       } catch {
         await onExit();
         throw new Error("Original restoration revoked");
@@ -676,6 +855,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       options.timeoutMs && options.timeoutMs > 0
         ? AbortSignal.timeout(options.timeoutMs)
         : undefined;
+    if (this.#confirmBuild) this.#confirmBuild();
+    else if (this.#original?.build) throw new Error("Build producer unavailable");
     const process = await container.exec(argv, {
       ...(stdin ? { stdin } : {}),
       cwd: options.cwd ?? "/root",
@@ -820,8 +1001,27 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return { leaseId: owner.leaseId, generation: owner.generation, stopped: true as const, sealed };
   }
 
-  async #stopContainer(originalLeaseId?: string, generation?: string): Promise<void> {
+  async #stopContainer(originalLeaseId?: string, generation?: string, buildRequestId?: string): Promise<void> {
     await this.withLifecycleLock(async () => {
+      const build = this.#original?.build;
+      if (buildRequestId !== undefined) {
+        // Startup may have pinned its first generation while Stop waited for the lock.
+        // Never replace an already observed generation or follow another owner.
+        const owner = this.#original;
+        if (owner?.build?.requestId !== buildRequestId || owner.leaseId !== originalLeaseId ||
+            !buildOwner.safeParse(owner).success || this.ctx.storage.kv.get("checkout:ordinary") !== undefined)
+          throw new Error("Build cancellation mismatch");
+        generation ??= owner.generation;
+      }
+      const checkCleanup = () => {
+        if (!build) return;
+        const owner = this.#original;
+        const reservation = this.reservation;
+        if (owner?.build?.requestId !== build.requestId || owner.leaseId !== originalLeaseId ||
+            owner.generation !== generation || ((reservation || this.container.running) &&
+              (!generation || !physicalGeneration.test(generation) || reservation?.generation !== generation)))
+          throw new Error("Build cleanup custody unavailable");
+      };
       if (this.originalOnly || originalLeaseId !== undefined) {
         const owner = this.#original;
         if (!owner || owner.leaseId !== originalLeaseId ||
@@ -834,7 +1034,9 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "closed" });
         await this.ctx.storage.sync();
       }
+      checkCleanup();
       if (this.container.running) await this.container.destroy();
+      checkCleanup();
       if (this.reservation?.starting && this.container.running)
         throw new Error("Workspace startup cleanup unconfirmed");
       if (originalLeaseId !== undefined) {
