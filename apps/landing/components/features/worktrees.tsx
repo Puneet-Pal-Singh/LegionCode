@@ -105,15 +105,15 @@ export default function Worktrees() {
   return (
     <section
       id="worktrees"
-      className="grid scroll-mt-16 items-center gap-12 border-t border-white/10 py-24 sm:gap-16 sm:py-28 lg:grid-cols-[1.25fr_1fr] lg:gap-20 lg:py-32 xl:gap-32"
+      className="grid scroll-mt-16 items-center gap-8 border-t border-white/10 pt-14 pb-16 sm:gap-12 sm:py-20 lg:grid-cols-[1.25fr_1fr] lg:gap-20 lg:py-32 xl:gap-32"
     >
       <div>
         <h2 className="text-balance text-3xl font-medium tracking-[-0.045em] text-white sm:text-4xl">
           One repository. Multiple worktrees.
         </h2>
         <p className="mt-4 max-w-[42ch] text-pretty leading-relaxed text-zinc-400 sm:text-lg">
-          Choose a Git worktree for each chat on your Mac. Each branch has its
-          own folder, so you can keep editing{" "}
+          Give each chat its own Git worktree on your Mac. Agents work on
+          separate branches while you keep editing{" "}
           <code className="font-mono text-base text-zinc-200">main</code>{" "}
           without stashing your changes.
         </p>

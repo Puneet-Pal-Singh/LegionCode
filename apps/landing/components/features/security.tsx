@@ -98,17 +98,17 @@ export default function Security() {
   return (
     <section
       id="security"
-      className="relative isolate scroll-mt-24 overflow-hidden rounded-2xl border border-white/10 bg-[#0c0d10] px-6 py-10 sm:p-10 lg:p-14"
+      className="relative isolate scroll-mt-24 overflow-hidden rounded-2xl border border-white/10 bg-[#0c0d10] px-5 py-7 sm:p-10 lg:p-14"
     >
       <SecurityDial />
       <div className="relative md:w-[54%]">
-        <h2 className="max-w-lg text-balance text-4xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
+        <h2 className="max-w-lg text-balance text-3xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
           You control what agents can access
         </h2>
-        <p className="mt-5 max-w-xl text-lg leading-relaxed text-zinc-400">
-          Choose which repositories to share and when an agent needs permission.
-          Your model provider receives the context you send, which can include
-          source code.
+        <p className="mt-4 max-w-xl leading-relaxed text-zinc-400 sm:mt-5 sm:text-lg">
+          Decide when agents need approval to edit files or run commands. Your
+          model provider receives the context you send, which can include source
+          code.
         </p>
         <a
           href={site.githubUrl}
@@ -117,12 +117,12 @@ export default function Security() {
           View source on GitHub <ArrowUpRight size={15} />
         </a>
       </div>
-      <div className="relative mt-12 grid gap-y-7 md:mt-20 lg:grid-cols-3 lg:gap-x-8 xl:gap-x-12">
+      <div className="relative mt-7 grid gap-y-5 sm:mt-12 sm:gap-y-7 md:mt-20 lg:grid-cols-3 lg:gap-x-8 xl:gap-x-12">
         {controls.map(({ Icon, title, copy, slug }) => (
           <a
             key={slug}
             href={`/docs/${slug}/`}
-            className="group grid grid-cols-[auto_1fr] content-start gap-x-4 border-t border-white/15 pt-6 hover:border-white/40 lg:block"
+            className="group grid grid-cols-[auto_1fr] content-start gap-x-3 border-t border-white/15 pt-5 sm:gap-x-4 sm:pt-6 hover:border-white/40 lg:block"
           >
             <Icon className="text-zinc-300" size={22} strokeWidth={1.5} />
             <h3 className="flex items-center gap-1 text-[17px] font-medium tracking-tight text-white lg:mt-5">

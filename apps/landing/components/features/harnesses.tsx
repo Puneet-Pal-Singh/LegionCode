@@ -165,7 +165,7 @@ export default function Harnesses() {
     <section className="flex flex-col md:pt-16 lg:py-24">
       <div
         id="integrations"
-        className="mb-7 grid scroll-mt-20 items-end gap-4 max-lg:border-t max-lg:border-white/10 max-lg:pt-14 lg:mb-10 lg:grid-cols-2 lg:gap-5"
+        className="mb-7 grid scroll-mt-20 items-end gap-4 max-lg:border-t max-lg:border-white/10 max-lg:pt-10 sm:max-lg:pt-14 lg:mb-10 lg:grid-cols-2 lg:gap-5"
       >
         <h2 className="max-w-xl text-balance text-3xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
           Bring your favourite coding agents
@@ -204,13 +204,13 @@ export default function Harnesses() {
             {active.description}
           </p>
         </div>
-        <div className="flex flex-col justify-center max-lg:order-first max-lg:mb-10 max-lg:-mx-5 max-lg:items-center sm:max-lg:-mx-8">
+        <div className="flex flex-col justify-center max-lg:order-first max-lg:mb-7 sm:max-lg:mb-10 max-lg:-mx-5 max-lg:items-center sm:max-lg:-mx-8">
           <HarnessBoard active={active} choose={choose} />
         </div>
       </div>
       <a
         href="/docs/providers/#connect-a-coding-agent"
-        className="mt-5 inline-flex self-start max-lg:mb-14 items-center gap-1 text-sm text-zinc-300 hover:text-white hover:underline"
+        className="mt-5 inline-flex self-start max-lg:mb-12 sm:max-lg:mb-14 items-center gap-1 text-sm text-zinc-300 hover:text-white hover:underline"
       >
         Connect a coding agent <ArrowUpRight size={15} />
       </a>
