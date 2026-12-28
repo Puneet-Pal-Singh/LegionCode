@@ -18,6 +18,7 @@ type CheckoutGuards = {
   issuedCheckout: Checkout;
   resolveActiveCheckout(): Promise<Checkout>;
   assertCanDispatch(): void;
+  verifyResumedPlan?(): Promise<void>;
 };
 
 export function sameCheckout(row: Checkout, expected: Checkout) {
@@ -118,7 +119,7 @@ export async function pin(env: Env, scope: Scope) {
 
 export async function prepareCloudCheckout(env: Env, scope: Scope, issued: IssuedTaskCheckout,
   bootstrapper: WorkspaceBootstrapper | undefined, signed: boolean, guards: CheckoutGuards,
-  onPhase?: (phase: CloudCheckoutPhase) => void): Promise<{ bootstrapper: WorkspaceBootstrapper; context: string } | undefined> {
+  onPhase?: (phase: CloudCheckoutPhase) => void): Promise<{ bootstrapper: WorkspaceBootstrapper; context: string; verifyReady(): Promise<void> } | undefined> {
   onPhase?.("environment-pin");
   const snapshot = await pin(env, scope);
   if (!snapshot) return;
@@ -161,6 +162,12 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
         lease.expiresAt !== original.expiresAt || lease.mutationMode !== original.mutationMode ||
         lease.correlationId !== original.correlationId) throw unavailable();
   };
+  if (guards.verifyResumedPlan && issued.issuance.kind === "existing") {
+    // Never bootstrap or merge a prepared layer into an unverified original.
+    await guards.verifyResumedPlan();
+    await verifyReady();
+    assertCanDispatch();
+  }
   const operation = {
     owner: scope.userId, snapshot: { ...snapshot, startInstructions: undefined }, runId: scope.runId, sessionId: session.sessionId,
     leaseId: checkout.leaseId, generation: checkout.generation, root: checkout.filesystemRoot,
@@ -176,6 +183,11 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
   const ready = await bootstrapper.bootstrap(request);
   if (ready.status !== "ready") throw fail("Could not prepare the primary repository for the snapshot.");
   assertCanDispatch();
+  if (guards.verifyResumedPlan && issued.issuance.kind === "new") {
+    await guards.verifyResumedPlan();
+    await verifyReady();
+    assertCanDispatch();
+  }
   onPhase?.("environment-secrets");
   const pinId = policy && (await env.EDIT_ARTIFACTS!.head(chatSnapshotKey(scope.userId, scope.sessionId)))?.customMetadata?.environmentId;
   const access = policy ? { policy, values: await cloudSecretValues(env, scope.userId, pinId || "", policy) } : undefined;
@@ -191,7 +203,7 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
     snapshot.startInstructions ? "Saved startup guidance (subject to current permissions and request):\n" + snapshot.startInstructions : "",
   ].filter(Boolean).join("\n");
   await verifyReady();
-  return { context, bootstrapper: { async bootstrap(input) {
+  return { context, verifyReady, bootstrapper: { async bootstrap(input) {
     const repo = input?.repositoryContext;
     if (!repo || input.runId !== scope.runId || repo.owner !== scope.project.owner || repo.repo !== scope.project.repo ||
         repo.branch !== scope.project.branch || repo.baseUrl !== scope.project.baseUrl) return { status: "invalid-context" };

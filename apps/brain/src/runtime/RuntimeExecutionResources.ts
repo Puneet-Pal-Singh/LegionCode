@@ -158,28 +158,30 @@ async function prepareOwnedRuntimeResources(
   const native = env.NATIVE_CHECKOUT_MODE === "signed";
   if (env.NATIVE_CHECKOUT_MODE !== undefined && !native)
     throw new DomainError("INVALID_CHECKOUT_MODE", "Unknown checkout mode", 503, false, payload.correlationId);
-  assertCanStartCheckout?.();
+  // Stop can be pending before the attempt signal is aborted.
+  const assertCanDispatch = () => {
+    assertCanStartCheckout?.();
+    attemptSignal?.throwIfAborted();
+  };
+  assertCanDispatch();
   onPhase?.("checkout-issue");
   const issuer = new TaskCheckoutIssuer(env);
   const issued = !native ? await issuer.issue(payload, {
-    planGuard: registerPlan && { register: registerPlan, check: () => {
-      assertCanStartCheckout?.();
-      attemptSignal?.throwIfAborted();
-    } },
+    planGuard: registerPlan && { register: registerPlan, check: assertCanDispatch },
     resumeSnapshot: payload.resumeSnapshotRef,
     failureCleanup: ownership.closed,
   }) : await issuer.issueAdmitted(payload, {
     resumeSnapshot: payload.resumeSnapshotRef,
     failureCleanup: ownership.closed,
     beforeNewCheckout: async () => {
-      assertCanStartCheckout?.();
+      assertCanDispatch();
       try { await assertSecureNativeCheckoutPreflight(env); }
       catch {
         throw new DomainError("NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE",
           "Qualified Native cloud workspace preparation is unavailable.", 503, false, payload.correlationId);
       }
-      assertCanStartCheckout?.();
-      return assertCanStartCheckout;
+      assertCanDispatch();
+      return assertCanDispatch;
     },
     beforeSessionAcquire: async ({ snapshot, workspaceScope }) => {
       const claimed = claimedExecutionScope;
@@ -248,18 +250,40 @@ async function prepareOwnedRuntimeResources(
       pullRequestRepository: session.repository,
       nativeProviderCredentials: nativeCredentials,
     });
-    // A startup Stop can be pending in the runtime before the attempt
-    // signal is aborted. Check both synchronously at the transport boundary.
-    const assertCanDispatch = () => {
-      assertCanStartCheckout?.();
-      attemptSignal?.throwIfAborted();
-    };
     const resolveActiveCheckout = () => orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
+    const savedPlan = payload.input.mode === "plan" ? payload.resumeSnapshotRef : undefined;
+    const unverified = () => new DomainError("PLAN_CHECKOUT_UNAVAILABLE",
+      "The saved Plan workspace could not be verified.", 409, false, payload.correlationId);
+    if (savedPlan && (checkout.snapshotId !== savedPlan.baseSnapshotId ||
+        issued.authorizedCommitId !== savedPlan.baseCommitSha ||
+        checkout.status !== "active" || !sameCheckout(issued.checkout, checkout))) throw unverified();
+
+    const verifyResumedPlan = async () => {
+      assertCanDispatch();
+      if (native || !savedPlan) throw unverified();
+      const git = new SecureGitArtifactClient(env, sessionId, runId, claimedCheckout.workspaceScope,
+        issued.executionSession, assertCanDispatch, claimedCheckout.checkout);
+      const current = await git.captureWorktreeSnapshot().catch(() => {
+        assertCanDispatch();
+        throw unverified();
+      });
+      assertCanDispatch();
+      if (current.headSha !== savedPlan.baseCommitSha || current.treeSha !== savedPlan.terminalTreeSha)
+        throw unverified();
+    };
+    assertCanDispatch();
     const prepared = await prepareCloudCheckout(env, {
       userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
     }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native,
-    { issuedCheckout: issued.checkout, resolveActiveCheckout, assertCanDispatch }, onPhase);
-    assertCanStartCheckout?.();
+    { issuedCheckout: issued.checkout, resolveActiveCheckout, assertCanDispatch,
+      verifyResumedPlan: savedPlan && !native ? verifyResumedPlan : undefined }, onPhase);
+    assertCanDispatch();
+    if (prepared && savedPlan) {
+      // The environment receipt covers the layer. Recheck the resulting worktree.
+      await verifyResumedPlan();
+      await prepared.verifyReady();
+      assertCanDispatch();
+    }
     if (!native && !prepared && payload.input.mode === "plan") {
       onPhase?.("environment-bootstrap");
       const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
@@ -303,13 +327,9 @@ async function prepareOwnedRuntimeResources(
       assertCanDispatch();
       if (ready.status !== "ready") throw unavailable();
       if (issued.savedPlan) {
-        const saved = payload.resumeSnapshotRef;
-        if (!saved || issued.restoreWorkspaceProgress) throw unavailable();
+        if (!savedPlan || issued.restoreWorkspaceProgress) throw unavailable();
         await assertActive();
-        const git = new SecureGitArtifactClient(env, sessionId, runId, claimedCheckout.workspaceScope,
-          executionSession, assertCanDispatch, expected);
-        const current = await git.captureWorktreeSnapshot();
-        if (current.headSha !== saved.baseCommitSha || current.treeSha !== saved.terminalTreeSha) throw unavailable();
+        await verifyResumedPlan();
       } else if (payload.resumeSnapshotRef) {
         if (!issued.restoreWorkspaceProgress) throw unavailable();
         await issued.restoreWorkspaceProgress(assertCanDispatch);
@@ -386,8 +406,8 @@ async function prepareOwnedRuntimeResources(
       workingBranch: checkout.workingBranch,
       root: checkout.filesystemRoot,
     });
-    const verifySignedBuildBase = async () => {
-      assertCanStartCheckout?.();
+    const verifySignedBase = async () => {
+      assertCanDispatch();
       const expectedCheckout = claimedCheckout.checkout;
       const executionSession = claimedCheckout.executionSession;
       const unavailable = {
@@ -397,35 +417,31 @@ async function prepareOwnedRuntimeResources(
       if (!executionSession.verifyNativeCheckoutBuildBase || expectedCheckout.status !== "active") return unavailable;
       try {
         const original = await executionSession.verifyNativeCheckoutBuildBase(buildCheckoutIntent);
-        const current = await orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
+        assertCanDispatch();
+        const current = await resolveActiveCheckout();
         const leaseExpiry = (original.lease as { expiresAt?: unknown }).expiresAt;
         const now = Date.now();
         if (!Number.isFinite(original.expiresAt) || original.expiresAt <= now ||
           typeof leaseExpiry !== "number" || !Number.isFinite(leaseExpiry) || leaseExpiry <= now ||
           original.sessionId !== expectedCheckout.secureSessionId || original.lease.leaseId !== expectedCheckout.leaseId ||
           original.lease.sandboxId !== expectedCheckout.sandboxId || original.lease.generation !== expectedCheckout.generation ||
-          current.checkoutId !== expectedCheckout.checkoutId || current.snapshotId !== expectedCheckout.snapshotId ||
-          current.secureSessionId !== expectedCheckout.secureSessionId || current.leaseId !== expectedCheckout.leaseId ||
-          current.sandboxId !== expectedCheckout.sandboxId || current.generation !== expectedCheckout.generation ||
-          current.filesystemRoot !== expectedCheckout.filesystemRoot || current.gitDir !== expectedCheckout.gitDir ||
-          current.indexFile !== expectedCheckout.indexFile || current.workingBranch !== expectedCheckout.workingBranch ||
-          current.startTreeId !== expectedCheckout.startTreeId) return unavailable;
+          current.status !== "active" || !sameCheckout(current, expectedCheckout)) return unavailable;
       } catch {
         return unavailable;
       } finally {
-        assertCanStartCheckout?.();
+        assertCanDispatch();
       }
       return { status: "ready" as const };
     };
     // Title inference can start as soon as resources return. The runner must
     // still verify the original checkout again before mutation capture.
     if (native && payload.input.mode === "build") {
-      const proof = await verifySignedBuildBase();
+      const proof = await verifySignedBase();
       if (proof.status !== "ready") {
         throw new DomainError("NATIVE_BUILD_BASE_UNAVAILABLE", proof.message, 503, false, payload.correlationId);
       }
     }
-    const snapshots = gitSnapshots ?? new SecureNativeRuntimeGitSnapshotPort({
+    const nativeSnapshots = native ? new SecureNativeRuntimeGitSnapshotPort({
       runId: RunIdSchema.parse(runId),
       turnId: identity.turnId,
       filesystemRoot: checkout.filesystemRoot,
@@ -433,8 +449,25 @@ async function prepareOwnedRuntimeResources(
       const executionSession = claimedCheckout.executionSession;
       if (!executionSession.bindNativeCheckoutSnapshots)
         throw new Error("NATIVE_SNAPSHOT_ORIGINAL_UNAVAILABLE");
-      return await executionSession.bindNativeCheckoutSnapshots(buildCheckoutIntent);
-    }, attemptSignal);
+      const original = await executionSession.bindNativeCheckoutSnapshots(buildCheckoutIntent);
+      if (savedPlan) assertCanDispatch();
+      return original;
+    }, attemptSignal) : undefined;
+    if (nativeSnapshots && savedPlan) {
+      // Plan skips mutation capture. Only the bound original can attest its live tree.
+      assertCanDispatch();
+      const current = await nativeSnapshots.captureStartSnapshot({
+        workspace: { runId: RunIdSchema.parse(runId), filesystemRoot: checkout.filesystemRoot },
+        snapshotKey: identity.turnId,
+      }).catch(() => {
+        assertCanDispatch();
+        throw unverified();
+      });
+      assertCanDispatch();
+      if (current.headSha !== savedPlan.baseCommitSha || current.treeId !== savedPlan.terminalTreeSha ||
+          (await verifySignedBase()).status !== "ready") throw unverified();
+      assertCanDispatch();
+    }
     const settleBuildStop = async (store: RuntimeKernelNativeRunnerInput["lifecycleEvents"], reason: string) => {
       // Before kernel startup only the empty lifecycle can be settled. Confirm
       // the durable winner before the run owner settles and releases the checkout.
@@ -464,11 +497,11 @@ async function prepareOwnedRuntimeResources(
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||
               repositoryContext.repo?.toLowerCase() !== repoName || repositoryContext.branch !== selected.branch ||
               repositoryContext.baseUrl !== selected.baseUrl) return { status: "invalid-context" };
-            return verifySignedBuildBase();
+            return verifySignedBase();
           },
         },
         approvalGrants: new BrainApprovalGrantReader(env),
-        gitSnapshots: snapshots,
+        gitSnapshots: nativeSnapshots ?? gitSnapshots,
         ownsNativeCommands: native,
         createTurnArtifactPort: ({ run, turnId, runAttemptId }) => {
           if (
