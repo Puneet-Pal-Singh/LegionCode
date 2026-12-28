@@ -33,7 +33,7 @@ import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifec
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
 import {
   assertSecureNativeCheckoutPreflight,
-  type SecureExecutionSessionHandle,
+  type SecureExecutionSessionHandle, type RegisterPlan,
 } from "../services/secure-execution/SecureExecutionSessionClient";
 
 interface RuntimeExecutionResources {
@@ -60,12 +60,13 @@ export async function prepareRuntimeExecutionResources(
   assertCanStartCheckout?: () => void,
   attemptSignal?: AbortSignal,
   onPhase?: (phase: PreparationPhase) => void,
+  registerPlan?: RegisterPlan,
 ): Promise<RuntimeExecutionResources> {
   let exposurePossible = false;
   try {
     return await prepareOwnedRuntimeResources(ctx, env, payload, nativeCredentials, {
       expose: () => { exposurePossible = true; }, closed: receipt => failureCleanup?.(receipt),
-    }, assertCanStartCheckout, attemptSignal, onPhase);
+    }, assertCanStartCheckout, attemptSignal, onPhase, registerPlan);
   } catch (error) {
     if (!exposurePossible) failureCleanup?.({ kind: "no_exposure" });
     throw error;
@@ -79,6 +80,7 @@ async function prepareOwnedRuntimeResources(
   assertCanStartCheckout?: () => void,
   attemptSignal?: AbortSignal,
   onPhase?: (phase: PreparationPhase) => void,
+  registerPlan?: RegisterPlan,
 ): Promise<RuntimeExecutionResources> {
   const { identity, userId, workspaceId, sessionId, runId } = payload;
   if (!identity || !userId || !workspaceId)
@@ -160,6 +162,10 @@ async function prepareOwnedRuntimeResources(
   onPhase?.("checkout-issue");
   const issuer = new TaskCheckoutIssuer(env);
   const issued = !native ? await issuer.issue(payload, {
+    planGuard: registerPlan && { register: registerPlan, check: () => {
+      assertCanStartCheckout?.();
+      attemptSignal?.throwIfAborted();
+    } },
     resumeSnapshot: payload.resumeSnapshotRef,
     failureCleanup: ownership.closed,
   }) : await issuer.issueAdmitted(payload, {
@@ -292,10 +298,18 @@ async function prepareOwnedRuntimeResources(
       // URL cannot redirect credentials or substitute another repository.
       const request = { runId, mode: "read_only" as const,
         repositoryContext: { owner: selected.owner, repo: selected.repo, branch: selected.branch } };
-      const ready = await bootstrapper.preparePlan(request, issuance.kind, assertActive, assertCanDispatch);
+      const ready = await bootstrapper.preparePlan(request, issued.savedPlan ? "existing" : issuance.kind, assertActive, assertCanDispatch);
       assertCanDispatch();
       if (ready.status !== "ready") throw unavailable();
-      if (payload.resumeSnapshotRef) {
+      if (issued.savedPlan) {
+        const saved = payload.resumeSnapshotRef;
+        if (!saved || issued.restoreWorkspaceProgress) throw unavailable();
+        await assertActive();
+        const git = new SecureGitArtifactClient(env, sessionId, runId, claimedCheckout.workspaceScope,
+          executionSession, assertCanDispatch, expected);
+        const current = await git.captureWorktreeSnapshot();
+        if (current.headSha !== saved.baseCommitSha || current.treeSha !== saved.terminalTreeSha) throw unavailable();
+      } else if (payload.resumeSnapshotRef) {
         if (!issued.restoreWorkspaceProgress) throw unavailable();
         await issued.restoreWorkspaceProgress(assertCanDispatch);
         const restored = await bootstrapper.preparePlan(request, "existing", assertActive, assertCanDispatch);

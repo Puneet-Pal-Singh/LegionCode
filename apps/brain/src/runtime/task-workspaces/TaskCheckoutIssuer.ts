@@ -1,3 +1,6 @@
+import { SavedPlanIntentSchema, savedPlanCheckoutId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { ExecutionService } from "../../services/ExecutionService";
+import { pin } from "./CloudCheckout";
 import { toPersistedReference, validateNativeOriginalSessionReference } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { nativeCheckoutBootstrapIntent, bootstrapNativeCheckoutBeforeReady } from "./NativeCheckoutBootstrap";
 import type { NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -34,7 +37,7 @@ import {
   SecureExecutionSessionClient,
   canonicalTaskCheckoutRoot,
   type PersistedSecureExecutionSessionReference,
-  type SecureExecutionSessionHandle,
+  type SecureExecutionSessionHandle, type PlanGuard,
   type SecureExecutionSessionPort,
 } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { SecureGitArtifactClient } from "../../services/edit-artifacts/SecureGitArtifactClient";
@@ -61,6 +64,7 @@ export interface IssuedTaskCheckout {
     | { readonly kind: "new"; readonly checkoutId: TaskCheckout["checkoutId"]; readonly snapshot: WorkspaceSnapshot }
     | { readonly kind: "existing"; readonly snapshot: WorkspaceSnapshot };
   readonly checkout: TaskCheckout;
+  readonly savedPlan?: true;
   readonly authorizedCommitId: string;
   readonly workspaceScope: SecureExecutionWorkspaceScope;
   readonly executionSession: SecureExecutionSessionPort;
@@ -89,6 +93,7 @@ export type BeforeTaskCheckoutSessionAcquire = (
 type BeforeNewTaskCheckout = () => Promise<(() => void) | undefined>;
 
 interface TaskCheckoutCommonIssueOptions {
+  readonly planGuard?: PlanGuard;
   readonly resumeSnapshot?: ResumeWorkspaceSnapshotRef;
   readonly failureCleanup?: (receipt: NativePreparationCleanupReceipt) => void;
 }
@@ -191,6 +196,7 @@ export class TaskCheckoutIssuer {
       options = options
         ? Object.freeze({
             failureCleanup,
+            planGuard: options.planGuard,
             resumeSnapshot: options.resumeSnapshot
               ? Object.freeze(
                   ResumeWorkspaceSnapshotRefSchema.parse(
@@ -299,7 +305,12 @@ export class TaskCheckoutIssuer {
       repository: Object.freeze({ ...capturedSnapshot.repository }),
       provenance: Object.freeze({ ...capturedSnapshot.provenance }),
     });
-    const checkoutId = createTaskCheckoutId();
+    const savedPlan = mode.kind === "legacy" && payload.input.mode === "plan" && resumeSnapshot &&
+      await pin(this.env, { userId: payload.userId, sessionId: payload.sessionId, runId: payload.runId,
+        correlationId: payload.correlationId, project: { ...repository, owner: repository.owner, repo: repository.repo } }) === null
+      ? resumeSnapshot : undefined;
+    const checkoutId = savedPlan
+      ? await savedPlanCheckoutId(snapshot.workspaceId, identity.runAttemptId) : createTaskCheckoutId();
     const filesystemRoot = canonicalTaskCheckoutRoot(checkoutId);
     const workspaceScope = Object.freeze(
       toSecureExecutionWorkspaceScope({
@@ -389,7 +400,24 @@ export class TaskCheckoutIssuer {
         workspaceScope,
         ...(executionDomain ? { executionDomain } : {}),
       });
-      const session = await executionSession.acquire();
+      let session: SecureExecutionSessionHandle;
+      if (savedPlan) {
+        if (!options?.planGuard || !this.env.EDIT_ARTIFACTS || snapshot.repository.provider !== "github" ||
+            this.env.NATIVE_CHECKOUT_MODE !== undefined) throw new Error("Saved Plan owner unavailable");
+        const guard = options.planGuard;
+        guard.check();
+        const userId = userIdFromExternalId(payload.userId);
+        const patch = await new ResumeWorkspaceSnapshotStore(this.env.EDIT_ARTIFACTS).read(savedPlan,
+          { userId, workspaceId: workspaceScope.workspaceId, threadId: workspaceScope.threadId });
+        const intent = SavedPlanIntentSchema.parse({
+          mode: "plan", environment: null, brainSessionId: payload.sessionId, userId, checkoutId,
+          repository: { owner: repository.owner, name: repository.repo, authorizedCommitId: snapshot.authorizedCommitId },
+          workspaceScope, branch: "task/" + checkoutId, baseTreeSha: snapshot.authorizedTreeId, snapshot: savedPlan,
+        });
+        guard.check();
+        session = await new ExecutionService(this.env, payload.sessionId, payload.runId, payload.userId,
+          workspaceScope, executionSession).acquireSavedPlan({ intent, patch, guard });
+      } else session = await executionSession.acquire();
       if (session.lease.executionDomainDigest !== digest) {
         throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
       }
@@ -453,6 +481,7 @@ export class TaskCheckoutIssuer {
           new TaskCheckoutLeaseCoordinator(this.env, this.repositoryOverride),
         ),
       } satisfies IssuedTaskCheckout;
+      if (savedPlan) return { ...issuedCheckout, savedPlan: true };
       if (resumeSnapshot) {
         return {
           ...issuedCheckout,
@@ -481,7 +510,8 @@ export class TaskCheckoutIssuer {
         }
       }
       try {
-        await executionSession?.release();
+        // A lost publication reply may already belong to the durable checkout.
+        if (!savedPlan) await executionSession?.release();
       } catch {
         throw new DomainError(
           "TASK_CHECKOUT_COMPENSATION_FAILED",

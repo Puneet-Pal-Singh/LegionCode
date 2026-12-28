@@ -68,7 +68,7 @@ export function checkoutAuthority(env: Env, sessionId: string, runId: string, is
 
 // First writer pins even the default. A later publication or another client
 // changing the project selection must never redirect an existing conversation.
-async function pin(env: Env, scope: Scope) {
+export async function pin(env: Env, scope: Scope) {
   const bucket = env.EDIT_ARTIFACTS;
   if (!bucket) throw new Error("Cloud storage unavailable");
   const key = chatSnapshotKey(scope.userId, scope.sessionId);
@@ -104,7 +104,7 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
   if (!snapshot) return;
   onPhase?.("environment-revision");
   const fail = (message: string) => new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE", message, 409, false, scope.correlationId);
-  if (signed || !bootstrapper) throw fail("This checkout policy does not support prepared environments.");
+  if (signed || issued.savedPlan || !bootstrapper) throw fail("This checkout policy does not support prepared environments.");
   const primary = snapshot.repositories[0]!;
   if (primary.commit !== issued.authorizedCommitId || primary.tree !== issued.checkout.startTreeId ||
       primary.owner.toLowerCase() !== scope.project.owner.toLowerCase() || primary.name.toLowerCase() !== scope.project.repo.toLowerCase())
