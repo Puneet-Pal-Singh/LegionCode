@@ -1,4 +1,4 @@
-import { SAVED_PLAN_PATH, SavedPlanIntentSchema, SavedPlanReceiptSchema, savedPlanCheckoutId, savedPlanRequestId,
+import { SAVED_PLAN_PATH, SavedPlanIntentSchema, SavedPlanReceiptSchema, SavedPlanReservationSchema, savedPlanLeaseId, savedPlanCheckoutId, savedPlanRequestId,
   type SavedPlanIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import { CLOUD_FILESYSTEM_PATH, type CloudFilesystemRequest } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -102,6 +102,7 @@ export interface PlanGuard {
 }
 
 export interface SecureExecutionSessionHandle {
+  readonly reservationId?: string;
   readonly nativeSandboxBinding?: NativeSandboxPhysicalBinding;
   readonly sessionId: string;
   readonly token: string;
@@ -271,7 +272,9 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
 
   private parsePlanBorrow(body: unknown, reference: PersistedSecureExecutionSessionReference, reservation: string | null) {
     const { workspaceId, threadId, turnId, runAttemptId, root } = this.workspaceScope;
-    const reservationId = SavedPlanReceiptSchema.shape.reservationId.parse(reservation);
+    const reservationId = SavedPlanReservationSchema.parse(reservation);
+    if (savedPlanLeaseId(reservationId) !== reference.leaseId)
+      throw new Error("Saved Plan physical generation changed");
     return SecureExecutionSessionResponseSchema.omit({ nativeSandboxBinding: true }).extend({
       reservationId: z.literal(reservationId),
       lease: SecureExecutionSessionResponseSchema.shape.lease.omit({ executionDomainDigest: true }).extend({

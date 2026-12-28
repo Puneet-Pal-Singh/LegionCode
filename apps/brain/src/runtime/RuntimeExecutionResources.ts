@@ -290,6 +290,7 @@ async function prepareOwnedRuntimeResources(
         const now = Date.now();
         const originalLease = verify(original, now);
         if (live && (live.token !== original.token || live.expiresAt !== original.expiresAt ||
+            live.reservationId !== original.reservationId ||
             verify(live, now).expiresAt !== originalLease.expiresAt)) throw unavailable();
         if (current.status !== "active" || !sameCheckout(issued.checkout, expected) ||
             !sameCheckout(current, expected)) throw unavailable();

@@ -31,14 +31,21 @@ export function savedPlanRequestId(intent: SavedPlanIntent) {
   return digest(JSON.stringify(SavedPlanIntentSchema.parse(intent)));
 }
 
+// The capacity owner supplies a unique UUID at boot. The persisted checkout
+// lease therefore pins the physical generation independently of later replies.
+export const SavedPlanReservationSchema = z.string().uuid();
+export function savedPlanLeaseId(reservationId: string) {
+  return "lease_" + reservationId;
+}
+
 // No session token travels in a receipt. Only an exact original borrow can obtain one.
 export const SavedPlanReceiptSchema = z.object({
   requestId: z.string().regex(/^[a-f0-9]{64}$/),
-  reservationId: z.string().uuid(),
+  reservationId: SavedPlanReservationSchema,
   sessionId: z.string().regex(/^sess_[0-9]+_[a-f0-9]{16}$/),
   leaseId: z.string().regex(/^lease_[a-f0-9-]{36}$/),
   sandboxId: z.string().regex(/^sb-[a-f0-9]{60}$/),
   generation: z.literal(0), expiresAt: z.number().int().positive(),
   headSha: z.string().regex(/^[a-f0-9]{40}$/), treeSha: z.string().regex(/^[a-f0-9]{40}$/),
-}).strict();
+}).strict().refine(value => value.leaseId === savedPlanLeaseId(value.reservationId), "Plan reservation mismatch");
 export type SavedPlanReceipt = z.infer<typeof SavedPlanReceiptSchema>;

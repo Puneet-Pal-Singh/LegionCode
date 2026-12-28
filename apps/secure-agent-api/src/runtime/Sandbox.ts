@@ -1,3 +1,4 @@
+import { savedPlanLeaseId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { OriginalSearchSchema, type OriginalSearch } from "../schemas/filesystem";
 import { RestoreCommandSchema, RestoreIndexId, restoreIndex, type RestoreCommand } from "../schemas/original-restore";
 import { parseGitIndexTransactionResult } from "@repo/git-service/executor";
@@ -36,7 +37,7 @@ export interface PlanAccess {
 }
 
 interface OriginalCheckout {
-  plan?: { leaseId: string; requestId: string; preparation: "verify" | "apply"; accessId?: string };
+  plan?: { requestId: string; preparation: "verify" | "apply"; accessId?: string };
   leaseId: string;
   root: string;
   expiresAt: number;
@@ -169,7 +170,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     expiresAt: number, plan: NonNullable<OriginalCheckout["plan"]>) {
     if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() ||
         !/^sb-[a-f0-9]{60}$/.test(sandboxId) || !/^checkout_[a-f0-9]{48}$/.test(checkoutId) ||
-        !custody || !plan?.leaseId || !plan.requestId || !["verify", "apply"].includes(plan.preparation))
+        !custody || !plan?.requestId || !["verify", "apply"].includes(plan.preparation))
       throw new Error("Invalid Plan custody");
     await this.#issue(sandboxId, custody, checkoutId, expiresAt, plan);
   }
@@ -184,7 +185,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         await this.ctx.storage.sync();
         return;
       }
-      if (!access.accessId || !owner?.plan || owner.plan.leaseId !== access.leaseId || owner.phase !== "ready" ||
+      if (!access.accessId || !owner?.plan || savedPlanLeaseId(access.generation) !== access.leaseId || owner.phase !== "ready" ||
           this.observeOriginal(custody).generation !== access.generation ||
           seal?.taskId !== owner.plan.requestId || seal.sequence !== 3 || seal.outcome !== "success" ||
           seal.restoreState !== (owner.plan.preparation === "verify" ? undefined : "started") || seal.scratch)
@@ -200,7 +201,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   verifyPlan(access: PlanAccess) {
     const owner = this.#original;
     if (!owner?.plan?.accessId || owner.plan.accessId !== access.accessId ||
-        owner.phase !== "published" || owner.plan.leaseId !== access.leaseId ||
+        owner.phase !== "published" || savedPlanLeaseId(access.generation) !== access.leaseId ||
         owner.generation !== access.generation || !this.readyContainer.running)
       throw new Error("Plan checkout unavailable");
     return true;
@@ -757,7 +758,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     const owner = this.#original;
     if (!owner?.plan?.accessId || owner.plan.accessId !== access.accessId ||
         (owner.phase !== "published" && owner.phase !== "closed") ||
-        owner.plan.leaseId !== access.leaseId || owner.generation !== access.generation)
+        savedPlanLeaseId(access.generation) !== access.leaseId || owner.generation !== access.generation)
       throw new Error("Plan cleanup mismatch");
     await this.#stopContainer(owner.leaseId, access.generation);
   }
