@@ -136,8 +136,7 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
           <button className={ICON_BUTTON} type="button" aria-label="Dismiss" onClick={() => setDirect(undefined)}><X size={14} /></button>
         </> : <>
           <LoaderCircle className="motion-safe:animate-spin" size={14} aria-hidden="true" />
-          <span role="status">{pending.jobs ? "Starting " + pending.jobs.length + (pending.jobs.length === 1 ? " Cloud chat" : " Cloud chats") +
-            (pending.jobs[0]?.dispatch.destination.authority === "workspace" ? " · Task shell unavailable" : "") : "Checking Cloud project…"}</span>
+          <span role="status">{pending.jobs ? "Starting " + pending.jobs.length + (pending.jobs.length === 1 ? " Cloud chat" : " Cloud chats") : "Checking Cloud project…"}</span>
         </>}
       </div>}
       {current && <DispatchReview host={host} review={current} close={() => setReview(undefined)}

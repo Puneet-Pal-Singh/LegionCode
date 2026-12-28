@@ -88,7 +88,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
     if (!probe) latest.current.onDestination?.(undefined);
     setCheckingAccess(probe);
     void projectClient.readHostedWorkspaceConfiguration({
-      workspaceId, includeEnvironments: true, ...(probe && { checkRepositoryAccess: true }),
+      workspaceId, includeEnvironments: true, ...(probe && { checkRepositoryAccess: true, includeWorkspaceChecks: true }),
     }).then(config => {
       if (!active) return;
       const current = workspaceId === config.workspaceId ? config : undefined;

@@ -103,6 +103,7 @@ export const HostedWorkspaceConfigurationReadRequestSchema = z
     includeEnvironments: z.boolean().optional(),
     includeDraftSupport: z.literal(true).optional(),
     checkRepositoryAccess: z.literal(true).optional(),
+    includeWorkspaceChecks: z.literal(true).optional(),
   })
   .strict();
 const WorkspaceNameSchema = z.string().trim().min(1).max(200);
@@ -168,6 +169,7 @@ export const HostedWorkspaceConfigurationSchema = z
     repository: HostedWorkspaceRepositorySchema,
     catalog: CloudEnvironmentCatalogSchema.optional(),
     checkoutAuthority: CheckoutAuthority.nullable().optional(),
+    workspaceChecks: z.boolean().optional(),
     // An on-demand read probe only. Never grants checkout or publication.
     repositoryAccess: z.enum(["readable", "missing_grant", "denied", "changed", "unavailable"]).optional(),
     workspaceDraftsAvailable: z.boolean().optional(),

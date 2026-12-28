@@ -17,7 +17,8 @@ export function CloudTaskAccess({ config, checking, recheck, open, close }: {
   const account = useAppAccount();
   const authority = config?.checkoutAuthority;
   const signed = authority === "signed";
-  const label = checking ? "Checking task shell…" : authority === "workspace" ? "Task shell unavailable"
+  const checks = authority === "workspace" && config?.workspaceChecks;
+  const label = checking ? "Checking task shell…" : checks ? "Offline Bash checks" : authority === "workspace" ? "Task shell unavailable"
     : signed ? "Isolated shell" : "Checkout unavailable";
 
   return <>
@@ -41,6 +42,8 @@ export function CloudTaskAccess({ config, checking, recheck, open, close }: {
           <h3 className="font-medium">{label}</h3>
           {!checking && <p className="text-zinc-400">{signed
             ? "In Build mode, approved commands run in the task’s private checkout without internet access. Install dependencies during setup."
+            : checks
+              ? "Each command runs on a fresh offline copy of your edits and installed dependencies. Only file edits carry over between commands."
             : authority === "workspace"
               ? "Install scripts run during setup. Builds after edits need a verified Cloud command runner. GitHub permissions don’t control the shell."
               : "Cloud could not verify the checkout. Check again before starting a task."}</p>}

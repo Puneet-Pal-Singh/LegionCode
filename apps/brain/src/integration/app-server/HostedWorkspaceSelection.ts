@@ -1,5 +1,5 @@
 import { requireRepositoryClient, repositoryApiError } from "./RepositoryAccess";
-import { resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
+import { resolveSecureCloudAuthority, resolveSecureCloudCapabilities } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { inspectRepository } from "../../services/workspaces/CloudFilesystem";
 import { pinCloudDestination } from "../../services/workspaces/CloudDestination";
 import { RepositoryIdentityConflictError } from "@repo/persistence";
@@ -158,11 +158,13 @@ async function readConfiguration(
     return toConfigurationView(configuration);
   });
   if (!params.includeEnvironments) return view;
-  const [catalog, checkoutAuthority] = await Promise.all([
+  const [catalog, capabilities] = await Promise.all([
     readCloudEnvironments(env, userId),
-    resolveSecureCloudAuthority(env).catch(() => null),
+    resolveSecureCloudCapabilities(env).catch(() => null),
   ]);
+  const checkoutAuthority = capabilities?.authority ?? null;
   return { ...view, catalog, checkoutAuthority,
+    ...(params.includeWorkspaceChecks ? { workspaceChecks: capabilities?.workspaceChecks === true } : {}),
     ...(params.includeDraftSupport ? {
       workspaceDraftsAvailable: hasGitHubAccess && checkoutAuthority === "workspace" && env.ENVIRONMENT === "development",
     } : {}),
