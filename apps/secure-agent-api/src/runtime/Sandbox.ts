@@ -40,9 +40,10 @@ interface OriginalCheckout {
 export class Sandbox extends DurableObject<Env> implements SandboxPort {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    // Workerd resets the idle timer when the object is reloaded.
+    // Restore the idle timer only after startup. Retrying a failed timer here
+    // would block liveness checks and cleanup on every reload.
     const reservation = this.reservation;
-    if (this.container.running && reservation) {
+    if (this.container.running && reservation && reservation.starting === undefined) {
       void ctx.blockConcurrencyWhile(() =>
         this.container.setInactivityTimeout(reservation.idleMs),
       );
