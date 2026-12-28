@@ -1,4 +1,5 @@
 import type { CoreMessage } from "ai";
+import { readNativeDispatch } from "../engine/KernelAgenticProvider.js";
 import { LLMUnusableResponseError, UsageSettlementError } from "./ProviderUsageErrors.js";
 import type { NativeProviderRequests } from "./NativeProviderRequests.js";
 import { observeProviderRequest } from "./ObserveProviderRequest.js";
@@ -14,7 +15,6 @@ import type {
   ILLMGateway,
   LLMExecutionLane,
   LLMCallContext,
-  NativeDispatchScope,
   LLMRuntimeAIService,
   LLMTextRequest,
   LLMTextResponse,
@@ -42,24 +42,6 @@ const STANDARD_TASK_TEXT_TIMEOUT_MS = 90_000;
 const SLOW_TASK_TEXT_TIMEOUT_MS = 150_000;
 const MAX_TASK_TEXT_TIMEOUT_MS = 180_000;
 const DEFAULT_STRUCTURED_TIMEOUT_MS = 45_000;
-
-// Only the original in-process context carries attribution. A matching key,
-// a copied context or provider metadata cannot supply a dispatch identity.
-const nativeDispatches = new WeakMap<LLMCallContext, NativeDispatchScope>();
-
-export function bindNativeDispatch<T extends LLMCallContext>(
-  context: T,
-  scope: NativeDispatchScope,
-): T {
-  if (!context.idempotencyKey || context.turnId !== scope.turnId ||
-      !Number.isSafeInteger(scope.dispatchSequence) || scope.dispatchSequence < 1 ||
-      !Number.isSafeInteger(scope.retryCount) || scope.retryCount < 0 ||
-      nativeDispatches.has(context)) {
-    throw new Error("Invalid native dispatch binding");
-  }
-  nativeDispatches.set(Object.freeze(context), Object.freeze(scope));
-  return context;
-}
 
 export interface LLMGatewayDependencies {
   requestOwner?: Pick<NativeProviderRequests, "track">;
@@ -105,7 +87,7 @@ export class LLMGateway implements ILLMGateway {
     req.signal?.throwIfAborted();
     this.assertProviderCapabilities(req);
     // Snapshot the bound context before budget I/O and retain it through late settlement.
-    const nativeRequest = nativeDispatches.has(req.context) ? { ...req } : undefined;
+    const nativeRequest = readNativeDispatch(req.context) ? { ...req } : undefined;
     const estimatedUsage = this.estimateUsage(req);
     await this.preflight(req, estimatedUsage);
     req.signal?.throwIfAborted();
@@ -463,7 +445,7 @@ export class LLMGateway implements ILLMGateway {
       req.context.idempotencyKey ??
       this.createIdempotencyKey();
 
-    const nativeDispatch = nativeDispatches.get(req.context);
+    const nativeDispatch = readNativeDispatch(req.context);
     const event: CostEvent = {
       ...(nativeDispatch ? { nativeDispatch } : {}),
       eventId: crypto.randomUUID(),

@@ -2,6 +2,7 @@ import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestio
 import type { CoreMessage, CoreTool } from "ai";
 import {
   toPublicProtocolError,
+  HostedSessionParamsSchema,
   ItemIdSchema,
   RunAttemptIdSchema,
   RunIdSchema,
@@ -32,8 +33,13 @@ import type {
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
 import { UsageSettlementError } from "../llm/ProviderUsageErrors.js";
-import { bindNativeDispatch } from "../llm/LLMGateway.js";
-import type { ILLMGateway, LLMTextRequest, LLMTextResponse, NativeDispatchScope } from "../llm/types.js";
+import type {
+  ILLMGateway,
+  LLMCallContext,
+  LLMTextRequest,
+  LLMTextResponse,
+  NativeDispatchScope,
+} from "../llm/types.js";
 import {
   BudgetExceededError,
   SessionBudgetExceededError,
@@ -132,6 +138,13 @@ export interface NativeModelStepProgress {
   readonly requiresMutation: boolean;
 }
 
+// A copied context or a matching key cannot claim native attribution.
+const nativeDispatches = new WeakMap<LLMCallContext, NativeDispatchScope>();
+
+export function readNativeDispatch(context: LLMCallContext): NativeDispatchScope | undefined {
+  return nativeDispatches.get(context);
+}
+
 export class KernelAgenticProvider implements ProviderPort {
   readonly outputBudget: ReturnType<typeof resolveNativeOutputBudget>;
   private readonly messages: CoreMessage[];
@@ -159,7 +172,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private stepsExecuted = 0;
   // Context recovery can submit a different request for the same model step.
   // Allocate once per dispatch, before transport retries derive their own keys.
-  private dispatchSequence = 0;
+  #dispatchSequence = 0;
   private recoveryAttempt = 0;
   private readonly execution: ExecutionBudgetTracker;
   private limit?: RuntimeKernelError;
@@ -360,7 +373,8 @@ export class KernelAgenticProvider implements ProviderPort {
     const turnId = TurnIdSchema.parse(input.turn.id);
     const runAttemptId = RunAttemptIdSchema.parse(input.runAttemptId);
     if (runId !== this.options.runId || input.turn.runId !== runId ||
-        input.turn.threadId !== threadId || !sessionId.trim()) {
+        input.turn.threadId !== threadId ||
+        (sessionId !== threadId && !HostedSessionParamsSchema.safeParse({ sessionId }).success)) {
       throw new Error("Native provider identity mismatch");
     }
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
@@ -393,7 +407,7 @@ export class KernelAgenticProvider implements ProviderPort {
       const finalRecovery = this.recoveryAttempt > 0;
       // A staged steering input isn't canonical until provider acknowledgement.
       const onVisibleDelta = this.threadInputBuffer.hasStaged() ? undefined : input.onVisibleDelta;
-      const dispatchSequence = ++this.dispatchSequence;
+      const dispatchSequence = ++this.#dispatchSequence;
       const context = {
         runId,
         turnId,
@@ -420,7 +434,7 @@ export class KernelAgenticProvider implements ProviderPort {
       );
 
       if (finalRecovery) {
-        const response = await this.requestWithProviderRecovery(
+        const response = await this.#requestWithProviderRecovery(
           input,
           context,
           (attemptContext) => ({
@@ -448,7 +462,7 @@ export class KernelAgenticProvider implements ProviderPort {
         toolCalls = response.toolCalls ?? [];
       } else {
         const tools = this.requestTools;
-        const response = await this.requestWithProviderRecovery(
+        const response = await this.#requestWithProviderRecovery(
           input,
           context,
           (attemptContext) => ({
@@ -755,7 +769,7 @@ export class KernelAgenticProvider implements ProviderPort {
     return this.settleUsage(input, usage);
   }
 
-  private async requestWithProviderRecovery(
+  async #requestWithProviderRecovery(
     input: ProviderCallInput,
     { dispatch, ...context }: NativeProviderCallContext & {
       dispatch: Omit<NativeDispatchScope, "retryCount">;
@@ -774,10 +788,18 @@ export class KernelAgenticProvider implements ProviderPort {
           assertSignalNotAborted(input.signal);
           // Attach exactly one receipt continuation to this keyed request
           // before polling can detach it. Equal measurements remain distinct.
-          const attemptContext = bindNativeDispatch({
+          const { threadId, turnId, runAttemptId, dispatchSequence } = dispatch;
+          if (!Number.isSafeInteger(dispatchSequence) || dispatchSequence < 1 ||
+              !Number.isSafeInteger(retryCount) || retryCount < 0) {
+            throw new Error("Invalid native dispatch sequence");
+          }
+          const attemptContext = Object.freeze({
             ...context,
             idempotencyKey: buildProviderRecoveryIdempotencyKey(context.idempotencyKey, retryCount),
-          }, { ...dispatch, retryCount });
+          });
+          nativeDispatches.set(attemptContext, Object.freeze({
+            threadId, turnId, runAttemptId, dispatchSequence, retryCount,
+          }));
           return runWithNativeCancellationPolling(
             this.receiveAttempt(input, buildRequest(attemptContext)),
             async () => input.signal?.aborted || this.options.isRunCancelled(),
