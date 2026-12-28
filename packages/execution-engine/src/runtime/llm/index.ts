@@ -14,6 +14,7 @@ export type {
   LLMRuntimeAIService,
   LLMPhase,
   LLMCallContext,
+  NativeDispatchScope,
   LLMTextRequest,
   LLMStructuredRequest,
   LLMTextResponse,
