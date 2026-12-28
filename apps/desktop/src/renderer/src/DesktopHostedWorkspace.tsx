@@ -297,7 +297,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     productMode: captured.draft.configuration.productMode ?? "ask_always",
     reasoningEffort: captured.draft.configuration.reasoningEffort,
   } : savedRunId ? emptyDraft : { ...emptyDraft, productMode: newChatProductMode(newChatPermissions) });
-  const checkout = useCloudDraftCheckout({
+  const draftCheckout = useCloudDraftCheckout({
     client: active ? workspaceClient : null, scope: viewKey, sessionId: session?.id, workspaceId,
     repository: session?.repository, branch, destination, input: draft.input, mode: draft.mode, productMode: draft.productMode,
     reload: () => { setDestination(undefined); refreshDestination(n => n + 1); void sessions.reload(); },
@@ -334,7 +334,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const cloudError = sessions.error ?? (sidebarOpen ? null : actionError);
 
   return <>
-    {active && checkout.notice}
+    {active && draftCheckout.notice}
     {active && !session && captured?.phase === "destination-rejected" && captured.error &&
       <CloudDestinationToast message={captured.error}
         onDismiss={() => handoff.dismissDestinationError(captured.draft.id)}
@@ -468,7 +468,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     // An idle task created in Web has a session but no first-turn checkout yet.
                     if (session.repository && !session.threadId && !session.lastTerminalTurnId &&
                         !controller.canonicalMessages.length && !captured?.locked) {
-                      if (!await checkout.verify() || !destination || !workspaceId ||
+                      if (!await draftCheckout.verify() || !destination || !workspaceId ||
                           current.current.reviewView !== reviewView || !current.current.active) return false;
                       outgoing = { ...outgoing, firstTurnRepository: {
                         workspaceId, repositoryId: destination.repository.id,
