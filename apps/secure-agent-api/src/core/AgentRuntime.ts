@@ -114,7 +114,18 @@ function originalTaskKey(sessionId: string, taskId: string) {
   return "checkout:task:" + JSON.stringify([sessionId, taskId]);
 }
 
-type PlanClaim = { requestId: string; custody: string; generation?: string } & (
+type VerifiedPlan = {
+  state: "verified";
+  requestId: string;
+  custody: string;
+  generation: string;
+  createdAt: number;
+  lease: SandboxExecutionLease;
+  planAccess: PlanAccess;
+  receipt: SavedPlanReceipt;
+};
+
+type PlanClaim = VerifiedPlan | { requestId: string; custody: string; generation?: string } & (
   { state: "preparing" | "stopped" | "quarantined" } | { state: "published"; receipt: SavedPlanReceipt }
 );
 
@@ -1931,6 +1942,7 @@ export class AgentRuntime extends DurableObject<Env> {
       if (prior && prior.requestId !== requestId) throw new Error("Plan identity changed");
       if (request.action === "lookup") {
         if (!prior) return { absent: true, requestId };
+        if (prior.state === "verified") return { verified: prior };
         if (prior.state !== "published") throw new Error("No published Plan");
         const row = await this.getExecutionSession(prior.receipt.sessionId);
         if (!row?.planAccess || row.lease.expiresAt <= Date.now() ||
@@ -1954,7 +1966,11 @@ export class AgentRuntime extends DurableObject<Env> {
       });
       return undefined;
     });
-    if (claim !== undefined) return claim;
+    if (claim !== undefined) {
+      if (claim && "verified" in claim && claim.verified)
+        return this.#publishPlan(intent, claim.verified, token, true);
+      return claim;
+    }
     if (request.action !== "acquire") throw new Error("Plan acquisition required");
     const publisher = this.#originalPublisher();
     await publisher.confirmPlan(runId, requestId);
@@ -1980,16 +1996,45 @@ export class AgentRuntime extends DurableObject<Env> {
     const receipt = SavedPlanReceiptSchema.parse({ sessionId, requestId, leaseId, sandboxId, expiresAt,
       generation: lease.generation, reservationId: generation, headSha: intent.repository.authorizedCommitId,
       treeSha: intent.snapshot.terminalTreeSha });
-    await publisher.publish({ source: "secure-agent-api", eventType: "runtime.plan.prepared",
+    const verified: VerifiedPlan = { state: "verified", requestId, custody, generation, createdAt, lease, receipt,
+      planAccess: { generation, leaseId, accessId: crypto.randomUUID() } };
+    await this.underSessionLock(async () => {
+      await confirm();
+      await this.ctx.storage.put(key, verified);
+      await this.ctx.storage.sync();
+    });
+    return this.#publishPlan(intent, verified, token, false);
+  }
+
+  async #publishPlan(intent: SavedPlanRequest["intent"], verified: VerifiedPlan, token: string, lookup: boolean) {
+    const { requestId, custody, generation, createdAt, lease, receipt, planAccess } = verified;
+    const { sessionId, expiresAt, sandboxId } = receipt;
+    const { workspaceScope, brainSessionId, checkoutId } = intent;
+    const { runId } = workspaceScope;
+    const key = "checkout:plan:" + sandboxId;
+    const box = this.env.Sandbox.getByName(sandboxId);
+    if (!token || expiresAt <= Date.now() || receipt.requestId !== requestId ||
+        receipt.headSha !== intent.repository.authorizedCommitId || receipt.treeSha !== intent.snapshot.terminalTreeSha ||
+        receipt.reservationId !== generation || planAccess.generation !== generation ||
+        receipt.leaseId !== planAccess.leaseId || receipt.leaseId !== lease.leaseId ||
+        lease.sandboxId !== sandboxId || lease.owner !== sessionId || lease.generation !== receipt.generation ||
+        lease.expiresAt !== expiresAt || !sameWorkspaceScope(lease.workspaceScope, workspaceScope))
+      throw new Error("Plan settlement mismatch");
+    const publisher = this.#originalPublisher();
+    const event = { source: "secure-agent-api" as const, eventType: "runtime.plan.prepared",
       idempotencyKey: "plan:" + requestId + ":" + generation, payloadSchemaVersion: 1,
       payload: { ...receipt, runId, checkoutId, artifactId: intent.snapshot.artifactId,
-        patchSha256: intent.snapshot.patchSha256, byteLength: intent.snapshot.byteLength, baseTreeSha: intent.baseTreeSha } });
-    await publisher.confirmPlan(runId, requestId);
+        patchSha256: intent.snapshot.patchSha256, byteLength: intent.snapshot.byteLength, baseTreeSha: intent.baseTreeSha } };
+    if (lookup) await publisher.lookupPlan(event);
+    else await publisher.publish(event);
     return this.underSessionLock(async () => {
-      await confirm();
-      const planAccess = { generation, leaseId, accessId: crypto.randomUUID() };
+      const current = await this.ctx.storage.get<PlanClaim>(key);
+      if (current?.state !== "verified" || current.custody !== custody || current.requestId !== requestId ||
+          current.generation !== generation || current.planAccess.accessId !== planAccess.accessId)
+        throw new Error("Plan publication revoked");
       await box.publishPlan(custody, planAccess);
-      await confirm();
+      await publisher.confirmPlan(runId, requestId);
+      if (expiresAt <= Date.now()) throw new Error("Plan expired");
       try {
         await this.ctx.storage.put({
           [key]: { requestId, custody, generation, state: "published", receipt } satisfies PlanClaim,

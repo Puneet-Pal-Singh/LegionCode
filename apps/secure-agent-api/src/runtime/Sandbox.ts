@@ -178,6 +178,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     await this.withLifecycleLock(async () => {
       const owner = this.#original;
       const seal = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
+      // A lost publication reply can only confirm the same durable capability.
+      if (owner?.phase === "published" && owner.leaseId === custody) {
+        this.verifyPlan(access);
+        await this.ctx.storage.sync();
+        return;
+      }
       if (!access.accessId || !owner?.plan || owner.plan.leaseId !== access.leaseId || owner.phase !== "ready" ||
           this.observeOriginal(custody).generation !== access.generation ||
           seal?.taskId !== owner.plan.requestId || seal.sequence !== 3 || seal.outcome !== "success" ||
