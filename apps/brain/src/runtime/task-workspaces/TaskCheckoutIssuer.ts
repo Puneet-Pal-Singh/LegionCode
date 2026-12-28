@@ -1,6 +1,6 @@
 import { SavedPlanIntentSchema, savedPlanCheckoutId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { ExecutionService } from "../../services/ExecutionService";
-import { pin } from "./CloudCheckout";
+import { matchesFreshPlanBase, pin, readChatPin } from "./CloudCheckout";
 import { toPersistedReference, validateNativeOriginalSessionReference } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { nativeCheckoutBootstrapIntent, bootstrapNativeCheckoutBeforeReady } from "./NativeCheckoutBootstrap";
 import type { NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -18,7 +18,6 @@ import {
   type TaskCheckoutIssuanceReservation,
 } from "@repo/persistence";
 import {
-  CloudFilesystemSnapshotSchema,
   TaskCheckoutSchema,
   RunAttemptIdSchema,
   createTaskCheckoutId,
@@ -41,7 +40,6 @@ import {
   type SecureExecutionSessionPort,
 } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { SecureGitArtifactClient } from "../../services/edit-artifacts/SecureGitArtifactClient";
-import { chatSnapshotKey } from "../../services/workspaces/CloudEnvironments";
 import { DomainError } from "../../domain/errors";
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../../services/persistence/BrainPersistenceRepositoryFactory";
@@ -305,10 +303,18 @@ export class TaskCheckoutIssuer {
       repository: Object.freeze({ ...capturedSnapshot.repository }),
       provenance: Object.freeze({ ...capturedSnapshot.provenance }),
     });
-    const savedPlan = mode.kind === "legacy" && payload.input.mode === "plan" && resumeSnapshot &&
-      await pin(this.env, { userId: payload.userId, sessionId: payload.sessionId, runId: payload.runId,
-        correlationId: payload.correlationId, project: { ...repository, owner: repository.owner, repo: repository.repo } }) === null
-      ? resumeSnapshot : undefined;
+    const resumedPlan = payload.input.mode === "plan" ? resumeSnapshot : undefined;
+    if (resumedPlan) options?.planGuard?.check();
+    const environment = resumedPlan && await pin(this.env, {
+      userId: payload.userId, sessionId: payload.sessionId, runId: payload.runId,
+      correlationId: payload.correlationId, project: { ...repository, owner: repository.owner, repo: repository.repo },
+    });
+    const savedPlan = mode.kind === "legacy" && environment === null ? resumedPlan : undefined;
+    if (resumedPlan && !savedPlan && !matchesFreshPlanBase(snapshot, resumedPlan, mode.kind === "admitted", environment)) {
+      throw new DomainError("RESUME_WORKSPACE_RESTORE_FAILED",
+        "This checkout cannot restore the saved Plan tree.", 409, false, payload.correlationId);
+    }
+    if (resumedPlan) options?.planGuard?.check();
     const checkoutId = savedPlan
       ? await savedPlanCheckoutId(snapshot.workspaceId, identity.runAttemptId) : createTaskCheckoutId();
     const filesystemRoot = canonicalTaskCheckoutRoot(checkoutId);
@@ -677,7 +683,7 @@ export class TaskCheckoutIssuer {
     assertCanDispatch: () => void,
   ): Promise<void> {
     // The preparation or run lifecycle that claimed this checkout owns cleanup.
-    const verifyOnly = payload.input.mode === "plan" && issuance === "existing";
+    const verifyOnly = payload.input.mode === "plan";
     if (!this.env.EDIT_ARTIFACTS) {
       throw new DomainError(
         "RESUME_WORKSPACE_ARTIFACT_UNAVAILABLE",
@@ -908,8 +914,8 @@ export class TaskCheckoutIssuer {
       // environment may retain that recovery path for an unsigned Plan.
       // Never consult project defaults or create a pin during this lookup.
       if (mode === "legacy" && payload.input.mode === "plan") {
-        const pin = await this.env.EDIT_ARTIFACTS?.get(chatSnapshotKey(payload.userId!, payload.sessionId));
-        originalOnly = !pin || CloudFilesystemSnapshotSchema.nullable().parse(await pin.json()) === null;
+        originalOnly = !!resumeSnapshot || !this.env.EDIT_ARTIFACTS ||
+          !await readChatPin(this.env, payload.userId!, payload.sessionId);
       }
       if (originalOnly) {
         if (!executionSession.borrowOriginal) throw new Error("Original checkout session unavailable");

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
+import { CloudFilesystemSnapshotSchema, type CloudFilesystemSnapshot, type ResumeWorkspaceSnapshotRef, type WorkspaceSnapshot } from "@repo/platform-protocol";
 import type { WorkspaceBootstrapper } from "@legioncode/execution-engine/runtime";
 import { DomainError } from "../../domain/errors";
 import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
@@ -66,25 +66,45 @@ export function checkoutAuthority(env: Env, sessionId: string, runId: string, is
   };
 }
 
+export async function readChatPin(env: Env, userId: string, sessionId: string) {
+  if (!env.EDIT_ARTIFACTS) throw new Error("Cloud storage unavailable");
+  const object = await env.EDIT_ARTIFACTS.get(chatSnapshotKey(userId, sessionId));
+  return object ? CloudFilesystemSnapshotSchema.nullable().parse(await object.json()) : undefined;
+}
+
+// A fresh signed or prepared checkout can only reproduce the authorized base.
+// Existing checkouts instead require live evidence and may already contain edits.
+export function matchesFreshPlanBase(base: WorkspaceSnapshot, ref: ResumeWorkspaceSnapshotRef,
+  signed: boolean, prepared: CloudFilesystemSnapshot | null | undefined) {
+  const primary = prepared?.repositories[0];
+  return base.provenance.kind === "authorized_repository" && base.provenance.authorizedByUserId === ref.userId &&
+    base.workspaceId === ref.workspaceId && base.snapshotId === ref.baseSnapshotId &&
+    base.authorizedCommitId === ref.baseCommitSha && base.authorizedTreeId === ref.terminalTreeSha &&
+    (!prepared || (!signed && primary?.commit === ref.baseCommitSha && primary.tree === ref.terminalTreeSha &&
+      primary.owner.toLowerCase() === base.repository.owner?.toLowerCase() &&
+      primary.name.toLowerCase() === base.repository.name.toLowerCase()));
+}
+
+export async function defaultEnvironment(env: Env, userId: string, project: Project) {
+  const catalog = await readCloudEnvironments(env, userId);
+  return catalog.environments.find(entry => {
+    const primary = entry.snapshot?.repositories[0];
+    return primary && catalog.defaults?.[primary.id] === entry.id &&
+      primary.owner.toLowerCase() === project.owner.toLowerCase() &&
+      primary.name.toLowerCase() === project.repo.toLowerCase();
+  });
+}
+
 // First writer pins even the default. A later publication or another client
 // changing the project selection must never redirect an existing conversation.
 export async function pin(env: Env, scope: Scope) {
   const bucket = env.EDIT_ARTIFACTS;
   if (!bucket) throw new Error("Cloud storage unavailable");
   const key = chatSnapshotKey(scope.userId, scope.sessionId);
-  const read = async () => {
-    const object = await bucket.get(key);
-    return object ? CloudFilesystemSnapshotSchema.nullable().parse(await object.json()) : undefined;
-  };
+  const read = () => readChatPin(env, scope.userId, scope.sessionId);
   const previous = await read();
   if (previous !== undefined) return previous;
-  const catalog = await readCloudEnvironments(env, scope.userId);
-  const choice = catalog.environments.find(entry => {
-    const primary = entry.snapshot?.repositories[0];
-    return primary && catalog.defaults?.[primary.id] === entry.id &&
-      primary.owner.toLowerCase() === scope.project.owner.toLowerCase() &&
-      primary.name.toLowerCase() === scope.project.repo.toLowerCase();
-  });
+  const choice = await defaultEnvironment(env, scope.userId, scope.project);
   const snapshot = choice?.snapshot ?? null;
   const saved = await bucket.put(key, JSON.stringify(snapshot), {
     onlyIf: { etagDoesNotMatch: "*" },

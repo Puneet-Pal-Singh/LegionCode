@@ -6,6 +6,9 @@ import {
   type ResumeWorkspaceSnapshotRef,
   type ThreadInputConfiguration,
 } from "@repo/platform-protocol";
+import { PostgresTaskWorkspaceRepository } from "@repo/persistence";
+import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
+import { defaultEnvironment, matchesFreshPlanBase, readChatPin } from "../../runtime/task-workspaces/CloudCheckout";
 import { ResumeWorkspaceSnapshotStore } from "../../runtime/task-workspaces/ResumeWorkspaceSnapshotStore";
 import { toRuntimeRunMode } from "../chat/RuntimeRunMode";
 import {
@@ -59,6 +62,22 @@ export class ResumeTurnError extends Error {
 /** Admits a new logical turn for an exact interrupted turn and its captured workspace. */
 export class ResumeTurnService {
   constructor(private readonly env: Env) {}
+
+  private async checkFreshPlan(input: ResumeTurnInput, ref: ResumeWorkspaceSnapshotRef,
+    repository: AuthorizedWorkspaceRepositoryContext) {
+    const pinned = await readChatPin(this.env, input.userId, input.sessionId);
+    const prepared = pinned === undefined ? (await defaultEnvironment(this.env, input.userId, {
+      owner: repository.repositoryOwner, repo: repository.repositoryName,
+    }))?.snapshot : pinned;
+    const signed = this.env.NATIVE_CHECKOUT_MODE === "signed";
+    if (!signed && !prepared) return;
+
+    const base = await withBrainPersistenceRepository(this.env, this.env.AUTH_TASK_WORKSPACE_REPOSITORY,
+      client => new PostgresTaskWorkspaceRepository(client), repo => repo.getBySnapshotId(ref.baseSnapshotId));
+    if (!base || !matchesFreshPlanBase(base, ref, signed, prepared)) {
+      throw new ResumeTurnError("This checkout cannot restore the saved Plan tree.", "resume_snapshot_unavailable");
+    }
+  }
 
   async resume(input: ResumeTurnInput): Promise<ResumedTurn> {
     if (!input.clientCommandId.trim() || input.clientCommandId.length > 200) {
@@ -144,6 +163,12 @@ export class ResumeTurnService {
       modelId: explicitConfiguration.modelId ?? target.run.modelId,
       branch: target.run.branch,
     };
+    if (configuration.mode === "plan" && resumeSnapshot && repository) {
+      // A new continuation consumes the interrupted target. An existing command
+      // must still reconcile its original receipt under the admission fingerprint.
+      const existing = await withTurnAdmissionRepository(this.env, repo => repo.getByTurnId(input.turnId));
+      if (!existing) await this.checkFreshPlan(input, resumeSnapshot, repository);
+    }
     const fingerprint = await buildResumeFingerprint({
       sourceTurnId: target.admission.turnId,
       sourceRunAttemptId: target.admission.runAttemptId,
