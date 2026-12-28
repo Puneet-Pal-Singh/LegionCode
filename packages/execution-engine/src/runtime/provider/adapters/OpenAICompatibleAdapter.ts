@@ -126,6 +126,7 @@ export abstract class OpenAICompatibleAdapter implements ProviderAdapter {
       : createOpenAI({
           // Only the direct OpenAI route guarantees stream_options.include_usage.
           compatibility: "strict",
+          fetch: config.fetch,
           apiKey: config.apiKey,
         });
 

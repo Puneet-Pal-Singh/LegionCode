@@ -16,6 +16,7 @@ import { PROVIDER_SDK_MAX_RETRIES } from "../ProviderRequestPolicy.js";
 interface AnthropicConfig {
   apiKey: string;
   defaultModel?: string;
+  fetch?: typeof globalThis.fetch;
 }
 
 /**
@@ -35,6 +36,7 @@ export class AnthropicAdapter implements ProviderAdapter {
   constructor(config: AnthropicConfig) {
     this.client = createAnthropic({
       apiKey: config.apiKey,
+      fetch: config.fetch,
     });
     this.defaultModel = config.defaultModel ?? "claude-3-sonnet-20240229";
     this.supportedModels = [];

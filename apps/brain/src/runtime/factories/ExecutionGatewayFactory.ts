@@ -51,6 +51,7 @@ export function buildRuntimeDependencies(
 ): {
   agent: IAgent | undefined;
   runEngineDeps: RunEngineDependencies;
+  bindBuildGuard: ReturnType<typeof buildLLMGateway>["bindBuildGuard"];
   drainProviderRequests: () => Promise<void>;
 } {
   if (!options.nativeProviderCredentials) {
@@ -60,7 +61,7 @@ export function buildRuntimeDependencies(
   const budgetingComponents = buildPricingAndBudgeting(ctx, env);
 
   // Build LLM runtime with shared budgeting components
-  const { llmRuntimeService, llmGateway, drainProviderRequests } = buildLLMGateway(
+  const { llmRuntimeService, llmGateway, bindBuildGuard, drainProviderRequests } = buildLLMGateway(
     env,
     {
       runId: payload.runId,
@@ -92,7 +93,7 @@ export function buildRuntimeDependencies(
     hasGitHubAuth: async ({ userId }) => hasGitHubTokenForUser(env, userId ?? payload.userId),
   };
   if (options.issuedTaskCheckout === null) {
-    return { agent: undefined, runEngineDeps: baseDependencies, drainProviderRequests };
+    return { agent: undefined, runEngineDeps: baseDependencies, bindBuildGuard, drainProviderRequests };
   }
 
   // Resolve agent with strict policy
@@ -148,7 +149,7 @@ export function buildRuntimeDependencies(
       pullRequests: options.pullRequestRepository
         ? executionService.pullRequestPort(options.pullRequestRepository) : undefined,
     },
-    drainProviderRequests,
+    bindBuildGuard, drainProviderRequests,
   };
 }
 

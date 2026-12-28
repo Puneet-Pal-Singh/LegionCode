@@ -20,6 +20,7 @@ type GitAction =
   | "git_pull";
 
 interface BuildBootstrapGuard {
+  observeStatus(): Promise<string>;
   readonly issuance: "new" | "existing";
   assertActive(): Promise<void>;
   assertCanDispatch: () => void;
@@ -249,6 +250,10 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       normalized,
       bootstrapMode,
     );
+    // Retained Build checkouts must never enter the startup-capable tool path.
+    if (build?.issuance === "existing") {
+      return this.verifyBuildStatus(build, normalized, false);
+    }
     if (build) await build.assertActive();
     const statusResult = plan
       ? await this.executeGit("git_status", {}, request.runId, plan.assertCanDispatch)
@@ -306,9 +311,10 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
         );
         // A fresh branch must start at the pin. Only retained checkouts can be descendants.
         if (guard && pinnedResult.success) {
+          if (build) return this.verifyBuildStatus(build, normalized, true);
           await guard.assertActive();
           const readback = await this.executeGit("git_status", {}, request.runId, assertCanDispatch);
-          return this.verifyExactPinnedStatus(readback, normalized, true);
+          return this.verifyPinnedStatus(readback, normalized, true);
         }
         bootstrapResult = pinnedResult.success
           ? { status: "ready", clonedDuringBootstrap: true }
@@ -339,22 +345,19 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       return bootstrapResult;
     }
 
-    if (plan || build?.issuance === "new") return this.verifyExactPinnedStatus(statusResult, normalized, false);
-    const workspaceStatus = parseWorkspaceGitStatus(statusResult.output);
+    if (plan || build) {
+      const ready = this.verifyPinnedStatus(statusResult, normalized, false);
+      if (!build || ready.status !== "ready") return ready;
+      return this.verifyBuildStatus(build, normalized, false);
+    }
     if (this.pinnedCheckout) {
-      // A clean private checkout is already bootstrapped. The selected
-      // branch names its source and must never replace the private branch.
-      const matches = isMatchingWorkspaceRepository(workspaceStatus, normalized) &&
-        workspaceStatus.gitAvailable && workspaceStatus.headSha &&
-        workspaceStatus.branch === this.pinnedCheckout.workingBranch &&
-        (workspaceStatus.headSha === this.pinnedCheckout.authorizedCommitId ||
-         workspaceStatus.verifiedBaseSha === this.pinnedCheckout.authorizedCommitId);
-      bootstrapResult = matches
-        ? { status: "ready", clonedDuringBootstrap: false }
+      const verified = this.verifyPinnedStatus(statusResult, normalized, false, true);
+      bootstrapResult = verified.status === "ready" ? verified
         : mapGitFailure("Could not verify the private checkout's repository, branch and base commit. Its files and branch were left unchanged.");
       this.logBootstrapTiming(request.runId, bootstrapResult, bootstrapStartedAt);
       return bootstrapResult;
     }
+    const workspaceStatus = parseWorkspaceGitStatus(statusResult.output);
     if (
       isWorkspaceSyncCacheFresh(cacheKey, this.syncTtlMs) &&
       isMatchingWorkspaceStatus(workspaceStatus, normalized)
@@ -418,15 +421,23 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     return bootstrapResult;
   }
 
-  private verifyExactPinnedStatus(
+  private async verifyBuildStatus(build: BuildBootstrapGuard, repository: NormalizedRepositoryContext,
+    clonedDuringBootstrap: boolean): Promise<WorkspaceBootstrapResult> {
+    const output = await build.observeStatus();
+    return this.verifyPinnedStatus({ success: true, output }, repository, clonedDuringBootstrap, build.issuance === "existing");
+  }
+
+  private verifyPinnedStatus(
     result: GitPluginResult,
     repository: NormalizedRepositoryContext,
     clonedDuringBootstrap: boolean,
+    allowVerifiedBase = false,
   ): WorkspaceBootstrapResult {
     const status = result.success ? parseWorkspaceGitStatus(result.output) : null;
     return this.pinnedCheckout && isMatchingWorkspaceRepository(status, repository) &&
       status.gitAvailable && status.branch === this.pinnedCheckout.workingBranch &&
-      status.headSha === this.pinnedCheckout.authorizedCommitId
+      status.headSha && (status.headSha === this.pinnedCheckout.authorizedCommitId ||
+        (allowVerifiedBase && status.verifiedBaseSha === this.pinnedCheckout.authorizedCommitId))
       ? { status: "ready", clonedDuringBootstrap }
       : { status: "sync-failed" };
   }

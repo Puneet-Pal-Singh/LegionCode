@@ -16,6 +16,7 @@ import {
 } from "./index";
 
 interface ProviderGenerationInput {
+  fetch?: typeof globalThis.fetch;
   selection: ModelSelection;
   defaultAdapter: ProviderAdapter;
   env: Env;
@@ -102,6 +103,7 @@ async function selectProviderAdapter(
       providerTransport: input.providerTransport,
       providerEndpoint: input.providerEndpoint,
     }),
+    input.fetch,
   );
 }
 

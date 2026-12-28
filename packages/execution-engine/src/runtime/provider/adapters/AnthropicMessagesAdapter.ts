@@ -16,6 +16,7 @@ interface AnthropicMessagesConfig {
   endpoint: string;
   providerId: string;
   defaultModel?: string;
+  fetch?: typeof globalThis.fetch;
 }
 
 export class AnthropicMessagesAdapter implements ProviderAdapter {
@@ -29,6 +30,7 @@ export class AnthropicMessagesAdapter implements ProviderAdapter {
     this.defaultModel = config.defaultModel;
     this.client = createAnthropic({
       apiKey: config.apiKey,
+      fetch: config.fetch,
       baseURL: toAnthropicBaseURL(config.endpoint),
       headers: {
         Authorization: `Bearer ${config.apiKey}`,

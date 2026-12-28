@@ -27,6 +27,7 @@ export function createTransportAdapter(
   env: Env,
   apiKey: string,
   connectionConfig?: ProviderConnectionConfig,
+  fetch?: typeof globalThis.fetch,
 ): ProviderAdapter {
   if (route.transport === "openai-chat-completions") {
     return createOpenAIAdapter(
@@ -35,11 +36,13 @@ export function createTransportAdapter(
       toOpenAICompatibleBaseURL(route.endpoint),
       route.providerId,
       resolveTransportHeaders(route.providerId, connectionConfig),
+      fetch,
     );
   }
 
   if (route.transport === "openai-responses") {
     return createProviderInferenceAdapter({
+      fetch,
       transport: "openai-responses",
       apiKey,
       endpoint: route.endpoint,
@@ -50,6 +53,7 @@ export function createTransportAdapter(
 
   if (route.transport === "anthropic-messages") {
     return createProviderInferenceAdapter({
+      fetch,
       transport: "anthropic-messages",
       apiKey,
       endpoint: route.endpoint,
@@ -59,7 +63,7 @@ export function createTransportAdapter(
   }
 
   if (route.transport === "google-generative") {
-    return createGoogleAdapter(env, apiKey, route.endpoint, route.providerId);
+    return createGoogleAdapter(env, apiKey, route.endpoint, route.providerId, fetch);
   }
 
   throw new ValidationError(
