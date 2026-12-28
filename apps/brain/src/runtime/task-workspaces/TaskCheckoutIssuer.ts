@@ -56,6 +56,8 @@ import {
 } from "./ResumeWorkspaceSnapshotStore";
 
 export interface IssuedTaskCheckout {
+  /** Only a newly issued checkout without restored progress may start empty. */
+  readonly fresh?: true;
   readonly checkout: TaskCheckout;
   readonly authorizedCommitId: string;
   readonly workspaceScope: SecureExecutionWorkspaceScope;
@@ -467,7 +469,7 @@ export class TaskCheckoutIssuer {
             ),
         };
       }
-      return issuedCheckout;
+      return { ...issuedCheckout, fresh: true };
     } catch (error) {
       if (reservation && reservationDispatched) {
         try {

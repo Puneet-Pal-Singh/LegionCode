@@ -110,9 +110,7 @@ export async function resolvePinnedCloudCheckout(env: Env, scope: Scope, authori
   return selection;
 }
 
-export async function prepareCloudCheckout(env: Env, scope: Scope, issued: IssuedTaskCheckout,
-  bootstrapper: WorkspaceBootstrapper | undefined, signed: boolean, selection: CloudCheckoutPin,
-  onPhase?: (phase: CloudCheckoutPhase) => void): Promise<{ bootstrapper?: WorkspaceBootstrapper; context: string } | undefined> {
+export function describeCloudCheckout(scope: Scope, issued: IssuedTaskCheckout, selection: CloudCheckoutPin) {
   const snapshot = selection.snapshot;
   if (!snapshot) return;
   const fail = (message: string) => new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE", message, 409, false, scope.correlationId);
@@ -120,11 +118,20 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
   if (primary.commit !== issued.authorizedCommitId || primary.tree !== issued.checkout.startTreeId)
     throw fail("This checkout differs from the pinned snapshot. Rebuild it for the selected branch and start a new chat.");
   const paths = snapshot.repositories.slice(1).map(repo => "cloud-repos/" + repo.owner + "/" + repo.name);
-  const context = [
-    "The private Cloud workspace was restored from a verified snapshot.",
+  return [
+    "The private Cloud workspace is pinned to a verified snapshot.",
     paths.length ? "Additional checkouts relative to the main project: " + paths.join(", ") : "",
     snapshot.startInstructions ? "Saved startup guidance (subject to current permissions and request):\n" + snapshot.startInstructions : "",
   ].filter(Boolean).join("\n");
+}
+
+export async function prepareCloudCheckout(env: Env, scope: Scope, issued: IssuedTaskCheckout,
+  bootstrapper: WorkspaceBootstrapper | undefined, signed: boolean, selection: CloudCheckoutPin,
+  onPhase?: (phase: CloudCheckoutPhase) => void): Promise<{ bootstrapper?: WorkspaceBootstrapper; context: string } | undefined> {
+  const snapshot = selection.snapshot;
+  const context = describeCloudCheckout(scope, issued, selection);
+  if (!snapshot || !context) return;
+  const fail = (message: string) => new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE", message, 409, false, scope.correlationId);
   // The signed bootstrap already restored and attested the filesystem.
   // The legacy restore transport cannot act on a signed workspace.
   if (signed) return { context };
