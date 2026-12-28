@@ -13,13 +13,13 @@ const stages = [
   {
     title: "Start parallel tasks",
     scene: 1,
-    body: "Give one agent the live timeline and another the audit filters. Both start on main, each with its own copy of the code and its own build process.",
+    body: "Start two tasks from the same branch. Each agent can edit files and run tests in its own sandbox without interrupting the other.",
     guide: "parallel-tasks/#separate-the-work",
   },
   {
     title: "Approve a command",
     scene: 0,
-    body: "A Cloud run pauses when it needs permission. Open the chat from another device, check the command and approve the test run when you’re ready.",
+    body: "When an agent needs permission, it pauses. Open the chat on your phone, check the command and approve the test run when you’re ready.",
     guide: "permissions/",
   },
   {
@@ -49,7 +49,7 @@ export default function CloudWorkflow() {
               key={label}
               aria-pressed={index === i}
               onClick={() => select(i)}
-              className="flex-1 rounded-lg py-2.5 text-xs font-medium text-zinc-400 aria-pressed:bg-zinc-700 aria-pressed:text-white"
+              className="min-h-11 flex-1 rounded-lg py-2.5 text-xs font-medium text-zinc-400 aria-pressed:bg-zinc-700 aria-pressed:text-white"
             >
               {label}
             </button>
