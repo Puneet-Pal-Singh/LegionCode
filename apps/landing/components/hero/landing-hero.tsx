@@ -14,6 +14,7 @@ export function GetStarted({
       <a
         href={desktopInstaller}
         download={desktopRelease.file}
+        title="Apple silicon only · Unsigned preview for first installs"
         className="hidden h-11 items-center justify-center gap-2 rounded-full bg-white px-5 text-black transition-colors hover:bg-zinc-200 lg:inline-flex"
       >
         <FaApple aria-hidden size={17} /> Download for macOS
@@ -32,20 +33,20 @@ export function GetStarted({
 
 export default function LandingHero() {
   return (
-    <section className="px-5 pt-14 pb-8 text-center sm:pt-20 sm:pb-12 lg:pb-16">
-      <h1 className="text-balance text-[clamp(1.62rem,8.25vw,5.6rem)] font-medium leading-[1.05] tracking-[-0.06em] text-white sm:text-[clamp(3.5rem,5.45vw,5.6rem)]">
+    <section className="px-5 pt-12 pb-6 text-center sm:pt-20 sm:pb-12 lg:pb-16">
+      <h1 className="text-balance text-[clamp(1.5rem,8vw,5.6rem)] font-medium leading-[1.05] tracking-[-0.06em] text-white sm:text-[clamp(3.25rem,5.45vw,5.6rem)]">
         Build anything with{" "}
-        <span className="block">legion of coding agents</span>
+        <span className="block">a legion of coding agents</span>
       </h1>
       <p className="mx-auto mt-5 max-w-[45rem] text-balance text-base leading-[1.55] tracking-[-0.015em] text-zinc-400 sm:text-lg">
-        <span className="mx-auto block max-w-md lg:hidden">
-          Run Claude Code, Codex and more in the cloud. Follow progress and
-          review changes from your phone.
+        <span className="mx-auto block max-w-md md:hidden">
+          Run Claude Code and Codex in the cloud. Approve commands and review
+          changes from your phone.
         </span>
-        <span className="hidden lg:inline">
-          Run Claude Code, Codex and open‑weight models in parallel on your Mac
-          or in the cloud. Bring your API keys and subscriptions to one
-          open‑source workspace.
+        <span className="hidden md:inline">
+          Run Claude Code, Codex and open‑weight models side by side. Use your
+          subscriptions and API keys in one open‑source workspace on your Mac or
+          in the cloud.
         </span>
       </p>
       <GetStarted />
