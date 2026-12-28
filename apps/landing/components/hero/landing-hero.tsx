@@ -9,7 +9,7 @@ export function GetStarted({
 }) {
   return (
     <div
-      className={`mt-7 flex flex-wrap items-center gap-2 text-sm font-medium max-[380px]:flex-col max-[380px]:[&_a]:w-full sm:gap-3 ${align === "center" ? "justify-center" : "justify-start"}`}
+      className={`mt-7 flex flex-wrap items-center gap-2 text-sm font-medium max-[420px]:[&_a]:grow sm:gap-3 ${align === "center" ? "justify-center" : "justify-start"}`}
     >
       <a
         href={desktopInstaller}

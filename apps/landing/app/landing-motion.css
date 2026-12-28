@@ -8,15 +8,17 @@
       animation-range: 0 20rem;
     }
 
-    .landing .harness-board {
-      view-timeline-name: --board;
-    }
+    @media (min-width: 64rem) {
+      .landing .harness-board {
+        view-timeline-name: --board;
+      }
 
-    /* Keep sockets in place and let each key settle on its own spring. */
-    .landing .harness-key {
-      animation: seat-key ease-in-out both;
-      animation-timeline: --board;
-      animation-range: cover calc(5vh + var(--drop)) cover calc(28vh + var(--drop));
+      /* Keep sockets in place and let each key settle on its own spring. */
+      .landing .harness-key {
+        animation: seat-key ease-in-out both;
+        animation-timeline: --board;
+        animation-range: cover calc(5vh + var(--drop)) cover calc(28vh + var(--drop));
+      }
     }
 
     .landing #worktrees figure {

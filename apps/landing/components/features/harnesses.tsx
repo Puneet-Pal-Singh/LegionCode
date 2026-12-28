@@ -76,7 +76,7 @@ function HarnessBoard({
     <svg
       aria-hidden="true"
       viewBox="0 0 660 368"
-      className="harness-board w-full"
+      className="harness-board w-full max-lg:max-w-[620px] max-lg:[mask-image:radial-gradient(ellipse_66%_67%_at_center,black_55%,transparent_92%)]"
     >
       <defs>
         <pattern
@@ -162,27 +162,30 @@ function HarnessBoard({
 export default function Harnesses() {
   const [active, choose] = useState(harnesses[0]);
   return (
-    <section id="integrations" className="scroll-mt-12 py-16 lg:py-24">
-      <div className="mb-10 grid items-end gap-5 lg:grid-cols-2">
-        <h2 className="max-w-xl text-balance text-4xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
+    <section
+      id="integrations"
+      className="flex scroll-mt-16 flex-col pb-16 lg:py-24"
+    >
+      <div className="mb-7 grid items-end gap-4 lg:mb-10 lg:grid-cols-2 lg:gap-5">
+        <h2 className="max-w-xl text-balance text-3xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
           Bring your favourite coding agents
         </h2>
-        <p className="max-w-xl text-lg leading-relaxed text-zinc-400 lg:justify-self-end">
+        <p className="max-w-xl text-base leading-relaxed text-zinc-400 sm:text-lg lg:justify-self-end">
           Keep your existing subscriptions. Switch between agents, follow their
           commands and review each change in the same workspace.
         </p>
       </div>
-      <div className="grid overflow-clip rounded-2xl border border-white/15 bg-[#0c0d10] lg:grid-cols-[2fr_3fr]">
-        <div className="grid grid-cols-2 content-center gap-1 border-b border-white/10 bg-[#09090a] p-3 sm:grid-cols-5 sm:p-4 lg:grid-cols-1 lg:border-r lg:border-b-0 lg:p-7">
+      <div className="contents lg:grid lg:grid-cols-[2fr_3fr] lg:overflow-clip lg:rounded-2xl lg:border lg:border-white/15 lg:bg-[#0c0d10]">
+        <div className="grid grid-cols-5 content-center gap-1 border-white/10 max-lg:rounded-2xl max-lg:border bg-[#09090a] p-3 sm:p-4 lg:grid-cols-1 lg:border-r lg:p-7">
           {harnesses.map((item) => (
             <button
               key={item.name}
               onClick={() => choose(item)}
               aria-pressed={active === item}
-              className="flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-3 text-left text-[13px] text-zinc-400 hover:bg-white/5 hover:text-white aria-pressed:bg-white/[.085] aria-pressed:text-white sm:gap-2 sm:px-2 sm:text-sm md:text-base lg:gap-3 lg:px-4 lg:py-3.5 lg:text-lg"
+              className="flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-1.5 py-3 text-left text-base lg:justify-start text-zinc-400 hover:bg-white/5 hover:text-white aria-pressed:bg-white/[.085] aria-pressed:text-white sm:gap-2 sm:px-2 lg:gap-3 lg:px-4 lg:py-3.5 lg:text-lg"
             >
               <HarnessIcon name={item.name} />
-              {item.name}
+              <span className="max-lg:sr-only">{item.name}</span>
               {active === item && (
                 <ChevronRight
                   className="ml-auto hidden text-zinc-400 lg:block"
@@ -195,16 +198,19 @@ export default function Harnesses() {
             className="col-span-full mx-2 mt-4 border-t border-white/10 pt-5 text-sm leading-relaxed text-zinc-400 lg:mx-4 lg:min-h-28 lg:text-[15px]"
             aria-live="polite"
           >
+            <span className="mb-1 block text-base font-medium text-white lg:hidden">
+              {active.name}
+            </span>
             {active.description}
           </p>
         </div>
-        <div className="flex flex-col justify-center">
+        <div className="flex flex-col justify-center max-lg:order-first max-lg:mb-12 max-lg:-mx-5 max-lg:items-center sm:max-lg:-mx-8">
           <HarnessBoard active={active} choose={choose} />
         </div>
       </div>
       <a
         href="/docs/providers/#connect-a-coding-agent"
-        className="mt-5 inline-flex items-center gap-1 text-sm text-zinc-300 hover:text-white hover:underline"
+        className="mt-5 inline-flex self-start items-center gap-1 text-sm text-zinc-300 hover:text-white hover:underline"
       >
         Connect a coding agent <ArrowUpRight size={15} />
       </a>
