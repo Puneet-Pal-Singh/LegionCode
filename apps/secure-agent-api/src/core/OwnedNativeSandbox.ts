@@ -300,8 +300,21 @@ export class Sandbox extends ManagedSandbox implements OwnedNativeSandboxPort {
       return await candidate.inspect();
     };
     let observedImage: { reference: string; digest: string } | undefined;
-    const readImage = async () => {
-      const result = await inspect();
+    const readImage = async (startupDeadline?: number) => {
+      let result = await inspect();
+      // A cold start reports an empty image until the VM is ready. Only the
+      // original start may wait for it. Later checks require immediate proof.
+      let delay = 100;
+      while (startupDeadline !== undefined && result && typeof result === "object" &&
+          "image" in result && result.image === "") {
+        physicalAdmission(startupDeadline);
+        if (!originalContainer?.running) throw unavailable();
+        await new Promise(resolve => setTimeout(resolve, Math.min(delay, Math.max(0, startupDeadline - Date.now()))));
+        physicalAdmission(startupDeadline);
+        if (!originalContainer.running) throw unavailable();
+        result = await inspect();
+        delay = Math.min(1000, delay * 2);
+      }
       if (!result || typeof result !== "object" || !("image" in result) || typeof result.image !== "string" ||
         result.image.length > 2048 || !/^(?:[A-Za-z0-9._:/-]+@)?sha256:[a-f0-9]{64}$/.test(result.image)) throw unavailable();
       return { reference: result.image, digest: result.image.slice(-71) };
@@ -341,17 +354,20 @@ export class Sandbox extends ManagedSandbox implements OwnedNativeSandboxPort {
     const createOriginal = <T>(effect: (deadline: number) => Promise<T>) => create(binding, effect);
     const operation = Promise.resolve().then(async () => {
       if (!await owner.authorizeNativeBootstrap(binding, this.nativeState.id.toString(), intent)) throw unavailable();
-      await createOriginal(async deadline => {
-        if (!originalContainer || originalContainer.running || await inspect() !== null) throw unavailable();
+      observedImage = await createOriginal(async deadline => {
+        if (!originalContainer || originalContainer.images.sandbox !== expectedImageReference ||
+          originalContainer.running || await inspect() !== null) throw unavailable();
         if (originalContainer.running) throw unavailable();
         physicalAdmission(deadline);
         const abort = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
         abort.throwIfAborted();
         await this.ensureRunning("basic", intent.prepared ? false : undefined);
         abort.throwIfAborted();
+        const image = await readImage(deadline);
+        physicalAdmission(deadline);
+        if (!originalContainer.running || image.reference !== expectedImageReference) throw unavailable();
+        return image;
       });
-      observedImage = await readImage();
-      if (!originalContainer?.running || observedImage.reference !== expectedImageReference) throw unavailable();
       const admission = await owner.continueNativeBootstrap(binding, this.nativeState.id.toString(), intent);
       if (!admission) throw unavailable();
       const resourceBinding = NativeResourceSetupBindingSchema.parse({ purpose: "legioncode_native", native: binding,

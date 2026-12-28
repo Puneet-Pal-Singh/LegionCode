@@ -103,6 +103,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     remove: method => account.perform(method === "repositories" ? "remove-repositories" :
       method === "github" ? "unlink-github" : "unlink-google"),
     connectGit: () => account.perform("reauthorize"),
+    restoreGit: () => account.perform("restore"),
     deleteAccount: async confirmation => {
       const result = await account.perform({ operation: "delete-account", owner: profile.id, confirmation });
       if (result?.deletionBlocked) return result.deletionBlocked;
@@ -121,19 +122,18 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
       onDismiss={navigation.link.dismiss} onAction={navigation.link.dismiss} />
       : warning && <DesktopWorkspaceToast notice={{ message: warning.message, action: "cloud" }}
       onDismiss={warning.dismiss} onAction={() => void warning.retry()} />}
-    <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
-      <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={navigation.switchLocation}
-        nativeOpenRequest={nativeOpenRequest} />
-    </div>
-    {placement === "cloud" && !canUseCloud && <CloudPending offline={offline} waitlistUrl={profile.waitlistUrl}
-      refresh={() => void account.refresh()} local={() => choosePlacement("local")}>
-      <PendingMenu />
-    </CloudPending>}
-    {cloudVisited && canUseCloud && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
-      <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
-        <DesktopHostedWorkspace onOpenLocal={openLocal} active={placement === "cloud"} build={build} cloud={cloud}
-          account={account} onPlacementChange={navigation.switchLocation} />
-      </Suspense>
-    </div> : null}
+    <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={navigation.switchLocation}
+      nativeOpenRequest={nativeOpenRequest}>
+      {placement === "cloud" && !canUseCloud && <CloudPending offline={offline} waitlistUrl={profile.waitlistUrl}
+        refresh={() => void account.refresh()} local={() => choosePlacement("local")}>
+        <PendingMenu />
+      </CloudPending>}
+      {cloudVisited && canUseCloud && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
+        <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
+          <DesktopHostedWorkspace onOpenLocal={openLocal} active={placement === "cloud"} build={build} cloud={cloud}
+            account={account} onPlacementChange={navigation.switchLocation} />
+        </Suspense>
+      </div> : null}
+    </DesktopLocalWorkspace>
   </AccountProvider></ThreadSidebarSession></DesktopNavigation.Provider>;
 }

@@ -167,7 +167,7 @@ export class DesktopHostedAccount {
   private async authorize(parent: BrowserWindow, generation: number,
     action: HostedAccountCommand["operation"], owner?: string): Promise<HostedAccountSnapshot> {
     const provider = action.endsWith("google") ? "google" : "github";
-    const intent = action === "reauthorize" ? "reauthorize" : action.startsWith("link-") ? "link" : "login";
+    const intent = action === "restore" || action === "reauthorize" ? action : action.startsWith("link-") ? "link" : "login";
     try {
       if (action.startsWith("unlink-") || action === "remove-repositories") {
         const response = await this.session.fetch(BRAIN + "/auth/remove", {

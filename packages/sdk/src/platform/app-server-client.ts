@@ -496,9 +496,16 @@ export function createAppServerClient(
     getSessionWorkspaceContext: async (sessionId, runId, signal) => request(options, {
       method: "session/workspaceContext", params: { sessionId, ...(runId ? { runId } : {}) },
     }, AppServerResultSchemas["session/workspaceContext"], signal),
-    getSessionPullRequests: async (sessionId, signal) => request(options, {
-      method: "session/pullRequests", params: { sessionId },
-    }, AppServerResultSchemas["session/pullRequests"], signal),
+    getSessionPullRequests: async (sessionId, signal) => {
+      const read = (includePublishedTurn?: true) => request(options, {
+        method: "session/pullRequests", params: { sessionId, ...(includePublishedTurn ? { includePublishedTurn } : {}) },
+      }, AppServerResultSchemas["session/pullRequests"], signal);
+      try { return await read(true); }
+      catch (error) {
+        if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
+        return read();
+      }
+    },
     setSessionActivityReview: async (sessionId, terminalTurnId, settled) => request(options, {
       method: "session/activityReview", params: { sessionId, terminalTurnId, settled },
     }, AppServerResultSchemas["session/activityReview"]),

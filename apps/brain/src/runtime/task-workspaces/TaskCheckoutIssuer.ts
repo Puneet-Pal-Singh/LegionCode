@@ -61,6 +61,8 @@ export interface IssuedTaskCheckout {
   readonly issuance:
     | { readonly kind: "new"; readonly checkoutId: TaskCheckout["checkoutId"]; readonly snapshot: WorkspaceSnapshot }
     | { readonly kind: "existing"; readonly snapshot: WorkspaceSnapshot };
+  /** Only a newly issued checkout without restored progress may start empty. */
+  readonly fresh?: true;
   readonly checkout: TaskCheckout;
   readonly savedPlan?: true;
   readonly authorizedCommitId: string;
@@ -506,7 +508,7 @@ export class TaskCheckoutIssuer {
             ),
         };
       }
-      return issuedCheckout;
+      return { ...issuedCheckout, fresh: true };
     } catch (error) {
       if (reservation && reservationDispatched) {
         try {

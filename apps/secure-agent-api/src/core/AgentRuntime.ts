@@ -46,6 +46,7 @@ import { borrowedFilesystemRead, type OriginalSearch } from "../schemas/filesyst
 import { GitPlugin } from "../plugins/GitPlugin";
 import { GitHubPlugin } from "../plugins/GitHubPlugin";
 import { GitHubCliPlugin } from "../plugins/GitHubCliPlugin";
+import { developmentWorkspace } from "../runtime/WorkspaceCheck";
 import { BashPlugin } from "../plugins/BashPlugin";
 import { NodePlugin } from "../plugins/NodePlugin";
 import { RustPlugin } from "../plugins/RustPlugin";
@@ -1694,20 +1695,58 @@ export class AgentRuntime extends DurableObject<Env> {
     // Only the original serialized dev workspace grants file operations.
     // Never infer a grant from the tool payload or retry a marked checkout here.
     const lease = input.lease;
+    const originalWorkspace = async () => {
+      const current = await this.getExecutionSession(sessionId);
+      if (!current || hasExecutionDomain(current) || current.cleanupInProgress ||
+          current.expiresAt <= Date.now() || lease.expiresAt <= Date.now() ||
+          current.lease.owner !== sessionId || !sameSandboxExecutionLease(current.lease, lease))
+        throw new Error("Original Cloud workspace unavailable");
+      return { box: this.env.Sandbox.getByName(lease.sandboxId), planAccess: current.planAccess };
+    };
     const cloudFiles: TaskExecutionInput["cloudFiles"] = this.env.ENVIRONMENT === "development" &&
       !nativeDomain && !input.borrowedLease && lease.mutationMode === "serialized" &&
       sameSandboxExecutionLease(runtime.lease, lease)
       ? async request => {
-          const current = await this.getExecutionSession(sessionId);
-          if (!current || hasExecutionDomain(current) || current.cleanupInProgress ||
-              current.expiresAt <= Date.now() || lease.expiresAt <= Date.now() ||
-              current.lease.owner !== sessionId || !sameSandboxExecutionLease(current.lease, lease))
-            throw new Error("Original Cloud workspace unavailable");
-          return this.env.Sandbox.getByName(lease.sandboxId).checkoutFile(lease.sandboxId, lease.workspaceScope.root, request, current.planAccess);
+          const { box, planAccess } = await originalWorkspace();
+          return box.checkoutFile(lease.sandboxId, lease.workspaceScope.root, request, planAccess);
+        }
+      : undefined;
+    const workspaceCheck: TaskExecutionInput["workspaceCheck"] = cloudFiles && developmentWorkspace(this.env) &&
+      input.action === "bash.execute" && !lease.executionDomainDigest
+      ? async (command, cwd, signal) => {
+          const { box: original, planAccess } = await originalWorkspace();
+          if (planAccess) throw new Error("Private Plan checkout");
+          signal.throwIfAborted();
+          const deadline = Math.min(lease.expiresAt, Date.now() + Math.min(input.timeout ?? 30000, 110000));
+          const name = "check-" + crypto.randomUUID();
+          const runner = this.env.Sandbox.getByName(name);
+          const stop = () => { this.ctx.waitUntil(this.env.Sandbox.getByName(name).destroy()); };
+          signal.addEventListener("abort", stop, { once: true });
+          let phase = "copy";
+          try {
+            await original.copyForCheck(lease.sandboxId, lease.workspaceScope.root, name, deadline);
+            await originalWorkspace();
+            signal.throwIfAborted();
+            phase = "execute";
+            const result = await runner.executeCheck(command, cwd, deadline);
+            phase = "confirm";
+            await originalWorkspace();
+            signal.throwIfAborted();
+            return result;
+          } catch (error) {
+            // The toolbox intentionally withholds transport errors from the model.
+            // Keep diagnostics independent of the command, paths and RPC payload.
+            const cause = signal.aborted ? "cancelled" : Date.now() >= deadline ? "timeout" : "failed";
+            console.warn(`[workspace-check] phase=${phase} status=${cause}`);
+            throw error;
+          } finally {
+            signal.removeEventListener("abort", stop);
+            await this.env.Sandbox.getByName(name).destroy();
+          }
         } : undefined;
     const result = await runtime.composed.executionPort.executeTask(
       input.lease.leaseId,
-      { ...input, nativeCommands, cloudFiles },
+      { ...input, nativeCommands, cloudFiles, workspaceCheck },
       hooks,
     );
     if (nativeCommands) {

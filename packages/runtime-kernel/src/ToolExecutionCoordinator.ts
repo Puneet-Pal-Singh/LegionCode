@@ -46,12 +46,14 @@ function failedToolResult(
 export class ToolExecutionCoordinator {
   private readonly publications = new Set<string>();
   get publicationPending() { return this.publications.size > 0; }
+  private preparation?: Promise<void>;
 
   constructor(
     private readonly worker: WorkerProtocolPort,
     private readonly authorization: ToolAuthorizationPort,
     private readonly approvals: ApprovalCoordinator,
     private readonly lifecycle: RuntimeLifecycleCoordinator,
+    private readonly beforeDispatch?: () => Promise<void>,
   ) {}
 
   async executeFileReads(
@@ -429,6 +431,12 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
   ): Promise<WorkerToolResult> {
     if (signal?.aborted) throw new RuntimeKernelError("turn_cancelled", "Turn stopped before worker dispatch");
+    if (this.beforeDispatch && !this.lifecycle.hasPendingThreadInputs()) {
+      // Share one preparation across concurrent reads and retain failures for this attempt.
+      await (this.preparation ??= this.beforeDispatch());
+      if (signal?.aborted || this.lifecycle.isTerminal)
+        throw new RuntimeKernelError("turn_cancelled", "Turn stopped during workspace preparation");
+    }
     // A steer can arrive during approval. Pair each outstanding call with
     // a settled result, including worker retries, before asking the model again.
     if (this.lifecycle.hasPendingThreadInputs()) {

@@ -96,6 +96,7 @@ RUN --mount=from=node-runtime,source=/usr/local,target=/node-runtime \
 # the runtime capability manifest.
 COPY container-tools/package.json container-tools/package-lock.json /opt/legioncode/container-tools/
 RUN npm ci --prefix /opt/legioncode/container-tools --omit=dev --no-audit --no-fund \
+    && ln -s /opt/legioncode/container-tools/node_modules/.bin/pnpm /usr/local/bin/pnpm \
     && ln -s /opt/legioncode/container-tools/node_modules/.bin/tsx /usr/local/bin/tsx \
     && ln -s /opt/legioncode/container-tools/node_modules/.bin/tsc /usr/local/bin/tsc \
     && ln -s /opt/legioncode/container-tools/node_modules/.bin/prettier /usr/local/bin/prettier \

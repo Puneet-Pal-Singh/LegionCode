@@ -266,15 +266,17 @@ export class GitHubAPIClient {
     if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0 || !files.length ||
         ![base.tree, base.sha, expectedTree].every(value => /^[a-f0-9]{40}$/u.test(value)) ||
         expectedTree === base.tree) throw new Error("Invalid reviewed GitHub snapshot");
+    // Use the Worker transport's manual redirect mode. request() rejects every
+    // non-2xx response, so a redirect cannot forward a credential or a write.
     const root = `/repositories/${repositoryId}/git`;
     const tree = await this.request<{ sha: string }>(root + "/trees", {
-      method: "POST", redirect: "error", signal,
+      method: "POST", redirect: "manual", signal,
       body: JSON.stringify({ base_tree: base.tree,
         tree: files.map(({ path, content }) => ({ path, content, mode: "100644", type: "blob" })) }),
     });
     if (tree.sha !== expectedTree) throw new Error("GitHub tree differs from the reviewed snapshot");
     const commit = await this.request<GitCommit & { parents: { sha: string }[] }>(root + "/commits", {
-      method: "POST", redirect: "error", signal,
+      method: "POST", redirect: "manual", signal,
       body: JSON.stringify({ message, tree: expectedTree, parents: [base.sha], author, committer: author }),
     });
     if (commit.tree.sha !== expectedTree || commit.parents.length !== 1 || commit.parents[0]?.sha !== base.sha ||
@@ -410,20 +412,20 @@ export class GitHubAPIClient {
     number: number,
     signal?: AbortSignal,
   ): Promise<PullRequest> {
-    return this.request(`/repos/${owner}/${repo}/pulls/${number}`, { signal, redirect: "error" });
+    return this.request(`/repos/${owner}/${repo}/pulls/${number}`, { signal, redirect: "manual" });
   }
 
   async updatePullRequest(owner: string, repo: string, number: number,
     changes: { title?: string; body?: string; base?: string; state?: "open" | "closed" }, signal: AbortSignal) {
     return this.request<PullRequest>(`/repos/${owner}/${repo}/pulls/${number}`, {
-      method: "PATCH", redirect: "error", signal, body: JSON.stringify(changes),
+      method: "PATCH", redirect: "manual", signal, body: JSON.stringify(changes),
     });
   }
 
   async mergePullRequest(owner: string, repo: string, number: number,
     expectedHeadSha: string, method: "merge" | "squash" | "rebase", signal: AbortSignal) {
     return this.request<{ merged: boolean; sha: string }>(`/repos/${owner}/${repo}/pulls/${number}/merge`, {
-      method: "PUT", redirect: "error", signal,
+      method: "PUT", redirect: "manual", signal,
       body: JSON.stringify({ sha: expectedHeadSha, merge_method: method }),
     });
   }

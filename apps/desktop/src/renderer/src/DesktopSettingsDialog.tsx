@@ -1,16 +1,8 @@
-import { DesktopMcpSettings } from "./DesktopMcpSettings";
-import { DesktopSkillsSettings } from "./DesktopSkillsSettings";
-import type { LocalTurnConfigurationOptions, LocalWorkspaceGrant } from "@repo/platform-protocol";
+import { DesktopPreferences } from "./DesktopPreferences";
 import { DesktopEntireSettings } from "./DesktopEntireSettings";
-import { DesktopStorageSettings } from "./DesktopStorageSettings";
-import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
-import { restoreBrowserPreferences } from "./browserPreferences";
 import {
-  SharedSettingsDialog,
-  ComposerSettingsSection,
-  updateComposerPreferences,
-  useComposerPreferences,
   type SettingsSection,
+  type SharedSettingsDialogProps,
   type ModelPickerHarness,
 } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
@@ -24,6 +16,7 @@ import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
 
 interface Props {
+  cloudProject?: Extract<SharedSettingsDialogProps["environment"], { kind: "cloud" }>["project"];
   localModels?: readonly ModelPickerHarness[];
   deviceAgent?: DesktopAgentSettingsProps["deviceAgent"];
   localAgents?: DesktopAgentSettingsProps["localAgents"];
@@ -32,8 +25,6 @@ interface Props {
   onClose: () => void;
   client: AppServerClient | null;
   ready: boolean;
-  commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
-  skillsWorkspace: LocalWorkspaceGrant | null;
   harnessScope: DesktopAgentSettingsProps["harnessScope"];
   build: DesktopBuildInfo;
   initialSection?: SettingsSection;
@@ -45,6 +36,7 @@ interface Props {
 
 export function DesktopSettingsDialog({
   localModels,
+  cloudProject,
   open,
   deviceAgent,
   localAgents,
@@ -52,7 +44,6 @@ export function DesktopSettingsDialog({
   onClose,
   client,
   ready,
-  skillsWorkspace, commandExecution,
   harnessScope,
   initialSection = "general",
   onUnarchiveThread,
@@ -75,7 +66,6 @@ export function DesktopSettingsDialog({
     setCloseRequested(false);
     if (open && !provider.visibilitySaveError) onClose();
   }, [closeRequested, open, provider.visibilityBusy, provider.visibilitySaveError, onClose]);
-  const preferences = useComposerPreferences();
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
   const [harnessAttached, setHarnessAttached] = useState(false);
@@ -96,7 +86,6 @@ export function DesktopSettingsDialog({
     currentHarnessScope?.environmentId,
     currentHarnessScope?.grantedAt,
   ]);
-  const mcpWorkspace = ready ? skillsWorkspace : null;
   return (
     <>
       {createPortal(
@@ -112,7 +101,7 @@ export function DesktopSettingsDialog({
         />,
         harnessContainer,
       )}
-      <SharedSettingsDialog
+      <DesktopPreferences
         localModels={localModels}
         isOpen={open}
         onClose={requestClose}
@@ -120,22 +109,9 @@ export function DesktopSettingsDialog({
         provider={provider}
         agentConnections={<div ref={mountHarnessSettings} />}
         generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
-        environment={{ kind: "local",
-          commandExecution, chooseRepository: onChooseRepository, openCloud: onOpenCloud }}
+        environment={{ kind: "local", project: cloudProject,
+          chooseRepository: onChooseRepository, openCloud: onOpenCloud }}
         onBrowseWorktrees={onBrowseWorktrees}
-        gitAvailable
-        terminalAvailable
-        storageContent={<DesktopStorageSettings client={ready ? client : null} />}
-        browserContent={<DesktopBrowserSettings />}
-        onRestoreBrowser={restoreBrowserPreferences}
-        composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
-        mcpContent={<DesktopMcpSettings
-          key={JSON.stringify([mcpWorkspace?.workspaceId, mcpWorkspace?.grantedAt])}
-          project={mcpWorkspace ? {
-            id: mcpWorkspace.workspaceId, name: mcpWorkspace.displayName || "Current project",
-          } : undefined}
-        />}
-        skillsContent={<DesktopSkillsSettings client={ready ? client : null} workspace={skillsWorkspace} />}
         archivedContent={
           <DesktopArchivedSettings
             client={client}

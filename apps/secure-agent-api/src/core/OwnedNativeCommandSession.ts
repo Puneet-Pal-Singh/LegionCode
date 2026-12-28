@@ -379,6 +379,10 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
         observedPolicySha256 !== claim.policySha256 || placement.accountId !== claim.accountId ||
         placement.applicationId !== claim.applicationId || placement.actorId !== sandboxObjectId ||
         placement.status.state !== "running" || placement.imageReference !== claim.imageReference ||
+        // Durable Object-managed containers choose their profile at start().
+        // Confirm the live Basic assignment before admitting any user command.
+        placement.configuration?.vcpu !== 0.25 || placement.configuration.memory !== 1024 ||
+        placement.configuration.disk !== 4000 ||
         placement.requestedAt < claim.issuedAt || placement.completedAt < placement.requestedAt ||
         placement.completedAt > Date.now()) throw unavailable();
 

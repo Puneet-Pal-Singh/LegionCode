@@ -257,7 +257,9 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
       if (!current(owner, lifetime)) throw new Error("The hosted account changed during this operation.");
       return result;
     } catch (error) {
-      if (current(owner, lifetime)) publish(owner, { error: "The cloud task change could not be confirmed. Reload before retrying." });
+      // The composer owns recovery for a checkout that was explicitly refused.
+      if (current(owner, lifetime) && !isCloudDestinationError(error))
+        publish(owner, { error: "The cloud task change could not be confirmed. Reload before retrying." });
       throw error;
     } finally {
       if (mutation.current?.token === token) {

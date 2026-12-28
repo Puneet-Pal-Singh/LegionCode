@@ -1,3 +1,5 @@
+export { useCloudDraftCheckout } from "./workspace/useCloudDraftCheckout.js";
+export { WorkspaceToast, CloudDestinationToast } from "./workspace/WorkspaceToast.js";
 export { SourcesPanel } from "./workspace/SourcesPanel.js";
 export { useSourcesTab } from "./workspace/SummaryContent.js";
 export { useSetupChatIds } from "./workspace/useSetupChatIds.js";
@@ -194,7 +196,8 @@ export { ArchivedChatsSettingsView, type ArchivedSettingsItem } from "./settings
 export { HooksSettingsView } from "./settings/HooksSettingsView.js";
 
 export { DeviceAppearance } from "./settings/DeviceAppearance.js";
-export { useDevicePreferences, readDevicePreferences, updateDevicePreferences } from "./settings/devicePreferences.js";
+export { loadStoredProductMode, persistProductMode } from "./settings/sessionProductMode.js";
+export { newChatProductMode, useDevicePreferences, readDevicePreferences, updateDevicePreferences } from "./settings/devicePreferences.js";
 export { SharedSettingsDialog, SettingsGeneralPanel, type SharedSettingsDialogProps, type SettingsSection } from "./settings/SettingsDialog.js";
 
 export { ReviewDialogFrame, ReviewDialogCloseButton } from "./workspace/ReviewDialogFrame.js";

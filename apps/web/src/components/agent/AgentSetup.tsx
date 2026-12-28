@@ -5,7 +5,7 @@ import {
   useImperativeHandle,
   type Ref,
 } from "react";
-import { cloudDestination, AppServerClientError, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
+import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import { DEFAULT_RUN_MODE, type ProductMode, type RunMode } from "@repo/shared-types";
 import { motion } from "framer-motion";
 import { useGitHub } from "../github/GitHubContextProvider";
@@ -17,7 +17,7 @@ import { useFileLoader } from "../layout/workspace/useFileLoader";
 import type { FileExplorerHandle } from "../FileExplorer";
 import {
   type EnvironmentProject,
-  CloudEnvironments, ConversationHero, ResumeCloudSetup,
+  useCloudDraftCheckout, CloudEnvironments, ConversationHero, ResumeCloudSetup,
   useChatImageAttachmentDraft,
   type ChatSubmitAttachments,
   ProjectChooser,
@@ -124,37 +124,21 @@ export function AgentSetup({
   const hasRepositoryContext = Boolean(repo?.full_name);
   const missingRepository = requiresRepository && !hasRepositoryContext;
 
-  const projectScope = JSON.stringify([sessionId, repo?.full_name, branch, environmentProject?.scopeKey]);
+  const projectScope = JSON.stringify([sessionId, repo?.full_name, branch, environmentProject?.scopeKey, environmentProject?.workspaceId, requiresRepository]);
   const [destination, setDestination] = useState<HostedWorkspaceConfiguration>();
-  const [destinationError, setDestinationError] = useState<string>();
   const [refresh, setRefresh] = useState(0);
-  const latestProject = useRef(projectScope);
-  latestProject.current = projectScope;
+  const checkout = useCloudDraftCheckout({
+    client: environmentProject?.client, scope: projectScope, sessionId, destination, input: task, mode, productMode,
+    workspaceId: environmentProject?.workspaceId, repository: repo?.full_name, branch,
+    reload: () => { setDestination(undefined); setRefresh(n => n + 1); },
+  });
 
   const submit = async (attachments?: ChatSubmitAttachments) => {
     if (starting.current || missingRepository) return false;
     launch?.cancel();
     starting.current = true;
     try {
-      setDestinationError(undefined);
-      if (requiresRepository) {
-        if (!environmentProject || !destination || destination.workspaceId !== environmentProject.workspaceId ||
-            destination.repository.fullName !== repo?.full_name || destination.selectedBranch !== branch) {
-          setDestinationError("Confirm the Cloud project, branch and environment before sending.");
-          return false;
-        }
-        try {
-          await environmentProject.client.updateHostedWorkspaceConfiguration({
-            workspaceId: destination.workspaceId, expectedVersion: destination.version,
-            patch: { pin: { sessionId, destination: cloudDestination(destination) } },
-          });
-        } catch (error) {
-          setDestinationError(error instanceof AppServerClientError && error.serverError
-            ? error.message : "Couldn’t verify the Cloud checkout. Check your connection and retry.");
-          return false;
-        }
-        if (latestProject.current !== projectScope) return false;
-      }
+      if (requiresRepository && !await checkout.verify()) return false;
       await onStart({
         repo: repo?.full_name || "",
         branch: branch || "main",
@@ -194,6 +178,7 @@ export function AgentSetup({
       isReviewDataEnabled={isGitReviewOpen}
       onReviewOpenChange={setIsGitReviewOpen}
     >
+      {checkout.notice}
       <motion.div
         className="flex-1 flex bg-black relative overflow-hidden"
         initial={{ opacity: 0 }}
@@ -211,12 +196,6 @@ export function AgentSetup({
             {recover && sessionTitle && environmentProject && <ResumeCloudSetup project={environmentProject} title={sessionTitle} sessionId={sessionId}
               restore={(prompt, request) => { setLaunch(request); setTask(prompt); }} />}
             {cloudSetup && !recover && environmentProject && <CloudEnvironments project={environmentProject} composer={{ input: task, onChange: setTask }} />}
-            {destinationError && <p role="alert" className="mb-3 text-sm text-rose-300">
-              {destinationError} Your draft is unchanged.{" "}
-              <button type="button" className="underline" onClick={() => {
-                setDestination(undefined); setDestinationError(undefined); setRefresh(n => n + 1);
-              }}>Reload destination</button>
-            </p>}
             <WebChatInputBar
               layout="hero"
               setupLaunch={destination && environmentProject && repo?.full_name === launch?.repository &&
@@ -226,7 +205,7 @@ export function AgentSetup({
               input={task}
               onChange={input => { launch?.cancel(); setTask(input); }}
               onSubmit={submit}
-              submissionUnavailableReason={missingRepository ? "Connect a repository to start." : undefined}
+              submissionUnavailableReason={checkout.checking ? "Checking Cloud checkout…" : missingRepository ? "Connect a repository to start." : undefined}
               imageDraft={imageDraft}
               mode={mode}
               onModeChange={onModeChange ?? setSetupMode}

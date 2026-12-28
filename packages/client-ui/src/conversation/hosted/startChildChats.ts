@@ -41,7 +41,7 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
       issue = "Cloud session unconfirmed.";
       try {
         const workspaceTarget = job.dispatch.destination.authority === "workspace" ? {
-          owner: project.repository.owner, repository: project.repository.name, branch: job.dispatch.destination.branch,
+          fullName: project.repository.fullName, branch: job.dispatch.destination.branch,
         } : undefined;
         return { client: host.client, scope: await admitWorker(host, job, active), workspaceTarget };
       } finally {

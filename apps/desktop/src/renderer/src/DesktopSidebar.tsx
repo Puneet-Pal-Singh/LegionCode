@@ -13,6 +13,7 @@ export interface DesktopSidebarProps extends Pick<ThreadSidebarProps,
   "onOpenSettings" | "onRemoveWorkspace" | "canManageWorkspace" |
   "threadMutationUnavailableReason" | "onActivityReview"
 > {
+  onOpenWorktrees: (id: string, grant: string) => void;
   onOpenDeviceAgent: (request: DeviceAgentRequest) => void;
   workspace: LocalWorkspaceGrant | null;
   projects?: readonly LocalWorkspaceProject[];

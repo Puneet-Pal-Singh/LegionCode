@@ -23,6 +23,7 @@
   --lc-text-meta: 0.925rem;
   --lc-text-heading: 1.2rem;
   --lc-color-background: #000000;
+  --lc-panel-radius: 10px;
   --lc-composer-rgb: 14 14 15;
   --lc-color-surface: #0c0c0e;
   --lc-color-surface-elevated: #171717;
@@ -430,7 +431,8 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   }
 
   .ui-surface-modal {
-    @apply rounded-2xl border border-zinc-800 bg-[#151516]/98 text-zinc-100 shadow-[0_28px_90px_rgba(0,0,0,0.62)];
+    border-radius: var(--lc-panel-radius);
+    @apply border border-zinc-800 bg-[#151516]/98 text-zinc-100 shadow-[0_28px_90px_rgba(0,0,0,0.62)];
   }
 
   .ui-surface-section {
@@ -438,7 +440,8 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   }
 
   .ui-surface-popover {
-    @apply rounded-2xl border border-zinc-800/80 bg-[#111113] text-zinc-100 shadow-[0_12px_30px_rgba(0,0,0,0.42)] backdrop-blur-md;
+    border-radius: var(--lc-panel-radius);
+    @apply border border-zinc-800/80 bg-[#111113] text-zinc-100 shadow-[0_12px_30px_rgba(0,0,0,0.42)] backdrop-blur-md;
   }
 
   /* Shared by the provider setup surface and existing Web forms. */
@@ -492,7 +495,7 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
     background: rgb(var(--lc-composer-rgb));
     border: 1px solid rgb(255 255 255 / 7%);
     padding: 1rem 1.05rem 0.8rem;
-    border-radius: 1rem;
+    border-radius: var(--lc-panel-radius);
     box-shadow:
       0 1px 0 rgb(255 255 255 / 0.025) inset,
       0 16px 40px rgb(0 0 0 / 0.16);
@@ -625,7 +628,7 @@ button.lc-composer-model-trigger:focus-visible {
   height: fit-content;
   padding: 6px;
   border: 1px solid rgb(255 255 255 / 7%);
-  border-radius: 15px 15px 0 0;
+  border-radius: var(--lc-panel-radius) var(--lc-panel-radius) 0 0;
   background: linear-gradient(#151515f7, #0e0e0ff7);
   backdrop-filter: blur(16px);
   box-shadow: 0 -8px 32px rgb(0 0 0 / 18%);
@@ -633,7 +636,7 @@ button.lc-composer-model-trigger:focus-visible {
   scrollbar-color: #333 transparent;
   container-type: inline-size;
 }
-.lc-composer-suggestions[data-below="true"] { border-radius: 0 0 15px 15px; }
+.lc-composer-suggestions[data-below="true"] { border-radius: 0 0 var(--lc-panel-radius) var(--lc-panel-radius); }
 .lc-composer-suggestions [role="option"] {
   display: flex;
   align-items: center;

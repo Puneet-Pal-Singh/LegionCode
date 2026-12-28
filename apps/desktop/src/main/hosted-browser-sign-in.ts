@@ -8,7 +8,7 @@ import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 const SIGN_IN_TIMEOUT = 5 * 60_000;
 const SESSION_CONFIRMATION_TIMEOUT = 20_000;
 
-export type HostedSignInIntent = "login" | "reauthorize" | "link";
+export type HostedSignInIntent = "login" | "reauthorize" | "restore" | "link";
 
 interface SignInOptions {
   hostedSession: Session;
@@ -45,6 +45,7 @@ export async function signInThroughBrowser(options: SignInOptions): Promise<bool
       type: "warning",
       message: unavailable ? providerName + " sign-in is unavailable" : "Account access could not be confirmed",
       detail: unavailable ? availabilityDetail :
+        options.intent === "restore" ? "Couldn’t restore repository access for the linked GitHub account. No new permissions were requested." :
         options.intent === "login" ? "Try signing in again in your default browser." :
         "Sign in to the same LegionCode account on the web first. If this identity belongs to another account, use your original sign-in or contact support.",
       buttons: ["Try Again", "Cancel"],

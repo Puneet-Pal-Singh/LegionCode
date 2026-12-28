@@ -30,7 +30,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
   const [query, setQuery] = useState("");
   const [owner, setOwner] = useState(selecting ? "" : current.owner);
   const [selectedOnly, filter] = useState(false);
-  const { repos: loaded, state, hasMore, loadMore, retry } = useCloudRepositories(
+  const { repos: loaded, state, errorMessage, hasMore, loadMore, retry } = useCloudRepositories(
     current.id, picking ? listRepositories : undefined, { type: "all", sort: "updated" },
   );
   const repos = loaded.map(repo => ({ id: String(repo.id), owner: repo.owner.login, name: repo.name }));
@@ -77,8 +77,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
           </label>;
         })}
         {listRepositories && state === "loading" && <p role="status">Loading GitHub repositories…</p>}
-        {state === "error" && <p role="alert">Couldn’t load GitHub repositories. <button type="button" className="underline" onClick={() => void retry()}>Retry</button></p>}
-        {state === "denied" && <p role="alert">Manage GitHub access in Settings → Git, then <button type="button" className="underline" onClick={() => void retry()}>retry</button>.</p>}
+        {errorMessage && <p role="alert">{errorMessage} <button type="button" className="underline" onClick={() => void retry()}>Retry</button></p>}
         {state === "ready" && !matches.length && <p>No matching repositories{hasMore ? " in the loaded list" : ""}.</p>}
       </div>
       {hasMore && !selectedOnly && <button type="button" className={secondary + " mt-2"} onClick={() => void loadMore()}>Load more repositories</button>}

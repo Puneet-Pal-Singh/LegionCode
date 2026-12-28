@@ -1,24 +1,18 @@
+import { DesktopPreferences } from "./DesktopPreferences";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopAgentSettings } from "./DesktopAgentSettings";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 import { DesktopHostedHooks } from "./DesktopHostedHooks";
-import { DesktopStorageSettings } from "./DesktopStorageSettings";
-import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
-import { restoreBrowserPreferences } from "./browserPreferences";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { createPortal } from "react-dom";
 import { WorkspaceScopeIdSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArchivedChatsSettingsView,
-  ComposerSettingsSection,
   HooksSettingsView,
   HarnessConnectionSettings,
   OpenCodeGoAllowance,
   useCloudHarnessConnectionLoader,
-  SharedSettingsDialog,
-  updateComposerPreferences,
-  useComposerPreferences,
   type ProviderSettingsPort,
   type SettingsSection, type SetupChat,
 } from "@legioncode/client-ui";
@@ -57,7 +51,6 @@ export interface DesktopHostedSettingsDialogProps {
 export function DesktopHostedSettingsDialog({ build, openSetup, open, active, onClose, provider, hostedAccount,
   client, workspaceClient = null, workspaceId = null, initialSection = "general", onAddProject, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
   const navigation = useProjectNavigation();
-  const preferences = useComposerPreferences();
   const isOpen = open && active;
   const [container] = useState(() => document.createElement("div"));
   const [attached, setAttached] = useState(false);
@@ -147,7 +140,7 @@ export function DesktopHostedSettingsDialog({ build, openSetup, open, active, on
     />,
     container,
   );
-  return <>{agents}<SharedSettingsDialog
+  return <>{agents}<DesktopPreferences
     key={JSON.stringify([accountKey, workspaceId])}
     isOpen={isOpen}
     onClose={onClose}
@@ -158,12 +151,6 @@ export function DesktopHostedSettingsDialog({ build, openSetup, open, active, on
     environment={{ kind: "cloud", chooseProject: onAddProject,
       project: target ? { client: target.client, workspaceId: target.workspaceId,
         scopeKey: target.accountKey, openSetup, onSaved: onSessionsChanged } : undefined }}
-    gitAvailable
-    terminalAvailable
-    storageContent={<DesktopStorageSettings />}
-    browserContent={<DesktopBrowserSettings />}
-    onRestoreBrowser={restoreBrowserPreferences}
-    composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
     archivedContent={<HostedArchivedSettings client={client} account={hostedAccount}
       enabled={isOpen} onSessionsChanged={onSessionsChanged} />}
     hooksContent={target && snapshot?.state === "signed_in" && snapshot.account

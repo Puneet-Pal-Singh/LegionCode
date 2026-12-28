@@ -136,8 +136,7 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
           <button className={ICON_BUTTON} type="button" aria-label="Dismiss" onClick={() => setDirect(undefined)}><X size={14} /></button>
         </> : <>
           <LoaderCircle className="motion-safe:animate-spin" size={14} aria-hidden="true" />
-          <span role="status">{pending.jobs ? "Starting " + pending.jobs.length + (pending.jobs.length === 1 ? " Cloud chat" : " Cloud chats") +
-            (pending.jobs[0]?.dispatch.destination.authority === "workspace" ? " · Repository only, no shell" : "") : "Checking Cloud project…"}</span>
+          <span role="status">{pending.jobs ? "Starting " + pending.jobs.length + (pending.jobs.length === 1 ? " Cloud chat" : " Cloud chats") : "Checking Cloud project…"}</span>
         </>}
       </div>}
       {current && <DispatchReview host={host} review={current} close={() => setReview(undefined)}
@@ -249,7 +248,7 @@ export function DispatchReview({ host, review, close, accepted, canSend, stopCon
             </p>
             {environment?.snapshot?.repositories.map(repo => <p key={repo.id}>{repo.owner}/{repo.name} · {repo.commit.slice(0, 10)}</p>)}
             <p>{review.cloudRole ? "Explore only reads the repository." : target?.authority === "signed" ? "Commands require approval." :
-              "Repository access only. Builds and shell commands are unavailable."}</p>
+              "This deployment supports file edits. Builds after edits require a verified Cloud command runner."}</p>
           </div> : !error && <p role="status">Checking destination…</p>}
         {workspaceId && review.proposal && <label className="flex items-center gap-2 text-zinc-300">
           <input type="checkbox" disabled={!!pending || sending} checked={followUp}

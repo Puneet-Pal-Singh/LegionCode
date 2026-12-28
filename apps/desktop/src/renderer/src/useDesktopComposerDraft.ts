@@ -1,5 +1,5 @@
 import type { LocalLaunch } from "./useDesktopLocalPeer";
-import { readDevicePreferences } from "@legioncode/client-ui";
+import { newChatProductMode, readDevicePreferences } from "@legioncode/client-ui";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   LocalTurnConfigurationSchema,
@@ -82,7 +82,7 @@ export function seedLocalDraft(current: DesktopComposerDraftValue,
   options: LocalTurnConfigurationOptions | null, mode: LocalTurnConfiguration["mode"]) {
   if (current.configurationTouched) return current;
   const { newChatAgent, newChatPermissions } = readDevicePreferences();
-  const preferred = newChatPermissions === "default" ? DEFAULT_PRODUCT_MODE : newChatPermissions;
+  const preferred = newChatProductMode(newChatPermissions);
   const allowed = options?.productModesByMode?.[mode] ?? options?.productModes;
   const productMode = !allowed || allowed.includes(preferred) ? preferred : PRODUCT_MODES.ASK_ALWAYS;
   const harnessChoice = current.input ? current.harnessChoice : newChatAgent ?? undefined;

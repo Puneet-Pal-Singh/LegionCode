@@ -38,7 +38,7 @@ export async function acquireNativeDevRegistryCredential({ accountId, token, jou
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "Content-Type": "application/json" },
       body: JSON.stringify({ expiration_minutes: credentialLifetimeMinutes, permissions: ["pull", "push"] }),
     });
-    if (response.url !== url || response.redirected || response.status !== 200 ||
+    if (response.url !== url || response.redirected || ![200, 201].includes(response.status) ||
         response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       await response.body?.cancel();
       throw new Error("OCI_DEV_REGISTRY_CREDENTIAL_UNKNOWN");

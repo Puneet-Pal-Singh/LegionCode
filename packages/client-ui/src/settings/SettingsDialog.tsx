@@ -1,3 +1,4 @@
+import type { LocalTurnConfigurationOptions } from "@repo/platform-protocol";
 import { CloudEnvironments, type EnvironmentGuard } from "../workspace/CloudEnvironments.js";
 import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -14,7 +15,7 @@ import { ModelSettings } from "./ModelSettings.js";
 import type { ModelPickerHarness } from "../provider/ModelPickerPopover.js";
 import { NewChatSettings } from "./NewChatSettings.js";
 import { Preferences, Shortcuts, SettingsGeneralPanel } from "./PreferencePanels.js";
-import type { SettingsSection } from "./settingsCatalog.js";
+import { sections, type SettingsSection } from "./settingsCatalog.js";
 
 export { SettingsGeneralPanel };
 export type { SettingsSection };
@@ -31,9 +32,10 @@ export interface SharedSettingsDialogProps {
   storageContent?: ReactNode;
   browserContent?: ReactNode;
   onRestoreBrowser?: () => void;
+  commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
   terminalAvailable?: boolean;
   gitAvailable?: boolean;
-  onBrowseWorktrees?: () => void;
+  onBrowseWorktrees?: (() => void) | null;
   agentConnections?: ReactNode;
   agentSetupAvailable?: boolean;
   composerSettings?: ReactNode;
@@ -50,6 +52,13 @@ export function SharedSettingsDialog(props: SharedSettingsDialogProps) {
     : null;
 }
 
+const scopeHelp: Partial<Record<SettingsSection, string>> = {
+  storage: "Open Settings → Storage in LegionCode Desktop to manage local caches, snapshots and exports.",
+  browser: "Search, zoom and viewport preferences apply to the embedded browser in LegionCode Desktop.",
+  terminal: "Open Settings → Terminal in LegionCode Desktop to configure terminal panes and local command access.",
+  skills: "Open a local project in LegionCode Desktop to manage its installed skills, commands and plugins.",
+};
+
 function OpenSettings({
   initialSection = "general",
   onClose,
@@ -62,6 +71,7 @@ function OpenSettings({
   browserContent,
   onRestoreBrowser,
   terminalAvailable,
+  commandExecution,
   gitAvailable,
   onBrowseWorktrees,
   agentConnections,
@@ -113,12 +123,16 @@ function OpenSettings({
     }
   };
   const chooseRepository = environment?.kind === "cloud" ? environment.chooseProject : environment?.chooseRepository;
-  const section = available(activeSection) ? activeSection : "general";
+  const section = activeSection;
 
-  const project = environment?.kind === "cloud" ? environment.project : undefined;
+  const project = environment?.project;
   return createPortal(
     <SettingsFrame active={section} available={available} view={selected ?? section}
       onSelect={handleSectionSelect} onClose={() => leaveCloud(onClose)} onRestoreBrowser={onRestoreBrowser}>
+      {!available(section) ? <section className="lc-preference-group" role="status">
+        <h3>{sections[section].title}</h3>
+        <p className="lc-settings-note">{scopeHelp[section] ?? "Connect your account or open a project to manage these settings."}</p>
+      </section> : <>
       {section === "general" && <>{generalContent}<SettingsGeneralPanel desktop={Boolean(browserContent)} /></>}
       {account && ["account", "privacy", "git"].includes(section) && <AccountPanel section={section}
         onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
@@ -128,12 +142,12 @@ function OpenSettings({
         ? <CloudEnvironments project={project} settingsGuard={cloudGuard} />
         : environment ? <EnvironmentSettings environment={environment} onClose={onClose} />
           : <AccountPanel section="cloud" />)}
-      {section === "git" && environment?.kind === "cloud" && project &&
+      {section === "git" && environment && project &&
         <EnvironmentSettings environment={environment} onClose={onClose} />}
-      {section === "terminal" && environment?.kind === "local" && environment.commandExecution &&
+      {section === "terminal" && commandExecution &&
         <details className="lc-preference-group">
           <summary className="cursor-pointer text-sm font-medium text-zinc-200">Local command access</summary>
-          <LocalExecutionDetails commandExecution={environment.commandExecution} />
+          <LocalExecutionDetails commandExecution={commandExecution} />
         </details>}
       {section === "storage" && storageContent}
       {section === "browser" && browserContent}
@@ -144,7 +158,7 @@ function OpenSettings({
       {(section === "chat" || section === "handoffs" || section === "files" || section === "git" || section === "terminal" ||
         section === "appearance" || section === "notifications") &&
         <Preferences section={section} desktop={Boolean(browserContent)} composer={composerSettings} />}
-      {section === "git" && environment?.kind === "local" && <div className="lc-connection-heading">
+      {section === "git" && onBrowseWorktrees !== undefined && <div className="lc-connection-heading">
         <p className="lc-settings-note">{onBrowseWorktrees ? "Open another worktree with saved access." : "Open a local Git project to browse linked worktrees."}</p>
         <button type="button" className="lc-key-action" disabled={!onBrowseWorktrees}
           onClick={() => { onClose(); onBrowseWorktrees?.(); }}>Browse worktrees</button>
@@ -172,6 +186,7 @@ function OpenSettings({
       {section === "mcp" && mcpContent}
       {section === "skills" && skillsContent}
       {section === "hooks" && hooksContent}
+      </>}
     </SettingsFrame>,
     document.body,
   );

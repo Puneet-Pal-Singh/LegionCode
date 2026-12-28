@@ -60,6 +60,8 @@ const systemClock: RuntimeKernelClock = { now: () => new Date().toISOString() };
 export interface RuntimeKernelDependencies {
   readonly lifecycleEvents: RuntimeLifecycleEventStore;
   readonly gitSnapshots?: RuntimeGitSnapshotPort;
+  /** Fresh isolated checkout only. Hooks must be observers with no filesystem access. */
+  readonly prepareWorkspaceOnFirstTool?: (signal: AbortSignal) => Promise<void>;
   readonly turnArtifacts?: RuntimeTurnArtifactPort;
   /** Explicit opt-in for a backend that cannot mutate the workspace. */
   readonly artifactCapture?: "required" | "omitted_read_only";
@@ -329,6 +331,8 @@ export class RuntimeKernel {
     const omitArtifacts = omitsReadOnlyArtifacts(this.dependencies, run, input.execution);
     const artifactSettlement = workspace && !omitArtifacts
       ? this.createArtifactSettlement(run, turn, workspace) : null;
+    const prepareWorkspace = !delegatedInput && artifactSettlement
+      ? this.dependencies.prepareWorkspaceOnFirstTool : undefined;
     const recoverySession = recoveryRequested ? delegatedInput?.resumeSession : null;
     if (recoveryRequested && (!recoverySession || recoverySession.runAttemptId !== runAttemptId || recoverySession.instanceId !== delegatedInput?.selection.instanceId)) {
       throw new RuntimeKernelError("invalid_turn_identity", "Same-attempt recovery requires its exact persisted session");
@@ -343,7 +347,7 @@ export class RuntimeKernel {
         await lifecycle.restoreHarnessHistory(restored.recovery.lifecycleEvents);
         artifactSettlement?.restoreCommittedStart(restored.start);
         startArtifacts = restored.start;
-      } else startArtifacts = await artifactSettlement?.begin();
+      } else if (!prepareWorkspace) startArtifacts = await artifactSettlement?.begin();
     } catch (error) {
       this.lifecycles.delete(turn.id);
       throw error;
@@ -355,8 +359,19 @@ export class RuntimeKernel {
     );
     this.approvalCoordinators.set(turn.id, approvals);
     const native = delegatedInput ? null : this.requireNativePorts();
-    const tools = native ? new ToolExecutionCoordinator(native.worker, native.toolAuthorization, approvals, lifecycle) : null;
     const executionController = new AbortController();
+    // No worker can see the checkout before the immutable baseline is durable.
+    // A text-only turn never exposes a filesystem and has no diff to settle.
+    const beforeDispatch = prepareWorkspace && artifactSettlement ? async () => {
+      const { signal } = executionController;
+      await prepareWorkspace(signal);
+      signal.throwIfAborted();
+      const baseline = await artifactSettlement.begin();
+      signal.throwIfAborted();
+      await lifecycle.captureWorkspaceSnapshot(baseline);
+      startArtifacts = baseline;
+    } : undefined;
+    const tools = native ? new ToolExecutionCoordinator(native.worker, native.toolAuthorization, approvals, lifecycle, beforeDispatch) : null;
     if (this.dependencies.signal?.aborted) {
       executionController.abort(this.dependencies.signal.reason);
     }
@@ -383,7 +398,7 @@ export class RuntimeKernel {
       folderReadScope,
       lifecycle,
       delegated,
-      artifacts: artifactSettlement,
+      get artifacts() { return startArtifacts ? artifactSettlement : null; },
       tools,
       questions: new NativeUserInput(lifecycle, executionController.signal),
       executionSignal: executionController.signal,
@@ -397,7 +412,7 @@ export class RuntimeKernel {
   private async executePreparedTurn(
     prepared: PreparedTurn,
   ): Promise<StartTurnResult> {
-    const { turn, workspace, lifecycle, artifacts } = prepared;
+    const { turn, workspace, lifecycle } = prepared;
     try {
       if (lifecycle.isTerminal) {
         return {
@@ -423,7 +438,7 @@ export class RuntimeKernel {
       }
       // Native output is fixed by reserveCompletion. Delegated output still
       // requires the harness to quiesce before its final item can be published.
-      const publishBeforeCapture = !prepared.delegated && artifacts !== null;
+      const publishBeforeCapture = !prepared.delegated && prepared.artifacts !== null;
       if (!publishBeforeCapture) await this.settleWorkspace(prepared);
       await lifecycle.complete(
         result.output, result.finalItemId, () => !prepared.executionSignal.aborted,
@@ -460,7 +475,7 @@ export class RuntimeKernel {
           await this.settleArtifacts(
             turn.id,
             lifecycle,
-            artifacts,
+            prepared.artifacts,
             true,
             resumeQuiescent,
             requiresQuiescence && !resumeQuiescent

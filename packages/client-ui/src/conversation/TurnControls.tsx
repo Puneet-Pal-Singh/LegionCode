@@ -1,4 +1,4 @@
-import type { AppServerClient, ConversationScope } from "@legioncode/sdk";
+import type { AppServerClient, ConversationScope, LifecycleProjection } from "@legioncode/sdk";
 import {
   TurnPermissionsParamsSchema, workspaceIdFromExternalId,
   type TurnPermissionsResult, type ProductMode,
@@ -12,12 +12,17 @@ type Scope = Pick<ConversationScope, "workspaceId" | "threadId" | "runId" | "tur
 type Owner = { client: Pick<AppServerClient, "turnPermissions">; scope: Scope };
 const Controls = createContext<Owner | null>(null);
 
-export function TurnControls({ client, scope, children }: {
+export function TurnControls({ client, scope, projection, children }: {
   client: Owner["client"];
   scope?: Scope | null;
+  projection?: LifecycleProjection | null;
   children: ReactNode;
 }) {
-  return <Controls.Provider value={scope ? { client, scope } : null}>
+  // Cloud replay can expose the reservation before the kernel accepts live
+  // permission reads. Keep the locked composer mode until execution begins.
+  const ready = projection === undefined || (projection && projection.turnId === scope?.turnId &&
+    !projection.terminal && (projection.items.length > 0 || projection.pendingApproval));
+  return <Controls.Provider value={scope && ready ? { client, scope } : null}>
     {children}
   </Controls.Provider>;
 }

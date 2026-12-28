@@ -1,6 +1,6 @@
 import { resolveCommitIdentityForStoredOAuthSession } from "../services/git/GitCommitIdentityService";
 import { reviewedGitClient } from "../services/git/ReviewedGitClient";
-import { checkoutAuthority, prepareCloudCheckout, resolvePinnedCloudCheckout, readChatPin, sameCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
+import { describeCloudCheckout, checkoutAuthority, prepareCloudCheckout, resolvePinnedCloudCheckout, readChatPin, sameCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { nativePreparedArchive } from "./task-workspaces/NativeCheckoutBootstrap";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
@@ -35,7 +35,7 @@ import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckou
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
 import {
-  resolveSecureCloudAuthority, SecureExecutionSessionClient,
+  resolveSecureCloudCapabilities, SecureExecutionSessionClient,
   type SecureExecutionSessionHandle, type RegisterPlan,
 } from "../services/secure-execution/SecureExecutionSessionClient";
 
@@ -198,7 +198,7 @@ async function prepareOwnedRuntimeResources(
     attemptSignal?.throwIfAborted();
   };
   assertCanDispatch();
-  const authority = await resolveSecureCloudAuthority(env).catch(() => {
+  const { authority, workspaceChecks } = await resolveSecureCloudCapabilities(env).catch(() => {
     throw new DomainError("NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE",
       "Cloud checkout authorization is unavailable. Verify the secure deployment and retry.", 503, true, payload.correlationId);
   });
@@ -321,9 +321,27 @@ async function prepareOwnedRuntimeResources(
         throw unverified();
     };
     assertCanDispatch();
-    const prepared = await prepareCloudCheckout(env, scope, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native, selection,
-    { issuedCheckout: issued.checkout, resolveActiveCheckout, assertCanDispatch,
-      verifyResumedPlan: savedPlan && !native ? verifyResumedPlan : undefined }, onPhase);
+    // Ordinary Build must prove its physical reservation before inference.
+    // Only a fresh pinned environment can wait for the first tool.
+    const deferCheckout = env.ENVIRONMENT === "development" && !native && issued.fresh &&
+      !!selection.snapshot && payload.input.mode === "build" && !payload.resumeSnapshotRef && !issued.restoreWorkspaceProgress;
+    const prepare = (signal?: AbortSignal) => prepareCloudCheckout(env, scope, claimedCheckout,
+      dependencies.runEngineDeps.workspaceBootstrapper, native, selection, {
+        issuedCheckout: issued.checkout, resolveActiveCheckout,
+        assertCanDispatch: () => { signal?.throwIfAborted(); assertCanDispatch(); },
+        verifyResumedPlan: savedPlan && !native ? verifyResumedPlan : undefined,
+      }, onPhase);
+    const prepared = deferCheckout ? undefined : await prepare();
+    const prepareWorkspaceOnFirstTool = deferCheckout ? async (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      assertCanDispatch();
+      const restored = await prepare(signal);
+      if (!restored?.verifyReady) throw new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE",
+        "Could not verify the pinned checkout.", 409, false, payload.correlationId);
+      await restored.verifyReady();
+      signal.throwIfAborted();
+      assertCanDispatch();
+    } : undefined;
     assertCanDispatch();
     if (prepared && savedPlan && !native) {
       // The environment receipt covers the layer. Recheck the resulting worktree.
@@ -334,10 +352,10 @@ async function prepareOwnedRuntimeResources(
     }
     const repoOwner = selected.owner.toLowerCase();
     const repoName = selected.repo.toLowerCase();
-    const ordinaryBuild = !native && !prepared && payload.input.mode === "build";
+    const ordinaryBuild = !native && !deferCheckout && !prepared && payload.input.mode === "build";
     let buildGuard: { assertActive(): Promise<void>; assertCanDispatch(): void } | undefined;
     let workspaceBootstrapper = prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper;
-    if (!native && !prepared) {
+    if (!native && !deferCheckout && !prepared) {
       if (!ordinaryBuild) onPhase?.("environment-bootstrap");
       const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
       const { issuance, executionSession } = issued;
@@ -661,8 +679,10 @@ async function prepareOwnedRuntimeResources(
       cloudContext: [
         native
           ? "This verified Cloud checkout supports permitted shell commands in an isolated namespace with private loopback only. Runtime network, environment secrets, desktop and SSH are unavailable. Use installed dependencies and report blocked operations."
+          : workspaceChecks
+          ? "Bash runs each check on a fresh offline copy of the current edited files with setup dependencies. No Git metadata or credentials are copied. Use file tools for lasting edits and Git tools for status. Build outputs disappear after each command."
           : "This Cloud checkout has no authorized shell. Explicitly report unavailable command execution or verification if requested. Do not claim a build passed without tool evidence.",
-        prepared?.context,
+        deferCheckout ? describeCloudCheckout(scope, issued, selection) : prepared?.context,
       ].filter(Boolean).join("\n"),
       buildGuard: buildGuard && { ...buildGuard, settleFailure: settlePreparationFailure },
       drainProviderRequests: dependencies.drainProviderRequests,
@@ -681,7 +701,9 @@ async function prepareOwnedRuntimeResources(
         },
         approvalGrants: new BrainApprovalGrantReader(env),
         gitSnapshots: nativeSnapshots ?? gitSnapshots,
+        prepareWorkspaceOnFirstTool,
         ownsNativeCommands: native,
+        workspaceChecks,
         createTurnArtifactPort: ({ run, turnId, runAttemptId }) => {
           if (
             run.id !== runId ||
