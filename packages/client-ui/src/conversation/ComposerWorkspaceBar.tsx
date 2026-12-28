@@ -57,9 +57,10 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const menuId = useId();
   const placementReasonId = useId();
   const isOpen = openScope === scopeKey && !disabledReason;
-  const [checkingRunner, setCheckingRunner] = useState(false);
+  const [accessScope, setAccessScope] = useState<string>();
+  const [checkingAccess, setCheckingAccess] = useState(false);
   const [runnerCheck, setRunnerCheck] = useState(0);
-  const [choice, setChoice] = useState<{ scope: string; name: string; authority?: HostedWorkspaceConfiguration["checkoutAuthority"] }>();
+  const [choice, setChoice] = useState<{ scope: string; name: string; config?: HostedWorkspaceConfiguration }>();
   const [search, setSearch] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const menuVisible = isOpen && !dialogOpen;
@@ -67,6 +68,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const { environments, cloudProjects } = props;
   const environmentTab = useContext(EnvironmentTabContext);
   const environmentScope = JSON.stringify([scopeKey, environments?.project.scopeKey, environments?.project.workspaceId]);
+  const showAccess = accessScope === environmentScope;
   const hasCloudMenu = Boolean(environments || cloudProjects);
   const currentCloudProject = cloudProjects?.items.find(item => item.id === environments?.project.workspaceId);
   const showCloud = () => {
@@ -79,7 +81,10 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
     if (!projectClient || !workspaceId || isOpen) return;
     let active = true;
     latest.current.onDestination?.(undefined);
-    void projectClient.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true }).then(config => {
+    if (showAccess) setCheckingAccess(true);
+    void projectClient.readHostedWorkspaceConfiguration({
+      workspaceId, includeEnvironments: true, ...(showAccess && { checkRepositoryAccess: true }),
+    }).then(config => {
       if (!active) return;
       const { catalog, repository } = config;
       if (!catalog || !repository.providerRepoId || workspaceId !== config.workspaceId) {
@@ -88,13 +93,12 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       }
       const id = catalog?.defaults?.[repository.providerRepoId];
       const name = catalog?.environments.find(item => item.id === id)?.published?.name;
-      setChoice({ scope: environmentScope, name: name ?? (id ? "Environment unavailable" : "Default environment"),
-        authority: config.checkoutAuthority });
+      setChoice({ scope: environmentScope, name: name ?? (id ? "Environment unavailable" : "Default environment"), config });
       if (config.checkoutAuthority !== null && (!id || name)) latest.current.onDestination?.(config);
     }, () => { if (active) setChoice({ scope: environmentScope, name: "Environment unavailable" }); })
-      .finally(() => { if (active) setCheckingRunner(false); });
+      .finally(() => { if (active) setCheckingAccess(false); });
     return () => { active = false; };
-  }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision, runnerCheck]);
+  }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision, runnerCheck, showAccess]);
   const label = choice?.scope === environmentScope ? choice.name : undefined;
   const closeMenu = useCallback(() => { setOpenScope(null); setDialogOpen(false); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
@@ -210,10 +214,12 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
         onClick={props.renderProjectTrigger ? closeMenu : openProject} />
       {props.branchControl}
       {placement === "cloud" && props.onDestination && choice?.scope === environmentScope &&
-        <CloudTaskAccess key={environmentScope} authority={choice.authority} checking={checkingRunner} recheck={() => {
-          setCheckingRunner(true);
-          setRunnerCheck(check => check + 1);
-        }} />}
+        <CloudTaskAccess config={choice.config} checking={checkingAccess} open={showAccess}
+          close={() => setAccessScope(undefined)} recheck={() => {
+            setCheckingAccess(true);
+            setAccessScope(environmentScope);
+            setRunnerCheck(check => check + 1);
+          }} />}
       {placement === "cloud" && props.projectless &&
         <small className="text-xs text-zinc-400">Chat only. Choose a project for files and commands.</small>}
       {isOpen && typeof document !== "undefined" ? createPortal(
@@ -260,7 +266,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
               <Folder size={14} className="shrink-0" /><span className="truncate">{currentCloudProject.label}</span>
             </div>}
             {environments ? <CloudEnvironments {...environments} onChanged={environmentTab?.refresh} onDialogOpen={() => setDialogOpen(true)} onLabel={(name, config) => {
-              setChoice({ scope: environmentScope, name, authority: config?.checkoutAuthority });
+              setChoice({ scope: environmentScope, name, config });
               props.onDestination?.(config?.checkoutAuthority === null ? undefined : config);
             }} menu={name => {
               if (name) {

@@ -7,7 +7,7 @@ import type { SettingsSection } from "../settings/settingsCatalog.js";
 import { AccountAvatar, profileName } from "./AccountIdentity.js";
 import { DeleteAccount } from "./DeleteAccount.js";
 import { AccountMenu } from "./AccountMenu.js";
-import { hasRepositoryScope, useAppAccount } from "./AccountProvider.js";
+import { useAppAccount } from "./AccountProvider.js";
 
 function Row({ title, detail, children }: { title: string; detail: ReactNode; children?: ReactNode }) {
   return <div className="lc-catalog-row">
@@ -48,7 +48,7 @@ export function AccountPanel({ section, onChooseRepository }: { section: Setting
   const disabled = busy || pending;
   const name = profileName(user);
   const label = user.name || user.login;
-  const connected = hasRepositoryScope(user);
+  const connected = user.githubScopes?.some(scope => scope === "repo" || scope === "public_repo");
   const hasGitHub = user.providers.includes("github");
 
   async function run(action: () => Promise<unknown> | void) {
