@@ -149,7 +149,7 @@ function AccountGate() {
   const message = failure === "cancelled" ? "Sign-in was cancelled." :
     failure === "github-mismatch" ? "Choose the GitHub account linked to your LegionCode sign-in." :
     failure === "repository-denied" ? "GitHub repository access was cancelled." :
-    failure === "repository-failed" ? "Couldn’t connect your GitHub repositories. Try again from Settings → Git." :
+    failure === "repository-failed" ? "Couldn’t connect your GitHub repositories. Try again from Settings → Git & worktrees → Choose repository." :
     failure === "conflict" ? "That login belongs to another account. Use your original sign-in or contact support." :
     failure ? "Sign-in could not be completed. Please try again." : null;
   if (isLoading) return <ClientShellLoading label="Checking account" />;

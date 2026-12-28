@@ -5,7 +5,7 @@ import { EnvironmentDialog } from "../workspace/EnvironmentDialog.js";
 
 const repositoryStatus = {
   readable: "Cloud can read this branch. Publishing requires a separate write check.",
-  missing_grant: "This session has no usable repository grant. Check Settings → Git & worktrees → Choose repository.",
+  missing_grant: "Cloud needs permission to read this repository. Check Settings → Git & worktrees → Choose repository.",
   denied: "GitHub couldn’t open this repository or branch. Check the branch and repository permissions.",
   changed: "The saved repository or revision has changed. Check the project in Git & worktrees.",
   unavailable: "Couldn’t verify this repository. Try again shortly.",
@@ -24,7 +24,7 @@ export function CloudTaskAccess({ config, checking, recheck, open, close }: {
     <button type="button" aria-haspopup="dialog" onClick={recheck}
       className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-zinc-400 hover:bg-white/5 hover:text-zinc-100 focus-visible:ring-1 focus-visible:ring-zinc-500">
       <Terminal size={13} aria-hidden="true" />
-      {label}
+      Cloud access
       <CircleHelp size={12} aria-hidden="true" />
     </button>
     {open && <EnvironmentDialog title="Cloud task access" width={420} close={close}>
