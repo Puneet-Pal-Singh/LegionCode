@@ -97,6 +97,11 @@ async function buildProof(request: Request, runtime: RuntimeStub, sessionId: str
   return null;
 }
 
+function currentBuildProof(session: SessionRecord, proof: string | null, expected: string): boolean {
+  return proof !== null && session.expiresAt > Date.now() && session.lease.expiresAt > Date.now() &&
+    constantTimeEqual(proof, expected);
+}
+
 function buildHeaders(proof: string) {
   return { "Cache-Control": "private, no-store", [BUILD_RESERVATION]: proof };
 }
@@ -1476,8 +1481,8 @@ export async function handleExecuteTask(
         },
       });
     }
-    const executionResult = observation
-      ? request.signal.aborted ? buildStatusFailure(input, "cancelled") : buildStatusResult(input, runtimeResult)
+    let executionResult = observation
+      ? buildStatusResult(input, runtimeResult)
       : parseExecutionResponse(runtimeResult);
     if (!executionResult || (original && (executionResult.taskId !== input.taskId ||
         executionResult.leaseId !== input.lease.leaseId || executionResult.correlationId !== input.lease.correlationId))) {
@@ -1491,6 +1496,15 @@ export async function handleExecuteTask(
       );
     }
 
+    if (observation) {
+      if (executionResult.status === "success") {
+        const proof = await buildProof(request, runtime, sessionId, auth.session);
+        if (!currentBuildProof(auth.session, proof, observation.proof))
+          executionResult = buildStatusFailure(input, "failure");
+      }
+      // Stop wins until we hand the single terminal event to the publisher.
+      if (request.signal.aborted) executionResult = buildStatusFailure(input, "cancelled");
+    }
     if (!original) await publishTaskEvent(runtimeEventPublisher, {
       eventType: "runtime.task.finished",
       session: auth.session,
@@ -1518,8 +1532,12 @@ export async function handleExecuteTask(
     );
     if (observation && executionResult.status === "success") {
       const proof = await buildProof(request, runtime, sessionId, auth.session);
-      if (!proof || !constantTimeEqual(proof, observation.proof)) return buildUnavailable();
-      return jsonResponse(executionResult, 200, buildHeaders(proof));
+      // Publication and logging can yield. Withhold stale evidence without
+      // attempting to revise the already published outcome.
+      if (request.signal.aborted) return jsonResponse(buildStatusFailure(input, "cancelled"), 499);
+      if (!currentBuildProof(auth.session, proof, observation.proof))
+        return jsonResponse(buildStatusFailure(input, "failure"), 409);
+      return jsonResponse(executionResult, 200, buildHeaders(observation.proof));
     }
     return jsonResponse(
       executionResult,
