@@ -10,6 +10,7 @@ import type { Outbound } from "./EnvironmentOutbound";
 import { type RuntimeAccess, archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
 import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { DurableObject } from "cloudflare:workers";
+import { z } from "zod";
 import type { Env } from "../index";
 import type { Sandbox as SandboxPort } from "../ports/Sandbox";
 import type { ToolboxCommandExecutionOptions } from "../toolbox/contracts/ToolboxSession";
@@ -17,6 +18,21 @@ import type { ToolboxCommandExecutionOptions } from "../toolbox/contracts/Toolbo
 const WORKSPACE_IDLE_MS = 10 * 60_000;
 const DRAFT_IDLE_MS = 5 * 60_000;
 const physicalGeneration = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+// Rejection requires exclusive durable ownership, even after physical cleanup.
+const buildOwner = z.object({
+  build: z.object({
+    requestId: z.string().regex(/^[a-f0-9]{64}$/),
+    sealed: z.literal(true).optional(),
+  }).strict(),
+  leaseId: z.string().regex(physicalGeneration),
+  root: z.string().regex(/^\/home\/sandbox\/checkouts\/checkout_[a-f0-9]{48}$/),
+  expiresAt: z.number().int().positive().safe(),
+  phase: z.enum(["issued", "starting", "ready", "quarantined", "closed"]),
+  generation: z.string().regex(physicalGeneration).optional(),
+}).strict().refine(({ build, phase, generation }) =>
+  (phase !== "issued" || !generation) && (phase !== "ready" || !!generation) &&
+  (!build.sealed || (!!generation && phase !== "starting")));
 
 interface Reservation {
   generation: string;
@@ -298,8 +314,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     const owner = this.#original;
     const ordinary = this.ctx.storage.kv.get("checkout:ordinary");
     await this.ctx.storage.sync();
-    if (!owner && ordinary === true) return "rejected" as const;
-    if (ordinary !== undefined || !owner?.plan || !owner.leaseId)
+    if (owner === undefined && ordinary === true) return "rejected" as const;
+    if (ordinary === undefined && owner?.leaseId !== custody && owner?.build?.requestId !== requestId &&
+        buildOwner.safeParse(owner).success) return "rejected" as const;
+    if (ordinary !== undefined || owner?.build !== undefined || !owner?.plan || !owner.leaseId)
       throw new Error("Plan admission unconfirmed");
     if (owner.leaseId !== custody) return "rejected" as const;
     if (owner.plan.requestId !== requestId) throw new Error("Plan admission mismatch");
