@@ -32,6 +32,7 @@ export {
   replayConversationLifecycleProjection,
   type ConversationLifecycleContinuationStatus,
   type ConversationLifecycleProjectionBindings,
+  type HostedReceiptProjection,
 } from "./platform/conversation-lifecycle.js";
 export {
   acquireSubmissionAttempt,

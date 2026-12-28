@@ -1,4 +1,4 @@
-import type { LifecycleEvent, TurnId } from "@repo/platform-protocol";
+import { ReplayLifecycleEventsRequestSchema, type NativeReceiptSummary, type ReplayLifecycleEventsResponse, type LifecycleEvent, type TurnId } from "@repo/platform-protocol";
 import {
   applyConversationLifecycleEvent,
   applyConversationLifecycleRecovery,
@@ -9,13 +9,24 @@ import {
   createLifecycleOrderingState,
   acceptLifecycleReplayPage,
 } from "./lifecycle-ordering.js";
+import type { ConversationScope } from "./conversation-scope.js";
 import type { PlatformClient, PlatformClientOperationOptions } from "./types.js";
 
 export type ConversationLifecycleContinuationStatus = Parameters<
   NonNullable<PlatformClientOperationOptions["onLifecycleContinuationStatus"]>
 >[0];
 
+/** Informational snapshot for one authenticated read. Never cached with lifecycle history. */
+export type HostedReceiptProjection = {
+  readonly terminalEventId: string;
+  readonly scope: ConversationScope;
+} & ({ readonly summary: NativeReceiptSummary } | { readonly error: NonNullable<ReplayLifecycleEventsResponse["nativeReceiptError"]> });
+
 export interface ConversationLifecycleProjectionBindings {
+  readonly hostedReceipts?: {
+    readonly scope: ConversationScope;
+    readonly publish: (value: HostedReceiptProjection) => void;
+  };
   readonly turnId: TurnId;
   readonly lifecycleClient: Pick<
     PlatformClient,
@@ -94,6 +105,30 @@ export async function followConversationLifecycleProjection(
       if (!projection.terminal) input.onStatus(status);
     },
   };
+  const receipts = input.hostedReceipts;
+  if (receipts && receipts.scope.turnId === input.turnId) {
+    const { sessionId, threadId, runAttemptId } = receipts.scope;
+    const selection = ReplayLifecycleEventsRequestSchema.shape.receiptSelection.unwrap()
+      .safeParse({ sessionId, threadId, runAttemptId });
+    if (selection.success) {
+      operationOptions.nativeReceiptReplay = {
+        selection: selection.data,
+        observe(page) {
+          const terminal = page.events.at(-1);
+          if (input.signal.aborted || !terminal || terminal.turnId !== input.turnId ||
+              terminal.threadId !== threadId || terminal.runAttemptId !== runAttemptId ||
+              (terminal.type !== "turn.interrupted" && terminal.type !== "turn.completed" && terminal.type !== "turn.failed")) return;
+          const summary = page.nativeReceipts;
+          const key = { scope: receipts.scope, terminalEventId: terminal.eventId };
+          if (page.nativeReceiptError) receipts.publish({ ...key, error: page.nativeReceiptError });
+          else if (summary && summary.sessionId === sessionId && summary.turnId === input.turnId &&
+              summary.threadId === threadId && summary.runAttemptId === runAttemptId) {
+            receipts.publish({ ...key, summary });
+          }
+        },
+      };
+    }
+  }
   for await (const event of input.lifecycleClient.followTurnLifecycle(
     { turnId: input.turnId, afterSequence: null, replayLimit: 1_000 },
     operationOptions,

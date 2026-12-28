@@ -160,14 +160,17 @@ export async function* followLifecycleEvents(
   // would add a promise round trip for every saved event on thread open.
   input.options?.onLifecycleContinuationStatus?.("replaying");
   const limit = input.request.replayLimit;
+  const receipts = input.options?.nativeReceiptReplay;
   while (true) {
     let terminal = false;
     const response = await replayLifecycleEventsWithRetry(input, {
       turnId: input.request.turnId,
       afterSequence: state.lastSequence,
       limit,
+      ...(receipts && { receiptSelection: receipts.selection }),
     });
     const page = acceptLifecycleReplayPage(response, state);
+    receipts?.observe(page);
     if (page.recovery) input.options?.onLifecycleRecovery?.(page.recovery);
     for (const event of page.events) {
       startupUntil = startupDeadline(event, startupUntil);
