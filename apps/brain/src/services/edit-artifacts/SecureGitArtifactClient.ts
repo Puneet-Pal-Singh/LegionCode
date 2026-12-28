@@ -289,7 +289,10 @@ export class SecureGitArtifactClient {
       ? CanonicalExecutionResponseSchema.extend({
           taskId: z.literal(taskId),
           leaseId: z.literal(checkout.leaseId),
-        })
+        }).refine(
+          (receipt) => receipt.status !== "success" || receipt.error === undefined,
+          "Successful restore receipt contains an error",
+        )
       : CanonicalExecutionResponseSchema;
     return normalizeCanonicalGitResponse(schema.parse(await response.json()));
   }
