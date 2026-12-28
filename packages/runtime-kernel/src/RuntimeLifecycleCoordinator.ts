@@ -53,7 +53,12 @@ import {
   type TurnStatus,
   type TurnTerminalOutcome,
 } from "@repo/platform-protocol/lifecycle";
-import { RuntimeLifecycleSettlementError, toProtocolError } from "./errors.js";
+import {
+  RuntimeLifecycleSettlementError,
+  UserInputConfirmationRequired,
+  toProtocolError,
+  withAnswerPersistenceDeadline,
+} from "./errors.js";
 import {
   restoreRuntimeLifecycle,
   validateNativeStopHistory,
@@ -112,6 +117,13 @@ const RUNTIME_HOOK_AUDIT_EVENT_TYPES = new Set<LifecycleEventType>([
 
 const MAX_LIFECYCLE_OUTPUT_LENGTH = 4_000;
 
+interface PendingAnswer {
+  readonly draft: RuntimeLifecycleCoordinator;
+  readonly events: readonly LifecycleEvent[];
+  writing: boolean;
+  outcome?: "committed" | "absent";
+}
+
 export class RuntimeLifecycleCoordinator {
   private status: TurnStatus = "queued";
   private blockingState: TurnBlockingState = { kind: "none" };
@@ -141,6 +153,7 @@ export class RuntimeLifecycleCoordinator {
   private liveHooks?: LiveHookSession;
   private settlingHooks = false;
   private operationQueue: Promise<void> = Promise.resolve();
+  private pendingAnswer?: PendingAnswer;
 
   constructor(private readonly options: RuntimeLifecycleCoordinatorOptions) {
     this.sequence = options.initialSequence ?? 0;
@@ -214,6 +227,7 @@ export class RuntimeLifecycleCoordinator {
   }
 
   get requiresHarnessRecovery(): boolean { return this.harnessFenced; }
+  get hasPendingAnswer(): boolean { return this.pendingAnswer !== undefined; }
 
   async restoreHarnessHistory(history: readonly LifecycleEvent[]): Promise<void> {
     await this.restoreHistory(history);
@@ -1376,7 +1390,7 @@ export class RuntimeLifecycleCoordinator {
     });
   }
 
-  async respondUserInput(requestId: string, response: JsonRecord, respondedBy: import("@repo/platform-protocol").UserId | null): Promise<void> {
+  async respondUserInput(requestId: string, response: JsonRecord, respondedBy: UserId | null): Promise<void> {
     await this.enqueue(async () => {
       const itemId = this.userInputItems[requestId];
       if (!itemId || this.itemStatuses[itemId] !== "active" || this.userInputStatuses[requestId] !== "pending") {
@@ -1388,16 +1402,47 @@ export class RuntimeLifecycleCoordinator {
       await draft.emit({ type: "user_input.responded", itemId, requestId, payload: { response, respondedBy } });
       draft.userInputStatuses[requestId] = "responded";
       await draft.finishAnsweredItem(itemId);
+      const pending: PendingAnswer = { draft, events, writing: true };
       try {
-        const saved = await this.options.sink.appendBatch(events);
+        const write = Promise.resolve()
+          .then(() => this.options.sink.appendBatch(events))
+          .finally(() => { pending.writing = false; });
+        const saved = await withAnswerPersistenceDeadline(write);
         if (!sameBatch(events, saved)) throw new Error("Canonical answer append returned different events");
       } catch (error) {
-        // Only the exact committed batch can acknowledge this in-flight delivery.
-        if (await this.readBatch(events) !== "committed") throw error;
+        this.pendingAnswer = pending;
+        await this.reconcilePendingAnswer(pending);
+        if (pending.outcome !== "committed") throw error;
+        return;
       }
-      this.copyStateFrom(draft);
-      await this.notifyCommitted(events);
+      await this.commitAnswer(pending);
     });
+  }
+
+  private async reconcilePendingAnswer(pending: PendingAnswer): Promise<void> {
+    const writing = pending.writing;
+    const outcome = await withAnswerPersistenceDeadline(this.readBatch(pending.events)).catch(() => "unknown");
+    if (outcome === "committed") return this.commitAnswer(pending);
+    // A read racing a timed-out write cannot prove that write was rejected.
+    if (outcome === "absent" && !writing) {
+      pending.outcome = "absent";
+      this.pendingAnswer = undefined;
+      return;
+    }
+    throw new UserInputConfirmationRequired(async stillOwned => {
+      if (!stillOwned()) throw new Error("Question owner changed before confirmation");
+      // Join the serialized reconciliation barrier without issuing a new write.
+      if (!pending.outcome) await this.enqueue();
+      if (!pending.outcome) throw new Error("Answer confirmation is still pending");
+      return pending.outcome;
+    });
+  }
+
+  private async commitAnswer(pending: PendingAnswer): Promise<void> {
+    this.pendingAnswer = undefined;
+    this.copyStateFrom(pending.draft);
+    await this.notifyCommitted(pending.events);
+    pending.outcome = "committed";
   }
 
   private async finishAnsweredItem(itemId: ItemId): Promise<void> {
@@ -1870,10 +1915,11 @@ export class RuntimeLifecycleCoordinator {
     }
   }
 
-  private async enqueue(operation: () => Promise<void>): Promise<void> {
+  private async enqueue(operation?: () => Promise<void>): Promise<void> {
     const guarded = async () => {
       if (this.harnessFenced) throw new Error("Harness lifecycle is fenced pending canonical replay recovery");
-      return operation();
+      if (this.pendingAnswer) await this.reconcilePendingAnswer(this.pendingAnswer);
+      return operation?.();
     };
     const result = this.operationQueue.then(guarded, guarded);
     this.operationQueue = result.catch(() => undefined);
