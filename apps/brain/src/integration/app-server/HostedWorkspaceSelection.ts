@@ -1,5 +1,6 @@
+import { requireRepositoryClient, repositoryApiError } from "./RepositoryAccess";
 import { resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
-import { githubAccessRequired, inspectRepository } from "../../services/workspaces/CloudFilesystem";
+import { inspectRepository } from "../../services/workspaces/CloudFilesystem";
 import { pinCloudDestination } from "../../services/workspaces/CloudDestination";
 import { RepositoryIdentityConflictError } from "@repo/persistence";
 import {
@@ -14,10 +15,7 @@ import {
   AppServerOperationError,
   type AppServerComposition,
 } from "@legioncode/app-server/server";
-import {
-  getGitHubClient,
-  isSessionStoreUnavailableError,
-} from "../../services/AuthService";
+import { isSessionStoreUnavailableError } from "../../services/AuthService";
 import {
   GitHubAPIError,
   type GitHubAPIClient,
@@ -79,13 +77,12 @@ export function composeHostedWorkspaceSelection(
     select: (params) => {
       const captured = { ...params, repository: { ...params.repository } };
       return workspaceOperation(async () => {
-        const auth = await getGitHubClient(request, env);
-        if (!auth || auth.userId !== userId) throw githubAccessRequired();
+        const client = await requireRepositoryClient(request, env, userId);
         return {
           selection: await selectHostedWorkspace(
             env,
             userId,
-            auth.client,
+            client,
             captured,
           ),
         };
@@ -99,6 +96,7 @@ async function workspaceOperation<T>(operation: () => Promise<T>): Promise<T> {
     return await operation();
   } catch (error) {
     if (error instanceof AppServerOperationError) throw error;
+    if (error instanceof GitHubAPIError) throw repositoryApiError(error);
     if (error instanceof RepositoryIdentityConflictError) {
       throw new AppServerOperationError(
         409,
@@ -131,11 +129,11 @@ async function probeRepository(request: Request, env: Env, userId: string, view:
   if (!id || !/^[1-9][0-9]{0,19}$/.test(id) ||
       [owner, name].some(part => !/^[a-zA-Z0-9_.-]{1,100}$/.test(part) || part === "." || part === "..")) return "changed";
   try {
-    const auth = await getGitHubClient(request, env);
-    if (!auth || auth.userId !== userId) return "missing_grant";
-    await inspectRepository(auth.client, { id, owner, name }, view.selectedBranch);
+    const client = await requireRepositoryClient(request, env, userId);
+    await inspectRepository(client, { id, owner, name }, view.selectedBranch);
     return "readable";
   } catch (error) {
+    if (error instanceof AppServerOperationError && error.operationCode === "GITHUB_AUTHENTICATION_REQUIRED") return "missing_grant";
     if (error instanceof GitHubAPIError && !error.rateLimited) {
       if (error.status === 401) return "missing_grant";
       if (error.status === 403 || error.status === 404) return "denied";
@@ -198,8 +196,7 @@ async function updateConfiguration(
       id: savedRepository.id,
       providerRepoId: savedRepository.providerRepoId,
     };
-    const auth = await getGitHubClient(request, env);
-    if (!auth || auth.userId !== userId) throw githubAccessRequired();
+    const client = await requireRepositoryClient(request, env, userId);
     const savedProviderRepoId = expectedRepository.providerRepoId;
     if (!savedProviderRepoId || !/^[1-9][0-9]*$/u.test(savedProviderRepoId)) {
       throw new AppServerOperationError(
@@ -213,7 +210,7 @@ async function updateConfiguration(
     // Repository identity comes only from the owned saved record. Classify
     // remote validation separately; persistence errors retain their own owner.
     try {
-      const authorizedRepository = await auth.client.getRepository(
+      const authorizedRepository = await client.getRepository(
         savedRepository.owner,
         savedRepository.name,
       );
@@ -227,7 +224,7 @@ async function updateConfiguration(
         );
       }
       if (params.patch.selectedBranch !== undefined) {
-        await auth.client.getBranchSha(
+        await client.getBranchSha(
           savedRepository.owner,
           savedRepository.name,
           params.patch.selectedBranch,
@@ -236,7 +233,7 @@ async function updateConfiguration(
     } catch (error) {
       if (error instanceof AppServerOperationError) throw error;
       if (error instanceof GitHubAPIError)
-        throw mapWorkspaceGitHubValidationError(error);
+        throw repositoryApiError(error);
       throw new AppServerOperationError(
         503,
         "server_unavailable",
@@ -250,11 +247,11 @@ async function updateConfiguration(
         throw new AppServerOperationError(409, "conflict", "Project changed. Reload before saving again.");
       }
       try {
-        const catalog = await changeCloudEnvironment(env, userId, auth.client, params.patch.environmentChange, savedProviderRepoId, toConfigurationView(current).selectedBranch);
+        const catalog = await changeCloudEnvironment(env, userId, client, params.patch.environmentChange, savedProviderRepoId, toConfigurationView(current).selectedBranch);
         const checkoutAuthority = await resolveSecureCloudAuthority(env).catch(() => null);
         return { ...toConfigurationView(current), catalog, checkoutAuthority };
       } catch (error) {
-        if (error instanceof GitHubAPIError) throw mapWorkspaceGitHubValidationError(error);
+        if (error instanceof GitHubAPIError) throw repositoryApiError(error);
         throw error;
       }
     }
@@ -285,54 +282,5 @@ function workspaceNotFound() {
     404,
     "not_found",
     "Workspace configuration not found",
-  );
-}
-
-function mapWorkspaceGitHubValidationError(
-  error: GitHubAPIError,
-): AppServerOperationError {
-  if (error.rateLimited || error.status === 429) {
-    return new AppServerOperationError(
-      429,
-      "server_unavailable",
-      "GitHub rate limit reached; retry later",
-      "GITHUB_RATE_LIMITED",
-      true,
-    );
-  }
-  if (error.status === 401) return githubAccessRequired();
-  if (error.status === 403) {
-    return new AppServerOperationError(
-      403,
-      "forbidden",
-      "GitHub repository access denied",
-      "GITHUB_ACCESS_DENIED",
-      false,
-    );
-  }
-  if (error.status === 404) {
-    return new AppServerOperationError(
-      404,
-      "not_found",
-      "GitHub repository or branch not found",
-      "GITHUB_RESOURCE_NOT_FOUND",
-      false,
-    );
-  }
-  if (error.status >= 400 && error.status < 500 && error.status !== 408) {
-    return new AppServerOperationError(
-      error.status,
-      "invalid_request",
-      "GitHub rejected repository or branch validation",
-      "GITHUB_VALIDATION_FAILED",
-      false,
-    );
-  }
-  return new AppServerOperationError(
-    503,
-    "server_unavailable",
-    "GitHub repository validation is temporarily unavailable",
-    "GITHUB_UNAVAILABLE",
-    true,
   );
 }

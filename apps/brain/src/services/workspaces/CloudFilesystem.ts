@@ -1,33 +1,44 @@
 import { AppServerOperationError } from "@legioncode/app-server/server";
-import { decryptToken, GitHubAPIClient, GitHubAPIError } from "@legioncode/github-bridge";
+import { type EncryptedToken, decryptToken, GitHubAPIClient, GitHubAPIError } from "@legioncode/github-bridge";
 import { CloudFilesystemSnapshotSchema, type CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { filesystemOperation } from "../secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
 import { getUserSessionByUserId } from "../AuthService";
 
-export const repositoryAccessMessage = "GitHub repository access is required. Check Settings → Git & worktrees → Choose repository.";
+export const repositoryAccessMessage = "GitHub repository access is unavailable. Use Settings → Git & worktrees → Restore access to check your existing grant.";
 
 export function githubAccessRequired() {
   return new AppServerOperationError(403, "forbidden", repositoryAccessMessage,
     "GITHUB_AUTHENTICATION_REQUIRED", false);
 }
 
+export async function readRepositoryToken(env: Env, encryptedToken?: EncryptedToken) {
+  if (!encryptedToken) throw githubAccessRequired();
+  try {
+    return await decryptToken(encryptedToken, env.GITHUB_TOKEN_ENCRYPTION_KEY);
+  } catch {
+    throw new AppServerOperationError(503, "server_unavailable",
+      "LegionCode could not read the saved GitHub connection.", "GITHUB_CONNECTION_UNAVAILABLE", true);
+  }
+}
+
 // Only wrap read operations. An account may have reconnected GitHub while a
 // worker was running. Never reuse its old client or replay a mutating operation.
 export async function withCloudGitHubAccess<T>(env: Env, owner: string,
   operation: (client: GitHubAPIClient, token: string) => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const session = await getUserSessionByUserId(env, owner);
-      if (session?.userId !== owner || !session.encryptedToken) throw githubAccessRequired();
-      const token = await decryptToken(session.encryptedToken, env.GITHUB_TOKEN_ENCRYPTION_KEY)
-        .catch(() => { throw githubAccessRequired(); });
-      return await operation(new GitHubAPIClient(token), token);
-    } catch (error) {
-      const canRefresh = error instanceof GitHubAPIError && !error.rateLimited && [401, 403, 404].includes(error.status)
-        || error instanceof AppServerOperationError && error.operationCode === "GITHUB_AUTHENTICATION_REQUIRED";
-      if (attempt || !canRefresh) throw error;
-    }
+  async function readGrant() {
+    const session = await getUserSessionByUserId(env, owner);
+    if (session?.userId !== owner) throw githubAccessRequired();
+    return readRepositoryToken(env, session.encryptedToken);
+  }
+  const token = await readGrant();
+  try {
+    return await operation(new GitHubAPIClient(token), token);
+  } catch (error) {
+    if (!(error instanceof GitHubAPIError) || error.rateLimited || ![401, 403, 404].includes(error.status)) throw error;
+    const current = await readGrant();
+    if (current === token) throw error;
+    return operation(new GitHubAPIClient(current), current);
   }
 }
 
@@ -70,7 +81,8 @@ export async function authorizeSnapshotRepositories(env: Env, owner: string, rep
       const name = `${error.target.owner}/${error.target.name}`;
       if (error.rateLimited || error.status === 429)
         throw new AppServerOperationError(429, "server_unavailable", `GitHub rate limit reached for ${name}. Retry later.`, "GITHUB_RATE_LIMITED", true);
-      if ([401, 403, 404].includes(error.status))
+      if (error.status === 401) throw githubAccessRequired();
+      if ([403, 404].includes(error.status))
         throw new AppServerOperationError(403, "forbidden",
           `Cannot read ${name}. Check the branch and repository access in Settings → Git & worktrees → Choose repository.`,
           "GITHUB_ACCESS_DENIED", false);
