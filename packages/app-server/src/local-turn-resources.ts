@@ -1,4 +1,4 @@
-import type { TurnAdmission, TurnId } from "@repo/platform-protocol";
+import { isDeviceChat, type TurnAdmission, type TurnId } from "@repo/platform-protocol";
 import type { LocalNativeFileIdentity } from "@repo/event-store";
 import type { LocalTurnExecutor } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding, LocalWorkspaceNativeTurnBinding, LocalWorkspaceFolderPlanBinding } from "./local-workspace.js";
@@ -119,7 +119,7 @@ export class LocalTurnResources {
         markStarted();
       }
     });
-    const cleanup = execution
+    const finished = execution
       .then(
         () => undefined,
         () => {
@@ -127,11 +127,15 @@ export class LocalTurnResources {
             "Local runtime execution rejected; canonical replay remains authoritative",
           );
         },
-      )
+      );
+    let awaitingProof = false;
+    const release = () => finished
       .then(async () => {
         // Neither fulfillment nor rejection is physical or terminal proof.
-        if ((await executor.awaitResourceRelease(admission.turn.id)) !== true)
+        if ((await executor.awaitResourceRelease(admission.turn.id)) !== true) {
+          awaitingProof = true;
           throw retained();
+        }
         const recordSettlement = await executor.prepareResourceSettlement?.(admission);
         const root = recordSettlement ? await binding.rootDirectory.stat({ bigint: true }) : undefined;
         if (root && !root.isDirectory()) throw retained();
@@ -156,13 +160,32 @@ export class LocalTurnResources {
           });
         }
       });
+    let retryCleanup: Promise<void> | undefined;
+    const cleanup = release();
     const owned: OwnedTurnExecution = {
       admission,
-      executor,
+      executor: isDeviceChat(admission.run.harnessSelection?.selection) ? {
+        ...executor,
+        interrupt: async (id, reason) => {
+          await executor.interrupt(id, reason);
+          if (!(await executor.awaitResourceRelease(id))) return;
+          // Join the original cleanup before retrying a missing proof.
+          // Concurrent Stops share the retry. Never repeat a close or capture.
+          try {
+            await cleanup;
+          } catch {
+            if (awaitingProof) {
+              awaitingProof = false;
+              retryCleanup = release();
+            }
+            await owned.cleanup;
+          }
+        },
+      } : executor,
       binding,
       started,
       execution,
-      cleanup,
+      get cleanup() { return retryCleanup ?? cleanup; },
     };
     this.executors.set(admission.turn.id, owned);
     preparation.binding = undefined;

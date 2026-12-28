@@ -1625,7 +1625,8 @@ export class RuntimeLifecycleCoordinator {
       if (outcome.status === "interrupted") await draft.interrupt("Stopped by user");
       else await draft.fail(outcome.failure);
       try {
-        await this.options.sink.appendBatch(batch);
+        const saved = await this.options.sink.appendBatch(batch);
+        if (!sameBatch(batch, saved)) throw new Error("Device chat settlement returned different events");
       } catch (error) {
         if (await this.readBatch(batch) !== "committed") throw error;
       }
