@@ -1,6 +1,6 @@
 import { resolveCommitIdentityForStoredOAuthSession } from "../services/git/GitCommitIdentityService";
 import { reviewedGitClient } from "../services/git/ReviewedGitClient";
-import { checkoutAuthority, prepareCloudCheckout, sameCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
+import { checkoutAuthority, prepareCloudCheckout, readChatPin, sameCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
   IAgent,
@@ -32,7 +32,7 @@ import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckou
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
 import {
-  assertSecureNativeCheckoutPreflight,
+  assertSecureNativeCheckoutPreflight, SecureExecutionSessionClient,
   type SecureExecutionSessionHandle, type RegisterPlan,
 } from "../services/secure-execution/SecureExecutionSessionClient";
 
@@ -170,7 +170,15 @@ async function prepareOwnedRuntimeResources(
   };
   assertCanDispatch();
   onPhase?.("checkout-issue");
-  const issuer = new TaskCheckoutIssuer(env);
+  const issuer = new TaskCheckoutIssuer(env, undefined, undefined,
+    !native && payload.input.mode === "build" ? input => new SecureExecutionSessionClient(
+      env, input.sessionId, input.runId, input.workspaceScope, input.persistedReference,
+      input.executionDomain, input.nativeCheckoutIntent, async () => {
+        const prepared = await readChatPin(env, userId, sessionId);
+        assertCanDispatch();
+        return !prepared;
+      },
+    ) : undefined);
   const issued = !native ? await issuer.issue(payload, {
     planGuard: registerPlan && { register: registerPlan, check: assertCanDispatch },
     resumeSnapshot: payload.resumeSnapshotRef,
@@ -289,6 +297,8 @@ async function prepareOwnedRuntimeResources(
       await prepared.verifyReady();
       assertCanDispatch();
     }
+    const repoOwner = selected.owner.toLowerCase();
+    const repoName = selected.repo.toLowerCase();
     const ordinaryBuild = !native && !prepared && payload.input.mode === "build";
     let buildGuard: { assertActive(): Promise<void>; assertCanDispatch(): void } | undefined;
     let workspaceBootstrapper = prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper;
@@ -315,6 +325,14 @@ async function prepareOwnedRuntimeResources(
           expected.workingBranch !== `task/${expected.checkoutId}`) throw unavailable();
 
       const { verify, borrow } = checkoutAuthority(env, sessionId, runId, claimedCheckout, unavailable, "serialized");
+      const physical = ordinaryBuild ? new SecureExecutionSessionClient(env, sessionId, runId,
+        claimedCheckout.workspaceScope, {
+          secureSessionId: expected.secureSessionId, leaseId: expected.leaseId,
+          sandboxId: expected.sandboxId, generation: expected.generation,
+        }) : undefined;
+      // Only the initial status may establish a reservation. Later borrows
+      // must prove continuity even if the logical lease has not changed.
+      let reservation: string | undefined;
       let validUntil = 0;
       const assertActive = async (live?: SecureExecutionSessionHandle) => {
         assertCanDispatch();
@@ -326,7 +344,7 @@ async function prepareOwnedRuntimeResources(
             !sameCheckout(current, expected)) throw unavailable();
         // The session client caches acquisition. Borrow the stored physical generation anew.
         if (ordinaryBuild) {
-          live = await borrow();
+          live = reservation && physical ? await physical.borrowBuild(reservation, attemptSignal) : await borrow();
           assertCanDispatch();
           if (!live) throw unavailable();
         }
@@ -339,8 +357,9 @@ async function prepareOwnedRuntimeResources(
               (ordinaryBuild && lease.correlationId !== originalLease.correlationId)) throw unavailable();
           validUntil = Math.min(live.expiresAt, lease.expiresAt);
         }
+        return original;
       };
-      if (ordinaryBuild) {
+      if (physical) {
         if (!sameCheckout(issued.checkout, expected) ||
             (issued.checkout.status !== "ready" && issued.checkout.status !== "active") ||
             expected.workspaceId !== workspaceIdFromExternalId(identity.workspaceId) ||
@@ -348,6 +367,20 @@ async function prepareOwnedRuntimeResources(
             expected.runAttemptId !== identity.runAttemptId) throw unavailable();
         const guard = {
           issuance: issuance.kind,
+          async observeStatus() {
+            try {
+              const session = await assertActive();
+              if (reservation) throw unavailable();
+              const observed = await physical.observeBuildStatus(session, issued.authorizedCommitId,
+                guard.assertCanDispatch, attemptSignal);
+              reservation = observed.proof;
+              await guard.assertActive();
+              return observed.output;
+            } catch {
+              assertCanDispatch();
+              throw unavailable();
+            }
+          },
           async assertActive() {
             try {
               await assertActive();
@@ -362,14 +395,40 @@ async function prepareOwnedRuntimeResources(
             if (Date.now() >= validUntil) throw unavailable();
           },
         };
-        buildGuard = guard;
-        workspaceBootstrapper = { bootstrap: request => bootstrapper.bootstrap(request, guard) };
+        let phase: "initial" | "checking" | "ready" = "initial";
+        buildGuard = {
+          async assertActive() {
+            assertCanDispatch();
+            if (phase !== "ready" || !reservation) throw unavailable();
+            await guard.assertActive();
+          },
+          assertCanDispatch: guard.assertCanDispatch,
+        };
+        workspaceBootstrapper = {
+          async bootstrap(request) {
+            assertCanDispatch();
+            if (phase !== "initial" || request.repositoryContext.owner?.toLowerCase() !== repoOwner ||
+                request.repositoryContext.repo?.toLowerCase() !== repoName ||
+                request.repositoryContext.branch !== selected.branch) throw unavailable();
+            phase = "checking";
+            const result = await bootstrapper.bootstrap({
+              ...request, repositoryContext: { owner: selected.owner, repo: selected.repo, branch: selected.branch },
+            }, guard);
+            assertCanDispatch();
+            if (result.status === "ready") {
+              if (!reservation) throw unavailable();
+              phase = "ready";
+            }
+            return result;
+          },
+        };
       } else {
         // Derive the clone URL from the authenticated GitHub selection. A client
         // URL cannot redirect credentials or substitute another repository.
+        const assertPlanActive = async () => { await assertActive(); };
         const request = { runId, mode: "read_only" as const,
           repositoryContext: { owner: selected.owner, repo: selected.repo, branch: selected.branch } };
-        const ready = await bootstrapper.preparePlan(request, issued.savedPlan ? "existing" : issuance.kind, assertActive, assertCanDispatch);
+        const ready = await bootstrapper.preparePlan(request, issued.savedPlan ? "existing" : issuance.kind, assertPlanActive, assertCanDispatch);
         assertCanDispatch();
         if (ready.status !== "ready") throw unavailable();
         if (issued.savedPlan) {
@@ -379,7 +438,7 @@ async function prepareOwnedRuntimeResources(
         } else if (payload.resumeSnapshotRef) {
           if (!issued.restoreWorkspaceProgress) throw unavailable();
           await issued.restoreWorkspaceProgress(assertCanDispatch);
-          const restored = await bootstrapper.preparePlan(request, "existing", assertActive, assertCanDispatch);
+          const restored = await bootstrapper.preparePlan(request, "existing", assertPlanActive, assertCanDispatch);
           assertCanDispatch();
           if (restored.status !== "ready") throw unavailable();
         }
@@ -394,8 +453,6 @@ async function prepareOwnedRuntimeResources(
       }
     }
     onPhase?.("artifacts");
-    const repoOwner = selected.owner.toLowerCase();
-    const repoName = selected.repo.toLowerCase();
     const artifactScope = Object.freeze({
       userId,
       workspaceId,
