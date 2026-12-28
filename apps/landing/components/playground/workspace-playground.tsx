@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { PanelLeft } from "lucide-react";
 import DemoComposer from "./demo-composer";
 import AgentChatPanel from "./agent-chat-panel";
 import LeftSidebar from "./left-sidebar";
 import ReviewPanel, { type Panel } from "./review-panel";
-import { tasks, type RunStatus } from "./mock-tasks";
+import { tasks, type DemoRun, type RunStatus } from "./mock-tasks";
 
 export default function WorkspacePlayground() {
   const [history, setHistory] = useState([
@@ -19,12 +19,16 @@ export default function WorkspacePlayground() {
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [left, setLeft] = useState(true);
   const [right, setRight] = useState(true);
+  const [view, setView] = useState<"Projects" | "Activity">("Projects");
   const [mobile, setMobile] = useState("Chat");
   const workspace = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(false);
-  const [runs, setRuns] = useState(() =>
+  const [runs, setRuns] = useState<DemoRun[]>(() =>
     tasks.map((t) => ({
       status: t.initialStatus,
+      unread: Boolean(t.unread),
+      settled: Boolean(t.settled),
+      updated: -t.minutesAgo,
       step: t.initialStatus === "Ready for review" ? t.output.length - 1 : 0,
     })),
   );
@@ -42,25 +46,49 @@ export default function WorkspacePlayground() {
 
   // Advance all running chats together, pausing while the demo is offscreen.
   const running = statuses.includes("Running");
+  const advance = useEffectEvent(() => {
+    const now = Date.now();
+    setRuns((current) =>
+      current.map((run, i) => {
+        if (run.status !== "Running") return run;
+        if (run.step + 1 < tasks[i].output.length)
+          return { ...run, step: run.step + 1 };
+        return {
+          ...run,
+          status: "Ready for review",
+          unread: i !== active,
+          updated: now,
+        };
+      }),
+    );
+  });
   useEffect(() => {
     if (!visible || !running) return;
-    const timer = window.setInterval(() => {
-      setRuns((current) =>
-        current.map((run, i) => {
-          if (run.status !== "Running") return run;
-          if (run.step + 1 === tasks[i].output.length) {
-            return { ...run, status: "Ready for review" };
-          }
-          return { ...run, step: run.step + 1 };
-        }),
-      );
-    }, 2200);
+    const timer = window.setInterval(() => advance(), 2200);
     return () => window.clearInterval(timer);
   }, [visible, running]);
 
   function updateStatus(next: RunStatus) {
+    const now = Date.now();
     setRuns((current) =>
-      current.map((run, i) => (i === active ? { status: next, step: 0 } : run)),
+      current.map((run, i) =>
+        i === active
+          ? {
+              status: next,
+              step: 0,
+              unread: false,
+              settled: false,
+              updated: now,
+            }
+          : run,
+      ),
+    );
+  }
+  function settle(indices: number[], settled: boolean) {
+    setRuns((current) =>
+      current.map((run, i) =>
+        indices.includes(i) ? { ...run, settled } : run,
+      ),
     );
   }
   function select(index: number) {
@@ -75,6 +103,12 @@ export default function WorkspacePlayground() {
     show(history[next]);
   }
   function show(index: number) {
+    if (index >= 0)
+      setRuns((current) =>
+        current.map((run, i) =>
+          i === index ? { ...run, unread: false } : run,
+        ),
+      );
     setPanel(tasks[index]?.preview ? "Browser" : "Changes");
     setFile("");
     setCollapsed([]);
@@ -107,7 +141,7 @@ export default function WorkspacePlayground() {
               aria-pressed={mobile === name}
               className="rounded-md px-4 py-1.5 text-zinc-400 aria-pressed:bg-white/10 aria-pressed:text-white disabled:opacity-40"
             >
-              {name}
+              {name === "Projects" ? view : name}
               {name === "Projects" && statuses.includes("Needs approval") && (
                 <span className="ml-1 inline-block size-1.5 rounded-full bg-amber-300">
                   <span className="sr-only">Approval pending</span>
@@ -118,11 +152,15 @@ export default function WorkspacePlayground() {
         </div>
         <div className="flex h-[620px] sm:h-[680px] lg:h-[clamp(724px,54vw,860px)]">
           <div
-            className={`${mobile === "Projects" ? "block" : "hidden"} ${left ? "lg:block" : "lg:hidden"} w-full border-r border-white/10 lg:w-[clamp(244px,20vw,310px)]`}
+            className={`${mobile === "Projects" ? "block" : "hidden"} ${left ? "lg:block" : "lg:hidden"} w-full border-r border-white/10 lg:w-[clamp(248px,22vw,340px)]`}
           >
             <LeftSidebar
               active={active}
-              statuses={statuses}
+              runs={runs}
+              settle={settle}
+              view={view}
+              setView={setView}
+              hide={() => setLeft(false)}
               select={select}
               back={position > 0 ? () => navigate(position - 1) : undefined}
               forward={
@@ -144,18 +182,20 @@ export default function WorkspacePlayground() {
                 updateStatus={updateStatus}
                 open={open}
                 select={select}
-                toggleLeft={() => setLeft(!left)}
+                toggleLeft={left ? undefined : () => setLeft(true)}
                 toggleRight={() => setRight(!right)}
               />
             ) : (
               <div className="relative flex h-full flex-col overflow-y-auto bg-black px-4 sm:px-8">
-                <button
-                  className="absolute top-4 left-4 hidden text-zinc-400 hover:text-white lg:block"
-                  onClick={() => setLeft(!left)}
-                  aria-label="Toggle projects"
-                >
-                  <PanelLeft size={16} />
-                </button>
+                {!left && (
+                  <button
+                    className="absolute top-4 left-4 hidden text-zinc-400 hover:text-white lg:block"
+                    onClick={() => setLeft(true)}
+                    aria-label="Show sidebar"
+                  >
+                    <PanelLeft size={16} />
+                  </button>
+                )}
                 <div className="my-auto pt-12 pb-24">
                   <DemoComposer select={select} />
                 </div>

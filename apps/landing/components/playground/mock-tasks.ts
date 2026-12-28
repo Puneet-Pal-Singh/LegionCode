@@ -6,7 +6,18 @@ export type RunStatus =
   | "Running"
   | "Stopped";
 
+export interface DemoRun {
+  status: RunStatus;
+  step: number;
+  unread: boolean;
+  settled: boolean;
+  updated: number;
+}
+
 export interface DemoTask {
+  minutesAgo: number;
+  unread?: boolean;
+  settled?: boolean;
   preview?: "traffic" | "incidents";
   agent: "Codex" | "Claude Code" | "LegionCode" | "Antigravity";
   initialStatus: RunStatus;
@@ -27,6 +38,8 @@ export const tasks: DemoTask[] = [
     preview: "traffic",
     project: "atlas",
     title: "Regional traffic explorer",
+    minutesAgo: 16,
+    unread: true,
     agent: "Codex",
     initialStatus: "Ready for review",
     time: "18m 42s",
@@ -85,6 +98,7 @@ export const tasks: DemoTask[] = [
   {
     project: "atlas",
     title: "Live incident timeline",
+    minutesAgo: 0,
     preview: "incidents",
     agent: "LegionCode",
     initialStatus: "Running",
@@ -126,6 +140,8 @@ export const tasks: DemoTask[] = [
   {
     project: "atlas",
     title: "Partition audit events",
+    minutesAgo: 1,
+    unread: true,
     agent: "Claude Code",
     initialStatus: "Needs approval",
     time: "41m 09s",
@@ -165,6 +181,8 @@ export const tasks: DemoTask[] = [
   {
     project: "gateway",
     title: "Regional failover",
+    minutesAgo: 34,
+    unread: true,
     agent: "Antigravity",
     initialStatus: "Ready for review",
     time: "32m 18s",
@@ -197,6 +215,8 @@ export const tasks: DemoTask[] = [
   {
     project: "gateway",
     title: "Webhook delivery ledger",
+    minutesAgo: 60,
+    settled: true,
     agent: "LegionCode",
     initialStatus: "Ready for review",
     time: "23m 57s",
@@ -229,6 +249,81 @@ export const tasks: DemoTask[] = [
         "+  charge_id text NOT NULL,",
         "+  received_at timestamptz DEFAULT now()",
         "+);",
+      ],
+    },
+  },
+  {
+    project: "atlas",
+    title: "Remember the selected region",
+    minutesAgo: 42,
+    agent: "Codex",
+    initialStatus: "Ready for review",
+    time: "3m 08s",
+    location: localMachine,
+    branch: "feat/region-links",
+    prompt:
+      "Keep the selected region in the URL so I can share a filtered chart with the on-call team.",
+    summary:
+      "The region picker now updates the URL. Opening the link in a new tab restores the same region.",
+    command: "pnpm build",
+    output: ["Traffic explorer compiled successfully"],
+    files: {
+      "src/traffic/filters.ts": [
+        "-setRegion(region)",
+        "+const url = new URL(location.href)",
+        "+url.searchParams.set('region', region)",
+        "+history.replaceState(null, '', url)",
+        "+setRegion(region)",
+        "+// Restore the filter on first load",
+        "+export const initialRegion = new URLSearchParams(location.search).get('region')",
+      ],
+    },
+  },
+  {
+    project: "atlas",
+    title: "Export incidents as CSV",
+    minutesAgo: 95,
+    agent: "LegionCode",
+    initialStatus: "Ready for review",
+    time: "6m 22s",
+    location: "Cloud",
+    branch: "feat/incident-export",
+    prompt: "Add a CSV download for the incidents in the current view.",
+    summary:
+      "The export uses the same filters as the timeline and includes the timestamp, region and severity of each incident.",
+    command: "pnpm build",
+    output: ["Incident timeline compiled successfully"],
+    files: {
+      "src/incidents/export.ts": [
+        "+export function exportIncidents(visible: Incident[]) {",
+        "+  const rows = visible.map(({ time, region, severity }) =>",
+        "+    [time, region, severity])",
+        "+  downloadCsv('incidents.csv', rows)",
+        "+}",
+      ],
+    },
+  },
+  {
+    project: "atlas",
+    title: "Fix timezone on incident timestamps",
+    minutesAgo: 180,
+    agent: "Claude Code",
+    initialStatus: "Ready for review",
+    time: "2m 41s",
+    location: localMachine,
+    branch: "fix/utc",
+    prompt:
+      "Show all timestamps in UTC so responders see the same time in every region.",
+    summary:
+      "Incident times use UTC and include the timezone label, regardless of the browser’s timezone.",
+    command: "pnpm build",
+    output: ["Incident timeline compiled successfully"],
+    files: {
+      "src/incidents/time.ts": [
+        "-return date.toLocaleTimeString()",
+        "+return date.toLocaleTimeString('en-GB', {",
+        "+  timeZone: 'UTC', timeZoneName: 'short'",
+        "+})",
       ],
     },
   },
