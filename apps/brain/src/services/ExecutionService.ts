@@ -122,12 +122,22 @@ export class ExecutionService {
       this.executeOwned(plugin, action, payload, capturedOptions, operation));
   }
 
-  /** Private setup uses the same stored Git auth owner, before any model work.
-   * Acquisition is already complete; this cannot recursively enter create(). */
+  /** Resolve stored clone authority without entering ordinary session acquisition. */
+  private async checkoutToken() {
+    const payload = await this.prepareExecutionPayload("git", "git_clone", {});
+    return typeof payload.token === "string" ? payload.token : undefined;
+  }
+
+  async acquireSavedPlan(input: Parameters<SecureExecutionSessionClient["acquireSavedPlan"]>[0]) {
+    const token = await this.checkoutToken();
+    if (!token || !(this.executionSession instanceof SecureExecutionSessionClient))
+      throw new Error("Saved Plan Git authorization unavailable");
+    return this.executionSession.acquireSavedPlan(input, token);
+  }
+
   async bootstrapNativeCheckout(): Promise<void> {
     if (!this.executionSession.bootstrapNativeCheckout) throw new Error("NATIVE_BOOTSTRAP_OWNER_REQUIRED");
-    const payload = await this.prepareExecutionPayload("git", "git_clone", {});
-    await this.executionSession.bootstrapNativeCheckout(typeof payload.token === "string" ? payload.token : undefined);
+    await this.executionSession.bootstrapNativeCheckout(await this.checkoutToken());
   }
 
   async awaitQuiescence(input: { readonly turnId: string; readonly timeoutMs: number }): Promise<boolean> {
