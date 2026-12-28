@@ -460,12 +460,35 @@ export const SavedPlanRequestSchema = z.discriminatedUnion("action", [
 ]);
 export type SavedPlanRequest = z.infer<typeof SavedPlanRequestSchema>;
 
+// Physical capability held by Secure. The preparation receipt alone is public
+// to the authenticated issuer and never grants checkout access.
+export const SavedBuildAccessSchema = z.object({
+  kind: z.literal("build"),
+  sessionId: z.string().regex(/^sess_[0-9]+_[a-f0-9]{16}$/),
+  leaseId: z.string().regex(/^lease_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+  accessId: z.string().uuid(),
+  sandboxId: z.string().regex(/^sb-[a-f0-9]{60}$/),
+  root: z.string().regex(/^\/home\/sandbox\/checkouts\/checkout_[a-f0-9]{48}$/),
+  preparation: z.enum(["verify", "apply"]),
+  receipt: z.object({
+    state: z.literal("prepared"),
+    requestId: z.string().regex(/^[a-f0-9]{64}$/),
+    reservationId: z.string().uuid(),
+    expiresAt: z.number().int().positive().safe(),
+    headSha: z.string().regex(/^[a-f0-9]{40}$/),
+    treeSha: z.string().regex(/^[a-f0-9]{40}$/),
+  }).strict(),
+}).strict().refine(({ accessId, receipt, leaseId }) =>
+  accessId !== receipt.reservationId && accessId !== leaseId.slice(6));
+export type SavedBuildAccess = z.infer<typeof SavedBuildAccessSchema>;
+
 const buildRequest = z.object({ intent: SavedBuildIntentSchema }).strict();
 export const SavedBuildRequestSchema = z.discriminatedUnion("action", [
   buildRequest.extend({ action: z.literal("prepare"), expiresAt: z.number().int().positive(),
     patch: RestorePatchSchema.or(z.literal("")), gitToken: z.string().min(1).max(4096).regex(/^[!-~]+$/) }),
   buildRequest.extend({ action: z.literal("lookup") }),
-  buildRequest.extend({ action: z.literal("stop") }),
+  buildRequest.extend({ action: z.literal("publish"), access: SavedBuildAccessSchema }),
+  buildRequest.extend({ action: z.literal("stop"), access: SavedBuildAccessSchema.optional() }),
 ]);
 export type SavedBuildRequest = z.infer<typeof SavedBuildRequestSchema>;
 
