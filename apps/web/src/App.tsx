@@ -38,7 +38,7 @@ import type { Repository } from "./services/GitHubService";
 import * as WorkspaceSelection from "./services/api/workspaceSelection";
 import { RunContextProvider } from "./hooks/useRunContext";
 import { useProviderStore } from "./hooks/useProviderStore";
-import { useSessionProductMode } from "./components/agent/hooks/useSessionProductMode";
+import { useSetupProductMode } from "./components/agent/hooks/useSessionProductMode";
 import { ProviderStore } from "./services/provider/ProviderStore";
 import {
   isSessionContextPending,
@@ -450,7 +450,7 @@ function AppContent() {
   const {
     productMode: setupProductMode,
     setProductMode: setSetupProductMode,
-  } = useSessionProductMode(setupSession?.id);
+  } = useSetupProductMode(setupSession?.id);
   const { credentials } = useProviderStore(
     isAuthenticated ? providerScopeRunId : undefined,
     isAuthenticated

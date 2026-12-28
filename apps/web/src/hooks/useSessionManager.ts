@@ -11,7 +11,8 @@ import * as SessionMetadata from "../services/api/sessionMetadata";
  */
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
-import { cloudSessionPollMs, useForegroundRefresh } from "@legioncode/client-ui";
+import { persistProductMode } from "../lib/product-mode-storage";
+import { cloudSessionPollMs, newChatProductMode, readDevicePreferences, useForegroundRefresh } from "@legioncode/client-ui";
 import { DEFAULT_RUN_MODE, type RunMode } from "@repo/shared-types";
 import type { AgentSession } from "../types/session";
 import { normalizeSessionRunMode } from "../services/sessionRunMode";
@@ -555,6 +556,9 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       ) {
         throw new Error("Session creation response did not match the request");
       }
+      // Seed only the new, confirmed session. Explicit draft handoffs take precedence.
+      persistProductMode(confirmedSession.id, setupSessionId ? "ask_always" :
+        newChatProductMode(readDevicePreferences().newChatPermissions));
       rememberRepository(repository);
       if (repository !== null) {
         updateRepositoryFolderPreferences((preferences) =>
