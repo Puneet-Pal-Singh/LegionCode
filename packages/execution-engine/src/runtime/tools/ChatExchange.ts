@@ -32,8 +32,9 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
     };
     return { tools, text };
   }
-  const intent = /^(?:please\s+)?(?:\/chat\s+)?(read|check|wait|send|ask|message|tell|contact|review|summarize|consult)\b/iu.exec(text)?.[1]?.toLowerCase();
-  if (!intent || /^Work only in this Cloud checkout\./mu.test(text) ||
+  const command = /^(?:please\s+)?(?:\/chat\s+)?(read|check|wait|send|ask|message|tell|contact|review|summarize|consult)\s+/iu.exec(text);
+  const intent = command?.[1]?.toLowerCase();
+  if (!command || !intent || /^Work only in this Cloud checkout\./mu.test(text) ||
       !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return { tools, text };
 
   // Waiting returns saved text too. Explicit read restrictions cover both
@@ -45,7 +46,29 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   if (!noRead && !noWait) tools.wait_for_chat = operations.wait_for_chat;
   if (allowSend && !noRead && !noSend && ["send", "ask", "message", "tell", "contact"].includes(intent))
     tools.send_message_to_chat = operations.send_message_to_chat;
-  return { tools, text };
+  return { tools, text, destination: chatDestination(intent, text.slice(command[0].length)) };
+}
+
+// Parse one destination from the command, never from a message body or later instructions.
+function chatDestination(intent: string, args: string) {
+  const rest = args.replace(/^(?:(?:a )?message to |to |for )?(?:the )?/iu, "");
+  const named = /^(?:chat|thread)(?: named| called)?(?:\s*:\s*|\s+)/iu.exec(rest);
+  if (!named && !/^(?:(?:cloud )?(?:worker|agent) |parent chat\b)/iu.test(rest)) return;
+  const name = rest.slice(named?.[0].length ?? 0).split(/,\s+(?:do not|don['’]t|never)\b/iu)[0];
+  if (!name) return;
+  const quoted = /^(?:(["'`])(.+?)\1|“([^”]+)”)/u.exec(name);
+  if (quoted) {
+    const tail = name.slice(quoted[0].length);
+    if (/^(?:$|[.!?。！？]$|[:;]\s|\s+(?:for|about|to)\s)/iu.test(tail)) return quoted[2] ?? quoted[3];
+    return;
+  }
+  const addressed = /^((?:cloud )?(?:worker|agent) \d+|parent chat)\s+(?:for|about|to)\s+/iu.exec(name);
+  if (addressed && (intent === "ask" || intent === "tell")) return addressed[1];
+  const [title] = name.split(/[:;]\s+|[.!?。！？,]$|\r?\n/iu);
+  if (!title || /^["'`“]|,\s|\s(?:and|or)\s/iu.test(title)) return;
+  if (intent === "ask") return title.replace(/\s+for (?:a |the )?(?:status|update|status update)$/iu, "");
+  if (intent === "wait") return title.replace(/\s+to (?:finish|complete|reply)$/iu, "");
+  return title.trim();
 }
 
 export function chatForm(access: ReturnType<typeof chatAccess>, name: string, args: unknown) {
@@ -58,8 +81,7 @@ export function chatForm(access: ReturnType<typeof chatAccess>, name: string, ar
   const value = operations[action].parameters.safeParse(args);
   if (!value.success) return;
   const to = value.data.target;
-  const mentioned = access.text.toLowerCase().includes(to.toLowerCase());
-  if (!mentioned || to.length < 3) return;
+  if (to.length < 3 || access.destination !== to) return;
   const label = { read_chat: "Read chat", wait_for_chat: "Wait for chat", send_message_to_chat: "Send message to chat" }[action];
   return UserInputRequestSchema.parse({
     prompt: null, chatExchange: { action, ...value.data },
