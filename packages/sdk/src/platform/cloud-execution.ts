@@ -1,4 +1,6 @@
-import { isCloudExploreRun, RunIdSchema, type HostedSession } from "@repo/platform-protocol";
+import { isCloudExploreRun, RunIdSchema, turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
+import { z } from "zod";
+import { findSubmissionAttempt } from "./submission-attempt-registry.js";
 import type { AppServerClient } from "./app-server-client.js";
 import type { ConversationScope } from "./conversation-scope.js";
 import { interruptAndAwaitTerminal } from "./conversation-interruption.js";
@@ -32,7 +34,8 @@ interface CloudExecution {
 // Desktop, Web and CLI use the same provider resolution, reservation and
 // admission receipt. A saved chat alone is never evidence of a started turn.
 export async function executeCloudTurn(input: CloudExecution): Promise<ConversationScope> {
-  const { client, session, owner, requestId, first, active, selection } = input;
+  const { client, session, owner, requestId, first, active } = input;
+  let { selection } = input;
   const { id: sessionId, workspaceId } = session;
   const prompt = input.prompt.trim();
   const runId = RunIdSchema.parse(input.runId);
@@ -63,9 +66,32 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
       interruptTurn: request => client.interruptTurn(request) }, scope, () => undefined);
   };
   let step: CloudTurnError["step"] = "resolve the worker model";
+  const intentKey = `explicit:${requestId}`;
+  const fingerprint = (model?: CloudModel) => JSON.stringify([requestId, prompt, model?.providerId, model?.modelId]);
+  const retained = first && session.dispatch && findSubmissionAttempt(sessionId, requestId);
+  if (retained) {
+    const scope = retained.scope;
+    const mismatch = new Error("Could not verify the original Cloud worker request.");
+    if (session.dispatch?.owner !== owner || session.dispatch.runId !== runId || session.dispatch.requestId !== requestId ||
+        retained.sessionId !== sessionId || retained.clientMessageId !== requestId || (retained.wireBody && !scope) ||
+        retained.originalRunId !== runId || retained.intentKey !== intentKey || retained.stopRequested ||
+        (scope && (scope.sessionId !== sessionId || scope.runId !== runId ||
+          scopeFor(scope).turnId !== turnIdFromRunId(runId, requestId)))) throw mismatch;
+    // A reopened worker may lack the original selection. Resolved defaults are not proof of intent.
+    if (fingerprint(selection) !== retained.intentFingerprint) {
+      if (!scope || selection?.providerId !== undefined || selection?.modelId !== undefined) throw mismatch;
+      const id = z.string().min(1).nullable();
+      try {
+        const [, , providerId, modelId] = z.tuple([z.string(), z.string(), id, id])
+          .parse(JSON.parse(retained.intentFingerprint));
+        selection = { providerId: providerId ?? undefined, modelId: modelId ?? undefined };
+      } catch { throw mismatch; }
+      if (fingerprint(selection) !== retained.intentFingerprint) throw mismatch;
+    }
+  }
   const outcome = await submitConversationMessage({
     sessionId, runId, runScopeGeneration: 0, clientMessageId: requestId,
-    intentKey: `explicit:${requestId}`, intentFingerprint: JSON.stringify([requestId, prompt, selection?.providerId, selection?.modelId]), lifecycleClient,
+    intentKey, intentFingerprint: fingerprint(selection), lifecycleClient,
     isInvocationActive: active, isStopPending: () => false,
     onInactiveScopeAfterProviderResolution: () => undefined,
     onReservationCancelled: () => undefined, onAttemptAcquired: () => undefined,
