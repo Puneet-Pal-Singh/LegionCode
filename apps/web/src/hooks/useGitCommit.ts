@@ -24,30 +24,35 @@ export type CommitAction =
   | { kind: "confirm"; prepared: PreparedCommit }
   | { kind: "lookup" };
 
-// Lookup cancels an unused approval. It must start even if fetch ignores abort,
-// and it must not inherit the confirmation's aborted signal.
+// Stop must reach the review owner even when the original transport ignores abort.
 function confirmOrStop(
   runId: string, sessionId: string, payload: PreparedCommit["confirmation"],
   signal: AbortSignal, rememberSuccess: (id: string) => void,
 ) {
   const { operationId } = payload;
-  const lookup = new Promise<HostedCommitResult>(resolve => {
+  async function cancelOrLookup(): Promise<HostedCommitResult> {
+    // Neither request inherits the aborted publication signal. Only a confirmed
+    // cancellation proves Git did not start. Otherwise recover by operation ID.
+    const cancellation = await commitGitChanges({ runId, sessionId, payload: { ...payload, kind: "cancel" } })
+      .catch(() => ({ kind: "unknown" as const, operationId }));
+    if (cancellation.kind === "conflict") return cancellation;
+    return commitGitChanges({ runId, sessionId, payload: { kind: "lookup", operationId } });
+  }
+  const recovery = new Promise<HostedCommitResult>(resolve => {
     signal.addEventListener("abort", () => {
-      commitGitChanges({ runId, sessionId, payload: { kind: "lookup", operationId } })
-        // A rejected lookup is never a pre-dispatch refusal of the original confirm.
-        .then(resolve, () => resolve({ kind: "unknown", operationId }));
+      cancelOrLookup().then(resolve, () => resolve({ kind: "unknown", operationId }));
     }, { once: true });
   });
   const confirmation = commitGitChanges({ runId, sessionId, payload }, signal).then(result => {
-    if (signal.aborted && result.kind === "unknown") return lookup;
+    if (signal.aborted && result.kind === "unknown") return recovery;
     // An inconclusive lookup may finish before a successful confirmation.
     if (result.kind === "committed" && result.operationId === operationId) rememberSuccess(operationId);
     return result;
   }, error => {
-    if (signal.aborted) return lookup;
+    if (signal.aborted) return recovery;
     throw error;
   });
-  return Promise.race([confirmation, lookup]);
+  return Promise.race([confirmation, recovery]);
 }
 
 // The provider is keyed by session and run. Only a receipt locator survives
