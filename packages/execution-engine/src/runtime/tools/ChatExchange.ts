@@ -52,23 +52,34 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
 // Parse one destination from the command, never from a message body or later instructions.
 function chatDestination(intent: string, args: string) {
   const rest = args.replace(/^(?:(?:a )?message to |to |for )?(?:the )?/iu, "");
-  const named = /^(?:chat|thread)(?: named| called)?(?:\s*:\s*|\s+)/iu.exec(rest);
+  const named = /^(?:chat|thread)( named| called)?(?:\s*:\s*|\s+)/iu.exec(rest);
   if (!named && !/^(?:(?:cloud )?(?:worker|agent) |parent chat\b)/iu.test(rest)) return;
-  const name = rest.slice(named?.[0].length ?? 0).split(/,\s+(?:do not|don['’]t|never)\b/iu)[0];
-  if (!name) return;
+  const name = rest.slice(named?.[0].length ?? 0);
   const quoted = /^(?:(["'`])(.+?)\1|“([^”]+)”)/u.exec(name);
   if (quoted) {
     const tail = name.slice(quoted[0].length);
     if (/^(?:$|[.!?。！？]$|[:;]\s|\s+(?:for|about|to)\s)/iu.test(tail)) return quoted[2] ?? quoted[3];
     return;
   }
-  const addressed = /^((?:cloud )?(?:worker|agent) \d+|parent chat)\s+(?:for|about|to)\s+/iu.exec(name);
-  if (addressed && (intent === "ask" || intent === "tell")) return addressed[1];
-  const [title] = name.split(/[:;]\s+|[.!?。！？,]$|\r?\n/iu);
-  if (!title || /^["'`“]|,\s|\s(?:and|or)\s/iu.test(title)) return;
-  if (intent === "ask") return title.replace(/\s+for (?:a |the )?(?:status|update|status update)$/iu, "");
-  if (intent === "wait") return title.replace(/\s+to (?:finish|complete|reply)$/iu, "");
-  return title.trim();
+  if (/^["'`“]|[\r\n]/u.test(name)) return;
+  // A title can contain a worker address, punctuation and conjunctions.
+  const title = named ? name : name.replace(/[.!?。！？]$/u, "");
+  if (intent === "ask") {
+    const recipient = title.replace(/\s+for (?:a |the )?(?:status|update|status update)$/iu, "");
+    if (recipient !== title) return recipient;
+  }
+  if (!named && (intent === "ask" || intent === "tell")) {
+    const direct = /^((?:cloud )?(?:worker|agent) \d+|parent chat)\s+(?:for|about|to)\s+/iu.exec(title);
+    if (direct) return direct[1];
+  }
+  if (named?.[1]) return name;
+  if (intent === "send" || intent === "message") {
+    const parts = name.split(/:\s+/u);
+    return parts.length <= 2 ? parts[0] : undefined;
+  }
+  const [address] = title.split(/,\s+(?:do not|don['’]t|never)\b/iu);
+  if (!named && intent === "wait") return address?.replace(/\s+to (?:finish|complete|reply)$/iu, "");
+  return address;
 }
 
 export function chatForm(access: ReturnType<typeof chatAccess>, name: string, args: unknown) {
