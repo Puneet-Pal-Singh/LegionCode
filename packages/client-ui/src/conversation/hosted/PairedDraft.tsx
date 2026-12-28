@@ -3,7 +3,7 @@ import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
 import { TurnIdSchema, type TurnDiffPayload } from "@repo/platform-protocol";
 import type { CloudHost } from "./cloudDispatch.js";
 
-export type WorkspaceTarget = { owner: string; repository: string; branch: string };
+export type WorkspaceTarget = { fullName: string; branch?: string };
 type Fields = { authorName: string; authorEmail: string; body: string };
 export type DraftReview = {
   destination: string;
@@ -22,19 +22,11 @@ export async function reviewPairedDraft(
   present: (review?: DraftReview) => void, active: () => boolean, signal: AbortSignal,
   workspace?: WorkspaceTarget,
 ) {
-  const client = host.client;
+  const { client, workspaceId } = host;
   const existing = publications.get(ticket);
   if (existing) return existing;
-  if (workspace) {
-    const project = host.workspaceId && client.publishHostedWorkspaceDraft
-      ? await client.readHostedWorkspaceConfiguration({
-          workspaceId: host.workspaceId, includeEnvironments: true, includeDraftSupport: true,
-        }).catch(() => undefined)
-      : undefined;
-    if (!project || project.workspaceId !== host.workspaceId || project.repository.owner !== workspace.owner ||
-        project.repository.name !== workspace.repository || project.checkoutAuthority !== "workspace" || !project.workspaceDraftsAvailable)
-      return "Workspace draft support could not be confirmed. Open the Cloud chat to review its changes.";
-  }
+  if (workspace && (!workspaceId || !client.publishHostedWorkspaceDraft))
+    return "Workspace draft publication is unavailable. Your changes are still saved.";
   const turnId = TurnIdSchema.parse(turn);
   const { diff } = await client.getTurnDiff({ turnId });
   if (!diff?.files.length || !diff.patch || diff.turnId !== turnId ||
@@ -42,15 +34,25 @@ export async function reviewPairedDraft(
     return "No saved patch available for review.";
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(diff)));
   const artifactSha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-  const target = workspace ? undefined : await client.getHostedSavedCommitTarget?.({ sessionId, turnId, artifactSha256 });
-  if (!workspace && (target?.state !== "available" || target.turnId !== turnId || target.sessionId !== sessionId ||
-      target.artifactSha256 !== artifactSha256 || !target.commitAvailable || !target.publicationBase ||
-      !client.commitHostedSavedArtifact || !client.publishHostedSavedArtifact))
+  const target = await client.getHostedSavedCommitTarget?.({
+    sessionId, turnId, artifactSha256, ...(workspace && workspaceId ? { draftWorkspaceId: workspaceId } : {}),
+  });
+  if (target?.state === "unavailable" && target.reason === "github_access")
+    return "GitHub repository access is required to publish. Your changes are saved. Check Settings → Git & worktrees → Choose repository.";
+  if (!target || target.state === "unavailable" || target.turnId !== turnId || target.sessionId !== sessionId ||
+      target.artifactSha256 !== artifactSha256 || !target.publicationBase)
+    return "Couldn’t verify the original Cloud branch and repository access. Your changes are still saved.";
+  const base = target.publicationBase;
+  if (workspace) {
+    if (target.state !== "workspace" || target.draftWorkspaceId !== workspaceId ||
+        base.owner + "/" + base.repository !== workspace.fullName ||
+        (workspace.branch !== undefined && workspace.branch !== base.branch))
+      return "The saved changes belong to a different Cloud destination.";
+  } else if (target.state !== "available" || !target.commitAvailable ||
+      !client.commitHostedSavedArtifact || !client.publishHostedSavedArtifact) {
     return "The Cloud checkout has no available publication target.";
-  const base = workspace && diff.startSnapshot.headSha
-    ? { ...workspace, sha: diff.startSnapshot.headSha }
-    : target?.state === "available" ? target.publicationBase : undefined;
-  if (!base || diff.startSnapshot.headSha !== base.sha || diff.terminalSnapshot.headSha !== base.sha)
+  }
+  if (diff.startSnapshot.headSha !== base.sha || diff.terminalSnapshot.headSha !== base.sha)
     return "The original Cloud base could not be verified.";
   if (!active()) throw new Error("Chat changed");
   const ask = (retry?: Fields) => new Promise<Fields | undefined>(resolve => {

@@ -31,23 +31,12 @@ export function CloudPullRequest({ target, close }: { target: CloudDraftTarget; 
     const { client, workspaceId, sessionId, turnId, repository, runId } = target;
     try {
       if (runIdFromTurnId(TurnIdSchema.parse(turnId)) !== runId) throw new Error("Turn changed");
-      const project = await client.readHostedWorkspaceConfiguration({
-        workspaceId, includeEnvironments: true, includeDraftSupport: true,
-      });
-      if (!active()) return;
-      if (project.workspaceId !== workspaceId || project.repository.fullName !== repository ||
-          !project.workspaceDraftsAvailable || project.checkoutAuthority !== "workspace") {
-        report("GitHub draft publication is unavailable for this workspace. Your changes are still saved.");
-        return;
-      }
       const message = await reviewPairedDraft({ client, workspaceId }, request, sessionId, turnId,
         title.trim(), next => {
           if (!active()) return;
           if (next) setPublishing(false);
           present(next);
-        }, active, request.signal, {
-          owner: project.repository.owner, repository: project.repository.name, branch: project.selectedBranch,
-        });
+        }, active, request.signal, { fullName: repository });
       if (active()) report(message);
     } catch {
       if (active()) report("Could not confirm the saved turn. Reopen Changes and check the repository.");
