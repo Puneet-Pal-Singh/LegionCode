@@ -173,6 +173,25 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         !custody || !plan?.requestId || !["verify", "apply"].includes(plan.preparation))
       throw new Error("Invalid Plan custody");
     await this.#issue(sandboxId, custody, checkoutId, expiresAt, plan);
+    return "claimed" as const;
+  }
+
+  // Both ownership records survive termination. Only a durable competing
+  // owner proves rejection. An empty slot cannot rule out delayed delivery.
+  async inspectPlanAdmission(secret: string, sandboxId: string, custody: string, requestId: string) {
+    if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() ||
+        !/^sb-[a-f0-9]{60}$/.test(sandboxId) || !custody || !requestId ||
+        this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString())
+      throw new Error("Invalid Plan admission lookup");
+    const owner = this.#original;
+    const ordinary = this.ctx.storage.kv.get("checkout:ordinary");
+    await this.ctx.storage.sync();
+    if (!owner && ordinary === true) return "rejected" as const;
+    if (ordinary !== undefined || !owner?.plan || !owner.leaseId)
+      throw new Error("Plan admission unconfirmed");
+    if (owner.leaseId !== custody) return "rejected" as const;
+    if (owner.plan.requestId !== requestId) throw new Error("Plan admission mismatch");
+    return "owned" as const;
   }
 
   async publishPlan(custody: string, access: PlanAccess) {

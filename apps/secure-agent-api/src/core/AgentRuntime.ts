@@ -127,7 +127,7 @@ type VerifiedPlan = {
 };
 
 type PlanClaim = VerifiedPlan | { requestId: string; custody: string; generation?: string } & (
-  { state: "preparing" | "stopped" | "quarantined" } | { state: "published"; receipt: SavedPlanReceipt }
+  { state: "preparing" | "rejected" | "stopped" | "quarantined" } | { state: "published"; receipt: SavedPlanReceipt }
 );
 
 interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessionFields {
@@ -1986,11 +1986,18 @@ export class AgentRuntime extends DurableObject<Env> {
       await this.#assertPlanUnbound(draft);
       this.#assertPlanLaunch();
       // Neither credentials nor patch bytes belong in the durable claim.
-      await this.ctx.storage.put(key, { requestId, custody, state: "preparing" } satisfies PlanClaim);
+      const preparing = { requestId, custody, state: "preparing" } satisfies PlanClaim;
+      await this.ctx.storage.put(key, preparing);
       await this.ctx.storage.sync();
-      await box.claimPlan(secret, sandboxId, custody, checkoutId, expiresAt, {
-        requestId, preparation: intent.snapshot.byteLength === 0 ? "verify" : "apply",
-      });
+      try {
+        const admission = await box.claimPlan(secret, sandboxId, custody, checkoutId, expiresAt, {
+          requestId, preparation: intent.snapshot.byteLength === 0 ? "verify" : "apply",
+        });
+        if (admission !== "claimed") throw new Error("Plan admission unconfirmed");
+      } catch (error) {
+        await this.#closePlan(sandboxId, preparing);
+        throw error;
+      }
       return undefined;
     });
     if (claim !== undefined) {
@@ -2047,13 +2054,24 @@ export class AgentRuntime extends DurableObject<Env> {
 
   // Called under the session lock. Keep the attempt spent even when termination loses its reply.
   async #closePlan(sandboxId: string, claim: PlanClaim) {
-    if (claim.state === "stopped") return;
+    if (claim.state === "stopped" || claim.state === "rejected") return;
     const { requestId, custody, generation } = claim;
     const key = "checkout:plan:" + sandboxId;
     const identity = { requestId, custody, generation };
     await this.ctx.storage.put(key, { ...identity, state: "quarantined" } satisfies PlanClaim);
     await this.ctx.storage.sync();
-    const result = await this.env.Sandbox.getByName(sandboxId).terminateOriginal(custody, generation);
+    const box = this.env.Sandbox.getByName(sandboxId);
+    if (generation === undefined) {
+      const admission = await box.inspectPlanAdmission(
+        this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() ?? "", sandboxId, custody, requestId);
+      if (admission === "rejected") {
+        await this.ctx.storage.put(key, { ...identity, state: "rejected" } satisfies PlanClaim);
+        await this.ctx.storage.sync();
+        return;
+      }
+      if (admission !== "owned") throw new Error("Plan admission unconfirmed");
+    }
+    const result = await box.terminateOriginal(custody, generation);
     if (result.stopped !== true || result.leaseId !== custody || (generation && result.generation !== generation))
       throw new Error("Plan termination unconfirmed");
     await this.ctx.storage.put(key, { ...identity, state: "stopped" } satisfies PlanClaim);
