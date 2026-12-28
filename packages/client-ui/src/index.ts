@@ -1,3 +1,4 @@
+export { WorkspaceToast, CloudDestinationToast } from "./workspace/WorkspaceToast.js";
 export { SourcesPanel } from "./workspace/SourcesPanel.js";
 export { useSourcesTab } from "./workspace/SummaryContent.js";
 export { useSetupChatIds } from "./workspace/useSetupChatIds.js";
