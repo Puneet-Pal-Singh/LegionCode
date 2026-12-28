@@ -10,7 +10,7 @@ import {
 } from "@legioncode/client-ui";
 import { DesktopProjectSidebar } from "./DesktopProjectNavigation";
 import { cloudDestination, RunIdSchema, sameConversationScope, type ConversationScope, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
-import type { HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
+import { runIdFromTurnId, type HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BYOKResolution } from "@repo/shared-types";
 import { DesktopBranchPicker } from "./DesktopBranchPicker";
@@ -183,6 +183,12 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   }, [pullRequestOwnerKey]);
   const selectedReview = review?.view === reviewView ? review.value : null;
   const summaryReview = selectedReview ?? (latestSavedReview?.view === reviewView ? latestSavedReview.value : null);
+  // A selected saved edit can belong to an earlier run than the live inspector.
+  const reviewRunId = useMemo(() => {
+    if (!summaryReview) return undefined;
+    try { return runIdFromTurnId(summaryReview.turnId); }
+    catch { return null; }
+  }, [summaryReview]);
   const rememberLatestReview = useCallback((value: DesktopHostedReviewTurn | null) => {
     if (current.current.reviewView === reviewView) setLatestSavedReview(value ? { view: reviewView, value } : null);
   }, [reviewView]);
@@ -365,7 +371,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         onShowRightPanel={() => setRightOpen(true)}
         inspector={active && accountKey && workspaceClient && session?.repository ? {
           client: workspaceClient, account: accountKey, sessionId: session.id, repository: session.repository,
-          workspaceId, turnId: session.lastTerminalTurnId,
+          workspaceId, turnId: summaryReview?.turnId ?? session.lastTerminalTurnId, reviewRunId,
           runId: session.threadId || session.lastTerminalTurnId ? runId ?? undefined : undefined,
         } : undefined} className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
@@ -402,7 +408,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
             branch={branch} readOnlyBranch reviewFiles={summaryReview?.files}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={pullRequestResult}
-            onRetryPullRequests={() => setPullRequestRevision((revision) => revision + 1)} /> : null}
+            onOpen={refreshPublishedPullRequests} onRetryPullRequests={refreshPublishedPullRequests} /> : null}
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
         rightPanel={active ? <DesktopHostedRightPanel browserDraft={browserDrafts.draft} browserImageDraft={binding ? imageDraft : undefined} review={summaryReview} selectedTurn={selectedReview !== null}
