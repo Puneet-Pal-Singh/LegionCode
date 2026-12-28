@@ -27,6 +27,9 @@ import {
   type TaskCheckoutId,
 } from "@repo/platform-protocol";
 import { z } from "zod";
+import { GIT_STATUS_TIMEOUT_MS } from "../gitExecutionTimeouts";
+import { parseSecureExecutionOutcome } from "./SecureExecutionContract";
+
 import type { SecureExecutionWorkspaceScope } from "../../runtime/RuntimeWorkspaceScope";
 import type { Env } from "../../types/ai";
 import {
@@ -36,6 +39,8 @@ import {
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
 import { parseNativeCommandClosure, type NativeCommandClosure } from "@repo/shared-types/native-command-closure";
 
+const buildReservationHeader = "X-Build-Reservation";
+const buildReservationPattern = /^[0-9a-f]{64}$/;
 const DEFAULT_EXECUTION_TIMEOUT_MS = 120_000;
 const LOCAL_DEV_SESSION_RETRY_ATTEMPTS = 10;
 const LOCAL_DEV_SESSION_RETRY_DELAY_MS = 500;
@@ -111,6 +116,7 @@ export interface SecureExecutionSessionHandle {
     readonly leaseId: LeaseId;
     readonly sandboxId: string;
     readonly generation: number;
+    readonly correlationId?: string;
     readonly executionDomainDigest?: string;
   };
 }
@@ -163,6 +169,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     persistedReference?: PersistedSecureExecutionSessionReference,
     executionDomain?: ServerExecutionDomainBinding,
     private readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent,
+    private readonly requireOriginalBuild?: () => Promise<boolean>,
   ) {
     this.nativeCheckoutIntent = nativeCheckoutIntent ? Object.freeze(NativeCheckoutBootstrapIntentSchema.parse(nativeCheckoutIntent)) : undefined;
     this.reference = persistedReference
@@ -288,7 +295,54 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     }).strict().refine(value => value.expiresAt === value.lease.expiresAt).parse(body);
   }
 
-  private async readOriginal(requireNativeBootstrap = false, observeNativeGitIdentity?: true, reservationId?: string): Promise<
+  async observeBuildStatus(session: SecureExecutionSessionHandle, baseCommitSha: string,
+    check: () => void, signal?: AbortSignal) {
+    const reference = this.reference;
+    if (!reference || this.executionDomain || session.sessionId !== reference.secureSessionId ||
+        session.lease.leaseId !== reference.leaseId || session.lease.sandboxId !== reference.sandboxId ||
+        session.lease.generation !== reference.generation)
+      throw new Error("Build session unavailable");
+    const { leaseId, sandboxId, generation } = reference;
+    const taskId = crypto.randomUUID();
+    const timeout = AbortSignal.timeout(GIT_STATUS_TIMEOUT_MS);
+    const cancellation = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const secret = this.requireInternalSecret();
+    cancellation.throwIfAborted();
+    check();
+    const response = await fetchWithTimeout(this.env.SECURE_API,
+      `http://internal/api/v1/execute?session=${encodeURIComponent(this.brainSessionId)}`, {
+        method: "POST", redirect: "manual",
+        signal: cancellation as import("@cloudflare/workers-types").AbortSignal,
+        headers: {
+          Authorization: `Bearer ${session.token}`, "Content-Type": "application/json",
+          "X-Internal-Runtime-Secret": secret, [buildReservationHeader]: "observe",
+        },
+        body: JSON.stringify({
+          sessionId: session.sessionId, borrowedLease: { leaseId, sandboxId, generation },
+          taskId, action: "git.execute", timeout: GIT_STATUS_TIMEOUT_MS,
+          params: { action: "git_status", baseCommitSha, runId: this.runId, workspaceScope: this.workspaceScope },
+        }),
+      }, GIT_STATUS_TIMEOUT_MS);
+    const proof = response.headers.get(buildReservationHeader);
+    if (response.status !== 200 || response.redirected || !proof || !buildReservationPattern.test(proof))
+      throw new Error("Build reservation unavailable");
+    const result = parseSecureExecutionOutcome(await parseJsonResponse(response));
+    cancellation.throwIfAborted();
+    check();
+    if (result?.status !== "success" || result.error || !result.output || result.taskId !== taskId ||
+        result.leaseId !== leaseId || !result.correlationId ||
+        result.correlationId !== session.lease.correlationId)
+      throw new Error("Build status unavailable");
+    return { proof, output: result.output };
+  }
+
+  borrowBuild(proof: string, signal?: AbortSignal): Promise<SecureExecutionSessionHandle> {
+    if (!buildReservationPattern.test(proof) || this.executionDomain) throw new Error("Invalid Build reservation");
+    return this.readOriginal(false, undefined, undefined, { proof, signal });
+  }
+
+  private async readOriginal(requireNativeBootstrap = false, observeNativeGitIdentity?: true, reservationId?: string,
+    build?: { proof: string; signal?: AbortSignal }): Promise<
     SecureExecutionSessionHandle & { nativeCheckoutReady?: unknown; nativeGitIdentity?: unknown }
   > {
     const reference = this.reference;
@@ -307,10 +361,12 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
       `http://internal/api/v1/session/${encodeURIComponent(reference.secureSessionId)}/borrow?session=${encodeURIComponent(this.brainSessionId)}`,
       {
         method: "POST",
-        ...(savedPlan ? { redirect: "manual" as const } : {}),
+        ...(savedPlan || build ? { redirect: "manual" as const } : {}),
+        ...(build?.signal ? { signal: build.signal as import("@cloudflare/workers-types").AbortSignal } : {}),
         headers: {
           "Content-Type": "application/json",
           "X-Internal-Runtime-Secret": this.requireInternalSecret(),
+          ...(build ? { [buildReservationHeader]: build.proof } : {}),
         },
         body: JSON.stringify({
           runId: this.runId,
@@ -328,7 +384,8 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
       },
       DEFAULT_EXECUTION_TIMEOUT_MS,
     );
-    if (!response.ok || (savedPlan && (response.status !== 200 || response.redirected))) {
+    if (!response.ok || ((savedPlan || build) && (response.status !== 200 || response.redirected)) ||
+        (build && response.headers.get(buildReservationHeader) !== build.proof)) {
       throw new Error(
         "The original secure checkout session is unavailable for Git borrowing",
       );
@@ -906,6 +963,8 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
 
   private async create(): Promise<SecureExecutionSessionHandle> {
     if (this.reference) {
+      // Resume can rotate credentials or adopt a replacement before bootstrap.
+      if (this.requireOriginalBuild && await this.requireOriginalBuild()) return this.readOriginal();
       return this.executionDomain
         ? await this.borrowOriginal()
         : await this.resume(this.reference);
