@@ -171,6 +171,7 @@ async function main() {
     }
     const worker = parent && planCloudWorkers({
       owner, source: { kind: "hosted", id: parent.id }, workspaceId: parent.workspaceId,
+      cloudRole: tasks?.cloudRole,
     }, project, [tasks?.cloud ?? prompt], undefined, values.env)[0];
     if (parent && !worker) throw new UsageError("Could not prepare the linked worker.");
     const dispatch = worker?.dispatch;
