@@ -1,5 +1,5 @@
 import { GitHubAPIError } from "@legioncode/github-bridge";
-import type { HostedSavedPublicationResult, HostedWorkspaceDraftRequest } from "@legioncode/app-server/protocol";
+import type { HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationResult, HostedWorkspaceDraftRequest } from "@legioncode/app-server/protocol";
 import { readCloudCheckoutPin } from "../../runtime/task-workspaces/CloudCheckout";
 import type { Env } from "../../types/ai";
 import { type getAuthenticatedUserSession, getGitHubClient } from "../AuthService";
@@ -12,10 +12,49 @@ import { resolveSecureCloudAuthority } from "../secure-execution/SecureExecution
 import { resolveCommitIdentityForCommit } from "./GitCommitIdentityService";
 import { reviewedWorkspaceFiles } from "./ReviewedWorkspacePatch";
 
+type Actor = NonNullable<Awaited<ReturnType<typeof getAuthenticatedUserSession>>>;
+
+// A project can change its default branch after the turn. Only the original
+// checkout, saved diff and current repository authorization can select a base.
+async function verifiedDestination(request: Request, env: Env, actor: Actor, input: HostedSavedCommitTargetRequest) {
+  const { sessionId, turnId, artifactSha256, draftWorkspaceId } = input;
+  const { userId } = actor;
+  if (!actor.cloudAccess || env.ENVIRONMENT !== "development" || !actor.session.encryptedToken)
+    throw new Error("Workspace publication unavailable");
+  const pin = await readCloudCheckoutPin(env, userId, sessionId);
+  if (pin?.authority !== "workspace" || !pin.branch || !pin.commit ||
+      await resolveSecureCloudAuthority(env) !== "workspace") throw new Error("Workspace checkout unavailable");
+  const saved = await readVerifiedHostedPublicationArtifact(env, new BrainLifecycleEventStore(env),
+    userId, turnId, { sessionId, artifactSha256 });
+  const source = saved.publicationSource;
+  if (!source || source.baseBranch !== pin.branch || source.baseSha !== pin.commit ||
+      saved.startTree !== pin.tree || saved.expectedOld !== pin.commit ||
+      (draftWorkspaceId !== undefined && saved.admittedWorkspaceId !== draftWorkspaceId))
+    throw new Error("Saved checkout changed");
+  const approved = await readOriginalGitHubPublicationSource(source, request, actor.session, env);
+  if (String(approved.repositoryId) !== pin.repositoryId || approved.owner.toLowerCase() !== source.owner ||
+      approved.name.toLowerCase() !== source.name) throw new Error("Repository changed");
+  return { saved, source, approved };
+}
+
+export async function readWorkspaceDraftTarget(request: Request, env: Env, actor: Actor,
+  input: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget> {
+  const { draftWorkspaceId, sessionId, turnId, artifactSha256 } = input;
+  if (!draftWorkspaceId || !actor.cloudAccess || env.ENVIRONMENT !== "development") return { state: "unavailable" };
+  if (!actor.session.encryptedToken) return { state: "unavailable", reason: "github_access" };
+  try {
+    const { approved } = await verifiedDestination(request, env, actor, input);
+    return { state: "workspace", draftWorkspaceId, sessionId, turnId, artifactSha256,
+      publicationBase: { owner: approved.owner, repository: approved.name, branch: approved.baseBranch, sha: approved.baseSha } };
+  } catch {
+    return { state: "unavailable" };
+  }
+}
+
 // This is a user-approved GitHub operation on an immutable workspace diff.
 // No sandbox receives a credential, and no signed checkout can use this route.
 export async function publishWorkspaceDraft(request: Request, env: Env,
-  actor: NonNullable<Awaited<ReturnType<typeof getAuthenticatedUserSession>>>,
+  actor: Actor,
   input: HostedWorkspaceDraftRequest): Promise<HostedSavedPublicationResult> {
   const { sessionId, turnId, artifactSha256, base, draft } = input;
   const unavailable = { state: "unavailable" } as const;
@@ -32,23 +71,11 @@ export async function publishWorkspaceDraft(request: Request, env: Env,
     if (!actor.session.encryptedToken) return reject();
     step = "approval";
     if (input.message !== draft.title || input.authority !== "workspace") return reject();
-    step = "checkout";
-    const pin = await readCloudCheckoutPin(env, userId, sessionId);
-    if (pin?.authority !== "workspace" || pin.branch !== base.branch || pin.commit !== base.sha ||
-        await resolveSecureCloudAuthority(env) !== "workspace") return reject();
-    step = "artifact";
-    const saved = await readVerifiedHostedPublicationArtifact(env, new BrainLifecycleEventStore(env),
-      userId, turnId, { sessionId, artifactSha256 });
-    const source = saved.publicationSource;
-    if (!source || source.baseBranch !== base.branch || source.baseSha !== base.sha ||
-        source.owner !== base.owner.toLowerCase() || source.name !== base.repository.toLowerCase() ||
-        saved.startTree !== pin.tree || saved.expectedOld !== base.sha) return reject();
-    step = "repository";
-    const approved = await readOriginalGitHubPublicationSource(source, request, actor.session, env);
-    const { owner, name, repositoryId, accountId } = approved;
     step = "destination";
-    if (String(repositoryId) !== pin.repositoryId || owner !== base.owner || name !== base.repository)
-      return reject();
+    const { saved, source, approved } = await verifiedDestination(request, env, actor, { sessionId, turnId, artifactSha256 });
+    const { owner, name, repositoryId, accountId } = approved;
+    if (approved.baseBranch !== base.branch || approved.baseSha !== base.sha ||
+        owner !== base.owner || name !== base.repository) return reject();
     step = "author";
     const author = await resolveCommitIdentityForCommit(env, actor, input);
     if (!author || author.authorEmail !== input.authorEmail || author.authorName !== input.authorName) return reject();

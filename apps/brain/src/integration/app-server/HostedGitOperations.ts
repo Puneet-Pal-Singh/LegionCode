@@ -1,4 +1,4 @@
-import { publishWorkspaceDraft } from "../../services/git/PublishWorkspaceDraft";
+import { publishWorkspaceDraft, readWorkspaceDraftTarget } from "../../services/git/PublishWorkspaceDraft";
 import {
   AppServerOperationError,
   type AppServerComposition,
@@ -63,6 +63,7 @@ export function composeHostedGitOperations(
   };
 
   async function readSavedCommitTarget(input: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget> {
+    if (input.draftWorkspaceId) return readWorkspaceDraftTarget(request, env, principal, input);
     const actor = await requireSavedCommitActor();
     try {
       const { saved, selection } = await readSavedCommit(actor.userId, input, true);
