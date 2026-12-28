@@ -26,7 +26,7 @@ import {
 } from "./RuntimeWorkspaceScope.js";
 
 export type RuntimeToolExecutionResult =
-  | { readonly kind: "completed"; readonly result: TaskResult; readonly assertIssueRelease?: () => Promise<void> }
+  | { readonly kind: "completed"; readonly result: TaskResult; readonly prepareIssueRelease?: () => Promise<() => void> }
   | {
       readonly kind: "failed";
       readonly result: TaskResult;
@@ -164,7 +164,7 @@ export class RuntimeToolGateway {
       // Validation/cancellation may have yielded while final settlement sealed
       // creators. The executor independently rechecks its physical dispatch gate.
       if (this.dispatchSealed) throw new Error("Native tool dispatch is closed");
-      let assertIssueRelease: (() => Promise<void>) | undefined;
+      let prepareIssueRelease: (() => Promise<() => void>) | undefined;
       const result = await definition.execute(toolInput, {
         execute: async (plugin, action, payload) => {
           if (action === "git_commit") {
@@ -218,10 +218,13 @@ export class RuntimeToolGateway {
             issueAccess = this.input.toolAuthorization?.takeIssueBinding(taskId, matcher, approval);
             if (!issueAccess || this.dispatchSealed || input.signal?.aborted)
               throw new Error("GitHub issue authorization is no longer current.");
-            const { assertCanRelease } = issueAccess;
-            assertIssueRelease = async () => {
-              await assertCanRelease();
-              if (this.dispatchSealed || input.signal?.aborted) throw new Error("Issue read stopped.");
+            const { prepareRelease } = issueAccess;
+            prepareIssueRelease = async () => {
+              const assertCurrent = await prepareRelease();
+              return () => {
+                if (this.dispatchSealed || input.signal?.aborted) throw new Error("Issue read stopped.");
+                assertCurrent();
+              };
             };
           }
           try {
@@ -274,7 +277,7 @@ export class RuntimeToolGateway {
             },
           };
         }
-        if (assertIssueRelease) throw new Error("GitHub issue response unavailable.");
+        if (prepareIssueRelease) throw new Error("GitHub issue response unavailable.");
         return this.failure(
           input.taskId,
           "executor_failed",
@@ -283,10 +286,13 @@ export class RuntimeToolGateway {
           runtimeFailure ?? undefined,
         );
       }
-      if (assertIssueRelease) await assertIssueRelease();
+      if (prepareIssueRelease) {
+        const assertCurrent = await prepareIssueRelease();
+        assertCurrent();
+      }
       return {
         kind: "completed",
-        ...(assertIssueRelease ? { assertIssueRelease } : {}),
+        ...(prepareIssueRelease ? { prepareIssueRelease } : {}),
         result: {
           taskId: input.taskId,
           status: "DONE",

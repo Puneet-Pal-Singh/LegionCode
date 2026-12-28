@@ -51,7 +51,8 @@ export interface ApprovalGrantReader {
   /** Local approvals expire with the specific physical workspace grant. */
   readonly workspaceGrantedAt?: string;
   supportsTool?(toolId: string): boolean;
-  issueReadBinding?(): Promise<string | null>;
+  issueReadAccess?(): Promise<{ binding: string; expiresAtMs: number } | null>;
+  matchingDecisionMs?(input: Parameters<ApprovalGrantReader["hasMatchingInChatGrant"]>[0]): Promise<number | null>;
   hasMatchingInChatGrant(input: {
     threadId: ThreadId;
     workspaceId: WorkspaceId;
@@ -75,6 +76,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
   // inside this turn and consume it only once, outside model-controlled input.
   private readonly issueReads = new Map<string, {
     binding: string; matcherKey: string; revision: number;
+    expiresAtMs: number;
     checkGrant?: () => Promise<boolean>;
   }>();
 
@@ -84,18 +86,21 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (!read || read.matcherKey !== matcherKey || read.revision !== (this.policies.revision?.() ?? 0) ||
         (read.checkGrant ? approval != null : !approval || approval.decidedBy !== this.authenticatedOwnerUserId ||
           approval.requestMetadata.issueReadBinding !== read.binding)) return undefined;
-    const assertCanDispatch = () => {
+    const assertCanDispatch = (accessExpiresAtMs?: number) => {
+      if (accessExpiresAtMs !== undefined) read.expiresAtMs = Math.min(read.expiresAtMs, accessExpiresAtMs);
+      if (!Number.isSafeInteger(read.expiresAtMs) || !(read.expiresAtMs > Date.now()))
+        throw new Error("GitHub issue authorization expired.");
       if (read.revision !== (this.policies.revision?.() ?? 0))
         throw new Error("GitHub issue permissions changed.");
     };
     return {
       issueReadBinding: read.binding,
       assertCanDispatch,
-      assertCanRelease: async () => {
-        if ((read.checkGrant && !await read.checkGrant()) ||
-            await this.grants?.issueReadBinding?.() !== read.binding)
-          throw new Error("GitHub issue access expired or changed.");
-        assertCanDispatch();
+      prepareRelease: async () => {
+        if (read.checkGrant && !await read.checkGrant()) throw new Error("GitHub issue grant expired.");
+        const current = await this.grants?.issueReadAccess?.();
+        if (!current || current.binding !== read.binding) throw new Error("GitHub issue access changed.");
+        return () => assertCanDispatch(current.expiresAtMs);
       },
     };
   }
@@ -197,32 +202,41 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       input.run.mode === "auto_edit" && input.run.executionCapability === "repository" &&
       hasAuthenticatedGrantIdentity(input.run, this.authenticatedOwnerUserId)
       ? this.grants : undefined;
-    const binding = issue ? await grants?.issueReadBinding?.() : undefined;
+    const access = issue ? await grants?.issueReadAccess?.() : undefined;
+    const binding = access?.binding;
     const callId = resolved.toolCall.toolCallId;
-    if (issue && (!binding || !/^[a-f0-9]{64}$/.test(binding)))
+    if (issue && (!grants?.matchingDecisionMs || !binding || !/^[a-f0-9]{64}$/.test(binding)))
       return reject("tool_policy_denied", "A current GitHub issue authorization is required.");
     const resource = grants && grantResource(toolId, resolved.toolCall.input, matcherKey, binding ?? undefined);
     if (!resource || !grants) return mapAskDecision(decision, resolved, input, matcherKey);
 
     const { keys, workspaceEditKey } = await grantKeys(resource, input.run, grants.workspaceGrantedAt, revision);
-    const checkGrant = (key: string) => grants.hasMatchingInChatGrant({
+    const lifetimeMs = grantMinutes * 60_000;
+    const query = (key: string) => ({
       threadId: input.run.threadId,
       workspaceId: input.run.workspaceId,
       userId: input.run.userId,
       matcherKey: key,
       workspaceEditKey,
-      validAfter: new Date(Date.now() - grantMinutes * 60_000).toISOString(),
+      validAfter: new Date(Date.now() - lifetimeMs).toISOString(),
     });
-    const coverage = () => Promise.all(keys.map(checkGrant));
-    const covered = await coverage();
+    const coverage = () => Promise.all(keys.map(key => grants.hasMatchingInChatGrant(query(key))));
+    // Pin this call to the original decisions. A later refresh can cover only a new call.
+    const deadlines = access ? await Promise.all(keys.map(async key => {
+      const at = await grants.matchingDecisionMs?.(query(key));
+      return typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= Date.now()
+        ? at + lifetimeMs : 0;
+    })) : undefined;
+    const covered = deadlines ? deadlines.map(end => end > Date.now()) : await coverage();
     if (revision !== (this.policies.revision?.() ?? 0)) {
       return reject("tool_policy_denied", "Permissions changed while reviewing this action.");
     }
     const reused = covered.length > 0 && covered.every(Boolean);
-    if (binding) {
+    if (access && deadlines) {
       if (this.issueReads.has(callId)) return reject("tool_policy_denied", "Duplicate GitHub issue request.");
       this.issueReads.set(callId, {
-        binding, matcherKey, revision,
+        binding: access.binding, matcherKey, revision,
+        expiresAtMs: reused ? Math.min(access.expiresAtMs, ...deadlines) : access.expiresAtMs,
         checkGrant: reused ? async () => (await coverage()).every(Boolean) : undefined,
       });
     }

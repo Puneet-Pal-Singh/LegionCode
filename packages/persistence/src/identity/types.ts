@@ -71,7 +71,7 @@ export interface IdentitySessionRepository {
     userId: string,
     now: string,
     options?: { readonly readOnly: boolean },
-  ): Promise<(IdentitySessionRecord & { readonly githubLinkId?: string; readonly githubTokenExpiresAt: string | null }) | null>;
+  ): Promise<(IdentitySessionRecord & { readonly githubLinkId?: string; readonly githubTokenExpiresAt?: string | null }) | null>;
   hasCloudInvitation?(userId: string, logins: string[]): Promise<boolean>;
   revokeSession(sessionHash: string, now: string): Promise<void>;
 }

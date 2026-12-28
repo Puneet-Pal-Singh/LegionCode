@@ -67,7 +67,7 @@ interface LegacyExecutionResult {
 
 interface ExecutionOptions {
   issueReadBinding?: string;
-  assertCanDispatch?: () => void;
+  assertCanDispatch?: (accessExpiresAtMs?: number) => void;
   onOutput?: (chunk: { message: string; source?: "stdout" | "stderr"; timestamp?: number }) => Promise<void> | void;
   scope?: SecureExecutionWorkspaceScope;
   signal?: AbortSignal;
@@ -421,11 +421,14 @@ export class ExecutionService {
       // Keep the original request even if connection cleanup fails after dispatch.
       let started: Promise<SecureExecutionTaskResult> | undefined;
       let issuedToken: string | undefined;
+      const assertCurrent = options?.assertCanDispatch;
+      if (!assertCurrent) throw new Error("GitHub issue approval required.");
       await withIssueAccess(this.env, this.issueOwner, this.runId, access => {
         if (access.binding !== options?.issueReadBinding) return;
         issuedToken = access.token;
+        const expiresAtMs = Math.min(executionSession.expiresAt, access.expiresAtMs);
         started = this.dispatchSecureTask(plugin, action, { ...payload, token: access.token },
-          options, scope, operation, executionSession);
+          { ...options, assertCanDispatch: () => assertCurrent(expiresAtMs) }, scope, operation, executionSession);
         void started.catch(() => undefined);
       });
       if (!started) throw new Error("GitHub issue access changed. Request approval again.");
@@ -433,8 +436,10 @@ export class ExecutionService {
       // Refresh between calls is safe. Do not release a page obtained with
       // a credential which was replaced or revoked while the call was open.
       const current = await withIssueAccess(this.env, this.issueOwner, this.runId, access =>
-        access.binding === options?.issueReadBinding && access.token === issuedToken);
+        access.binding === options?.issueReadBinding && access.token === issuedToken
+          ? access.expiresAtMs : null);
       if (!current) throw new Error("GitHub issue access changed.");
+      assertCurrent(current);
       return response;
     }
     return this.dispatchSecureTask(plugin, action, payload, options, scope, operation, executionSession);

@@ -1141,7 +1141,7 @@ class KernelToolWorker implements WorkerProtocolPort {
       type: toolName,
     });
     let result: TaskResult;
-    let assertIssueRelease: (() => Promise<void>) | undefined;
+    let prepareIssueRelease: (() => Promise<() => void>) | undefined;
     const publishing = toolName === "git_commit";
     try {
       const operation = this.options.toolGateway.execute({
@@ -1193,7 +1193,7 @@ class KernelToolWorker implements WorkerProtocolPort {
         return rejected;
       }
       result = gatewayResult.result;
-      assertIssueRelease = gatewayResult.assertIssueRelease;
+      prepareIssueRelease = gatewayResult.prepareIssueRelease;
     } catch (error) {
       if (!publishing) await assertNativeRunNotCancelled(this.options.isRunCancelled);
       const message =
@@ -1221,16 +1221,17 @@ class KernelToolWorker implements WorkerProtocolPort {
     if (!publishing) await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (result.status === "DONE") {
       // Keep issue content out of legacy run metadata and activity logs.
-      const recorded = assertIssueRelease ? { ...result, output: undefined } : result;
+      const recorded = prepareIssueRelease ? { ...result, output: undefined } : result;
       this.options.tracker.recordToolCompleted(input.toolCall, recorded);
       await this.options.runEventRecorder.recordToolCompleted(
         { id: input.toolCall.toolCallId, type: toolName },
         recorded.output ?? null,
         0,
       );
-      if (assertIssueRelease) {
+      if (prepareIssueRelease) {
         try {
-          await assertIssueRelease();
+          const assertCurrent = await prepareIssueRelease();
+          assertCurrent();
         } catch {
           if (input.signal?.aborted) return { kind: "cancelled", reason: "Run cancelled by user." };
           return failed("policy_denied", "GitHub issue response unavailable.");

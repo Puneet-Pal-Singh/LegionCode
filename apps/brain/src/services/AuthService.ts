@@ -194,7 +194,7 @@ export function readIssueBinding(env: Env, owner: string, runId: string) {
  * inside the repository callback, before database connection cleanup. */
 export async function withIssueAccess<T>(
   env: Env, owner: string, runId: string,
-  use: (access: { binding: string; token: string }) => T,
+  use: (access: { binding: string; token: string; expiresAtMs: number }) => T,
 ): Promise<T | null> {
   try {
     return await withIdentitySessionRepository(env, async repository => {
@@ -202,13 +202,16 @@ export async function withIssueAccess<T>(
         const session = await repository.findLatestGitHubSessionByUserId(
           owner, new Date().toISOString(), { readOnly: true },
         );
-        if (!session || session.userId !== owner || !session.encryptedToken ||
+        if (!session || session.userId !== owner || !session.encryptedToken || session.githubTokenExpiresAt === undefined ||
             !z.string().uuid().safeParse(session.githubLinkId).success ||
             !Array.isArray(session.githubScopes) || resolveGitHubScopeBoundary({
               plugin: "github", action: "issue_get", persistedScopes: session.githubScopes,
             })) return null;
-        if (!(Date.parse(session.expiresAt) > Date.now())) return null;
-        return { link: session.githubLinkId, encrypted: session.encryptedToken };
+        const sessionEnd = Date.parse(session.expiresAt);
+        const expiresAtMs = session.githubTokenExpiresAt === null
+          ? sessionEnd : Math.min(sessionEnd, Date.parse(session.githubTokenExpiresAt));
+        if (!(expiresAtMs > Date.now())) return null;
+        return { link: session.githubLinkId, encrypted: session.encryptedToken, expiresAtMs };
       };
       const initial = await read();
       if (!initial) return null;
@@ -220,7 +223,9 @@ export async function withIssueAccess<T>(
           current.encrypted.ciphertext !== initial.encrypted.ciphertext ||
           current.encrypted.iv !== initial.encrypted.iv ||
           current.encrypted.tag !== initial.encrypted.tag) return null;
-      return use({ binding, token });
+      const expiresAtMs = Math.min(initial.expiresAtMs, current.expiresAtMs);
+      if (!(expiresAtMs > Date.now())) return null;
+      return use({ binding, token, expiresAtMs });
     });
   } catch {
     // Never propagate identity store or credential diagnostics to the tool.
