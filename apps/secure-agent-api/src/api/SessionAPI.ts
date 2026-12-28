@@ -12,7 +12,7 @@ import { SessionNativeArtifactCommitRequestSchema, SessionNativeBootstrapRequest
  */
 
 import {
-  SessionCreateRequestSchema,
+  SessionCreateRequestSchema, SavedPlanRequestSchema,
   OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema, OriginalCheckoutIssuedSchema,
   type OriginalCheckoutScope,
   SessionResumeRequestSchema,
@@ -72,6 +72,7 @@ const SESSION_TTL_MS = 3600000;
 const EXECUTION_NOT_IMPLEMENTED_CODE = "EXECUTION_NOT_IMPLEMENTED";
 
 interface SessionRecord {
+  planAccess?: import("../runtime/Sandbox").PlanAccess;
   originalCheckout?: { scope: OriginalCheckoutScope; state: "issued" | "starting" | "ready";
     reservationId?: string; activeTask?: string; objectId: string; sequence: number;
     setup: "fresh" | "cloning" | "cloned" | "branching" | "complete" | "failed" };
@@ -530,6 +531,25 @@ function getExecutionLogSource(
   result: ExecuteTaskResponse,
 ): SessionLogEntry["source"] {
   return undefined;
+}
+
+export async function handleSavedPlan(request: Request, runtime: Pick<AgentRuntime, "savedPlan">,
+  secret: string, authorizeLaunch: () => Promise<Response | null>) {
+  const parsed = SavedPlanRequestSchema.safeParse(await request.json().catch(() => null));
+  const sessions = new URL(request.url).searchParams.getAll("session");
+  if (!parsed.success || sessions.length !== 1 || sessions[0] !== parsed.data.intent.brainSessionId)
+    return errorResponse("Invalid saved Plan request", "INVALID_REQUEST", 400);
+  // Lookup and Stop never launch work and must survive a launch shutoff.
+  if (parsed.data.action === "acquire") {
+    const denied = await authorizeLaunch();
+    if (denied) return denied;
+  }
+  try {
+    const receipt = await runtime.savedPlan(secret, parsed.data, generateSessionId(), generateToken());
+    return jsonResponse(receipt ?? { stopped: true }, 200, { "Cache-Control": "private, no-store" });
+  } catch {
+    return errorResponse("Saved Plan unavailable or unconfirmed", "PLAN_UNAVAILABLE", 409);
+  }
 }
 
 export async function handleOriginalCheckout(request: Request, runtime: RuntimeStub): Promise<Response> {

@@ -1,8 +1,12 @@
+import { SavedPlanReceiptSchema, type SavedPlanReceipt } from "@repo/worker-protocol/private/cloud-filesystem";
+import { SavedPlanRequestSchema, validateSavedPlan, type SavedPlanRequest } from "../schemas/http-api";
+import { prepareSavedPlan, publishedSandbox, restoreOperation } from "../plugins/git/SavedPlan";
+import type { PlanAccess } from "../runtime/Sandbox";
 import { createRuntimeEventClient, publishTaskEvent } from "../services/runtime-events/InternalRuntimeEventClient";
 import { resolveScopedWorkspaceRoot } from "../plugins/security/WorkspaceScope";
 import { OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema, verifyOriginalRestore,
   type OriginalCheckoutRequest, type OriginalCheckoutScope } from "../schemas/http-api";
-import { RestoreIndexId, type OriginalRestore, type RestoreCommand } from "../schemas/original-restore";
+import { type OriginalRestore, type RestoreCommand } from "../schemas/original-restore";
 import type { RestoreOperation } from "../plugins/git/OriginalRestore";
 import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
@@ -58,7 +62,7 @@ import {
 } from "../ports/SandboxExecutionPort";
 import {
   workspaceLeaseKey,
-  createSandboxId,
+  createSandboxId, createSandboxLease,
   sameSandboxExecutionLease,
   sameWorkspaceScope,
   type SandboxExecutionLease,
@@ -110,7 +114,12 @@ function originalTaskKey(sessionId: string, taskId: string) {
   return "checkout:task:" + JSON.stringify([sessionId, taskId]);
 }
 
+type PlanClaim = { requestId: string; custody: string; generation?: string } & (
+  { state: "preparing" | "stopped" } | { state: "published"; receipt: SavedPlanReceipt }
+);
+
 interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessionFields {
+  planAccess?: PlanAccess;
   originalCheckout?: {
     scope: OriginalCheckoutScope;
     restoration?: OriginalRestore;
@@ -311,6 +320,7 @@ export class AgentRuntime extends DurableObject<Env> {
     const checkout = original.originalCheckout ? this.originalExecutionPort(original) : undefined;
     const sandbox = checkout?.sandbox ?? (nativeSandboxBinding
       ? await resolveNativeSandbox(this.env.NativeSandbox, lease, nativeSandboxBinding) as unknown as Sandbox
+      : original.planAccess ? publishedSandbox(this.env.Sandbox.getByName(lease.sandboxId), original.planAccess)
       : this.env.Sandbox.getByName(lease.sandboxId));
     const plugins = this.createPluginRegistry(checkout?.search, checkout?.restore);
     const composed = composeRuntime({
@@ -1124,22 +1134,11 @@ export class AgentRuntime extends DurableObject<Env> {
         const transport = this.workspaceRuntimes.get(workspaceLeaseKey(row.lease))?.transport;
         const claim = transport?.restore;
         if (!claim) throw new Error("Original restoration unavailable");
-        return {
-          evidence: claim.evidence,
-          reserveIndex: async () => {
-            if (this.workspaceRuntimes.get(workspaceLeaseKey(row.lease))?.transport !== transport)
-              throw new Error("Original restoration changed");
-            const result = await dispatch({ action: "restore", phase: "reserve" }, { borrowedLease: true });
-            if (result.exitCode !== 0) throw new Error("Original index reservation failed");
-            return RestoreIndexId.parse(result.stdout);
-          },
-          dispatch: async (phase, index) => {
-            if (this.workspaceRuntimes.get(workspaceLeaseKey(row.lease))?.transport !== transport)
-              throw new Error("Original restoration changed");
-            const result = await dispatch({ action: "restore", phase, index, patch: claim.patch }, { borrowedLease: true });
-            if (result.exitCode !== 0) throw new Error("Original restoration failed");
-          },
-        };
+        return restoreOperation(claim.evidence, claim.patch, (input, options) => {
+          if (this.workspaceRuntimes.get(workspaceLeaseKey(row.lease))?.transport !== transport)
+            throw new Error("Original restoration changed");
+          return dispatch(input, options);
+        });
       },
     };
   }
@@ -1645,7 +1644,7 @@ export class AgentRuntime extends DurableObject<Env> {
               current.expiresAt <= Date.now() || lease.expiresAt <= Date.now() ||
               current.lease.owner !== sessionId || !sameSandboxExecutionLease(current.lease, lease))
             throw new Error("Original Cloud workspace unavailable");
-          return this.env.Sandbox.getByName(lease.sandboxId).checkoutFile(lease.sandboxId, lease.workspaceScope.root, request);
+          return this.env.Sandbox.getByName(lease.sandboxId).checkoutFile(lease.sandboxId, lease.workspaceScope.root, request, current.planAccess);
         } : undefined;
     const result = await runtime.composed.executionPort.executeTask(
       input.lease.leaseId,
@@ -1908,6 +1907,92 @@ export class AgentRuntime extends DurableObject<Env> {
     );
   }
 
+  async savedPlan(secret: string, raw: SavedPlanRequest, sessionId: string, token: string) {
+    this.assertProductPlane();
+    const request = SavedPlanRequestSchema.parse(raw);
+    const { intent } = request;
+    const { workspaceScope, brainSessionId, checkoutId } = intent;
+    if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() ||
+        this.env.AGENT_RUNTIME.idFromName(brainSessionId).toString() !== this.ctx.id.toString())
+      throw new Error("Private Plan authority unavailable");
+    const { requestId, restoration } = await validateSavedPlan(request);
+    const { workspaceId, runAttemptId, runId } = workspaceScope;
+    const sandboxId = await createSandboxId(workspaceId, runAttemptId);
+    const box = this.env.Sandbox.getByName(sandboxId);
+    const key = "checkout:plan:" + sandboxId;
+    const read = () => this.ctx.storage.get<PlanClaim>(key);
+    const custody = crypto.randomUUID();
+    const createdAt = Date.now();
+    const lease = await createSandboxLease({ owner: sessionId, workspaceScope, now: createdAt,
+      correlationId: "secure-api:" + sessionId });
+    const { leaseId, expiresAt } = lease;
+    const publisher = this.#originalPublisher();
+    const claim = await this.underSessionLock(async () => {
+      const prior = await read();
+      if (prior && prior.requestId !== requestId) throw new Error("Plan identity changed");
+      if (request.action === "lookup") {
+        if (prior?.state !== "published") throw new Error("No published Plan");
+        const row = await this.getExecutionSession(prior.receipt.sessionId);
+        if (!row?.planAccess || row.planAccess.generation !== prior.receipt.reservationId ||
+            row.lease.leaseId !== prior.receipt.leaseId || row.lease.expiresAt <= Date.now() ||
+            !sameWorkspaceScope(row.workspaceScope, workspaceScope)) throw new Error("Plan receipt expired");
+        return prior.receipt;
+      }
+      if (request.action === "stop") {
+        await this.ctx.storage.put(key, { requestId, custody, ...prior, state: "stopped" } satisfies PlanClaim);
+        if (prior) await box.terminateOriginal(prior.custody, prior.generation);
+        return null;
+      }
+      const bindings = await this.ctx.storage.list<PhysicalExecutionSessionRecord>({ prefix: EXECUTION_SESSION_KEY_PREFIX });
+      if (prior || !token || !/^sess_[0-9]+_[a-f0-9]{16}$/.test(sessionId) || [...bindings.values()].some(row => isQualificationRecord(row) ||
+          row.lease.owner === sessionId || workspaceLeaseKey(row.lease) === workspaceLeaseKey(lease)))
+        throw new Error("Plan attempt already used");
+      // Neither credentials nor patch bytes belong in the durable claim.
+      await this.ctx.storage.put(key, { requestId, custody, state: "preparing" } satisfies PlanClaim);
+      await this.ctx.storage.sync();
+      await box.claimPlan(secret, sandboxId, custody, checkoutId, expiresAt, { leaseId, requestId });
+      return undefined;
+    });
+    if (claim !== undefined) return claim;
+    if (request.action !== "acquire") throw new Error("Plan acquisition required");
+    const { generation, root } = await box.startOriginal(custody);
+    const confirm = async () => {
+      const current = await read();
+      if (current?.state !== "preparing" || current.custody !== custody || current.requestId !== requestId ||
+          current.generation !== generation || expiresAt <= Date.now()) throw new Error("Plan acquisition revoked");
+    };
+    await this.underSessionLock(async () => {
+      const current = await read();
+      if (current?.state !== "preparing" || current.custody !== custody || root !== workspaceScope.root)
+        throw new Error("Plan startup revoked");
+      await this.ctx.storage.put(key, { ...current, generation });
+    });
+    await prepareSavedPlan(box, { intent, restoration, patch: request.patch, gitToken: request.gitToken,
+      custody, generation, requestId, deadline: Math.min(expiresAt, Date.now() + 90_000), confirm });
+    await confirm();
+    const receipt = SavedPlanReceiptSchema.parse({ sessionId, requestId, leaseId, sandboxId, expiresAt,
+      generation: lease.generation, reservationId: generation, headSha: intent.repository.authorizedCommitId,
+      treeSha: intent.snapshot.terminalTreeSha });
+    await publisher.publish({ source: "secure-agent-api", eventType: "runtime.plan.prepared",
+      idempotencyKey: "plan:" + requestId + ":" + generation, payloadSchemaVersion: 1,
+      payload: { ...receipt, runId, checkoutId, artifactId: intent.snapshot.artifactId,
+        patchSha256: intent.snapshot.patchSha256, byteLength: intent.snapshot.byteLength, baseTreeSha: intent.baseTreeSha } });
+    return this.underSessionLock(async () => {
+      await confirm();
+      const planAccess = { generation, leaseId };
+      await box.publishPlan(custody, planAccess);
+      await confirm();
+      await this.ctx.storage.put({
+        [key]: { requestId, custody, generation, state: "published", receipt } satisfies PlanClaim,
+        [this.getExecutionSessionKey(sessionId)]: { runId, taskId: "brain-session-" + brainSessionId,
+          repoPath: ".", workspaceScope, createdAt, expiresAt, token, lease, planAccess } satisfies RuntimeSessionRecord,
+      });
+      await this.ctx.storage.sync();
+      await this.scheduleExecutionSessionAlarm();
+      return receipt;
+    });
+  }
+
   async storeExecutionSession(
     sessionId: string,
     session: RuntimeSessionRecord,
@@ -1931,7 +2016,7 @@ export class AgentRuntime extends DurableObject<Env> {
   ): Promise<void> {
     this.assertProductPlane();
     const scope = issuance;
-    if (session.originalCheckout || sessionId.startsWith("sess_oc_") !== !!scope ||
+    if (session.planAccess || session.originalCheckout || sessionId.startsWith("sess_oc_") !== !!scope ||
         session.lease.sandboxId.startsWith("oc-") !== !!scope)
       throw new Error("Invalid original issuance");
     const incomingDomain = session.executionDomain ? snapshotExecutionDomain(session.executionDomain) : undefined;
@@ -1979,6 +2064,15 @@ export class AgentRuntime extends DurableObject<Env> {
           objectId: this.env.Sandbox.idFromName(lease.sandboxId).toString() };
         await this.originalBox(session).issueOriginal(lease.sandboxId, lease.leaseId, scope.checkoutId,
           Math.min(session.expiresAt, lease.expiresAt));
+      }
+      if (existing?.planAccess) throw new Error("Private Plan lease is immutable");
+      if (!scope && !incomingDomain) {
+        const { workspaceId, runAttemptId } = session.workspaceScope;
+        if (!sameWorkspaceScope(session.workspaceScope, session.lease.workspaceScope) ||
+            session.lease.sandboxId !== await createSandboxId(workspaceId, runAttemptId, session.lease.generation))
+          throw new Error("Invalid workspace lease");
+        const first = await createSandboxId(workspaceId, runAttemptId);
+        await this.env.Sandbox.getByName(first).registerOrdinary();
       }
       // Session API updates cannot supply or transplant physical command proof.
       const { nativeWorkspace: _workspace, nativeCommand: _command, nativeCheckout: _checkout,
@@ -2122,6 +2216,9 @@ export class AgentRuntime extends DurableObject<Env> {
       this.getExecutionSessionKey(sessionId),
     );
     if (!session || isQualificationRecord(session) || isRetiredExecutionSession(session) || session.cleanupInProgress) return null;
+    if (session.planAccess && (session.planAccess.leaseId !== session.lease.leaseId ||
+        !await this.env.Sandbox.getByName(session.lease.sandboxId).verifyPlan(session.planAccess)))
+      throw new Error("Private Plan generation unavailable");
     const domain = await validExecutionDomain(session);
     if ((session.executionDomain || session.lease.executionDomainDigest) && !domain) return null;
     if (domain?.domain === "legioncode_native") await resolveNativeSandbox(this.env.NativeSandbox, session.lease, session.nativeSandboxBinding);
@@ -2309,6 +2406,8 @@ export class AgentRuntime extends DurableObject<Env> {
         if (owner.activeTask && !owner.reservationId) throw new Error("Original reservation missing");
         const stopped = await this.env.Sandbox.get(id).terminateOriginal(original.lease.leaseId, owner.reservationId);
         await this.#resolveStopped(original, stopped);
+      } else if (original.planAccess) {
+        await this.env.Sandbox.getByName(sandboxId).closePlan(original.planAccess);
       } else await destroySandboxWithTimeout(sandbox, SANDBOX_DESTROY_TIMEOUT_MS);
       for (const [, session] of group) {
         this.workspaceRuntimes.delete(workspaceLeaseKey(session.lease));

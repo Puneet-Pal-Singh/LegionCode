@@ -157,8 +157,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   async registerOrdinary() {
     await this.withLifecycleLock(async () => {
       if (this.originalOnly) throw new Error("Checkout attempt already claimed");
-      this.ctx.storage.kv.put("checkout:ordinary", true);
-      await this.ctx.storage.sync();
+      if (!this.ctx.storage.kv.get("checkout:ordinary")) {
+        this.ctx.storage.kv.put("checkout:ordinary", true);
+        await this.ctx.storage.sync();
+      }
     });
   }
 
@@ -347,13 +349,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   async execIfRunning(
     argv: string[],
     options: ToolboxCommandExecutionOptions = {},
+    access?: PlanAccess,
   ) {
-    if (this.originalOnly) throw new Error("Original lease required");
-    return this.#executeRunning(argv, options);
-  }
-
-  async execPlan(access: PlanAccess, argv: string[], options: ToolboxCommandExecutionOptions = {}) {
-    this.verifyPlan(access);
+    if (access) this.verifyPlan(access);
+    else if (this.originalOnly) throw new Error("Original lease required");
     return this.#executeRunning(argv, options);
   }
 
@@ -743,7 +742,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   async closePlan(access: PlanAccess) {
     const owner = this.#original;
-    if (!owner?.plan || owner.plan.leaseId !== access.leaseId || owner.generation !== access.generation)
+    if (!owner?.plan || (owner.phase !== "published" && owner.phase !== "closed") ||
+        owner.plan.leaseId !== access.leaseId || owner.generation !== access.generation)
       throw new Error("Plan cleanup mismatch");
     await this.#stopContainer(owner.leaseId, access.generation);
   }

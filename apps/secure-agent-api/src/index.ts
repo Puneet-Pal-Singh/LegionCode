@@ -1,6 +1,6 @@
 export { EnvironmentOutbound } from "./runtime/EnvironmentOutbound";
 export { DirectoryBackupGateway } from "@cloudflare/sandbox";
-import { CLOUD_FILESYSTEM_PATH } from "@repo/worker-protocol/private/cloud-filesystem";
+import { CLOUD_FILESYSTEM_PATH, SAVED_PLAN_PATH } from "@repo/worker-protocol/private/cloud-filesystem";
 import { handleCloudFilesystem } from "./api/CloudFilesystem";
 import { AgentRuntime } from "./core/AgentRuntime";
 import { Sandbox } from "./runtime/Sandbox";
@@ -15,7 +15,7 @@ import { NativeSandbox } from "./core/NativeSandbox";
 import { readNativeCheckoutDeployment } from "./core/NativeContainerDeploymentReader";
 import { LaunchRateLimiter } from "./runtime/LaunchRateLimiter";
 import {
-  handleCreateSession,
+  handleCreateSession, handleSavedPlan,
   handleOriginalCheckout,
   handleNativeCheckoutBootstrap,
   handleNativeCheckoutSnapshot,
@@ -206,6 +206,11 @@ export default {
             response = await handleCreateSession(request, stub);
           }
         }
+      } else if (url.pathname === SAVED_PLAN_PATH && request.method === "POST") {
+        response = enforceInternalServiceBinding(request, env) ??
+          await handleSavedPlan(request, stub, env.INTERNAL_RUNTIME_EVENT_SECRET!.trim(), async () =>
+            await enforceLaunchSafetyForRoute(request, env, "session_create") ??
+            await enforceLaunchSafetyForRoute(request, env, "execute_task"));
       } else if (url.pathname === "/api/v1/session/original-checkout" && request.method === "POST") {
         const denied = enforceInternalServiceBinding(request, env)
           ?? await enforceLaunchSafetyForRoute(request, env, "session_create")

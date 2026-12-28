@@ -1,3 +1,4 @@
+import { publishedSandbox } from "../plugins/git/SavedPlan";
 import { clonePinnedWorkspace } from "@repo/git-service/pinned-checkout";
 import { CloudInspectionResultSchema, archivePrefix, CloudFilesystemRequestSchema, type CloudFilesystemRequest } from "@repo/worker-protocol/private/cloud-filesystem";
 import type { Env } from "../index";
@@ -57,6 +58,7 @@ async function inspect(request: Request, env: Env, runtime: Record<string, unkno
   const { target, operation } = input;
   if (operation.kind === "describe" || operation.kind === "ssh") return new Response(null, { status: 400 });
   let box: Box;
+  let access: import("../runtime/Sandbox").PlanAccess | undefined;
   let root: string;
   if (target.kind === "checkout") {
     const auth = await authorizeSessionRequest(request, runtime, target.sessionId);
@@ -68,6 +70,7 @@ async function inspect(request: Request, env: Env, runtime: Record<string, unkno
         !/^\/home\/sandbox\/checkouts\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(workspaceScope.root))
       return new Response(null, { status: 409 });
     root = workspaceScope.root;
+    access = auth.session.planAccess;
     box = env.Sandbox.getByName(lease.sandboxId);
   } else {
     root = source;
@@ -103,7 +106,7 @@ async function inspect(request: Request, env: Env, runtime: Record<string, unkno
     ? ["-I", "/opt/legioncode/cloud-desktop.py", root, JSON.stringify(operation)]
     : reviewArgs(root, target, operation);
   const executable = operation.kind === "desktop" ? "python3" : "setpriv";
-  const result = await runSafeCommand(box, {
+  const result = await runSafeCommand(access ? publishedSandbox(box, access) : box, {
     command: executable, args, borrowedLease: true, timeoutMs: 15000, toolName: "environment." + operation.kind,
   }, [executable]);
   if (result.exitCode !== 0) {
