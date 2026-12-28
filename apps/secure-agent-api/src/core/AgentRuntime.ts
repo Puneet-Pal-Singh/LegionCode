@@ -1919,6 +1919,19 @@ export class AgentRuntime extends DurableObject<Env> {
     );
   }
 
+  // Session rows and Plan claims are separate durable owners. Check both directions
+  // under the same session lock, including retired bindings and spent attempts.
+  async #assertPlanUnbound(lease: SandboxExecutionLease) {
+    const bindings = await this.ctx.storage.list<PhysicalExecutionSessionRecord>({ prefix: EXECUTION_SESSION_KEY_PREFIX });
+    const attempt = workspaceLeaseKey(lease);
+    for (const [key, row] of bindings) {
+      if (isQualificationRecord(row) || key === this.getExecutionSessionKey(lease.owner) ||
+          row.lease.owner === lease.owner || workspaceLeaseKey(row.lease) === attempt ||
+          workspaceLeaseKey(row) === attempt)
+        throw new Error("Plan attempt already bound");
+    }
+  }
+
   #assertPlanLaunch() {
     if (isEmergencyModeActive(this.env)) throw new Error("Plan launch suspended");
   }
@@ -1962,15 +1975,15 @@ export class AgentRuntime extends DurableObject<Env> {
       if (request.action === "stop") {
         if (prior) await this.#closePlan(sandboxId, prior);
         else {
+          await this.#assertPlanUnbound(lease);
           await this.ctx.storage.put(key, { requestId, custody, state: "stopped" } satisfies PlanClaim);
           await this.ctx.storage.sync();
         }
         return null;
       }
-      const bindings = await this.ctx.storage.list<PhysicalExecutionSessionRecord>({ prefix: EXECUTION_SESSION_KEY_PREFIX });
-      if (prior || !token || !/^sess_[0-9]+_[a-f0-9]{16}$/.test(sessionId) || [...bindings.values()].some(row => isQualificationRecord(row) ||
-          row.lease.owner === sessionId || workspaceLeaseKey(row.lease) === workspaceLeaseKey(lease)))
+      if (prior || !token || !/^sess_[0-9]+_[a-f0-9]{16}$/.test(sessionId))
         throw new Error("Plan attempt already used");
+      await this.#assertPlanUnbound(lease);
       this.#assertPlanLaunch();
       // Neither credentials nor patch bytes belong in the durable claim.
       await this.ctx.storage.put(key, { requestId, custody, state: "preparing" } satisfies PlanClaim);
@@ -2076,6 +2089,7 @@ export class AgentRuntime extends DurableObject<Env> {
       if (current?.state !== "verified" || current.custody !== custody || current.requestId !== requestId ||
           current.generation !== generation || current.planAccess.accessId !== planAccess.accessId)
         throw new Error("Plan publication revoked");
+      await this.#assertPlanUnbound(lease);
       this.#assertPlanLaunch();
       await box.publishPlan(custody, planAccess);
       try {
@@ -2140,6 +2154,10 @@ export class AgentRuntime extends DurableObject<Env> {
     if (incomingDomain && (session.lease.owner !== sessionId || session.runId !== incomingDomain.scope.runId))
       throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
     await this.underSessionLock(async () => {
+      const { workspaceId, runAttemptId } = session.workspaceScope;
+      const first = await createSandboxId(workspaceId, runAttemptId);
+      if (await this.ctx.storage.get<PlanClaim>("checkout:plan:" + first))
+        throw new Error("Checkout attempt reserved for saved Plan");
       const bindings = await this.ctx.storage.list<PhysicalExecutionSessionRecord>({ prefix: EXECUTION_SESSION_KEY_PREFIX });
       if ([...bindings.values()].some(isQualificationRecord)) throw new Error("QUALIFICATION_PLANE_ONLY");
       for (const record of bindings.values()) {
@@ -2180,11 +2198,9 @@ export class AgentRuntime extends DurableObject<Env> {
       }
       if (existing?.planAccess) throw new Error("Private Plan lease is immutable");
       if (!scope && !incomingDomain) {
-        const { workspaceId, runAttemptId } = session.workspaceScope;
         if (!sameWorkspaceScope(session.workspaceScope, session.lease.workspaceScope) ||
             session.lease.sandboxId !== await createSandboxId(workspaceId, runAttemptId, session.lease.generation))
           throw new Error("Invalid workspace lease");
-        const first = await createSandboxId(workspaceId, runAttemptId);
         await this.env.Sandbox.getByName(first).registerOrdinary();
       }
       // Session API updates cannot supply or transplant physical command proof.
