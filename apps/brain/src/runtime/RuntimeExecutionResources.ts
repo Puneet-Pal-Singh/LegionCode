@@ -284,6 +284,14 @@ async function prepareOwnedRuntimeResources(
       await prepared.verifyReady();
       assertCanDispatch();
     }
+    const ordinaryBuild = !native && !prepared && payload.input.mode === "build";
+    let workspaceBootstrapper = prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper;
+    if (ordinaryBuild) {
+      const service = workspaceBootstrapper;
+      if (!(service instanceof WorkspaceBootstrapService))
+        throw new DomainError("BUILD_CHECKOUT_UNAVAILABLE", "Build checkout verification is unavailable.", 503, false, payload.correlationId);
+      workspaceBootstrapper = { bootstrap: request => service.bootstrap(request, { assertCanDispatch }) };
+    }
     if (!native && !prepared && payload.input.mode === "plan") {
       onPhase?.("environment-bootstrap");
       const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
@@ -492,7 +500,7 @@ async function prepareOwnedRuntimeResources(
         reviewedGit: native ? undefined : reviewedGitClient(env, userId, sessionId, claimedCheckout,
           resolveActiveCheckout,
           () => resolveCommitIdentityForStoredOAuthSession(env, userId), attemptSignal),
-        workspaceBootstrapper: !native ? prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper : {
+        workspaceBootstrapper: !native ? workspaceBootstrapper : {
           async bootstrap({ runId: requestedRunId, repositoryContext }) {
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||
               repositoryContext.repo?.toLowerCase() !== repoName || repositoryContext.branch !== selected.branch ||
@@ -517,7 +525,7 @@ async function prepareOwnedRuntimeResources(
         ...(artifacts ? {
           runEventListener: (event: Parameters<typeof artifacts.handleEvent>[0]) => artifacts.handleEvent(event),
         } : {}),
-        ...(prepared ? {
+        ...(prepared || ordinaryBuild ? {
           bootstrapInterruption: {
             attemptSignal,
             settle: store => settleBuildStop(store, "Build stopped during checkout verification."),
