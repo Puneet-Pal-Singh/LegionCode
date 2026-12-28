@@ -115,6 +115,7 @@ export class RuntimeKernel {
   >();
   private readonly unsafeWorkspaces = new Set<string>();
   private readonly pendingInterrupts = new Map<string, string>();
+  private readonly interruptedAnswers = new Map<string, Promise<void> | null>();
   private readonly executions = new Map<string, Promise<StartTurnResult>>();
   private readonly preparedTurns = new Map<string, PreparedTurn>();
   private readonly activeContexts = new Map<
@@ -229,6 +230,12 @@ export class RuntimeKernel {
     this.executions.set(prepared.turn.id, execution);
     try {
       return await execution;
+    } catch (error) {
+      // Keep only the right to finish an interrupted Native answer. The
+      // prepared executor and its workspace must still be retired below.
+      if (!prepared.delegated && prepared.executionSignal.aborted && prepared.lifecycle.hasPendingAnswer)
+        this.interruptedAnswers.set(prepared.turn.id, null);
+      throw error;
     } finally {
       this.executions.delete(prepared.turn.id);
       this.executionControllers.delete(prepared.turn.id);
@@ -524,6 +531,25 @@ export class RuntimeKernel {
       );
     }
     if (lifecycle.isTerminalDecided) return;
+
+    const retry = this.interruptedAnswers.get(turnId);
+    if (retry !== undefined) {
+      if (retry) return retry;
+      const settlement = (async () => {
+        try {
+          await this.settleArtifacts(turnId, lifecycle, this.artifactSettlements.get(turnId) ?? null,
+            true, false, "worker_not_quiescent");
+          await lifecycle.interrupt(reason);
+          this.interruptedAnswers.delete(turnId);
+          this.pendingInterrupts.delete(turnId);
+        } catch (error) {
+          this.interruptedAnswers.set(turnId, null);
+          throw error;
+        }
+      })();
+      this.interruptedAnswers.set(turnId, settlement);
+      return settlement;
+    }
 
     this.pendingInterrupts.set(turnId, reason);
     this.executionControllers
