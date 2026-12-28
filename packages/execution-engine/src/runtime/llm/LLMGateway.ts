@@ -1,4 +1,6 @@
 import type { CoreMessage } from "ai";
+import { readNativeDispatch } from "../engine/KernelAgenticProvider.js";
+import { LLMUnusableResponseError, UsageSettlementError } from "./ProviderUsageErrors.js";
 import type { NativeProviderRequests } from "./NativeProviderRequests.js";
 import { observeProviderRequest } from "./ObserveProviderRequest.js";
 import type { BudgetPolicy } from "../cost/BudgetManager.js";
@@ -30,6 +32,8 @@ import { describeLLMFailure } from "./LLMFailureDiagnostic.js";
 
 import { estimateInputUsage, estimateRequest, pricedReceipt, reconcileFailureUsage, reconcileUsage } from "./RequestAccounting.js";
 
+export { LLMUnusableResponseError, UsageSettlementError };
+
 const DEFAULT_COMPLETION_TOKENS = 500;
 const DEFAULT_TEXT_TIMEOUT_MS = 20_000;
 
@@ -47,14 +51,6 @@ export interface LLMGatewayDependencies {
   pricingResolver: IPricingResolver;
   providerCapabilityResolver?: ProviderCapabilityResolver;
   transcriptPartNormalizer?: TranscriptPartNormalizer;
-}
-
-/** Settlement failures must bypass transport recovery, including storage timeouts. */
-export class UsageSettlementError extends Error {
-  constructor(cause: unknown) {
-    super("Provider usage settlement failed", { cause });
-    this.name = "UsageSettlementError";
-  }
 }
 
 export class LLMTimeoutError extends Error {
@@ -78,43 +74,6 @@ export class LLMTimeoutError extends Error {
   }
 }
 
-export class LLMUnusableResponseError extends Error {
-  readonly providerId: string;
-  readonly modelId: string;
-  readonly anomalyCode: string;
-  readonly finishReason?: string;
-  readonly statusCode?: number;
-  readonly usage?: LLMUsage;
-
-  constructor(input: {
-    providerId: string;
-    modelId: string;
-    anomalyCode: string;
-    finishReason?: string;
-    statusCode?: number;
-    usage?: LLMUsage;
-  }) {
-    const {
-      providerId,
-      modelId,
-      anomalyCode,
-      finishReason,
-      statusCode,
-      usage,
-    } = input;
-    super(
-      `[llm/gateway] Unusable response from ${providerId}:${modelId} (${anomalyCode})`,
-    );
-    this.name = "LLMUnusableResponseError";
-    this.providerId = providerId;
-    this.modelId = modelId;
-    this.anomalyCode = anomalyCode;
-    this.finishReason = finishReason;
-    this.statusCode = statusCode;
-    this.usage = usage;
-  }
-}
-
 export class LLMGateway implements ILLMGateway {
   private readonly transcriptPartNormalizer: TranscriptPartNormalizer;
 
@@ -127,11 +86,13 @@ export class LLMGateway implements ILLMGateway {
   async generateText(req: LLMTextRequest): Promise<LLMTextResponse> {
     req.signal?.throwIfAborted();
     this.assertProviderCapabilities(req);
+    // Snapshot the bound context before budget I/O and retain it through late settlement.
+    const nativeRequest = readNativeDispatch(req.context) ? { ...req } : undefined;
     const estimatedUsage = this.estimateUsage(req);
     await this.preflight(req, estimatedUsage);
     req.signal?.throwIfAborted();
     this.assertPricingAllowed(req.context, estimatedUsage);
-    const requestWithIdempotency = this.withIdempotencyKey(
+    const requestWithIdempotency = nativeRequest ?? this.withIdempotencyKey(
       req,
       req.context.idempotencyKey ??
         this.createIdempotencyKey(),
@@ -484,7 +445,9 @@ export class LLMGateway implements ILLMGateway {
       req.context.idempotencyKey ??
       this.createIdempotencyKey();
 
+    const nativeDispatch = readNativeDispatch(req.context);
     const event: CostEvent = {
+      ...(nativeDispatch ? { nativeDispatch } : {}),
       eventId: crypto.randomUUID(),
       idempotencyKey,
       runId: req.context.runId,

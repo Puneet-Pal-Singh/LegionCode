@@ -6,7 +6,7 @@ import type {
   ReasoningEffort,
 } from "@repo/shared-types";
 import type { LLMUsage } from "../cost/index.js";
-import type { TranscriptPart } from "@repo/platform-protocol";
+import type { RunAttemptId, ThreadId, TranscriptPart, TurnId } from "@repo/platform-protocol";
 import type { ProviderTranscriptPart } from "./TranscriptPartNormalizer.js";
 
 export type LLMPhase = "planning" | "task" | "synthesis" | "memory";
@@ -19,6 +19,15 @@ export type LLMExecutionReliabilityTier =
   | "baseline"
   | "hardened";
 export type LLMExecutionLatencyTier = "slow" | "standard" | "fast";
+
+/** Bound to one native provider attempt. Run and session stay on the ledger event. */
+export interface NativeDispatchScope {
+  readonly threadId: ThreadId;
+  readonly turnId: TurnId;
+  readonly runAttemptId: RunAttemptId;
+  readonly dispatchSequence: number;
+  readonly retryCount: number;
+}
 
 export interface LLMCallContext {
   runId: string;
