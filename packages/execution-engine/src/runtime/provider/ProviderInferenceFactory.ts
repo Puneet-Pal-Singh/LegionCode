@@ -45,6 +45,7 @@ export interface ProviderInferenceConfiguration {
   readonly transport: ProviderModelTransport;
   readonly endpoint: string;
   readonly apiKey: string;
+  readonly fetch?: typeof globalThis.fetch;
   readonly defaultModel?: string;
   readonly headers?: Record<string, string>;
 }
@@ -52,30 +53,30 @@ export interface ProviderInferenceConfiguration {
 export function createProviderInferenceAdapter(
   config: ProviderInferenceConfiguration,
 ): ProviderAdapter {
-  const { providerId, apiKey, defaultModel, endpoint } = config;
+  const { providerId, apiKey, defaultModel, endpoint, fetch } = config;
   switch (config.transport) {
     case "openai-responses":
       return deferredAdapter(providerId, async () => {
         const { OpenAIResponsesAdapter } = await transports["openai-responses"]();
-        return new OpenAIResponsesAdapter({ providerId, apiKey, defaultModel, endpoint });
+        return new OpenAIResponsesAdapter({ providerId, apiKey, defaultModel, fetch, endpoint });
       });
     case "anthropic-messages":
       return deferredAdapter(providerId, async () => {
         const { AnthropicMessagesAdapter } = await transports["anthropic-messages"]();
-        return new AnthropicMessagesAdapter({ providerId, apiKey, defaultModel, endpoint });
+        return new AnthropicMessagesAdapter({ providerId, apiKey, defaultModel, fetch, endpoint });
       });
     case "openai-chat-completions": {
       const headers = config.headers && { ...config.headers };
       return deferredAdapter(providerId, async () => {
         const { OpenAIAdapter } = await transports["openai-chat-completions"]();
-        return new OpenAIAdapter({ providerId, apiKey, defaultModel, baseURL: toOpenAICompatibleBaseURL(endpoint), headers });
+        return new OpenAIAdapter({ providerId, apiKey, defaultModel, fetch, baseURL: toOpenAICompatibleBaseURL(endpoint), headers });
       });
     }
     case "google-generative":
       if (!apiKey?.trim()) throw new ProviderError("google", "Missing Google API key");
       return deferredAdapter(providerId, async () => {
         const { GoogleAdapter } = await transports["google-generative"]();
-        return new GoogleAdapter({ providerId, apiKey, defaultModel, baseURL: endpoint });
+        return new GoogleAdapter({ providerId, apiKey, defaultModel, fetch, baseURL: endpoint });
       });
     default:
       throw new ProviderError(
