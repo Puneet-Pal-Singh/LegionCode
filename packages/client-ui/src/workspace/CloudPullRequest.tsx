@@ -41,8 +41,8 @@ export function CloudPullRequest({ target, close }: { target: CloudDraftTarget; 
     return () => request.abort();
   }, [target]);
 
-  const link = result.match(/^\[(Draft PR #\d+)\]\((https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)\)(.*)$/);
-  return <EnvironmentDialog title="Create GitHub draft PR" width={740}
+  const link = result.match(/^\[((?:Draft )?PR #\d+)\]\((https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)\)(.*)$/);
+  return <EnvironmentDialog title={link ? "GitHub pull request" : "Create GitHub draft PR"} width={740}
     close={close} closeDisabled={publishing} hideFooter={!result}>
     {result ? <p role="status">{link ? <><a className="underline" target="_blank" rel="noreferrer"
       href={link[2]}>{link[1]}</a>{link[3]}</> : result}</p> :

@@ -30,6 +30,14 @@ export async function reviewPairedDraft(
   if (workspace && (!workspaceId || !client.publishHostedWorkspaceDraft))
     return "Workspace draft publication is unavailable. Your changes are still saved.";
   const turnId = TurnIdSchema.parse(turn);
+  if (workspace) {
+    // The summary can still be refreshing, or another client may have published.
+    const summary = await client.getSessionPullRequests(sessionId, signal);
+    if (summary.sessionId !== sessionId || summary.status !== "available")
+      return "Couldn’t check for an existing pull request. Refresh the summary before trying again.";
+    const published = summary.pullRequests.find(pr => pr.publishedTurnId === turnId);
+    if (published) return "[PR #" + published.number + "](" + published.url + ")";
+  }
   const { diff } = await client.getTurnDiff({ turnId });
   if (!diff?.files.length || !diff.patch || diff.turnId !== turnId ||
     diff.startSnapshot.phase !== "start" || diff.terminalSnapshot.phase !== "terminal")

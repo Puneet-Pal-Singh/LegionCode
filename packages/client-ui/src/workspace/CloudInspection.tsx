@@ -63,7 +63,7 @@ export function useCloudInspection(target?: CheckoutInspector) {
     setResults(last => ({ scope, stats: { ...(last?.scope === scope ? last.stats : {}), [index]: { additions, deletions, truncated, branch } } }));
   }, [scope]);
   const value = useMemo<Controller | null>(() => client && account && repository && sessionId ? {
-    inspect, sessionId, repository, reviewDraft, preview: !runId, selected: panel?.index,
+    inspect, sessionId, turnId, repository, reviewDraft, preview: !runId, selected: panel?.index,
     desktopStatus: panel?.index === null ? desktopStatus :
       desktopStatus === "connected" ? "closed" : desktopStatus === "connecting" ? undefined : desktopStatus,
     stats: results?.scope === scope ? results.stats : {},
@@ -71,7 +71,7 @@ export function useCloudInspection(target?: CheckoutInspector) {
       if (index === null && panel?.index !== null) report("connecting");
       select({ index, name, scope, returnFocus });
     },
-  } : null, [client, account, sessionId, reviewDraft, inspect, repository, runId, panel, results, scope, desktopStatus, report]);
+  } : null, [client, account, sessionId, turnId, reviewDraft, inspect, repository, runId, panel, results, scope, desktopStatus, report]);
   return {
     draftDialog: draft && draft.client === client && draft.sessionId === sessionId &&
       draft.workspaceId === workspaceId && draft.turnId === turnId && draft.runId === runId &&
