@@ -47,7 +47,7 @@ export default function AgentChatPanel({
           <button
             onClick={toggleLeft}
             aria-label="Show sidebar"
-            className="hidden hover:text-white lg:block"
+            className="hover:text-white"
           >
             <PanelLeft size={16} />
           </button>
@@ -58,7 +58,7 @@ export default function AgentChatPanel({
           <button
             onClick={toggleRight}
             aria-label="Toggle workspace tools"
-            className="hidden size-7 place-items-center rounded-md hover:bg-white/10 hover:text-white lg:grid"
+            className="grid size-7 place-items-center rounded-md hover:bg-white/10 hover:text-white"
           >
             <PanelRight size={16} />
           </button>

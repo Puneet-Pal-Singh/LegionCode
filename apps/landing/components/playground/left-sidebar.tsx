@@ -99,7 +99,7 @@ export default function LeftSidebar({
       aria-label="Workspace navigation"
       className="flex h-full flex-col overflow-hidden bg-black text-[13px] text-zinc-300"
     >
-      <div className="hidden h-10 shrink-0 items-center gap-2 px-3 text-zinc-400 lg:flex">
+      <div className="flex h-10 shrink-0 items-center gap-2 px-3 text-zinc-400">
         <button
           className="rounded-md bg-zinc-800 p-1.5 text-zinc-100 hover:bg-zinc-700"
           onClick={hide}

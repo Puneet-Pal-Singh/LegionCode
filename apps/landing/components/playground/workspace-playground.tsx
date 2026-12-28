@@ -8,7 +8,7 @@ import LeftSidebar from "./left-sidebar";
 import ReviewPanel, { type Panel } from "./review-panel";
 import { tasks, type DemoRun, type RunStatus } from "./mock-tasks";
 
-export default function WorkspacePlayground() {
+export default function WorkspacePlayground({ compact }: { compact: boolean }) {
   const [history, setHistory] = useState([
     tasks.findIndex((t) => t.preview === "incidents"),
   ]);
@@ -19,6 +19,12 @@ export default function WorkspacePlayground() {
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [left, setLeft] = useState(true);
   const [right, setRight] = useState(true);
+  // In two-pane layouts the sidebar and the tools share the space beside chat.
+  const showSidebar = left && !(compact && right);
+  function revealSidebar() {
+    setLeft(true);
+    if (compact) setRight(false);
+  }
   const [view, setView] = useState<"Projects" | "Activity">("Activity");
   const workspace = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(false);
@@ -36,8 +42,8 @@ export default function WorkspacePlayground() {
   const task = tasks[active];
   useEffect(() => {
     const observer = new IntersectionObserver(
-      ([entry]) => setVisible(entry.intersectionRatio >= 0.3),
-      { threshold: 0.3 },
+      ([entry]) => setVisible(entry.isIntersecting),
+      { rootMargin: "-64px 0px -64px 0px" },
     );
     if (workspace.current) observer.observe(workspace.current);
     return () => observer.disconnect();
@@ -128,7 +134,7 @@ export default function WorkspacePlayground() {
       className="flex h-full overflow-hidden rounded-2xl border border-white/20 bg-[#0c0c0e] text-[13px] text-zinc-200 [&_button:enabled]:cursor-pointer [&_summary]:list-none [&_summary::-webkit-details-marker]:hidden"
     >
       <div
-        hidden={!left}
+        hidden={!showSidebar}
         className="w-[clamp(248px,22vw,340px)] border-r border-white/10"
       >
         <LeftSidebar
@@ -157,15 +163,15 @@ export default function WorkspacePlayground() {
             updateStatus={updateStatus}
             open={open}
             select={select}
-            toggleLeft={left ? undefined : () => setLeft(true)}
+            toggleLeft={showSidebar ? undefined : revealSidebar}
             toggleRight={() => setRight(!right)}
           />
         ) : (
           <div className="relative flex h-full flex-col overflow-y-auto bg-black px-4 sm:px-8">
-            {!left && (
+            {!showSidebar && (
               <button
-                className="absolute top-4 left-4 hidden text-zinc-400 hover:text-white lg:block"
-                onClick={() => setLeft(true)}
+                className="absolute top-4 left-4 text-zinc-400 hover:text-white"
+                onClick={revealSidebar}
                 aria-label="Show sidebar"
               >
                 <PanelLeft size={16} />
@@ -178,7 +184,7 @@ export default function WorkspacePlayground() {
         )}
       </div>
       {task && (
-        <div hidden={!right} className="w-[37%] min-w-0">
+        <div hidden={!right} className="w-[37%] min-w-[310px]">
           <ReviewPanel
             key={active}
             task={task}

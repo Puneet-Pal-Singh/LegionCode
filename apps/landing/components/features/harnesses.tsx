@@ -162,7 +162,7 @@ function HarnessBoard({
 export default function Harnesses() {
   const [active, choose] = useState(harnesses[0]);
   return (
-    <section className="flex flex-col lg:py-24">
+    <section className="flex flex-col md:pt-16 lg:py-24">
       <div
         id="integrations"
         className="mb-7 grid scroll-mt-20 items-end gap-4 max-lg:border-t max-lg:border-white/10 max-lg:pt-14 lg:mb-10 lg:grid-cols-2 lg:gap-5"

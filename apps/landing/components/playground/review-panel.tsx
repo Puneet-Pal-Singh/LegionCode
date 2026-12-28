@@ -67,7 +67,7 @@ export default function ReviewPanel({
   return (
     <section
       aria-label="Workspace tools"
-      className="flex h-full min-h-0 flex-col overflow-hidden border-white/10 bg-[#0c0c0e] lg:border-l"
+      className="flex h-full min-h-0 flex-col overflow-hidden border-white/10 bg-[#0c0c0e] border-l"
     >
       <div className="flex h-12 shrink-0 items-center gap-1 border-b border-white/10 px-2">
         {(Object.keys(tabs) as Panel[]).map((tab) => {
