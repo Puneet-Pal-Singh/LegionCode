@@ -1,7 +1,7 @@
 import { DesktopSavedReads } from "./DesktopSavedRead";
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
-  WorkerAdmission, AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
+  WorkerAdmission, AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudDestinationToast, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
   ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   SubagentWorkspace, WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, useRightSidebarWidth,
@@ -328,6 +328,14 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const cloudError = sessions.error ?? (sidebarOpen ? null : actionError);
 
   return <>
+    {active && !session && captured?.phase === "destination-rejected" && captured.error &&
+      <CloudDestinationToast message={captured.error}
+        onDismiss={() => handoff.dismissDestinationError(captured.draft.id)}
+        onReload={() => {
+          setDestination(undefined);
+          refreshDestination(n => n + 1);
+          void sessions.reload();
+        }} />}
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
       <DesktopSavedReads thread={session ? "cloud/" + session.id : undefined} scope={viewKey} show={setRightOpen}>
@@ -399,14 +407,8 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                 message="Your kept message belongs to an existing cloud task."
                 remediation="Open that task to send the unchanged message explicitly."
                 actionLabel="Open kept task" onOpen={() => sessions.selectSession(pendingWelcome.session!.id)} /> : null}
-              {captured?.phase === "cancelled" && !captured.session && captured.error ? <ChatErrorNotice
-                message={captured.error} remediation="Your draft is unchanged. Check GitHub access and the selected Cloud project."
-                actionLabel="Reload destination" onOpen={() => {
-                  setDestination(undefined);
-                  refreshDestination(n => n + 1);
-                  void sessions.reload();
-                }} /> : captured?.phase === "repository-mismatch" ? <ChatErrorNotice message={captured.error ?? "The selected repository or branch changed."}
-                actionLabel="New task" onOpen={() => createNewChat()} /> : captured?.error && captured.phase !== "creation-unconfirmed"
+              {captured?.phase === "repository-mismatch" ? <ChatErrorNotice message={captured.error ?? "The selected repository or branch changed."}
+                actionLabel="New task" onOpen={() => createNewChat()} /> : captured?.error && captured.phase !== "creation-unconfirmed" && captured.phase !== "destination-rejected"
                 ? <ChatErrorNotice message={captured.error} remediation={captured.phase === "cancelled"
                     ? "Review your draft before sending." : "The unchanged message is retained. Confirm delivery before sending another prompt."}
                   actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}

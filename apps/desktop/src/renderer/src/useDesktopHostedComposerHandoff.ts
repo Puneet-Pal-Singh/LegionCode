@@ -7,7 +7,7 @@ import type { DesktopHostedConversationController } from "./DesktopHostedConvers
 import type { HostedSessionCreationInput } from "./useDesktopHostedSessions";
 
 export type HostedComposerCapturePhase = "creating" | "creation-unconfirmed" | "waiting" |
-  "submitting" | "unconfirmed" | "accepted" | "cancelled" | "repository-mismatch";
+  "submitting" | "unconfirmed" | "accepted" | "cancelled" | "destination-rejected" | "repository-mismatch";
 export interface HostedComposerCapture {
   readonly draft: HostedNativeDraft;
   readonly selection: Readonly<BYOKResolution>;
@@ -218,8 +218,15 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     }).catch((error: unknown) => {
       if (isCurrent()) {
         capture.automatic = false;
-        capture.phase = isCloudDestinationError(error) ? "cancelled" : "creation-unconfirmed";
-        capture.error = error instanceof Error ? error.message : "Task creation is unconfirmed. Reload or retry the same creation request.";
+        if (isCloudDestinationError(error)) {
+          if (capture.phase !== "cancelled") {
+            capture.phase = "destination-rejected";
+            capture.error = capture.navigation === owner.navigation ? error.message : null;
+          }
+        } else {
+          capture.phase = "creation-unconfirmed";
+          capture.error = error instanceof Error ? error.message : "Task creation is unconfirmed. Reload or retry the same creation request.";
+        }
         publish();
       }
       return false;
@@ -333,9 +340,16 @@ export function useDesktopHostedComposerHandoff(options: Options) {
       return current.current === owner && capture && sameTask(capture, session) && locked(capture)
         ? capture.session! : session;
     },
+    dismissDestinationError: (draftId: string) => {
+      const capture = owner.welcome;
+      if (!isCurrent() || capture?.phase !== "destination-rejected" || capture.draft.id !== draftId) return;
+      capture.error = null;
+      publish();
+    },
     relinquishAutomaticHandoffOnNavigation: (): void => {
       if (!isCurrent()) return;
       owner.navigation += 1;
+      if (owner.welcome?.phase === "destination-rejected") owner.welcome.error = null;
       if (owner.welcome) owner.welcome.automatic = false;
     },
   };
