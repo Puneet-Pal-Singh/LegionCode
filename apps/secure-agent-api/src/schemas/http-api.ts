@@ -1,4 +1,5 @@
-import { OriginalRestoreSchema, RestorePatchSchema, type OriginalRestore } from "./original-restore";
+import { SavedPlanIntentSchema, savedPlanCheckoutId, savedPlanRequestId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { PlanRestoreSchema, OriginalRestoreSchema, RestorePatchSchema, type OriginalRestore } from "./original-restore";
 import { NativeSandboxPhysicalBindingSchema } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitAuthorizationSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
   NativeCheckoutSnapshotOperationSchema, NativeRetainedArtifactReadAuthorizationSchema } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -119,12 +120,15 @@ export async function verifyOriginalRestore(params: unknown, reservationId: stri
   const { restoration, patch, workspaceScope } = parsed.data;
   // Compare schema-ordered values, independent of storage or JSON key order.
   if (JSON.stringify(restoration) !== JSON.stringify(OriginalRestoreSchema.parse(issued))) return null;
+  if (!await matchesPatch(restoration, patch)) return null;
+  return { evidence: restoration, patch, workspaceScope };
+}
+
+async function matchesPatch(restoration: OriginalRestore, patch: string) {
   const bytes = new TextEncoder().encode(patch);
   if (bytes.length !== restoration.snapshot.byteLength) return null;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  if (Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") !== restoration.snapshot.patchSha256)
-    return null;
-  return { evidence: restoration, patch, workspaceScope };
+  return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") === restoration.snapshot.patchSha256;
 }
 
 const originalReference = OriginalCheckoutScopeSchema.extend({
@@ -139,11 +143,15 @@ export const OriginalCheckoutRequestSchema = z.discriminatedUnion("action", [
   originalReference.extend({ action: z.literal("inspect") }),
 ]).refine(input => {
   if (input.action !== "issue" || !input.restoration) return true;
-  const { snapshot, checkoutId, runAttemptId } = input.restoration;
+  return matchesRestoreScope(input, input.restoration);
+}, "Restoration does not belong to this checkout");
+
+function matchesRestoreScope(input: OriginalCheckoutScope, restoration: OriginalRestore) {
+  const { snapshot, checkoutId, runAttemptId } = restoration;
   return checkoutId === input.checkoutId && runAttemptId === input.workspaceScope.runAttemptId &&
     snapshot.userId === input.userId && snapshot.workspaceId === input.workspaceScope.workspaceId &&
     snapshot.threadId === input.workspaceScope.threadId && snapshot.baseCommitSha === input.repository.authorizedCommitId;
-}, "Restoration does not belong to this checkout");
+}
 export type OriginalCheckoutRequest = z.infer<typeof OriginalCheckoutRequestSchema>;
 export const OriginalCheckoutReadySchema = originalReference.extend({
   state: z.literal("ready"), reservationId: z.string().uuid(),
@@ -441,3 +449,26 @@ export const ChatAppendRequestSchema = z
   );
 
 export type ChatAppendRequest = z.infer<typeof ChatAppendRequestSchema>;
+
+const planRequest = z.object({ intent: SavedPlanIntentSchema }).strict();
+export const SavedPlanRequestSchema = z.discriminatedUnion("action", [
+  planRequest.extend({ action: z.literal("acquire"), patch: RestorePatchSchema.or(z.literal("")),
+    gitToken: z.string().min(1).max(4096).regex(/^[!-~]+$/) }),
+  planRequest.extend({ action: z.literal("lookup") }),
+  planRequest.extend({ action: z.literal("stop") }),
+]);
+export type SavedPlanRequest = z.infer<typeof SavedPlanRequestSchema>;
+
+export async function validateSavedPlan(request: SavedPlanRequest) {
+  const { workspaceScope, checkoutId, userId, brainSessionId, repository, snapshot, baseTreeSha } = request.intent;
+  const { root: _root, ...scope } = workspaceScope;
+  const restoration = PlanRestoreSchema.parse({ snapshot, baseTreeSha, checkoutId, runAttemptId: scope.runAttemptId });
+  const owner = OriginalCheckoutScopeSchema.parse({ version: 2, workspaceScope: scope,
+    checkoutId, userId, brainSessionId, repository });
+  if (!matchesRestoreScope(owner, restoration) ||
+      (snapshot.byteLength === 0 && !await matchesPatch(restoration, "")) ||
+      checkoutId !== await savedPlanCheckoutId(scope.workspaceId, scope.runAttemptId) ||
+      (request.action === "acquire" && !await matchesPatch(restoration, request.patch)))
+    throw new Error("Saved Plan binding mismatch");
+  return { restoration, requestId: await savedPlanRequestId(request.intent) };
+}

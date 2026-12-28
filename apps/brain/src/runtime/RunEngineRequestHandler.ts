@@ -224,6 +224,20 @@ function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmi
 
 export class RunEngineRequestHandler {
   private readonly lifecycleStore: LifecycleEventStore;
+  // Only the current creator can confirm. Eviction loses this authority.
+  private readonly preparingPlans = new Map<string, { turnId: string; check(): void; stop(): Promise<void> }>();
+
+  confirmSavedPlan(requestId: string | null) {
+    const owner = requestId && this.preparingPlans.get(requestId);
+    if (!owner) return new Response(null, { status: 409 });
+    try {
+      owner.check();
+      return new Response(null, { status: 204, headers: { "X-Plan-Confirmation": requestId } });
+    } catch {
+      return new Response(null, { status: 409 });
+    }
+  }
+
   private readonly turnToRunMap = new Map<string, string>();
   private readonly turnRuntimeIdentities = new Map<
     string,
@@ -554,6 +568,10 @@ export class RunEngineRequestHandler {
     });
 
     const target = this.nativeStopTarget(durableIdentity);
+    for (const owner of this.preparingPlans.values()) {
+      // A failed physical Stop cannot invalidate the persisted interrupt.
+      if (owner.turnId === payload.turnId) await owner.stop().catch(target.reportUnresolved);
+    }
     const receipt = await acknowledgePersistedNativeStop({
       ...target,
       admission,
@@ -1622,7 +1640,12 @@ export class RunEngineRequestHandler {
         startupPhase = "workspace-scope";
         const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, nativeCredentials,
           receipt => { preparationCleanup = receipt; }, assertCanStartCheckout, attemptController.signal,
-          phase => { startupPhase = phase; });
+          phase => { startupPhase = phase; }, (requestId, stop) => {
+            assertCanStartCheckout();
+            if (this.preparingPlans.has(requestId)) throw new Error("Plan preparation already active");
+            this.preparingPlans.set(requestId, { turnId, check: assertCanStartCheckout, stop });
+            return () => { this.preparingPlans.delete(requestId); };
+          });
         const taskCheckoutLifecycle = resources.checkoutLifecycle;
         const editArtifactCoordinator = resources.artifacts;
         let titleOperation: Promise<unknown> | undefined;

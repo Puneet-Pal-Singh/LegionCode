@@ -401,4 +401,5 @@ export function parseNativeCheckoutReadyEvidence(value: unknown): NativeCheckout
 }
 
 // Shared private checkout operations used before handing the workspace to the agent.
+export * from "./saved-plan.js";
 export { archivePrefix, CLOUD_FILESYSTEM_PATH, type CloudFilesystemRequest } from "./cloud-filesystem.js";

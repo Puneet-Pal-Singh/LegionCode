@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 import {
   buildRuntimeEventSignatureBase,
   formatRuntimeEventSignature,
@@ -25,6 +27,8 @@ export interface RuntimeEventPublisher {
   publish(event: InternalRuntimeEventRequest): Promise<void>;
 }
 
+export class PlanProducerDenied extends Error {}
+
 export class InternalRuntimeEventClient implements RuntimeEventPublisher {
   private readonly now: () => number;
 
@@ -32,8 +36,33 @@ export class InternalRuntimeEventClient implements RuntimeEventPublisher {
     this.now = config.now ?? (() => Date.now());
   }
 
+  async confirmPlan(runId: string, requestId: string) {
+    const rawBody = JSON.stringify({ runId, requestId });
+    const timestamp = String(this.now());
+    const response = await this.config.brain.fetch(BRAIN_RUNTIME_EVENT_URL, {
+      method: "POST", redirect: "manual", body: rawBody,
+      headers: {
+        "Content-Type": "application/json", "X-Plan-Confirmation": "1",
+        [INTERNAL_RUNTIME_EVENT_TIMESTAMP_HEADER]: timestamp,
+        [INTERNAL_RUNTIME_EVENT_SIGNATURE_HEADER]: await signRuntimeEvent(this.config.secret, timestamp, rawBody),
+      },
+    });
+    if (!response.redirected && response.status === 409) throw new PlanProducerDenied("Plan producer revoked");
+    if (response.redirected || response.status !== 204 || response.headers.get("X-Plan-Confirmation") !== requestId)
+      throw new Error("Plan producer unavailable");
+  }
+
+  async lookupPlan(event: InternalRuntimeEventRequest) {
+    if (event.eventType !== "runtime.plan.prepared") throw new Error("Plan receipt required");
+    await this.send(event, true);
+  }
+
   async publish(event: InternalRuntimeEventRequest): Promise<void> {
-    const rawBody = JSON.stringify(event);
+    await this.send(event, false);
+  }
+
+  private async send(event: InternalRuntimeEventRequest, lookup: boolean) {
+    const rawBody = JSON.stringify(lookup ? { lookup: event } : event);
     const timestamp = String(this.now());
     const signature = await signRuntimeEvent(
       this.config.secret,
@@ -43,7 +72,9 @@ export class InternalRuntimeEventClient implements RuntimeEventPublisher {
     const startedAt = Date.now();
     const response = await this.config.brain.fetch(BRAIN_RUNTIME_EVENT_URL, {
       method: "POST",
+      ...(event.eventType === "runtime.plan.prepared" ? { redirect: "manual" as const } : {}),
       headers: {
+        ...(lookup ? { "X-Plan-Receipt": "lookup" } : {}),
         "Content-Type": "application/json",
         [INTERNAL_RUNTIME_EVENT_TIMESTAMP_HEADER]: timestamp,
         [INTERNAL_RUNTIME_EVENT_SIGNATURE_HEADER]: signature,
@@ -51,6 +82,15 @@ export class InternalRuntimeEventClient implements RuntimeEventPublisher {
       body: rawBody,
     });
 
+    if (event.eventType === "runtime.plan.prepared") {
+      const inserted = response.status === 202 && !lookup;
+      if (response.redirected || (!inserted && response.status !== 200) || !z.object({
+        accepted: z.literal(true), inserted: z.literal(inserted), status: z.literal("processed"),
+        eventId: z.string().min(1), receipt: z.unknown().refine(value => isDeepStrictEqual(value, event)),
+      }).strict().safeParse(await response.json()).success)
+        throw new Error("Saved Plan completion unconfirmed");
+      return;
+    }
     if (!response.ok) {
       console.error(
         `[runtime-event/client] eventType=${formatLogValue(event.eventType)} idempotencyKey=${formatLogValue(event.idempotencyKey)} runId=${formatLogValue(readPayloadString(event.payload, "runId") ?? "missing")} sessionId=${formatLogValue(readPayloadString(event.payload, "sessionId") ?? "missing")} status=failed httpStatus=${response.status} elapsedMs=${Date.now() - startedAt}`,

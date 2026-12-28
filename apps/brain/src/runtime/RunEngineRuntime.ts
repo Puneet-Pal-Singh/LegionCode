@@ -137,6 +137,9 @@ export class RunEngineRuntime extends DurableObject {
       return requestHandler.handleThreadInputSteerRequest(request);
     }
 
+    if (url.pathname === "/plan/confirm" && request.method === "POST")
+      return requestHandler.confirmSavedPlan(request.headers.get("X-Plan-Confirmation"));
+
     if (url.pathname === "/scope" && request.method === "GET") {
       return requestHandler.handleWorkspaceScopeRequest(request);
     }

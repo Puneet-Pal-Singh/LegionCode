@@ -12,7 +12,7 @@ import { SessionNativeArtifactCommitRequestSchema, SessionNativeBootstrapRequest
  */
 
 import {
-  SessionCreateRequestSchema,
+  SessionCreateRequestSchema, SavedPlanRequestSchema,
   OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema, OriginalCheckoutIssuedSchema,
   type OriginalCheckoutScope,
   SessionResumeRequestSchema,
@@ -72,6 +72,7 @@ const SESSION_TTL_MS = 3600000;
 const EXECUTION_NOT_IMPLEMENTED_CODE = "EXECUTION_NOT_IMPLEMENTED";
 
 interface SessionRecord {
+  planAccess?: import("../runtime/Sandbox").PlanAccess;
   originalCheckout?: { scope: OriginalCheckoutScope; state: "issued" | "starting" | "ready";
     reservationId?: string; activeTask?: string; objectId: string; sequence: number;
     setup: "fresh" | "cloning" | "cloned" | "branching" | "complete" | "failed" };
@@ -532,6 +533,29 @@ function getExecutionLogSource(
   return undefined;
 }
 
+export async function handleSavedPlan(request: Request, runtime: Pick<AgentRuntime, "savedPlan">,
+  secret: string, authorizeLaunch: () => Promise<Response | null>) {
+  const parsed = SavedPlanRequestSchema.safeParse(await request.json().catch(() => null));
+  const sessions = new URL(request.url).searchParams.getAll("session");
+  if (!parsed.success || sessions.length !== 1 || sessions[0] !== parsed.data.intent.brainSessionId)
+    return errorResponse("Invalid saved Plan request", "INVALID_REQUEST", 400);
+  try {
+    // Read and Stop without credentials. Only verified, unpublished custody needs promotion.
+    if (parsed.data.action !== "acquire") {
+      const result = await runtime.savedPlan(secret, parsed.data);
+      if (!result || !("requiresLaunch" in result))
+        return jsonResponse(result ?? { stopped: true }, 200, { "Cache-Control": "private, no-store" });
+    }
+    const denied = await authorizeLaunch();
+    if (denied) return denied;
+    const receipt = await runtime.savedPlan(secret, parsed.data, generateSessionId(), generateToken());
+    if (!receipt || "requiresLaunch" in receipt) throw new Error("Plan publication incomplete");
+    return jsonResponse(receipt, 200, { "Cache-Control": "private, no-store" });
+  } catch {
+    return errorResponse("Saved Plan unavailable or unconfirmed", "PLAN_UNAVAILABLE", 409);
+  }
+}
+
 export async function handleOriginalCheckout(request: Request, runtime: RuntimeStub): Promise<Response> {
   const parsed = OriginalCheckoutRequestSchema.safeParse(await request.json().catch(() => null));
   const sessions = new URL(request.url).searchParams.getAll("session");
@@ -737,6 +761,7 @@ export async function handleBorrowSession(
       catch { return errorResponse("Original Native platform evidence unavailable", "NATIVE_BOOTSTRAP_PROVENANCE_REQUIRED", 409); }
     }
     return jsonResponse({
+      ...(session.planAccess ? { reservationId: session.planAccess.generation } : {}),
       ...(nativeCheckoutReady ? { nativeCheckoutReady } : {}),
       ...(nativeGitIdentity ? { nativeGitIdentity } : {}),
       sessionId,
@@ -744,7 +769,9 @@ export async function handleBorrowSession(
       expiresAt: session.expiresAt,
       lease: session.lease,
       ...(session.nativeSandboxBinding ? { nativeSandboxBinding: session.nativeSandboxBinding } : {}),
-    }, 200);
+    }, 200, session.planAccess ? {
+      "Cache-Control": "private, no-store", "X-Plan-Reservation": session.planAccess.generation,
+    } : undefined);
   } catch (error) {
     const message = sanitizeUnknownError(error);
     console.error(`[api/session/borrow] Failed: ${sanitizeLogText(message)}`);
@@ -1033,6 +1060,8 @@ export async function handleResumeSession(
       return errorResponse("Original checkout requires borrowing", "SESSION_BORROW_REQUIRED", 409);
     const rawSession =
       await getRuntimeSessionStore(runtime)?.getExecutionSession(sessionId);
+    if (rawSession?.planAccess)
+      return errorResponse("Saved Plan requires original borrowing", "SESSION_BORROW_REQUIRED", 409);
     if (
       rawSession &&
       (!(await matchesStoredDomain(request, rawSession, domain)) ||
@@ -1374,7 +1403,7 @@ export async function handleExecuteTask(
       result: executionResult,
     });
 
-    if (executionResult.status === "sandbox_unavailable" && !marked && !borrowedLease &&
+    if (executionResult.status === "sandbox_unavailable" && !auth.session.planAccess && !marked && !borrowedLease &&
       executionResult.error?.code !== "NATIVE_COMMAND_CLOSURE_UNKNOWN" && executionResult.nativeCommandClosure?.state !== "unknown") {
       await replaceDeadLease(runtime, sessionId, auth.session);
     }

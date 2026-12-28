@@ -1,3 +1,5 @@
+import { SAVED_PLAN_PATH, SavedPlanIntentSchema, SavedPlanReceiptSchema, SavedPlanReservationSchema, savedPlanLeaseId, savedPlanCheckoutId, savedPlanRequestId,
+  type SavedPlanIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import { CLOUD_FILESYSTEM_PATH, type CloudFilesystemRequest } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 export { archivePrefix } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -93,7 +95,14 @@ export class SecureExecutionSessionRecoveryError extends Error {
   }
 }
 
+export type RegisterPlan = (requestId: string, stop: () => Promise<void>) => () => void;
+export interface PlanGuard {
+  register: RegisterPlan;
+  check(): void;
+}
+
 export interface SecureExecutionSessionHandle {
+  readonly reservationId?: string;
   readonly nativeSandboxBinding?: NativeSandboxPhysicalBinding;
   readonly sessionId: string;
   readonly token: string;
@@ -182,6 +191,58 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     }
   }
 
+  acquireSavedPlan(input: { intent: SavedPlanIntent; patch: string; guard: PlanGuard }, gitToken: string) {
+    if (this.sessionPromise || this.reference || this.executionDomain || this.nativeCheckoutIntent || !gitToken)
+      throw new Error("Fresh unsigned Plan required");
+    this.originalPromise = this.prepareSavedPlan(input.intent, input.patch, input.guard, gitToken);
+    this.sessionPromise = this.originalPromise;
+    return this.originalPromise;
+  }
+
+  private async prepareSavedPlan(raw: SavedPlanIntent, patch: string, guard: PlanGuard, gitToken: string) {
+    const intent = SavedPlanIntentSchema.parse(raw);
+    const requestId = await savedPlanRequestId(intent);
+    if (intent.brainSessionId !== this.brainSessionId || this.runId !== intent.workspaceScope.runId ||
+        Object.entries(intent.workspaceScope).some(([key, value]) =>
+          this.workspaceScope[key as keyof SecureExecutionWorkspaceScope] !== value))
+      throw new Error("Saved Plan scope changed");
+    const send = async (action: "lookup" | "acquire" | "stop") => {
+      const body = JSON.stringify({ action, intent, ...(action === "acquire" ? { patch, gitToken } : {}) });
+      if (action !== "stop") guard.check();
+      const response = await fetchWithTimeout(this.env.SECURE_API,
+        "http://internal" + SAVED_PLAN_PATH + "?session=" + encodeURIComponent(this.brainSessionId), {
+          method: "POST", redirect: "manual", body,
+          headers: { "Content-Type": "application/json", "X-Internal-Runtime-Secret": this.requireInternalSecret() },
+        }, action === "acquire" ? DEFAULT_EXECUTION_TIMEOUT_MS : CHECKOUT_PREFLIGHT_TIMEOUT_MS);
+      if (response.status !== 200 || response.redirected) throw new Error("Saved Plan unavailable");
+      return await response.json();
+    };
+    const unregister = guard.register(requestId, async () => {
+      z.object({ stopped: z.literal(true) }).strict().parse(await send("stop"));
+    });
+    try {
+      let result = await send("lookup");
+      if (z.object({ absent: z.literal(true), requestId: z.literal(requestId) }).strict().safeParse(result).success) {
+        try { result = await send("acquire"); }
+        catch { result = await send("lookup"); }
+      }
+      const receipt = SavedPlanReceiptSchema.parse(result);
+      guard.check();
+      if (receipt.requestId !== requestId || receipt.headSha !== intent.repository.authorizedCommitId ||
+          receipt.treeSha !== intent.snapshot.terminalTreeSha || receipt.expiresAt <= Date.now())
+        throw new Error("Saved Plan receipt mismatch");
+      this.reference = { secureSessionId: receipt.sessionId, leaseId: LeaseIdSchema.parse(receipt.leaseId),
+        sandboxId: receipt.sandboxId, generation: receipt.generation };
+      const handle = await this.readOriginal(false, undefined, receipt.reservationId);
+      guard.check();
+      if (handle.expiresAt !== receipt.expiresAt || receipt.expiresAt <= Date.now())
+        throw new Error("Saved Plan lease mismatch");
+      return handle;
+    } finally {
+      unregister();
+    }
+  }
+
   async acquire(): Promise<SecureExecutionSessionHandle> {
     if (!this.sessionPromise) {
       this.sessionPromise = this.createValidated();
@@ -209,7 +270,25 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     return handle;
   }
 
-  private async readOriginal(requireNativeBootstrap = false, observeNativeGitIdentity?: true): Promise<
+  private parsePlanBorrow(body: unknown, reference: PersistedSecureExecutionSessionReference, reservation: string | null) {
+    const { workspaceId, threadId, turnId, runAttemptId, root } = this.workspaceScope;
+    const reservationId = SavedPlanReservationSchema.parse(reservation);
+    if (savedPlanLeaseId(reservationId) !== reference.leaseId)
+      throw new Error("Saved Plan physical generation changed");
+    return SecureExecutionSessionResponseSchema.omit({ nativeSandboxBinding: true }).extend({
+      reservationId: z.literal(reservationId),
+      lease: SecureExecutionSessionResponseSchema.shape.lease.omit({ executionDomainDigest: true }).extend({
+        owner: z.literal(reference.secureSessionId), correlationId: z.literal("secure-api:" + reference.secureSessionId),
+        expiresAt: z.number().int().positive(), mutationMode: z.literal("serialized"),
+        workspaceScope: z.object({
+          runId: z.literal(this.runId), threadId: z.literal(threadId), workspaceId: z.literal(workspaceId),
+          turnId: z.literal(turnId), runAttemptId: z.literal(runAttemptId), root: z.literal(root),
+        }).strict(),
+      }).strict(),
+    }).strict().refine(value => value.expiresAt === value.lease.expiresAt).parse(body);
+  }
+
+  private async readOriginal(requireNativeBootstrap = false, observeNativeGitIdentity?: true, reservationId?: string): Promise<
     SecureExecutionSessionHandle & { nativeCheckoutReady?: unknown; nativeGitIdentity?: unknown }
   > {
     const reference = this.reference;
@@ -219,11 +298,16 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
       );
     }
     await this.validateReferenceDomain();
+    // A resumed saved Plan has the deterministic checkout root even without the acquisition receipt.
+    const savedPlan = !!reservationId || (!this.executionDomain && !reference.secureSessionId.startsWith("sess_oc_") &&
+      this.workspaceScope.root === canonicalTaskCheckoutRoot(await savedPlanCheckoutId(
+        this.workspaceScope.workspaceId, this.workspaceScope.runAttemptId)));
     const response = await fetchWithTimeout(
       this.env.SECURE_API,
       `http://internal/api/v1/session/${encodeURIComponent(reference.secureSessionId)}/borrow?session=${encodeURIComponent(this.brainSessionId)}`,
       {
         method: "POST",
+        ...(savedPlan ? { redirect: "manual" as const } : {}),
         headers: {
           "Content-Type": "application/json",
           "X-Internal-Runtime-Secret": this.requireInternalSecret(),
@@ -244,13 +328,18 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
       },
       DEFAULT_EXECUTION_TIMEOUT_MS,
     );
-    if (!response.ok) {
+    if (!response.ok || (savedPlan && (response.status !== 200 || response.redirected))) {
       throw new Error(
         "The original secure checkout session is unavailable for Git borrowing",
       );
     }
     const body = await parseJsonResponse(response);
-    const handle = SecureExecutionSessionResponseSchema.parse(body);
+    const physical = savedPlan ? response.headers.get("X-Plan-Reservation") : null;
+    if (reservationId && physical !== null && physical !== reservationId)
+      throw new Error("Saved Plan reservation mismatch");
+    const handle = savedPlan
+      ? this.parsePlanBorrow(body, reference, reservationId ?? physical)
+      : SecureExecutionSessionResponseSchema.parse(body);
     const nativeCheckoutReady = requireNativeBootstrap && body && typeof body === "object" && "nativeCheckoutReady" in body
       ? body.nativeCheckoutReady : undefined;
     await this.validateDomainHandle(handle);

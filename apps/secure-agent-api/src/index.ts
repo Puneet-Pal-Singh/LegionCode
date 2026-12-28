@@ -8,14 +8,14 @@ import { SandboxCapacity } from "./runtime/SandboxCapacity";
 import { AGENT_DRAFT_PATH } from "@repo/shared-types";
 import { handleAgentDraft } from "./api/AgentDraft";
 import {
-  NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
+  SAVED_PLAN_PATH, NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
   NATIVE_CHECKOUT_SNAPSHOT_PATH,
 } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { NativeSandbox } from "./core/NativeSandbox";
 import { readNativeCheckoutDeployment } from "./core/NativeContainerDeploymentReader";
 import { LaunchRateLimiter } from "./runtime/LaunchRateLimiter";
 import {
-  handleCreateSession,
+  handleCreateSession, handleSavedPlan,
   handleOriginalCheckout,
   handleNativeCheckoutBootstrap,
   handleNativeCheckoutSnapshot,
@@ -206,6 +206,11 @@ export default {
             response = await handleCreateSession(request, stub);
           }
         }
+      } else if (url.pathname === SAVED_PLAN_PATH && request.method === "POST") {
+        response = enforceInternalServiceBinding(request, env) ??
+          await handleSavedPlan(request, stub, env.INTERNAL_RUNTIME_EVENT_SECRET!.trim(), async () =>
+            await enforceLaunchSafetyForRoute(request, env, "session_create") ??
+            await enforceLaunchSafetyForRoute(request, env, "execute_task"));
       } else if (url.pathname === "/api/v1/session/original-checkout" && request.method === "POST") {
         const denied = enforceInternalServiceBinding(request, env)
           ?? await enforceLaunchSafetyForRoute(request, env, "session_create")
