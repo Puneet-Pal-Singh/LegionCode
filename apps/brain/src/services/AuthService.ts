@@ -207,6 +207,7 @@ export async function withIssueAccess<T>(
             !Array.isArray(session.githubScopes) || resolveGitHubScopeBoundary({
               plugin: "github", action: "issue_get", persistedScopes: session.githubScopes,
             })) return null;
+        if (!(Date.parse(session.expiresAt) > Date.now())) return null;
         return { link: session.githubLinkId, encrypted: session.encryptedToken };
       };
       const initial = await read();

@@ -26,7 +26,7 @@ import {
 } from "./RuntimeWorkspaceScope.js";
 
 export type RuntimeToolExecutionResult =
-  | { readonly kind: "completed"; readonly result: TaskResult }
+  | { readonly kind: "completed"; readonly result: TaskResult; readonly assertIssueRelease?: () => Promise<void> }
   | {
       readonly kind: "failed";
       readonly result: TaskResult;
@@ -164,6 +164,7 @@ export class RuntimeToolGateway {
       // Validation/cancellation may have yielded while final settlement sealed
       // creators. The executor independently rechecks its physical dispatch gate.
       if (this.dispatchSealed) throw new Error("Native tool dispatch is closed");
+      let assertIssueRelease: (() => Promise<void>) | undefined;
       const result = await definition.execute(toolInput, {
         execute: async (plugin, action, payload) => {
           if (action === "git_commit") {
@@ -217,12 +218,20 @@ export class RuntimeToolGateway {
             issueAccess = this.input.toolAuthorization?.takeIssueBinding(taskId, matcher, approval);
             if (!issueAccess || this.dispatchSealed || input.signal?.aborted)
               throw new Error("GitHub issue authorization is no longer current.");
+            const { assertCanRelease } = issueAccess;
+            assertIssueRelease = async () => {
+              await assertCanRelease();
+              if (this.dispatchSealed || input.signal?.aborted) throw new Error("Issue read stopped.");
+            };
           }
           try {
             return await this.input.executor.execute(plugin, action, payload, {
-              ...issueAccess,
+              ...(issueAccess && {
+                issueReadBinding: issueAccess.issueReadBinding,
+                assertCanDispatch: issueAccess.assertCanDispatch,
+              }),
               scope: this.input.scope.executionScope,
-              onOutput: input.onOutput,
+              onOutput: issueAccess ? undefined : input.onOutput,
               signal: input.signal,
             });
           } catch (error) {
@@ -265,6 +274,7 @@ export class RuntimeToolGateway {
             },
           };
         }
+        if (assertIssueRelease) throw new Error("GitHub issue response unavailable.");
         return this.failure(
           input.taskId,
           "executor_failed",
@@ -273,8 +283,10 @@ export class RuntimeToolGateway {
           runtimeFailure ?? undefined,
         );
       }
+      if (assertIssueRelease) await assertIssueRelease();
       return {
         kind: "completed",
+        ...(assertIssueRelease ? { assertIssueRelease } : {}),
         result: {
           taskId: input.taskId,
           status: "DONE",
@@ -283,10 +295,17 @@ export class RuntimeToolGateway {
         },
       };
     } catch (error) {
+      if (input.toolName === "github_issue_get" && input.signal?.aborted) {
+        return {
+          kind: "cancelled",
+          result: { taskId: input.taskId, status: "CANCELLED", completedAt: new Date() },
+        };
+      }
       return this.failure(
         input.taskId,
         "executor_failed",
-        error instanceof Error ? error.message : "Tool executor failed.",
+        input.toolName === "github_issue_get" ? "GitHub issue response unavailable." :
+          error instanceof Error ? error.message : "Tool executor failed.",
         false,
       );
     }

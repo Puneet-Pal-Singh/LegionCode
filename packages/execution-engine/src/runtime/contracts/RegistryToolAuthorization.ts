@@ -74,20 +74,28 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
   // A reused grant has no worker approval receipt. Keep its exact call binding
   // inside this turn and consume it only once, outside model-controlled input.
   private readonly issueReads = new Map<string, {
-    binding: string; matcherKey: string; revision: number; reused: boolean;
+    binding: string; matcherKey: string; revision: number;
+    checkGrant?: () => Promise<boolean>;
   }>();
 
   takeIssueBinding(callId: string, matcherKey: string, approval?: WorkerToolApproval | null) {
     const read = this.issueReads.get(callId);
     this.issueReads.delete(callId);
     if (!read || read.matcherKey !== matcherKey || read.revision !== (this.policies.revision?.() ?? 0) ||
-        (read.reused ? approval != null : !approval || approval.decidedBy !== this.authenticatedOwnerUserId ||
+        (read.checkGrant ? approval != null : !approval || approval.decidedBy !== this.authenticatedOwnerUserId ||
           approval.requestMetadata.issueReadBinding !== read.binding)) return undefined;
+    const assertCanDispatch = () => {
+      if (read.revision !== (this.policies.revision?.() ?? 0))
+        throw new Error("GitHub issue permissions changed.");
+    };
     return {
       issueReadBinding: read.binding,
-      assertCanDispatch: () => {
-        if (read.revision !== (this.policies.revision?.() ?? 0))
-          throw new Error("Permissions changed before GitHub issue dispatch.");
+      assertCanDispatch,
+      assertCanRelease: async () => {
+        if ((read.checkGrant && !await read.checkGrant()) ||
+            await this.grants?.issueReadBinding?.() !== read.binding)
+          throw new Error("GitHub issue access expired or changed.");
+        assertCanDispatch();
       },
     };
   }
@@ -197,22 +205,26 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (!resource || !grants) return mapAskDecision(decision, resolved, input, matcherKey);
 
     const { keys, workspaceEditKey } = await grantKeys(resource, input.run, grants.workspaceGrantedAt, revision);
-    const validAfter = new Date(Date.now() - grantMinutes * 60_000).toISOString();
-    const covered = await Promise.all(keys.map(key => grants.hasMatchingInChatGrant({
+    const checkGrant = (key: string) => grants.hasMatchingInChatGrant({
       threadId: input.run.threadId,
       workspaceId: input.run.workspaceId,
       userId: input.run.userId,
       matcherKey: key,
       workspaceEditKey,
-      validAfter,
-    })));
+      validAfter: new Date(Date.now() - grantMinutes * 60_000).toISOString(),
+    });
+    const coverage = () => Promise.all(keys.map(checkGrant));
+    const covered = await coverage();
     if (revision !== (this.policies.revision?.() ?? 0)) {
       return reject("tool_policy_denied", "Permissions changed while reviewing this action.");
     }
     const reused = covered.length > 0 && covered.every(Boolean);
     if (binding) {
       if (this.issueReads.has(callId)) return reject("tool_policy_denied", "Duplicate GitHub issue request.");
-      this.issueReads.set(callId, { binding, matcherKey, revision, reused });
+      this.issueReads.set(callId, {
+        binding, matcherKey, revision,
+        checkGrant: reused ? async () => (await coverage()).every(Boolean) : undefined,
+      });
     }
     if (reused) {
       return { status: "authorized", toolCall: resolved.toolCall };

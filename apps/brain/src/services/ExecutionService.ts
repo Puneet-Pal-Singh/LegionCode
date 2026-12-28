@@ -169,6 +169,7 @@ export class ExecutionService {
       );
     }
     const executionAction = normalizeExecutionAction(plugin, action);
+    const issueRead = plugin === "github" && executionAction === "issue_get";
     console.log(
       formatDiagnosticLogLine("execution/tool", "requested", {
         runId: this.runId,
@@ -181,7 +182,7 @@ export class ExecutionService {
 
     try {
       // Issue reads resolve their bound credential only after session acquisition.
-      if (plugin === "github" && executionAction === "issue_get") {
+      if (issueRead) {
         if (!options?.issueReadBinding || !options.assertCanDispatch)
           throw new Error("GitHub issue approval required.");
       } else {
@@ -203,6 +204,15 @@ export class ExecutionService {
         scope,
         operation,
       );
+      // A response may have been held across revocation. Never forward
+      // upstream issue errors, diagnostics or metadata to the generic mapper.
+      if (issueRead) {
+        options?.signal?.throwIfAborted();
+        if (!options?.assertCanDispatch || secureExecution.outcome.status !== "success" || secureExecution.outcome.error)
+          throw new Error("GitHub issue response unavailable.");
+        options.assertCanDispatch();
+        return { success: true, status: "success", output: secureExecution.outcome.output ?? "" };
+      }
       logExecutionFailure(
         this.runId,
         this.sessionId,
@@ -220,6 +230,10 @@ export class ExecutionService {
         ),
       );
     } catch (error) {
+      if (issueRead) {
+        if (options?.signal?.aborted) throw new DOMException("Issue read cancelled.", "AbortError");
+        throw new Error("GitHub issue response unavailable.");
+      }
       if (error instanceof SecureExecutionContractViolationError) {
         console.error(
           formatDiagnosticLogLine("execution/tool", "contract-violation", {
@@ -406,14 +420,22 @@ export class ExecutionService {
       if (!this.issueOwner) throw new Error("GitHub issue owner required.");
       // Keep the original request even if connection cleanup fails after dispatch.
       let started: Promise<SecureExecutionTaskResult> | undefined;
+      let issuedToken: string | undefined;
       await withIssueAccess(this.env, this.issueOwner, this.runId, access => {
         if (access.binding !== options?.issueReadBinding) return;
+        issuedToken = access.token;
         started = this.dispatchSecureTask(plugin, action, { ...payload, token: access.token },
           options, scope, operation, executionSession);
         void started.catch(() => undefined);
       });
       if (!started) throw new Error("GitHub issue access changed. Request approval again.");
-      return started;
+      const response = await started;
+      // Refresh between calls is safe. Do not release a page obtained with
+      // a credential which was replaced or revoked while the call was open.
+      const current = await withIssueAccess(this.env, this.issueOwner, this.runId, access =>
+        access.binding === options?.issueReadBinding && access.token === issuedToken);
+      if (!current) throw new Error("GitHub issue access changed.");
+      return response;
     }
     return this.dispatchSecureTask(plugin, action, payload, options, scope, operation, executionSession);
   }
@@ -589,7 +611,7 @@ export class ExecutionService {
                     sessionId: this.sessionId,
                     secureSessionId: executionSession.sessionId,
                     taskId,
-                    error: sanitizeUnknownError(recoveryError),
+                    error: options?.issueReadBinding ? "Issue recovery failed." : sanitizeUnknownError(recoveryError),
                   },
                 ),
               );
@@ -626,6 +648,7 @@ export class ExecutionService {
           res.status,
         );
       }
+      if (options?.issueReadBinding) return { outcome: executionResult, httpStatus: res.status };
       console.log(
         formatDiagnosticLogLine("execution/tool", "completed", {
           runId: this.runId,
@@ -642,6 +665,7 @@ export class ExecutionService {
       );
       return { outcome: executionResult, httpStatus: res.status };
     } catch (error) {
+      if (options?.issueReadBinding) throw new Error("GitHub issue request failed.");
       console.error(
         formatDiagnosticLogLine("execution/tool", "failed", {
           runId: this.runId,
