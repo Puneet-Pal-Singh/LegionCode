@@ -1,4 +1,5 @@
-import { SavedPlanIntentSchema, savedPlanCheckoutId, savedPlanRequestId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { SavedPlanIntentSchema, savedPlanRequestId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { SavedBuildIntentSchema, savedBuildRequestId, savedCheckoutId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { PlanRestoreSchema, OriginalRestoreSchema, RestorePatchSchema, type OriginalRestore } from "./original-restore";
 import { NativeSandboxPhysicalBindingSchema } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitAuthorizationSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
@@ -459,7 +460,26 @@ export const SavedPlanRequestSchema = z.discriminatedUnion("action", [
 ]);
 export type SavedPlanRequest = z.infer<typeof SavedPlanRequestSchema>;
 
+const buildRequest = z.object({ intent: SavedBuildIntentSchema }).strict();
+export const SavedBuildRequestSchema = z.discriminatedUnion("action", [
+  buildRequest.extend({ action: z.literal("prepare"), expiresAt: z.number().int().positive(),
+    patch: RestorePatchSchema.or(z.literal("")), gitToken: z.string().min(1).max(4096).regex(/^[!-~]+$/) }),
+  buildRequest.extend({ action: z.literal("lookup") }),
+  buildRequest.extend({ action: z.literal("stop") }),
+]);
+export type SavedBuildRequest = z.infer<typeof SavedBuildRequestSchema>;
+
+export async function validateSavedBuild(request: SavedBuildRequest) {
+  const restoration = await validateSavedBinding(request);
+  return { restoration, requestId: await savedBuildRequestId(request.intent) };
+}
+
 export async function validateSavedPlan(request: SavedPlanRequest) {
+  const restoration = await validateSavedBinding(request);
+  return { restoration, requestId: await savedPlanRequestId(request.intent) };
+}
+
+async function validateSavedBinding(request: SavedPlanRequest | SavedBuildRequest) {
   const { workspaceScope, checkoutId, userId, brainSessionId, repository, snapshot, baseTreeSha } = request.intent;
   const { root: _root, ...scope } = workspaceScope;
   const restoration = PlanRestoreSchema.parse({ snapshot, baseTreeSha, checkoutId, runAttemptId: scope.runAttemptId });
@@ -467,8 +487,8 @@ export async function validateSavedPlan(request: SavedPlanRequest) {
     checkoutId, userId, brainSessionId, repository });
   if (!matchesRestoreScope(owner, restoration) ||
       (snapshot.byteLength === 0 && !await matchesPatch(restoration, "")) ||
-      checkoutId !== await savedPlanCheckoutId(scope.workspaceId, scope.runAttemptId) ||
-      (request.action === "acquire" && !await matchesPatch(restoration, request.patch)))
-    throw new Error("Saved Plan binding mismatch");
-  return { restoration, requestId: await savedPlanRequestId(request.intent) };
+      checkoutId !== await savedCheckoutId(scope.workspaceId, scope.runAttemptId) ||
+      ("patch" in request && !await matchesPatch(restoration, request.patch)))
+    throw new Error(request.intent.mode === "plan" ? "Saved Plan binding mismatch" : "Saved Build binding mismatch");
+  return restoration;
 }
