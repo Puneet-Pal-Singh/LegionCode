@@ -102,7 +102,7 @@ export class AIService {
     tools?: Record<string, CoreTool>;
     signal?: AbortSignal;
     onVisibleDelta?: VisibleDeltaSink;
-  }): Promise<GenerateTextResult> {
+  }, fetch?: typeof globalThis.fetch): Promise<GenerateTextResult> {
     const selection = await resolveSelectionWithPreferences({
       providerId,
       modelId: model,
@@ -111,6 +111,7 @@ export class AIService {
         this.resolveModelSelection(selectedProviderId, selectedModelId),
     });
     return generateTextWithSelection({
+      fetch,
       onVisibleDelta,
       selection,
       defaultAdapter: this.adapter,
@@ -142,7 +143,7 @@ export class AIService {
     maxTokens,
     abortSignal,
     onUsage,
-  }: StructuredGenerationInput<T>): Promise<GenerateStructuredResult<T>> {
+  }: StructuredGenerationInput<T>, fetch?: typeof globalThis.fetch): Promise<GenerateStructuredResult<T>> {
     abortSignal?.throwIfAborted();
     const selection = await resolveSelectionWithPreferences({
       providerId,
@@ -158,14 +159,14 @@ export class AIService {
     });
     abortSignal?.throwIfAborted();
     if (configuration.kind === "responses") {
-      return createStructuredProviderInferenceAdapter(configuration.config).generate({
+      return createStructuredProviderInferenceAdapter({ ...configuration.config, fetch }).generate({
         messages, schema, model: configuration.model, temperature, onUsage,
         ...(maxTokens !== undefined ? { maxOutputTokens: maxTokens } : {}),
         ...(abortSignal ? { signal: abortSignal } : {}),
       });
     }
     const { config: sdkModelConfig, nativeStructured } = configuration;
-    const sdkModel = this.createSDKModel(sdkModelConfig);
+    const sdkModel = this.createSDKModel(sdkModelConfig, fetch);
 
     const usageContext = {
       provider: nativeStructured ? sdkModelConfig.provider : selection.runtimeProvider,
@@ -208,7 +209,7 @@ export class AIService {
     reasoningEffort,
     onFinish,
     onChunk,
-  }: ChatStreamInput): Promise<ReadableStream<Uint8Array>> {
+  }: ChatStreamInput, fetch?: typeof globalThis.fetch): Promise<ReadableStream<Uint8Array>> {
     const selection = await resolveSelectionWithPreferences({
       providerId,
       modelId: model,
@@ -217,6 +218,7 @@ export class AIService {
         this.resolveModelSelection(selectedProviderId, selectedModelId),
     });
     return createChatStreamWithSelection({
+      fetch,
       selection,
       defaultAdapter: this.adapter,
       env: this.env,
@@ -239,12 +241,13 @@ export class AIService {
     return this.adapter;
   }
 
-  private createSDKModel(config: SDKModelConfig) {
+  private createSDKModel(config: SDKModelConfig, fetch?: typeof globalThis.fetch) {
     const { provider, apiKey, baseURL, model } = config;
 
     if (provider === "anthropic-native") {
       const client = createAnthropic({
         apiKey,
+        fetch,
         baseURL,
       });
       return client(model);
@@ -253,6 +256,7 @@ export class AIService {
     if (provider === "google-native") {
       const client = createGoogleGenerativeAI({
         apiKey,
+        fetch,
         baseURL,
       });
       return client(model);
@@ -261,6 +265,7 @@ export class AIService {
     const client = createOpenAI({
       baseURL,
       apiKey,
+      fetch,
     });
 
     return client(model);

@@ -17,6 +17,7 @@ interface OpenAIResponsesConfig {
   endpoint: string;
   providerId: string;
   defaultModel?: string;
+  fetch?: typeof globalThis.fetch;
 }
 
 const OPENAI_RESPONSES_TIMEOUT_MS = 150_000;
@@ -94,11 +95,13 @@ type ResponsesToolDefinition = {
 export class OpenAIResponsesAdapter implements ProviderAdapter {
   readonly supportedModels: string[] = [];
   readonly provider: string;
+  private readonly send: typeof globalThis.fetch;
   private readonly apiKey: string;
   private readonly endpoint: string;
   private readonly defaultModel?: string;
 
   constructor(config: OpenAIResponsesConfig) {
+    this.send = config.fetch ?? ((input, init) => fetch(input, init));
     this.apiKey = config.apiKey;
     this.endpoint = config.endpoint;
     this.provider = config.providerId;
@@ -114,6 +117,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
     const raw = await requestResponsesCompletion({
       endpoint: this.endpoint,
       apiKey: this.apiKey,
+      send: this.send,
       body: buildResponsesRequestBody(params, model),
       signal: params.signal,
     });
@@ -152,6 +156,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
       const payload = parseResponsesPayload(await requestResponsesCompletion({
         endpoint: this.endpoint,
         apiKey: this.apiKey,
+        send: this.send,
         body: {
           ...buildResponsesRequestBody(params, model),
           text: { format: { type: "json_schema", name: "legioncode_response", schema: jsonSchema, strict: false } },
@@ -195,7 +200,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
     );
     try {
       if (controller.signal.aborted) throw new Error("aborted");
-      const response = await fetch(this.endpoint, {
+      const response = await this.send(this.endpoint, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${this.apiKey}`,
@@ -563,6 +568,7 @@ async function* readResponsesEvents(
 }
 
 async function requestResponsesCompletion(input: {
+  send: typeof globalThis.fetch;
   endpoint: string;
   apiKey: string;
   body: Record<string, unknown>;
@@ -584,7 +590,7 @@ async function requestResponsesCompletion(input: {
     OPENAI_RESPONSES_TIMEOUT_MS,
   );
   try {
-    const response = await fetch(input.endpoint, {
+    const response = await input.send(input.endpoint, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${input.apiKey}`,

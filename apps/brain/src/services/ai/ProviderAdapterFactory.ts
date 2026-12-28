@@ -85,6 +85,7 @@ export function createOpenAIAdapter(
   baseURL?: string,
   providerId = "openai",
   headers?: Record<string, string>,
+  fetch?: typeof globalThis.fetch,
 ): OpenAIAdapter {
   const resolved = resolveOpenAIKey(env, overrideApiKey);
 
@@ -94,6 +95,7 @@ export function createOpenAIAdapter(
     defaultModel: env.DEFAULT_MODEL,
     providerId,
     headers,
+    fetch,
   });
 }
 
@@ -106,10 +108,12 @@ export function createOpenAIAdapter(
 export function createAnthropicAdapter(
   env: Env,
   overrideApiKey?: string,
+  fetch?: typeof globalThis.fetch,
 ): AnthropicAdapter {
   const apiKey = resolveAnthropicKey(env, overrideApiKey);
 
   return new AnthropicAdapter({
+    fetch,
     apiKey,
     defaultModel: env.DEFAULT_MODEL,
   });
@@ -120,6 +124,7 @@ export function createGoogleAdapter(
   overrideApiKey?: string,
   baseURL?: string,
   providerId = "google",
+  fetch?: typeof globalThis.fetch,
 ): GoogleAdapter {
   const resolved = resolveProviderKey(
     "google-native",
@@ -129,6 +134,7 @@ export function createGoogleAdapter(
   );
 
   return new GoogleAdapter({
+    fetch,
     apiKey: resolved.apiKey,
     baseURL: baseURL ?? resolved.baseURL,
     defaultModel: env.DEFAULT_MODEL,
