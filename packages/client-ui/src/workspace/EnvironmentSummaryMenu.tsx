@@ -1,9 +1,10 @@
+import { SummaryGitActions } from "./GitActionSplit.js";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { InspectionContext, InspectionMenu } from "./CloudInspection.js";
 import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
 import { useSummaryContent } from "./SummaryContent.js";
 import { SummaryFiles } from "./SummaryFiles.js";
-import { SectionHeading, SummaryLoading, summaryRowClass, summaryActionClass, summaryIconClass, summarySectionsClass } from "./SummaryRows.js";
+import { SectionHeading, SummarySection, SummaryLoading, summaryRowClass, summaryActionClass, summaryIconClass, summarySectionsClass } from "./SummaryRows.js";
 import {
   useCallback,
   useContext,
@@ -22,7 +23,6 @@ import {
   ChevronDown,
   FileDiff,
   GitBranch,
-  GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -86,6 +86,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   const panelId = `environment-summary-${id}`;
   const tooltipId = `environment-summary-tooltip-${id}`;
   const [tooltipOpen, setTooltipOpen] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -109,6 +110,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   }, [setHasSummary, dismissPopup]);
   const bindTrigger = useCallback((element: HTMLButtonElement | null) => {
     triggerRef.current = element;
+    headerRef.current = element?.closest("header") ?? null;
     registerTrigger?.(element);
   }, [registerTrigger]);
   // Changing a React portal's container would remount every disclosure and preview.
@@ -121,9 +123,13 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     target.appendChild(mount);
     return () => mount.remove();
   }, [visible, target, mount]);
-  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 6, preferredWidth: 288, minWidth: 230, keepTriggerVisible: true });
+  // Opening or resizing Sources moves the trigger without resizing the window.
+  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
+    gap: 6, preferredWidth: 300, minWidth: 230, keepTriggerVisible: true, sideBoundaryRef: headerRef,
+  });
   const branchPanelPosition = useViewportPopoverPosition(
     isBranchOpen, branchTriggerRef, branchPanelRef,
+    { placement: "left", sideBoundaryRef: panelRef, gap: 6, keepTriggerVisible: true },
   );
   const close = useCallback(() => {
     setLocalOpen(false);
@@ -215,6 +221,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
       {...props}
       inline={inline}
       panelId={panelId}
+      inspectionTrigger={triggerRef}
       onClose={close}
       panelRef={panelRef}
       panelPosition={inline ? undefined : panelPosition}
@@ -224,7 +231,9 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     />
   ) : null;
   const branchPanel = isBranchOpen && props.repo
-    ? props.renderBranchPanel?.({ panelRef: branchPanelRef, style: branchPanelPosition, onClose: returnFromBranch })
+    ? props.renderBranchPanel?.({
+        panelRef: branchPanelRef, style: { ...branchPanelPosition, zIndex: 130 }, onClose: returnFromBranch,
+      })
     : null;
   return (
     <div ref={rootRef} className="relative">
@@ -300,7 +309,7 @@ function EnvironmentPanel({
       tabIndex={inline ? undefined : -1}
       aria-label="Environment summary"
       className={cn(
-        "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain p-[6px]",
+        "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain bg-[var(--lc-color-surface-elevated)] p-3",
         inline ? "w-full" : "fixed left-0 top-0 z-[120]",
       )}
       style={panelPosition}
@@ -310,13 +319,13 @@ function EnvironmentPanel({
         onClose={onClose}
         onOpenChanges={closeAfter(props.onOpenChanges)}
         onOpenCommit={closeAfter(props.onOpenCommit)}
-        onOpenSources={closeAfter(props.onOpenSources)}
       />
     </div>
   );
 }
 
 interface EnvironmentActionsProps extends EnvironmentSummaryMenuProps {
+  inspectionTrigger: RefObject<HTMLButtonElement | null>;
   onOpenBranch: () => void;
   isBranchOpen: boolean;
   branchTriggerRef: RefObject<HTMLButtonElement | null>;
@@ -356,12 +365,18 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
   const local = location.kind === "local";
   const inspector = useContext(InspectionContext);
   if (!local && inspector) {
-    return <InspectionMenu close={props.onClose} branch={branch}>
+    // Desktop supplies the selected review directly. Web session metadata can lag the displayed diff.
+    const draft = reviewFiles !== undefined || review?.turnId === inspector.turnId ? inspector.reviewDraft : undefined;
+    const published = inspector.turnId && pullRequestResult?.status === "available" &&
+      pullRequestResult.sessionId === inspector.sessionId &&
+      pullRequestResult.pullRequests.some(pr => pr.publishedTurnId === inspector.turnId);
+    return <InspectionMenu trigger={props.inspectionTrigger} close={props.onClose} branch={branch}>
       {openReview && <SummaryButton icon={<FileDiff size={16} />} label="Review changes" onClick={openReview}
         detail={showTotals ? <ChangeStats {...totals} /> : undefined} />}
       {repo && branchEnabled && <BranchAction repo={repo} branch={branch} onToggle={onOpenBranch}
         enabled expanded={props.isBranchOpen} readOnly={props.readOnlyBranch} triggerRef={props.branchTriggerRef} />}
-      {onOpenCommit && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16}/>} label="Commit or push" onClick={onOpenCommit}/>}
+      {files.length > 0 && !published && <SummaryGitActions commit={onOpenCommit}
+        draft={draft && (() => { props.onClose(); draft(); })} />}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;
@@ -386,9 +401,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
             readOnly={props.readOnlyBranch}
             triggerRef={props.branchTriggerRef}
           />
-          {onOpenCommit && files.length > 0 && (
-            <SummaryButton icon={<GitCommitHorizontal size={16} />} label="Commit or push" onClick={onOpenCommit} />
-          )}
+          {files.length > 0 && <SummaryGitActions commit={onOpenCommit} />}
           {openReview && (
             <SummaryButton icon={<FileDiff size={16} />} label="Review changes" onClick={openReview}
               detail={showTotals ? <ChangeStats {...totals} /> : undefined} />
@@ -450,6 +463,11 @@ function PullRequestSection({
   ) {
     return null;
   }
+  if (result?.status === "available") {
+    return <SummarySection label="Pull requests" count={result.pullRequests.length}>
+      <PullRequestRows pullRequests={result.pullRequests} />
+    </SummarySection>;
+  }
   return (
     <section aria-label="Pull requests">
       <SectionHeading>
@@ -474,9 +492,6 @@ function PullRequestSection({
             </button>
           ) : null}
         </div>
-      ) : null}
-      {result?.status === "available" ? (
-        <PullRequestRows pullRequests={result.pullRequests} />
       ) : null}
     </section>
   );
@@ -511,17 +526,19 @@ function PullRequestRows({
         <button
           type="button"
           aria-expanded={showMerged}
-          className={cn(summaryRowClass, summaryActionClass, "text-neutral-400")}
+          className={cn(summaryRowClass, summaryActionClass, "group/merged text-neutral-400")}
           onClick={() => setShowMerged((open) => !open)}
         >
           <GitMerge className={summaryIconClass} aria-hidden="true" />
           Merged PRs
-          <ChevronDown size={15} aria-hidden="true" className={cn("transition-transform", !showMerged && "-rotate-90")} />
+          <ChevronDown size={15} aria-hidden="true" className={showMerged
+            ? "opacity-0 group-hover/merged:opacity-100 group-focus-visible/merged:opacity-100 [@media(hover:none)]:opacity-100"
+            : "-rotate-90"} />
         </button>
       ) : null}
       {showMerged
         ? merged.map((pullRequest) => (
-            <div key={pullRequest.url} className="pl-7">
+            <div key={pullRequest.url} className="pl-6">
               <PullRequestLink pullRequest={pullRequest} />
             </div>
           ))
@@ -557,7 +574,7 @@ function PullRequestLink({
       <span className={cn(summaryIconClass, color)} aria-hidden="true">
         <Icon size={16} />
       </span>
-      <span className="min-w-0 flex-1 truncate">{title}</span>
+      <span className="lc-summary-title" dir="auto">{title}</span>
       <span className="sr-only">#{number} · {label}</span>
     </a>
   );

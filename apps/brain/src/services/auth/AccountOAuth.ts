@@ -20,6 +20,7 @@ export interface OAuthLoginState {
   createdAt: number;
   codeChallenge: string;
   desktopRequestId?: string;
+  restoreOnly?: boolean;
 }
 
 function requestsRepositories(intent: OAuthLoginState["intent"]) {
@@ -35,11 +36,14 @@ export function isOAuthConfigured(env: Env, provider: IdentityProvider): boolean
 export async function beginOAuth(
   request: Request,
   env: Env,
-  options: Partial<Pick<OAuthLoginState, "desktopRequestId" | "provider" | "intent" | "owner">> & { selectAccount?: boolean } = {},
+  options: Partial<Pick<OAuthLoginState, "desktopRequestId" | "provider" | "intent" | "owner" | "restoreOnly">> & { selectAccount?: boolean } = {},
 ): Promise<Response> {
   try {
     const { provider = "github", intent = "login", owner } = options;
     const google = provider === "google";
+    if (options.restoreOnly && (google || !requestsRepositories(intent) || !owner)) {
+      return errorResponse(request, env, "Invalid repository recovery request", 400);
+    }
     if (!isOAuthConfigured(env, provider)) {
       if (options.desktopRequestId) throw new Error("Provider unavailable");
       return errorResponse(request, env, "This sign-in method is unavailable. Go back and try again.", 503);
@@ -52,7 +56,7 @@ export async function beginOAuth(
       provider, intent, owner, state,
       createdAt: Date.now(),
       codeChallenge,
-      desktopRequestId: options.desktopRequestId,
+      desktopRequestId: options.desktopRequestId, restoreOnly: options.restoreOnly,
     };
 
     await env.SESSIONS.put(`oauth_state:${state}`, JSON.stringify(session), {
@@ -72,7 +76,13 @@ export async function beginOAuth(
         code_challenge: codeChallenge, code_challenge_method: "S256", prompt: "select_account",
       }).toString();
     }
-    if (options.selectAccount) authUrl.searchParams.set("prompt", "select_account");
+    // Omitting scope reuses only the scopes already approved for this OAuth app.
+    // An empty scope value is not equivalent. Never retry with a broader request.
+    if (options.restoreOnly) {
+      authUrl.searchParams.delete("scope");
+      authUrl.searchParams.set("allow_signup", "false");
+    }
+    if (!google && options.selectAccount) authUrl.searchParams.set("prompt", "select_account");
 
     return new Response(null, {
       status: options.desktopRequestId || request.method === "POST" ? 303 : 302,

@@ -89,7 +89,7 @@ function ScopedRightPanel({
     ? files : null;
 
   const { tabs, activeId, selectTab, addTab, closeTab, openTool, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } =
-    useDesktopSidebarTabs(changesRequestId !== 0 || Boolean(matchingReview?.selection));
+    useDesktopSidebarTabs(onShow, changesRequestId !== 0 || Boolean(matchingReview?.selection));
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [fileQuery, setFileQuery] = useState("");
   const [filesOpen, setFilesOpen] = useState(true);

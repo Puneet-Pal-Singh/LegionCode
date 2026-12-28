@@ -300,8 +300,21 @@ export class Sandbox extends ManagedSandbox implements OwnedNativeSandboxPort {
       return await candidate.inspect();
     };
     let observedImage: { reference: string; digest: string } | undefined;
-    const readImage = async () => {
-      const result = await inspect();
+    const readImage = async (startupDeadline?: number) => {
+      let result = await inspect();
+      // A cold start reports an empty image until the VM is ready. Only the
+      // original start may wait for it. Later checks require immediate proof.
+      let delay = 100;
+      while (startupDeadline !== undefined && result && typeof result === "object" &&
+          "image" in result && result.image === "") {
+        physicalAdmission(startupDeadline);
+        if (!originalContainer?.running) throw unavailable();
+        await new Promise(resolve => setTimeout(resolve, Math.min(delay, Math.max(0, startupDeadline - Date.now()))));
+        physicalAdmission(startupDeadline);
+        if (!originalContainer.running) throw unavailable();
+        result = await inspect();
+        delay = Math.min(1000, delay * 2);
+      }
       if (!result || typeof result !== "object" || !("image" in result) || typeof result.image !== "string" ||
         result.image.length > 2048 || !/^(?:[A-Za-z0-9._:/-]+@)?sha256:[a-f0-9]{64}$/.test(result.image)) throw unavailable();
       return { reference: result.image, digest: result.image.slice(-71) };
@@ -341,17 +354,20 @@ export class Sandbox extends ManagedSandbox implements OwnedNativeSandboxPort {
     const createOriginal = <T>(effect: (deadline: number) => Promise<T>) => create(binding, effect);
     const operation = Promise.resolve().then(async () => {
       if (!await owner.authorizeNativeBootstrap(binding, this.nativeState.id.toString(), intent)) throw unavailable();
-      await createOriginal(async deadline => {
-        if (!originalContainer || originalContainer.running || await inspect() !== null) throw unavailable();
+      observedImage = await createOriginal(async deadline => {
+        if (!originalContainer || originalContainer.images.sandbox !== expectedImageReference ||
+          originalContainer.running || await inspect() !== null) throw unavailable();
         if (originalContainer.running) throw unavailable();
         physicalAdmission(deadline);
         const abort = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
         abort.throwIfAborted();
-        await this.ensureRunning("basic");
+        await this.ensureRunning("basic", intent.prepared ? false : undefined);
         abort.throwIfAborted();
+        const image = await readImage(deadline);
+        physicalAdmission(deadline);
+        if (!originalContainer.running || image.reference !== expectedImageReference) throw unavailable();
+        return image;
       });
-      observedImage = await readImage();
-      if (!originalContainer?.running || observedImage.reference !== expectedImageReference) throw unavailable();
       const admission = await owner.continueNativeBootstrap(binding, this.nativeState.id.toString(), intent);
       if (!admission) throw unavailable();
       const resourceBinding = NativeResourceSetupBindingSchema.parse({ purpose: "legioncode_native", native: binding,
@@ -369,14 +385,30 @@ export class Sandbox extends ManagedSandbox implements OwnedNativeSandboxPort {
         resources.sandboxBootId !== observation.sandboxBootId) throw unavailable();
       const runtimePreparation = NativeRuntimePreparationSchema.parse({ physicalBinding: physical, imageReference: observedImage.reference, imageDigest: observedImage.digest,
         sandboxObjectId: this.nativeState.id.toString(), observation, resources });
+      const secondary = new Set(intent.prepared?.repositories.slice(1).map(repo =>
+        `${intent.root}/cloud-repos/${repo.owner}/${repo.name}`));
       const materialized = await materializeNativeCheckout({
+      restore: async () => {
+        const archive = intent.prepared;
+        const archiveOwner = input.archiveOwner;
+        if (!archive || !archiveOwner || archiveOwner === "." || archiveOwner === "..") throw unavailable();
+        // The one-shot bootstrap owns both the original backup operation and
+        // the merge. Reauthorize between them. No restart or observer retry.
+        await createOriginal(() => this.restoreEnvironment(archiveOwner, archive));
+        const result = await createOriginal(deadline => this.runOriginal(
+          ["/usr/bin/python3", "-I", "/opt/legioncode/cloud-filesystem.py", "restore-native", intent.root],
+          [...secondary], 64 * 1024, deadline));
+        if (result.exitCode !== 0 || result.stdout !== "" || result.stderr !== "") throw unavailable();
+      },
       binding, physicalBinding: physical, intent, authEnvironment: input.authEnvironment, gitReceipts,
       expectedBootId: observation.sandboxBootId, expectedHelperSha256,
       original: (argv, body) => createOriginal(deadline => this.runOriginal(argv, body, 64 * 1024, deadline)),
       git: { execute: async (command: GitCommandExecutionInput) => {
-        if (command.cwd !== intent.root || gitReceipts.length >= 64) throw unavailable();
+        if (gitReceipts.length >= 64 || (command.cwd !== intent.root &&
+            (!secondary.has(command.cwd) || !command.readOnlyProbe || command.environment || command.stdin || command.indexTransaction ||
+             JSON.stringify(command.args) !== '["rev-parse","HEAD","HEAD^{tree}"]'))) throw unavailable();
         const args = gitCommandRunnerArgs(command), env = gitCommandRunnerEnvironment(command);
-        const original = await createOriginal(deadline => this.runOriginal(["/usr/local/bin/node", ...args], {}, 64 * 1024, deadline, { cwd: intent.root, env }));
+        const original = await createOriginal(deadline => this.runOriginal(["/usr/local/bin/node", ...args], {}, 64 * 1024, deadline, { cwd: command.cwd, env }));
         if (original.exitCode !== 0 || original.stderr !== "") throw unavailable();
         const result = parseGitIndexTransactionResult(original.stdout);
         if (result.exitCode !== 0 || result.indexPublication || result.artifactConflict) throw unavailable();

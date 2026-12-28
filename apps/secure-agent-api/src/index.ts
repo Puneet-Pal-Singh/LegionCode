@@ -4,11 +4,13 @@ import { CLOUD_FILESYSTEM_PATH } from "@repo/worker-protocol/private/cloud-files
 import { handleCloudFilesystem } from "./api/CloudFilesystem";
 import { AgentRuntime } from "./core/AgentRuntime";
 import { Sandbox } from "./runtime/Sandbox";
+import { developmentWorkspace } from "./runtime/WorkspaceCheck";
 import { SandboxCapacity } from "./runtime/SandboxCapacity";
 import { AGENT_DRAFT_PATH } from "@repo/shared-types";
 import { handleAgentDraft } from "./api/AgentDraft";
 import {
-  SAVED_PLAN_PATH, NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
+  SAVED_PLAN_PATH, CLOUD_AUTHORITY_QUERY, WORKSPACE_ONLY_PREFLIGHT_VERSION, WORKSPACE_CHECK_HEADER,
+  NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
   NATIVE_CHECKOUT_SNAPSHOT_PATH,
 } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { NativeSandbox } from "./core/NativeSandbox";
@@ -423,6 +425,15 @@ async function handleNativeCheckoutPreflight(request: Request, env: Env): Promis
   if (unauthorized) return unauthorized;
   const headers = new Headers({ "Cache-Control": "no-store" });
   if (getEmergencyShutoffMode(env) !== "off") return new Response(null, { status: 503, headers });
+  // Only a development deployment with no native release configuration may
+  // advertise the workspace-only lane. Broken or expired qualification is
+  // always unavailable, never a reason to downgrade an execution.
+  if (new URL(request.url).searchParams.get(CLOUD_AUTHORITY_QUERY) === "1" &&
+      developmentWorkspace(env)) {
+    headers.set(NATIVE_CHECKOUT_PREFLIGHT_HEADER, WORKSPACE_ONLY_PREFLIGHT_VERSION);
+    headers.set(WORKSPACE_CHECK_HEADER, "offline-v1");
+    return new Response(null, { status: 204, headers });
+  }
   try {
     await readNativeCheckoutDeployment(env);
     headers.set(NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_VERSION);

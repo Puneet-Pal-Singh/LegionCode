@@ -41,7 +41,8 @@ export class BashPlugin implements IPlugin {
     context?: PluginExecutionContext,
   ): Promise<PluginResult> {
     try {
-      if (!context?.nativeCommands) throw new Error("Native command ownership is required");
+      const check = context?.workspaceCheck;
+      if (!context?.nativeCommands && !check) throw new Error("No authorized shell for this checkout.");
       const toolboxContext = readToolboxCommandContext(payload, context);
       const validation = BashPayloadSchema.safeParse(payload);
       if (!validation.success) return {
@@ -66,6 +67,7 @@ export class BashPlugin implements IPlugin {
         sandbox,
         withToolboxCommandContext(
           {
+            workspaceCheck: check ? { execute: () => check(parsed.command, cwd.slice(workspaceRoot.length + 1) || ".") } : undefined,
             command: "bash",
             args: ["--noprofile", "--norc", "-c", parsed.command],
             cwd,

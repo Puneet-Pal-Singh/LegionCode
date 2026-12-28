@@ -174,6 +174,17 @@ export function useHostedConversationHistory(
     return () => controller.abort();
   }, [identity, revision, replay]);
   const visible = identity.enabled && state?.identity === identity && state.revision === requestedRevision.current ? state : null;
+  const needsRecovery = Boolean(visible?.error || visible?.replayError || visible?.scopeRecoveryError);
+  useEffect(() => {
+    if (!needsRecovery) return;
+    const retry = () => {
+      if (current.current !== identity || requestedRevision.current !== revision) return;
+      requestedRevision.current += 1;
+      setRevision(requestedRevision.current);
+    };
+    window.addEventListener("online", retry, { once: true });
+    return () => window.removeEventListener("online", retry);
+  }, [needsRecovery, identity, revision]);
   return {
     messages: identity.enabled && state?.identity === identity ? state.messages : [],
     preview: visible?.preview,

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
-import { CloudEnvironments, type EnvironmentProject } from "../workspace/CloudEnvironments.js";
+import type { EnvironmentProject } from "../workspace/CloudEnvironments.js";
 import { RepositoryCommands } from "../workspace/RepositoryCommands.js";
 import { FolderGit2, GitBranch, RefreshCw, Terminal } from "lucide-react";
 import { HostedWorkspaceConfigurationForm, type HostedWorkspaceConfigurationEditorProps } from "../workspace/HostedWorkspaceConfigurationEditor.js";
@@ -70,6 +70,5 @@ export function CloudProjectSettings({ project, onAdd }: {
       }} />}
     </dialog>
   </PreferenceGroupView>
-    <CloudEnvironments project={project} />
   </>;
 }

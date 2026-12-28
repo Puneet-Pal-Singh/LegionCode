@@ -10,6 +10,9 @@ import type {
 } from "@opencode/client";
 import {
   ApprovalIdSchema,
+  DelegationIdSchema,
+  observedDelegationIdentityInput,
+  type ObservedDelegation,
   ItemIdSchema,
   JsonRecordSchema,
   ToolCallIdSchema,
@@ -44,6 +47,10 @@ type MappedRequest = Readonly<{
 /** Native translation only. Host journals payloads; runtime validates and appends them. */
 export class OpenCodeEventMapper {
   private readonly tools = new Map<string, { name: string; called: boolean }>();
+  private readonly children = new Map<
+    string,
+    Pick<ObservedDelegation, "title" | "status" | "reportedModel">
+  >();
   private readonly rootText = new Map<string, string>();
   private readonly usage: OpenCodeUsageReader;
   private pendingTerminal: Terminal | undefined;
@@ -202,6 +209,29 @@ export class OpenCodeEventMapper {
     event: OpenCodeEvent,
   ): ReadonlyArray<HarnessObservationPayload> {
     switch (event.type) {
+      case "session.created": {
+        if (event.data.parentID !== this.options.session.externalSessionId)
+          return [];
+        const { sessionID } = event.data;
+        const title =
+          event.data.title?.trim().slice(0, 256) || "OpenCode subagent";
+        if (
+          !validNativeEvent(event) ||
+          event.durable.aggregateID !== sessionID ||
+          sessionID === this.options.session.externalSessionId
+        ) {
+          throw new OpenCodeTransportError("child session evidence", true);
+        }
+        if (this.children.has(sessionID)) return [];
+        if (this.children.size >= 1000)
+          throw new OpenCodeTransportError("child session bound", true);
+        this.children.set(sessionID, {
+          title,
+          status: "unknown",
+          reportedModel: null,
+        });
+        return this.observeChild(sessionID);
+      }
       case "session.permissions":
         if (
           !sameNativePermissions(
@@ -211,35 +241,59 @@ export class OpenCodeEventMapper {
         )
           throw new OpenCodeTransportError("native policy changed", true);
         return [];
-      case "session.execution.started":
-        if (event.data.sessionID === this.options.session.externalSessionId) {
+      case "session.execution.started": {
+        const { sessionID } = event.data;
+        if (sessionID !== this.options.session.externalSessionId) {
+          if (!this.children.has(sessionID)) return [];
           if (
-            this.rootExecutionActive ||
-            (this.pendingTerminal &&
-              this.pendingTerminal.status !== "completed")
-          )
-            throw new OpenCodeTransportError(
-              "unexpected root execution transition",
-              true,
-            );
-          // Native child/background wakeups can open another busy period for
-          // this same admitted prompt. No prompt is resent or session resumed.
-          this.rootExecutionActive = true;
-          this.pendingTerminal = undefined;
+            !validNativeEvent(event) ||
+            event.durable.aggregateID !== sessionID
+          ) {
+            throw new OpenCodeTransportError("child execution evidence", true);
+          }
+          return this.observeChild(sessionID, { status: "working" });
         }
+        if (
+          this.rootExecutionActive ||
+          (this.pendingTerminal && this.pendingTerminal.status !== "completed")
+        )
+          throw new OpenCodeTransportError(
+            "unexpected root execution transition",
+            true,
+          );
+        // Native child/background wakeups can open another busy period for
+        // this same admitted prompt. No prompt is resent or session resumed.
+        this.rootExecutionActive = true;
+        this.pendingTerminal = undefined;
         return [];
+      }
       case "session.moved":
         throw new OpenCodeTransportError("native workspace changed", true);
       case "session.model.selected":
-      case "session.step.started":
+      case "session.step.started": {
+        const { sessionID, model } = event.data;
+        // Descendant usage is aggregated under this exact admitted model.
         if (
-          event.data.model.id !== this.options.model.id ||
-          event.data.model.providerID !== this.options.model.providerID ||
-          event.data.model.variant !== this.options.model.variant
+          model.providerID !== this.options.model.providerID ||
+          model.id !== this.options.model.id ||
+          model.variant !== this.options.model.variant
         ) {
           throw new OpenCodeTransportError("selected model changed", true);
         }
+        if (sessionID !== this.options.session.externalSessionId) {
+          if (!this.children.has(sessionID)) return [];
+          if (
+            !validNativeEvent(event) ||
+            event.durable.aggregateID !== sessionID
+          ) {
+            throw new OpenCodeTransportError("child model evidence", true);
+          }
+          const reportedModel = `${model.providerID}/${model.id}`;
+          if (reportedModel.length > 192) return [];
+          return this.observeChild(sessionID, { reportedModel });
+        }
         return [];
+      }
       case "session.text.delta": {
         if (event.data.sessionID !== this.options.session.externalSessionId)
           return [];
@@ -257,8 +311,15 @@ export class OpenCodeEventMapper {
         ];
       }
       case "session.text.ended": {
-        if (event.data.sessionID !== this.options.session.externalSessionId)
-          return [];
+        if (event.data.sessionID !== this.options.session.externalSessionId) {
+          const { sessionID, assistantMessageID, ordinal, text } = event.data;
+          if (!this.children.has(sessionID) || !text.trim() ||
+              !validNativeEvent(event) || event.durable.aggregateID !== sessionID) return [];
+          const id = createHash("sha256").update(JSON.stringify([assistantMessageID, ordinal])).digest("hex");
+          return this.observeChild(sessionID, {}, {
+            id, text: text.slice(0, 16_384), truncated: text.length > 16_384,
+          });
+        }
         if (this.pendingTerminal)
           throw new OpenCodeTransportError("root text after terminal", true);
         const key = `${event.data.assistantMessageID}:${event.data.ordinal}`;
@@ -387,7 +448,10 @@ export class OpenCodeEventMapper {
             authOwnerGeneration: this.options.selection.authOwnerGeneration,
           },
         });
-        if (payload.kind !== "approval_requested" || payload.request.itemId === null)
+        if (
+          payload.kind !== "approval_requested" ||
+          payload.request.itemId === null
+        )
           throw new OpenCodeTransportError("permission mapping", true);
         this.rememberRequest({
           requestType: "approval",
@@ -452,8 +516,16 @@ export class OpenCodeEventMapper {
       case "session.execution.succeeded":
       case "session.execution.failed":
       case "session.execution.interrupted": {
-        if (event.data.sessionID !== this.options.session.externalSessionId)
-          return [];
+        if (event.data.sessionID !== this.options.session.externalSessionId) {
+          const status = {
+            "session.execution.succeeded": "completed",
+            "session.execution.failed": "failed",
+            "session.execution.interrupted": "interrupted",
+          } as const;
+          return this.observeChild(event.data.sessionID, {
+            status: status[event.type],
+          });
+        }
         if (this.pendingTerminal || !this.rootExecutionActive)
           throw new OpenCodeTransportError("duplicate native terminal", true);
         this.rootExecutionActive = false;
@@ -478,6 +550,39 @@ export class OpenCodeEventMapper {
       default:
         return [];
     }
+  }
+
+  private observeChild(
+    providerChildId: string,
+    update: Partial<Pick<ObservedDelegation, "status" | "reportedModel">> = {},
+    reportedReply?: ObservedDelegation["reportedReply"],
+  ): ReadonlyArray<HarnessObservationPayload> {
+    const child = this.children.get(providerChildId);
+    if (!child) return [];
+    const next = { ...child, ...update };
+    this.children.set(providerChildId, next);
+    const provider = "opencode";
+    const digest = createHash("sha256")
+      .update(
+        observedDelegationIdentityInput(
+          provider,
+          this.options.session.runAttemptId,
+          providerChildId,
+        ),
+      )
+      .digest("hex");
+    return [
+      {
+        kind: "delegation_observed",
+        delegation: {
+          delegationId: DelegationIdSchema.parse(`dlg_${digest}`),
+          provider,
+          providerChildId,
+          ...next,
+          ...(reportedReply ? { reportedReply } : {}),
+        },
+      },
+    ];
   }
 
   private rememberRequest(request: MappedRequest): void {

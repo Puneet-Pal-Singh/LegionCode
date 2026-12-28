@@ -86,6 +86,7 @@ export function createProtectedProviderGateway(
         temperature: request.temperature,
         maxOutputTokens: request.maxOutputTokens,
         reasoningEffort: request.reasoningEffort,
+        requestReasoningSummary: request.requestReasoningSummary,
         signal: request.signal,
         onFailureUsage: counts => {
           const usage = reconcileFailureUsage(estimate, {

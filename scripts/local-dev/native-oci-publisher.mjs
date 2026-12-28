@@ -388,6 +388,16 @@ async function publishOwnedOciImage({ verifiedPackage, accountId, repository, ta
     const result = { ...state.summary, accountId, repository, tag, image: `${target}@${verifiedPackage.imageDigest}`, published: true, runtimeQualified: false };
     recordIntent({ phase: "published", pendingAction: undefined, receipt: result });
     return result;
-  } catch { fail("OCI_PUBLICATION_ORIGINAL_UNCONFIRMED"); }
+  } catch {
+    // Only report the durable phase. Never include provider errors or credentials.
+    if (development) {
+      const intent = readIntent();
+      if (intent.phase === "credential-pending") fail("OCI_DEV_REGISTRY_CREDENTIAL_UNKNOWN");
+      if (intent.phase === "prepared") fail("OCI_DEV_REGISTRY_PREFLIGHT_UNCONFIRMED");
+      if (intent.pendingAction?.blobDigest) fail("OCI_DEV_BLOB_UPLOAD_UNCONFIRMED");
+      if (intent.pendingAction?.manifestDigest) fail("OCI_DEV_MANIFEST_UNCONFIRMED");
+    }
+    fail("OCI_PUBLICATION_ORIGINAL_UNCONFIRMED");
+  }
   finally { if (Buffer.isBuffer(credential)) credential.fill(0); authorization = undefined; }
 }

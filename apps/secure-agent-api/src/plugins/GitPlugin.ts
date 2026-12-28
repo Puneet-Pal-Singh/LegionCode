@@ -524,7 +524,7 @@ export class GitPlugin implements IPlugin {
     runId: string,
   ): Promise<PluginResult> {
     const safeFilePath = filePath !== undefined
-      ? validateRepoRelativePath(filePath)
+      ? validateSelectionPath(filePath)
       : undefined;
     // Agent tools default to unified patches. Hosted review explicitly requests JSON.
     const rawPatch = compact !== false;
@@ -1128,7 +1128,15 @@ function normalizeExplicitFileList(files: string[] | undefined): string[] {
   if (!files || files.length === 0) {
     throw new Error("Explicit file paths are required for this git operation");
   }
-  return files.map((file) => validateRepoRelativePath(file));
+  return files.map(validateSelectionPath);
+}
+
+function validateSelectionPath(file: string): string {
+  const path = validateRepoRelativePath(file);
+  if (path !== file || path === ".") {
+    throw new Error("Use exact repository-relative paths for Git selections");
+  }
+  return path;
 }
 
 function sanitizeRef(value: string, label: "branch" | "remote"): string {

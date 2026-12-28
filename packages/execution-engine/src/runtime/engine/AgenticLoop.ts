@@ -555,6 +555,10 @@ export class AgenticLoop {
             toolErrorMessage,
             executionTimeMs,
           );
+          // A resolved approval must not become a retryable model tool error.
+          if (error instanceof PermissionGateError && error.gateResult.kind === "decision") {
+            throw error;
+          }
           const permissionGate =
             error instanceof PermissionGateError ? error.gateResult.kind : null;
           const logLine = formatRuntimeDiagnosticLogLine(

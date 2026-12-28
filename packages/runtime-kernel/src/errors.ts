@@ -98,6 +98,7 @@ export function toProtocolError(error: unknown): ProtocolError {
       }
       return toPublicProtocolError({
         code: mapProtocolErrorCode(code as RuntimeKernelErrorCode),
+        details: code === "approval_denied" || code === "approval_timed_out" ? { reason: code } : undefined,
         retryable: isRetryable(code as RuntimeKernelErrorCode),
       });
     }

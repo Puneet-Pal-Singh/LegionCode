@@ -22,9 +22,15 @@ export async function resolveSetupTarget(client: SetupClient, config: HostedWork
   const { owner, name } = primary;
   const { workspaces } = await client.listHostedWorkspaces();
   const existing = workspaces.find(item => item.workspace.status === "active" && item.repository.providerRepoId === primary.id);
-  const branch = existing?.workspace.lastSelectedBranch ??
-    (await client.listRepositories?.({ type: "all", sort: "updated", perPage: 100 }))?.repositories
-      .find(repo => String(repo.id) === primary.id)?.default_branch;
+  let branch = existing?.workspace.lastSelectedBranch;
+  const seen = new Set<number>();
+  for (let page = 1; !branch && client.listRepositories; page++) {
+    const { repositories } = await client.listRepositories({ type: "all", sort: "updated", perPage: 100, page });
+    branch = repositories.find(repo => String(repo.id) === primary.id)?.default_branch;
+    const previous = seen.size;
+    for (const repo of repositories) seen.add(repo.id);
+    if (repositories.length < 100 || previous === seen.size) break;
+  }
   if (!branch) throw new Error("Primary branch unavailable");
   const selection = await client.selectHostedWorkspace({ repository: { owner, name }, selectedBranch: branch });
   if (selection.repository.providerRepoId !== primary.id) throw new Error("Repository changed");
@@ -83,7 +89,8 @@ export function setupRequest(draft: CloudEnvironmentDefinition) {
     setupHeading(draft.name),
     "Inspect these checked-out repositories: " + roots.join(", ") + ". Confirm each revision, branch, status, diffs and repository instructions. Preserve existing work.",
     "Check OS, architecture, available disk, CPU and memory limits, including cgroup limits where readable. Use a bounded job count and check space before large downloads. Don't enumerate credentials.",
-    "Compare project version pins and lockfiles with installed tools. Use approved command tools to prepare dependencies and verify the build, then repeat with a clean cache where safe. Report commands, failures, retries and gaps.",
+    "Compare project version pins and lockfiles with installed tools. Use approved command tools to prepare dependencies and verify the build. Check the workspace is writable, and keep caches and binaries in a new workspace subdirectory. Use copies of manifests if tools could change them.",
+    "Run the exact proposed installer again with the populated cache where safe. Verify tool versions in a fresh shell using the start instructions. Check status and both diffs again. Report each command and result with sensitive arguments redacted, failures, retries, disk usage, persisted files and gaps.",
     "Identify required services, package registries and missing configuration. Ask for missing non-secret information. Never ask for secrets in the chat. Stop rather than bypassing network or access controls.",
     "Keep the setup private. No repository edits, tests or fixtures added or changed, Git mutations, delegation, publication, permission changes or secrets. Keep planning and architecture documents out of Git. Respect the project’s commit rules for any later work.",
     "Propose a repeatable Bash installer using relative paths. It runs at the root without Git metadata or credentials. Only new workspace files persist. Pin versions, verify downloads, avoid global writes and use workspace-relative caches. Explain how to start services and confirm readiness. State what you actually tested and what remains unverified.",
