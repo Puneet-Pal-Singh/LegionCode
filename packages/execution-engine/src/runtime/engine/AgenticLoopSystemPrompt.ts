@@ -34,13 +34,16 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
   const ids = Object.keys(input.tools).filter(
     (id) => id !== "request_user_input",
   );
+  const includePlanGuidance = input.planMode && ids.some(isPlanInspectionTool);
   if (ids.length === 0) {
     sections.push(
       "No workspace tools are available. Answer from the conversation and explain any limits.",
     );
   } else {
     sections.push(
-      "Use only supplied tools. Prefer focused operations and reuse results. Change an empty discovery query before retrying. Share brief progress when evidence or direction changes.",
+      "Use only supplied tools. Prefer focused operations and reuse results. " +
+        (ids.includes("tool_discover") ? "Change an empty discovery query before retrying. " : "") +
+        "Share brief progress when evidence or direction changes.",
     );
     if (ids.includes("read_file")) {
       sections.push(
@@ -91,7 +94,8 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
       ids.every((id) => getCodingToolDefinition(id)?.sandboxClass === "read")
     ) {
       sections.push(
-        "Access is read-only. Report findings and distinguish proposals from changes.",
+        (includePlanGuidance ? "" : "Access is read-only. ") +
+          "Report findings and distinguish proposals from changes.",
       );
     } else if (ids.some(isMutatingCodingToolId)) {
       sections.push(
@@ -100,7 +104,7 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
     }
   }
 
-  if (input.planMode && ids.some(isPlanInspectionTool)) {
+  if (includePlanGuidance) {
     sections.push(
       "Plan mode is read-only. Inspect before making repository claims. Answer questions directly. For changes propose ordered steps, affected paths and completion criteria.",
       "Cite observed evidence and flag uncertainties. Leave exact edits and command selection to Build after a fresh workspace check.",
