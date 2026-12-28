@@ -106,6 +106,20 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return this.env.SANDBOX_CAPACITY.getByName("instances");
   }
 
+  /** Observe only a completed ordinary workspace. Never start or repair it. */
+  observeBuildReservation(sandboxId: string): string {
+    const generation = this.reservation?.generation;
+    if (this.originalOnly || !/^sb-[a-f0-9]{60}$/.test(sandboxId) ||
+        this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString() ||
+        this.ctx.storage.kv.get("checkout:ordinary") !== true ||
+        this.ctx.storage.kv.get("network:mode") !== undefined ||
+        typeof generation !== "string" ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(generation) ||
+        !this.readyContainer.running)
+      throw new Error("Ordinary Build reservation unavailable");
+    return generation;
+  }
+
   isRunning(): boolean {
     return this.container.running;
   }
