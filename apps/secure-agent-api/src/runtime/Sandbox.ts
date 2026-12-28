@@ -189,6 +189,9 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     });
   }
 
+  // Only the live producer may dispatch after asynchronous storage or filesystem work.
+  #confirmBuild?: () => void;
+
   // This is a physical preparation receipt only. No session or command capability
   // leaves this actor, including on reconciliation after a lost reply.
   async savedBuild(secret: string, input: SavedBuildRequest) {
@@ -231,16 +234,18 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     await this.#issue(sandboxId, custody, intent.checkoutId, deadline, { build: { requestId } });
     try {
       const { generation } = await this.startOriginal(custody);
-      const confirm = async () => {
+      const check = () => {
         const owner = this.#original;
         if (owner?.build?.requestId !== requestId || owner.build.sealed || owner.root !== root ||
             owner.phase !== "ready" || owner.leaseId !== custody || owner.generation !== generation ||
             owner.expiresAt !== deadline || !this.readyContainer.running)
           throw new Error("Build custody changed");
       };
+      this.#confirmBuild = check;
+      const confirm = async () => check();
       await prepareSavedBuild(this, { intent, restoration, patch: request.patch, gitToken: request.gitToken,
         custody, generation, requestId, deadline, confirm, confirmMutation: confirm });
-      await confirm();
+      check();
       const owner = this.#original;
       if (owner?.build?.requestId !== requestId || owner.phase !== "ready" ||
           this.observeOriginal(custody).generation !== generation)
@@ -255,6 +260,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         await this.ctx.storage.sync();
       }
       throw new Error("Build preparation unconfirmed");
+    } finally {
+      this.#confirmBuild = undefined;
     }
   }
 
@@ -792,6 +799,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       options.timeoutMs && options.timeoutMs > 0
         ? AbortSignal.timeout(options.timeoutMs)
         : undefined;
+    if (this.#confirmBuild) this.#confirmBuild();
+    else if (this.#original?.build) throw new Error("Build producer unavailable");
     const process = await container.exec(argv, {
       ...(stdin ? { stdin } : {}),
       cwd: options.cwd ?? "/root",
@@ -938,6 +947,16 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   async #stopContainer(originalLeaseId?: string, generation?: string): Promise<void> {
     await this.withLifecycleLock(async () => {
+      const build = this.#original?.build;
+      const checkCleanup = () => {
+        if (!build) return;
+        const owner = this.#original;
+        const reservation = this.reservation;
+        if (owner?.build?.requestId !== build.requestId || owner.leaseId !== originalLeaseId ||
+            owner.generation !== generation || ((reservation || this.container.running) &&
+              (!generation || !physicalGeneration.test(generation) || reservation?.generation !== generation)))
+          throw new Error("Build cleanup custody unavailable");
+      };
       if (this.originalOnly || originalLeaseId !== undefined) {
         const owner = this.#original;
         if (!owner || owner.leaseId !== originalLeaseId ||
@@ -950,7 +969,9 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "closed" });
         await this.ctx.storage.sync();
       }
+      checkCleanup();
       if (this.container.running) await this.container.destroy();
+      checkCleanup();
       if (this.reservation?.starting && this.container.running)
         throw new Error("Workspace startup cleanup unconfirmed");
       if (originalLeaseId !== undefined) {
