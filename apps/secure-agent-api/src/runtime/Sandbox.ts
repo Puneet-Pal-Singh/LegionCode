@@ -119,7 +119,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         const name = this.ctx.id.name;
         const check = name?.startsWith("check-");
         if (check && (!developmentWorkspace(this.env) || unrestricted !== undefined)) throw new Error("Invalid check");
-        const idleMs = check ? 120_000 : this.ctx.id.name?.startsWith("draft-")
+        const draft = name?.startsWith("draft-");
+        const idleMs = check ? 120_000 : draft
           ? DRAFT_IDLE_MS
           : WORKSPACE_IDLE_MS;
         this.ctx.storage.kv.put("sandbox:reservation", { generation, idleMs });
@@ -133,8 +134,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         if (bootstrap) await container.interceptOutboundHttps("*", bootstrap);
         // Git pack inflation, indexing and monorepo builds are CPU-bound.
         // Keep previews and the signed runner on their existing profiles.
-        const workspace = name && (/^sb-[0-9a-f]{60}$/.test(name) || name.startsWith("draft-") || check);
-        const profile = workspace && developmentWorkspace(this.env) ? "standard-2" : instance;
+        // Draft builders must install dependencies and compile within 240s.
+        let profile: ContainerStartupOptions["instance"] = instance;
+        if (developmentWorkspace(this.env)) {
+          if (draft) profile = "standard-4";
+          else if (check || /^sb-[0-9a-f]{60}$/.test(name ?? "")) profile = "standard-2";
+        }
         container.start({ image, instance: profile, enableInternet: check ? false : unrestricted ?? true });
         if (bootstrap) {
           // DirectoryBackup needs its own hostname before the HTTP catch-all.
