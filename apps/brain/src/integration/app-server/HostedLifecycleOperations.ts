@@ -28,7 +28,10 @@ import {
 } from "@repo/platform-protocol";
 import { fetchRunRuntimeRoute } from "../../controllers/chat-runtime-helpers";
 import { HOSTED_TURN_DIFF_OWNER_HEADER } from "../../services/edit-artifacts/HostedTurnDiffReader";
-import { isSessionStoreUnavailableError } from "../../services/AuthService";
+import { RECEIPT_SELECTION_HEADER } from "../../runtime/NativeReceiptReplay";
+import { resolveHostedResourceScope } from "./HostedResourceScope";
+import { isDomainError } from "../../domain/errors";
+import { getAuthenticatedUserSession, isSessionStoreUnavailableError } from "../../services/AuthService";
 import { withTurnAdmissionRepository } from "../../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
 import { settleUnclaimedStartupFailure } from "../../services/thread-inputs/AdmittedTurnExecutionService";
@@ -81,6 +84,39 @@ export function composeHostedLifecycleOperations(
   };
 }
 
+async function authorizeReceiptReplay(
+  request: Request, env: Env, userId: string, turnId: ReplayLifecycleEventsRequest["turnId"],
+  selection: NonNullable<ReplayLifecycleEventsRequest["receiptSelection"]>,
+) {
+  const runId = runIdFromTurnId(turnId);
+  const admission = await withTurnAdmissionRepository(env, repository => repository.getByTurnId(turnId));
+  if (admission?.state !== "admitted" || admission.executionState !== "settled" ||
+      !admission.nativeProviderBinding || !admission.workspaceId || !admission.admittedAt ||
+      admission.userId !== userId || admission.turnId !== turnId || admission.runId !== runId ||
+      admission.sessionId !== selection.sessionId || admission.threadId !== selection.threadId ||
+      admission.runAttemptId !== selection.runAttemptId) throw notFound("Run not found");
+
+  const binding = admission.nativeProviderBinding.scope;
+  if (binding.userId !== userId || binding.workspaceId !== admission.workspaceId || binding.runId !== runId ||
+      binding.sessionId !== selection.sessionId || binding.threadId !== selection.threadId ||
+      binding.turnId !== turnId || binding.runAttemptId !== selection.runAttemptId) throw notFound("Run not found");
+
+  const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
+  if (run?.id !== runId || run.userId !== userId || run.sessionId !== admission.sessionId ||
+      run.workspaceId !== admission.workspaceId) throw notFound("Run not found");
+  const scope = await resolveHostedResourceScope(request, env, userId, crypto.randomUUID(), runId, admission.sessionId)
+    .catch(error => {
+      if (isDomainError(error) && error.status < 500) throw notFound("Run not found");
+      throw error;
+    });
+  if (scope.workspaceId !== admission.workspaceId) throw notFound("Run not found");
+  const auth = await getAuthenticatedUserSession(request, env);
+  if (!auth?.cloudAccess || auth.userId !== userId) {
+    throw new AppServerOperationError(403, "forbidden", "Cloud access required");
+  }
+  return admission;
+}
+
 async function replay(
   request: Request,
   env: Env,
@@ -103,15 +139,30 @@ async function replay(
     if (params.limit !== undefined) query.set("limit", String(params.limit));
     if (params.includeDiagnostics && env.ENVIRONMENT === "development") query.set("diagnostics", "1");
     if (params.waitForChange) query.set("waitForChange", "1");
+    const selection = params.receiptSelection;
+    const before = selection && await authorizeReceiptReplay(request, env, userId, params.turnId, selection);
     const readPage = async () => readRuntimeResponse(
       await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {
         method: "GET",
         path: `/lifecycle-events?${query.toString()}`,
+        ...(before && { headers: { [RECEIPT_SELECTION_HEADER]: JSON.stringify({ turnId: params.turnId, receiptSelection: selection }) } }),
         signal: request.signal,
       }),
       ReplayLifecycleEventsResponseSchema,
     );
     const replay = await readPage();
+    if (selection && before) {
+      const after = await authorizeReceiptReplay(request, env, userId, params.turnId, selection);
+      if (after.workspaceId !== before.workspaceId || after.admittedAt !== before.admittedAt ||
+          after.requestFingerprint !== before.requestFingerprint) throw notFound("Run not found");
+      const summary = replay.nativeReceipts;
+      if (summary && (summary.turnId !== params.turnId || summary.sessionId !== selection.sessionId ||
+          summary.threadId !== selection.threadId || summary.runAttemptId !== selection.runAttemptId)) {
+        throw notFound("Run not found");
+      }
+      return replay;
+    }
+    if (replay.nativeReceipts) throw notFound("Run not found");
     if (params.backend !== undefined && params.backend !== "execution-engine-v1") return replay;
     // A terminal page is already settled and never receives a recovery projection.
     if (replay.events.some(event => event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted")) return replay;

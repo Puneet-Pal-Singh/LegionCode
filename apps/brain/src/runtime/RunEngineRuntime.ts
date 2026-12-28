@@ -46,6 +46,7 @@ import { InMemoryRunContextCompactionRegistry } from "./RunContextCompactionRegi
 import { InMemoryRunThreadInputRegistry } from "./RunThreadInputRegistry";
 import { RunExecutionLock } from "./RunExecutionLock";
 import { retainNativeAttempt } from "./RetainedNativeAttempt";
+import { projectNativeReceipts } from "./NativeReceiptReplay";
 import { runEngineJsonResponse, withRunEngineHeaders } from "./RunEngineHttpResponse";
 import { ThreadInputCommandService } from "../services/thread-inputs/ThreadInputCommandService";
 import { QueueCapacityWakeup } from "../services/thread-inputs/QueueCapacityWakeup";
@@ -157,7 +158,8 @@ export class RunEngineRuntime extends DurableObject {
     }
 
     if (url.pathname === "/lifecycle-events" && request.method === "GET") {
-      return requestHandler.handleLifecycleEventsRequest(request);
+      const page = await requestHandler.handleLifecycleEventsRequest(request);
+      return projectNativeReceipts(request, env, this.ctx as unknown as LegacyDurableObjectState, page);
     }
 
     if (url.pathname === "/turn-diff" && request.method === "GET") {
