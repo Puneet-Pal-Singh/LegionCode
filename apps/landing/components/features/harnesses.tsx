@@ -162,11 +162,11 @@ function HarnessBoard({
 export default function Harnesses() {
   const [active, choose] = useState(harnesses[0]);
   return (
-    <section
-      id="integrations"
-      className="flex scroll-mt-16 flex-col pb-16 lg:py-24"
-    >
-      <div className="mb-7 grid items-end gap-4 lg:mb-10 lg:grid-cols-2 lg:gap-5">
+    <section className="contents lg:flex lg:flex-col lg:py-24">
+      <div
+        id="integrations"
+        className="mb-7 grid scroll-mt-20 items-end gap-4 max-lg:border-t max-lg:border-white/10 max-lg:pt-14 lg:mb-10 lg:grid-cols-2 lg:gap-5"
+      >
         <h2 className="max-w-xl text-balance text-3xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
           Bring your favourite coding agents
         </h2>
@@ -204,13 +204,13 @@ export default function Harnesses() {
             {active.description}
           </p>
         </div>
-        <div className="flex flex-col justify-center max-lg:order-first max-lg:mb-12 max-lg:-mx-5 max-lg:items-center sm:max-lg:-mx-8">
+        <div className="flex flex-col justify-center max-lg:-order-2 max-lg:mb-10 max-lg:-mx-5 max-lg:items-center sm:max-lg:-mx-8">
           <HarnessBoard active={active} choose={choose} />
         </div>
       </div>
       <a
         href="/docs/providers/#connect-a-coding-agent"
-        className="mt-5 inline-flex self-start items-center gap-1 text-sm text-zinc-300 hover:text-white hover:underline"
+        className="mt-5 inline-flex self-start max-lg:mb-14 items-center gap-1 text-sm text-zinc-300 hover:text-white hover:underline"
       >
         Connect a coding agent <ArrowUpRight size={15} />
       </a>

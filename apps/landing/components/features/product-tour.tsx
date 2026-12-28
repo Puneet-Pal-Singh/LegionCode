@@ -43,8 +43,10 @@ const questions = [
 export default function ProductTour() {
   return (
     <div className="mx-auto max-w-[1376px] px-5 sm:px-8">
-      <Harnesses />
-      <CloudSection />
+      <div className="flex flex-col">
+        <Harnesses />
+        <CloudSection />
+      </div>
       <ByokSection />
       <Worktrees />
       <Security />

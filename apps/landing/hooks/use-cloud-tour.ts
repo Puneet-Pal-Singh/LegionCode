@@ -12,7 +12,11 @@ export function useCloudTour(count: number) {
     const content = stage.current;
     if (!container || !content) return;
 
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    // On smaller screens the illustration and its controls can be a screen
+    // apart. Keep the chosen step active while the visitor scrolls between them.
+    const autoAdvance = window.matchMedia(
+      "(min-width: 64rem) and (prefers-reduced-motion: no-preference)",
+    );
     let start = 0;
     let travel = 0;
     let previous = -1;
@@ -46,7 +50,7 @@ export function useCloudTour(count: number) {
       const height = content.offsetHeight;
       const space = window.innerHeight - 64;
       const fits = space >= height + 24;
-      const pin = fits && !reduced.matches;
+      const pin = fits && autoAdvance.matches;
       const distance = Math.min(900, Math.round(space * 0.95));
       const center = Math.round(64 + (space - height) / 2);
       const top = Math.min(center, 64 + distance / 4);
@@ -55,7 +59,7 @@ export function useCloudTour(count: number) {
       content.style.top = pin ? top + "px" : "";
       // When the stage cannot pin, keep the chat until the heading
       // reaches the nav. Centering a tall stage skips it on #cloud links.
-      travel = reduced.matches ? 0 : pin ? distance : space * 0.65;
+      travel = !autoAdvance.matches ? 0 : pin ? distance : space * 0.65;
       start = pin ? top : 64 + travel / count;
       onScroll();
     }
@@ -70,7 +74,7 @@ export function useCloudTour(count: number) {
       onScroll();
     });
     visibility.observe(container);
-    reduced.addEventListener("change", measure);
+    autoAdvance.addEventListener("change", measure);
     window.addEventListener("resize", measure);
     measure();
     return () => {
@@ -78,7 +82,7 @@ export function useCloudTour(count: number) {
       resize.disconnect();
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", measure);
-      reduced.removeEventListener("change", measure);
+      autoAdvance.removeEventListener("change", measure);
       cancelAnimationFrame(frame);
     };
   }, [count]);

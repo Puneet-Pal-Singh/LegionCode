@@ -28,7 +28,7 @@ export default function CloudSection() {
     <section
       id="cloud"
       aria-labelledby="cloud-title"
-      className="scroll-mt-16 border-t border-white/10 py-14 lg:py-20"
+      className="scroll-mt-16 border-t border-white/10 py-14 max-lg:-order-1 lg:py-20"
     >
       <div ref={track}>
         <div ref={stage} className="cloud-stage sticky">
@@ -41,13 +41,19 @@ export default function CloudSection() {
             </h2>
             <a
               href="/cloud/"
-              className="inline-flex shrink-0 items-center gap-2 rounded-full bg-white px-5 py-3 text-sm font-medium text-black hover:bg-zinc-200"
+              className="hidden shrink-0 items-center gap-2 rounded-full lg:inline-flex bg-white px-5 py-3 text-sm font-medium text-black hover:bg-zinc-200"
             >
               Explore Cloud <ArrowRight size={15} />
             </a>
             <p className="col-span-full w-full max-w-[68ch] text-pretty text-lg leading-relaxed text-zinc-400">
-              Give your coding agents their own cloud environments. Run tasks in
-              parallel and pick up where you left off from any browser.
+              <span className="lg:hidden">
+                Give each task its own sandbox. Your agents keep working when
+                you close your laptop.
+              </span>
+              <span className="hidden lg:inline">
+                Give your coding agents their own cloud environments. Run tasks
+                in parallel and pick up where you left off from any browser.
+              </span>
             </p>
           </div>
           <div className="cloud-showcase grid items-center gap-6 lg:grid-cols-[1.36fr_1fr] lg:gap-12 xl:gap-16">
@@ -100,6 +106,12 @@ export default function CloudSection() {
           </div>
         </div>
       </div>
+      <a
+        href="/cloud/#access"
+        className="mx-auto mt-6 flex min-h-11 max-w-2xl items-center gap-2 text-sm font-medium text-white hover:underline lg:hidden"
+      >
+        Request Cloud access <ArrowRight aria-hidden size={16} />
+      </a>
     </section>
   );
 }
