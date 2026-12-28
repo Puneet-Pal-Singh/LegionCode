@@ -166,7 +166,7 @@ export class GitExecutionService {
         explicit && { authorName: explicit.name, authorEmail: explicit.email }) : null;
       request.signal.throwIfAborted();
       return await hostedStagedCommit(this.env, this.execution, actor.userId, payload,
-        identity && { name: identity.authorName, email: identity.authorEmail });
+        identity && { name: identity.authorName, email: identity.authorEmail }, request.signal);
     } catch (error) {
       if (error instanceof CommitIdentityError) throw mapGitExecutionError(error, "commit");
       throw new GitExecutionError(409, "COMMIT_REVIEW_UNAVAILABLE",
