@@ -502,6 +502,7 @@ export class LLMGateway implements ILLMGateway {
       ...(usage.reportedSide ? { reportedSide: usage.reportedSide } : {}),
       cachedInputTokens: usage.cachedInputTokens,
       cacheWriteTokens: usage.cacheWriteTokens,
+      ...(usage.reasoningTokens !== undefined ? { reasoningTokens: usage.reasoningTokens } : {}),
       providerCostUsd: resolved.providerCostUsd,
       calculatedCostUsd: resolved.calculatedCostUsd,
       pricingSource: resolved.pricingSource,

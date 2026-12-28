@@ -56,6 +56,7 @@ export interface CostEvent {
   requestEstimate?: LLMUsage["requestEstimate"];
   cachedInputTokens?: number;
   cacheWriteTokens?: number;
+  reasoningTokens?: number;
   providerCostUsd?: number;
   calculatedCostUsd: number;
   pricingSource: PricingSource;
