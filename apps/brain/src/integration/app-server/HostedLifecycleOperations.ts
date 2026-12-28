@@ -90,30 +90,33 @@ async function authorizeReceiptReplay(
 ) {
   const runId = runIdFromTurnId(turnId);
   const admission = await withTurnAdmissionRepository(env, repository => repository.getByTurnId(turnId));
-  if (admission?.state !== "admitted" || admission.executionState !== "settled" ||
-      !admission.nativeProviderBinding || !admission.workspaceId || !admission.admittedAt ||
+  if (!admission ||
       admission.userId !== userId || admission.turnId !== turnId || admission.runId !== runId ||
       admission.sessionId !== selection.sessionId || admission.threadId !== selection.threadId ||
       admission.runAttemptId !== selection.runAttemptId) throw notFound("Run not found");
 
-  const binding = admission.nativeProviderBinding.scope;
-  if (binding.userId !== userId || binding.workspaceId !== admission.workspaceId || binding.runId !== runId ||
+  const binding = admission.nativeProviderBinding?.scope;
+  if (binding && (binding.userId !== userId || binding.workspaceId !== admission.workspaceId || binding.runId !== runId ||
       binding.sessionId !== selection.sessionId || binding.threadId !== selection.threadId ||
-      binding.turnId !== turnId || binding.runAttemptId !== selection.runAttemptId) throw notFound("Run not found");
+      binding.turnId !== turnId || binding.runAttemptId !== selection.runAttemptId)) throw notFound("Run not found");
 
   const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
-  if (run?.id !== runId || run.userId !== userId || run.sessionId !== admission.sessionId ||
-      run.workspaceId !== admission.workspaceId) throw notFound("Run not found");
+  if (!run && admission.state !== "reserved") throw notFound("Run not found");
+  if (run && (run.id !== runId || run.userId !== userId || run.sessionId !== admission.sessionId ||
+      (run.workspaceId && admission.workspaceId && run.workspaceId !== admission.workspaceId))) throw notFound("Run not found");
   const scope = await resolveHostedResourceScope(request, env, userId, crypto.randomUUID(), runId, admission.sessionId)
     .catch(error => {
       if (isDomainError(error) && error.status < 500) throw notFound("Run not found");
       throw error;
     });
-  if (scope.workspaceId !== admission.workspaceId) throw notFound("Run not found");
+  if (admission.workspaceId && scope.workspaceId !== admission.workspaceId) throw notFound("Run not found");
   const auth = await getAuthenticatedUserSession(request, env);
   if (!auth?.cloudAccess || auth.userId !== userId) {
     throw new AppServerOperationError(403, "forbidden", "Cloud access required");
   }
+  // Selection pins the replay identity even when this attempt has no receipts to read.
+  if (!binding || admission.state !== "admitted" || admission.executionState !== "settled" ||
+      !admission.admittedAt || !admission.workspaceId || !run?.workspaceId) return null;
   return admission;
 }
 
@@ -140,29 +143,33 @@ async function replay(
     if (params.includeDiagnostics && env.ENVIRONMENT === "development") query.set("diagnostics", "1");
     if (params.waitForChange) query.set("waitForChange", "1");
     const selection = params.receiptSelection;
-    const before = selection && await authorizeReceiptReplay(request, env, userId, params.turnId, selection);
-    const readPage = async () => readRuntimeResponse(
-      await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {
-        method: "GET",
-        path: `/lifecycle-events?${query.toString()}`,
-        ...(before && { headers: { [RECEIPT_SELECTION_HEADER]: JSON.stringify({ turnId: params.turnId, receiptSelection: selection }) } }),
-        signal: request.signal,
-      }),
-      ReplayLifecycleEventsResponseSchema,
-    );
-    const replay = await readPage();
-    if (selection && before) {
-      const after = await authorizeReceiptReplay(request, env, userId, params.turnId, selection);
-      if (after.workspaceId !== before.workspaceId || after.admittedAt !== before.admittedAt ||
-          after.requestFingerprint !== before.requestFingerprint) throw notFound("Run not found");
-      const summary = replay.nativeReceipts;
-      if (summary && (summary.turnId !== params.turnId || summary.sessionId !== selection.sessionId ||
-          summary.threadId !== selection.threadId || summary.runAttemptId !== selection.runAttemptId)) {
-        throw notFound("Run not found");
+    const readPage = async () => {
+      const before = selection && await authorizeReceiptReplay(request, env, userId, params.turnId, selection);
+      const page = await readRuntimeResponse(
+        await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {
+          method: "GET",
+          path: `/lifecycle-events?${query.toString()}`,
+          ...(before && { headers: { [RECEIPT_SELECTION_HEADER]: JSON.stringify({ turnId: params.turnId, receiptSelection: selection }) } }),
+          signal: request.signal,
+        }),
+        ReplayLifecycleEventsResponseSchema,
+      );
+      const summary = page.nativeReceipts;
+      if (!before && summary) throw notFound("Run not found");
+      if (selection) {
+        const after = await authorizeReceiptReplay(request, env, userId, params.turnId, selection);
+        if (before && (!after || after.workspaceId !== before.workspaceId || after.admittedAt !== before.admittedAt ||
+            after.requestFingerprint !== before.requestFingerprint)) throw notFound("Run not found");
+        if (page.events.some(event => event.turnId !== params.turnId || event.threadId !== selection.threadId ||
+            event.runAttemptId !== selection.runAttemptId)) throw notFound("Run not found");
+        if (summary && (summary.turnId !== params.turnId || summary.sessionId !== selection.sessionId ||
+            summary.threadId !== selection.threadId || summary.runAttemptId !== selection.runAttemptId)) {
+          throw notFound("Run not found");
+        }
       }
-      return replay;
-    }
-    if (replay.nativeReceipts) throw notFound("Run not found");
+      return page;
+    };
+    const replay = await readPage();
     if (params.backend !== undefined && params.backend !== "execution-engine-v1") return replay;
     // A terminal page is already settled and never receives a recovery projection.
     if (replay.events.some(event => event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted")) return replay;
