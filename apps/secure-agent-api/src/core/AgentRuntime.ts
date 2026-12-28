@@ -115,7 +115,7 @@ function originalTaskKey(sessionId: string, taskId: string) {
 }
 
 type PlanClaim = { requestId: string; custody: string; generation?: string } & (
-  { state: "preparing" | "stopped" } | { state: "published"; receipt: SavedPlanReceipt }
+  { state: "preparing" | "stopped" | "quarantined" } | { state: "published"; receipt: SavedPlanReceipt }
 );
 
 interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessionFields {
@@ -1933,8 +1933,7 @@ export class AgentRuntime extends DurableObject<Env> {
         if (!prior) return { absent: true, requestId };
         if (prior.state !== "published") throw new Error("No published Plan");
         const row = await this.getExecutionSession(prior.receipt.sessionId);
-        if (!row?.planAccess || row.planAccess.generation !== prior.receipt.reservationId ||
-            row.lease.leaseId !== prior.receipt.leaseId || row.lease.expiresAt <= Date.now() ||
+        if (!row?.planAccess || row.lease.expiresAt <= Date.now() ||
             !sameWorkspaceScope(row.workspaceScope, workspaceScope)) throw new Error("Plan receipt expired");
         return prior.receipt;
       }
@@ -1989,12 +1988,19 @@ export class AgentRuntime extends DurableObject<Env> {
       const planAccess = { generation, leaseId, accessId: crypto.randomUUID() };
       await box.publishPlan(custody, planAccess);
       await confirm();
-      await this.ctx.storage.put({
-        [key]: { requestId, custody, generation, state: "published", receipt } satisfies PlanClaim,
-        [this.getExecutionSessionKey(sessionId)]: { runId, taskId: "brain-session-" + brainSessionId,
-          repoPath: ".", workspaceScope, createdAt, expiresAt, token, lease, planAccess } satisfies RuntimeSessionRecord,
-      });
-      await this.ctx.storage.sync();
+      try {
+        await this.ctx.storage.put({
+          [key]: { requestId, custody, generation, state: "published", receipt } satisfies PlanClaim,
+          [this.getExecutionSessionKey(sessionId)]: { runId, taskId: "brain-session-" + brainSessionId,
+            repoPath: ".", workspaceScope, createdAt, expiresAt, token, lease, planAccess } satisfies RuntimeSessionRecord,
+        });
+        await this.ctx.storage.sync();
+      } catch {
+        // The actor can retain optimistic writes after an unsuccessful flush.
+        await this.ctx.storage.put(key, { requestId, custody, generation, state: "quarantined" } satisfies PlanClaim);
+        await this.ctx.storage.sync();
+        throw new Error("Private Plan publication unconfirmed");
+      }
       await this.scheduleExecutionSessionAlarm();
       return receipt;
     });
@@ -2223,9 +2229,17 @@ export class AgentRuntime extends DurableObject<Env> {
       this.getExecutionSessionKey(sessionId),
     );
     if (!session || isQualificationRecord(session) || isRetiredExecutionSession(session) || session.cleanupInProgress) return null;
-    if (session.planAccess && (session.planAccess.leaseId !== session.lease.leaseId ||
-        !await this.env.Sandbox.getByName(session.lease.sandboxId).verifyPlan(session.planAccess)))
-      throw new Error("Private Plan generation unavailable");
+    if (session.planAccess) {
+      const { lease, planAccess } = session;
+      const claim = await this.ctx.storage.get<PlanClaim>("checkout:plan:" + lease.sandboxId);
+      if (claim?.state !== "published" || claim.receipt.sessionId !== sessionId || lease.owner !== sessionId ||
+          claim.receipt.leaseId !== lease.leaseId || planAccess.leaseId !== lease.leaseId ||
+          claim.receipt.sandboxId !== lease.sandboxId || claim.receipt.generation !== lease.generation ||
+          claim.receipt.reservationId !== planAccess.generation || claim.receipt.expiresAt !== lease.expiresAt ||
+          !sameWorkspaceScope(lease.workspaceScope, session.workspaceScope) ||
+          !await this.env.Sandbox.getByName(lease.sandboxId).verifyPlan(planAccess))
+        throw new Error("Private Plan generation unavailable");
+    }
     const domain = await validExecutionDomain(session);
     if ((session.executionDomain || session.lease.executionDomainDigest) && !domain) return null;
     if (domain?.domain === "legioncode_native") await resolveNativeSandbox(this.env.NativeSandbox, session.lease, session.nativeSandboxBinding);

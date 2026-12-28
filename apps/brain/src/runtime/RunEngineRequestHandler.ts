@@ -567,10 +567,11 @@ export class RunEngineRequestHandler {
       ...(storedIdentity ?? durableIdentity), ownerUserId: admission.userId, pendingInterruptReason: payload.reason,
     });
 
-    for (const owner of this.preparingPlans.values()) {
-      if (owner.turnId === payload.turnId) await owner.stop();
-    }
     const target = this.nativeStopTarget(durableIdentity);
+    for (const owner of this.preparingPlans.values()) {
+      // A failed physical Stop cannot invalidate the persisted interrupt.
+      if (owner.turnId === payload.turnId) await owner.stop().catch(target.reportUnresolved);
+    }
     const receipt = await acknowledgePersistedNativeStop({
       ...target,
       admission,
