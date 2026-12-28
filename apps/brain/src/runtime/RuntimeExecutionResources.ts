@@ -279,6 +279,7 @@ async function prepareOwnedRuntimeResources(
     const prepare = () => prepareCloudCheckout(env, scope, claimedCheckout,
       bootstrapper, native, selection, onPhase);
     const prepared = deferCheckout ? undefined : await prepare();
+    let freshlyCloned = false;
     const prepareWorkspaceOnFirstTool = deferCheckout ? async (signal: AbortSignal) => {
       signal.throwIfAborted();
       assertCanStartCheckout?.();
@@ -291,6 +292,8 @@ async function prepareOwnedRuntimeResources(
           throw new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE",
             "Could not prepare the pinned checkout. Check repository access and retry.",
             409, false, payload.correlationId);
+        // No tools or setup scripts have touched this exact-commit clone.
+        freshlyCloned = result.clonedDuringBootstrap === true;
       }
       signal.throwIfAborted();
       assertCanStartCheckout?.();
@@ -359,6 +362,10 @@ async function prepareOwnedRuntimeResources(
           }
         : undefined,
       treeId => artifacts?.setBaseline(treeId),
+      () => freshlyCloned ? {
+        headSha: issued.authorizedCommitId,
+        treeId: issued.checkout.startTreeId,
+      } : undefined,
     );
     const buildCheckoutIntent = Object.freeze({
       version: 1 as const,
