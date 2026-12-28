@@ -186,6 +186,7 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
   async findLatestGitHubSessionByUserId(
     userId: string,
     now: string,
+    options?: { readonly readOnly: boolean },
   ) {
     const result = await this.client.query<SessionRow>(
       FIND_LATEST_ACTIVE_GITHUB_SESSION_SQL,
@@ -196,10 +197,12 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
       return null;
     }
 
-    await this.client.query(
-      "UPDATE auth_sessions SET last_seen_at = $2 WHERE id = $1",
-      [row.auth_session_id, now],
-    );
+    if (!options?.readOnly) {
+      await this.client.query(
+        "UPDATE auth_sessions SET last_seen_at = $2 WHERE id = $1",
+        [row.auth_session_id, now],
+      );
+    }
 
     return { ...mapSessionRow(row), githubLinkId: row.github_link_id };
   }

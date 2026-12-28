@@ -21,7 +21,7 @@ import {
   GIT_MUTATION_TIMEOUT_MS,
   GIT_STATUS_TIMEOUT_MS,
 } from "./gitExecutionTimeouts";
-import { getUserSessionByUserId, readIssueAccess } from "./AuthService";
+import { getUserSessionByUserId, withIssueAccess } from "./AuthService";
 import {
   parseSecureExecutionOutcome,
   SecureExecutionContractViolationError,
@@ -41,6 +41,7 @@ import {
   SecureExecutionSessionClient,
   SecureExecutionSessionRecoveryError,
   type SecureExecutionSessionPort,
+  type SecureExecutionSessionHandle,
 } from "./secure-execution/SecureExecutionSessionClient";
 
 const DEFAULT_EXECUTION_TIMEOUT_MS = 120_000;
@@ -181,7 +182,7 @@ export class ExecutionService {
     try {
       // Issue reads resolve their bound credential only after session acquisition.
       if (plugin === "github" && executionAction === "issue_get") {
-        if (!options?.issueReadBinding || !options.assertCanDispatch || !this.issueOwner)
+        if (!options?.issueReadBinding || !options.assertCanDispatch)
           throw new Error("GitHub issue approval required.");
       } else {
         payload = await this.prepareExecutionPayload(plugin, executionAction, payload);
@@ -399,9 +400,30 @@ export class ExecutionService {
     scope: SecureExecutionWorkspaceScope | undefined,
     operation: NativeExecutionOperation,
   ): Promise<SecureExecutionTaskResult> {
-    const timeoutMs = resolveExecutionTimeoutMs(plugin, action);
     options?.assertCanDispatch?.();
     const executionSession = await this.getExecutionSession(scope);
+    if (plugin === "github" && action === "issue_get") {
+      if (!this.issueOwner) throw new Error("GitHub issue owner required.");
+      // Keep the original request even if connection cleanup fails after dispatch.
+      let started: Promise<SecureExecutionTaskResult> | undefined;
+      await withIssueAccess(this.env, this.issueOwner, this.runId, access => {
+        if (access.binding !== options?.issueReadBinding) return;
+        started = this.dispatchSecureTask(plugin, action, { ...payload, token: access.token },
+          options, scope, operation, executionSession);
+        void started.catch(() => undefined);
+      });
+      if (!started) throw new Error("GitHub issue access changed. Request approval again.");
+      return started;
+    }
+    return this.dispatchSecureTask(plugin, action, payload, options, scope, operation, executionSession);
+  }
+
+  private async dispatchSecureTask(
+    plugin: string, action: string, payload: Record<string, unknown>,
+    options: ExecutionOptions | undefined, scope: SecureExecutionWorkspaceScope | undefined,
+    operation: NativeExecutionOperation, executionSession: SecureExecutionSessionHandle,
+  ): Promise<SecureExecutionTaskResult> {
+    const timeoutMs = resolveExecutionTimeoutMs(plugin, action);
     const borrowedLease = plugin === "git" ? this.executionSession.borrowedLease : undefined;
     const marked = executionSession.lease.executionDomainDigest !== undefined;
     const internalSecret = marked ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
@@ -422,17 +444,11 @@ export class ExecutionService {
       }),
     );
     try {
-      if (plugin === "github" && action === "issue_get") {
-        const access = this.issueOwner && await readIssueAccess(this.env, this.issueOwner, this.runId);
-        if (!access || access.binding !== options?.issueReadBinding)
-          throw new Error("GitHub issue access changed. Request approval again.");
-        options?.signal?.throwIfAborted();
-        payload = { ...payload, token: access.token };
-      }
       // Acquisition/auth may have crossed the final drain seal. Recheck at
       // the actual creator boundary, with no await before the original fetch.
-      this.nativeExecutionLifetime.assertDispatchAllowed(operation);
+      if (options?.issueReadBinding) options.signal?.throwIfAborted();
       options?.assertCanDispatch?.();
+      this.nativeExecutionLifetime.assertDispatchAllowed(operation);
       const original = this.env.SECURE_API.fetch(
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
         {

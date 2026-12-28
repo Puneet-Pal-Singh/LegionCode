@@ -186,19 +186,41 @@ export async function getUserSessionByUserId(
   );
 }
 
-/** The link and credential must come from one active identity snapshot. */
-export async function readIssueAccess(env: Env, owner: string, runId: string) {
+export function readIssueBinding(env: Env, owner: string, runId: string) {
+  return withIssueAccess(env, owner, runId, access => access.binding);
+}
+
+/** Recheck the exact credential after decryption. Start use synchronously
+ * inside the repository callback, before database connection cleanup. */
+export async function withIssueAccess<T>(
+  env: Env, owner: string, runId: string,
+  use: (access: { binding: string; token: string }) => T,
+): Promise<T | null> {
   try {
-    const session = await withIdentitySessionRepository(env, repository =>
-      repository.findLatestGitHubSessionByUserId(owner, new Date().toISOString()));
-    if (!session || session.userId !== owner || !session.encryptedToken ||
-        !z.string().uuid().safeParse(session.githubLinkId).success ||
-        !Array.isArray(session.githubScopes) || resolveGitHubScopeBoundary({
-          plugin: "github", action: "issue_get", persistedScopes: session.githubScopes,
-        })) return null;
-    const binding = await hashSecret(JSON.stringify(["github_issue_get", owner, runId, session.githubLinkId]));
-    const token = await decryptToken(session.encryptedToken, env.GITHUB_TOKEN_ENCRYPTION_KEY);
-    return token.trim() ? { binding, token } : null;
+    return await withIdentitySessionRepository(env, async repository => {
+      const read = async () => {
+        const session = await repository.findLatestGitHubSessionByUserId(
+          owner, new Date().toISOString(), { readOnly: true },
+        );
+        if (!session || session.userId !== owner || !session.encryptedToken ||
+            !z.string().uuid().safeParse(session.githubLinkId).success ||
+            !Array.isArray(session.githubScopes) || resolveGitHubScopeBoundary({
+              plugin: "github", action: "issue_get", persistedScopes: session.githubScopes,
+            })) return null;
+        return { link: session.githubLinkId, encrypted: session.encryptedToken };
+      };
+      const initial = await read();
+      if (!initial) return null;
+      const binding = await hashSecret(JSON.stringify(["github_issue_get", owner, runId, initial.link]));
+      const token = await decryptToken(initial.encrypted, env.GITHUB_TOKEN_ENCRYPTION_KEY);
+      if (!token.trim()) return null;
+      const current = await read();
+      if (!current || current.link !== initial.link ||
+          current.encrypted.ciphertext !== initial.encrypted.ciphertext ||
+          current.encrypted.iv !== initial.encrypted.iv ||
+          current.encrypted.tag !== initial.encrypted.tag) return null;
+      return use({ binding, token });
+    });
   } catch {
     // Never propagate identity store or credential diagnostics to the tool.
     return null;

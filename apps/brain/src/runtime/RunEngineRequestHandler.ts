@@ -1,4 +1,4 @@
-import { readIssueAccess } from "../services/AuthService";
+import { readIssueBinding } from "../services/AuthService";
 import { CommitPageRequestSchema, CommitReviewSchema, type ReviewedGitPort } from "@repo/shared-types";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
@@ -1082,11 +1082,11 @@ export class RunEngineRequestHandler {
     }
 
     if (payload.decision === "approved" && issueRequest) {
-      const access = identity?.ownerUserId && decidedBy && !identity.pendingInterruptReason &&
+      const binding = identity?.ownerUserId && decidedBy && !identity.pendingInterruptReason &&
         identity.ownerUserId === request.headers.get("x-legioncode-approval-owner") &&
         requested?.threadId === identity.threadId && requested.runAttemptId === identity.runAttemptId
-        ? await readIssueAccess(this.env, identity.ownerUserId, runId) : null;
-      if (!access || !("issueReadBinding" in tool) || tool.issueReadBinding !== access.binding)
+        ? await readIssueBinding(this.env, identity.ownerUserId, runId) : null;
+      if (!binding || !("issueReadBinding" in tool) || tool.issueReadBinding !== binding)
         return runEngineErrorResponse(request, this.env, "GitHub issue access changed. Request approval again.", 409);
     }
 
