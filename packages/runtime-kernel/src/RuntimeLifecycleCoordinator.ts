@@ -20,6 +20,7 @@ import {
   type ThreadId,
   type ToolCallId,
   type TurnId,
+  type UserId,
   type WorkspaceId,
   type ToolCallBatchId,
 } from "@repo/platform-protocol";
@@ -282,6 +283,7 @@ export class RuntimeLifecycleCoordinator {
     options: Omit<RuntimeLifecycleCoordinatorOptions, "sink" | "initialSequence">,
     history: readonly LifecycleEvent[],
     reason: string,
+    admittedUserId: UserId,
   ): Promise<readonly LifecycleEvent[]> {
     const events = history.map((event) => LifecycleEventSchema.parse(event));
     const { needsSnapshotDisposition } = validateNativeStopHistory(events, options.producerId);
@@ -295,7 +297,7 @@ export class RuntimeLifecycleCoordinator {
     if (draft.isTerminal || draft.runAttemptStatus !== "running")
       throw new Error("Native Stop requires a nonterminal attempt");
 
-    await draft.finishFencedAnswer(events);
+    await draft.finishFencedAnswer(events, admittedUserId);
 
     // Never overwrite a durable work receipt with a conflicting item outcome.
     // An unfinished compaction also needs its own settlement owner.
@@ -316,7 +318,7 @@ export class RuntimeLifecycleCoordinator {
 
   /** An earlier writer could commit the answer and lose its acknowledgement
    * before closing the item. Only repair that exact prefix in the Stop draft. */
-  private async finishFencedAnswer(events: readonly LifecycleEvent[]): Promise<void> {
+  private async finishFencedAnswer(events: readonly LifecycleEvent[], admittedUserId: UserId): Promise<void> {
     const receipt = events.at(-1);
     if (receipt?.type !== "user_input.responded") return;
 
@@ -335,9 +337,16 @@ export class RuntimeLifecycleCoordinator {
         Object.entries(this.itemStatuses).some(([id, status]) => id !== itemId && status === "active"))
       throw new Error("Native Stop cannot prove an isolated answered question");
 
+    for (const event of events.slice(-4)) {
+      const expected = this.eventIdentity(event.sequence, event.type);
+      if (event.eventId !== expected.eventId || event.idempotencyKey !== expected.idempotencyKey)
+        throw new Error("Native Stop requires canonical question event identities");
+    }
+
     const response = normalizeUserInputResponse(request.payload, payload.response);
     const respondedBy = UserIdSchema.parse(payload.respondedBy);
-    if (createStableEventFingerprint(payload) !== createStableEventFingerprint({ response, respondedBy }))
+    if (respondedBy !== admittedUserId ||
+        createStableEventFingerprint(payload) !== createStableEventFingerprint({ response, respondedBy }))
       throw new Error("Native Stop requires a canonical answer receipt");
 
     await this.finishAnsweredItem(itemId);
@@ -1871,17 +1880,23 @@ export class RuntimeLifecycleCoordinator {
     await result;
   }
 
-  private createEvent(fields: EventFields, offset: number): LifecycleEvent {
-    const sequence = this.sequence + offset;
-    return LifecycleEventSchema.parse({
+  private eventIdentity(sequence: number, type: LifecycleEventType) {
+    return {
       eventId: EventIdSchema.parse(
         `evt_${this.options.turnId.slice(4)}_${sequence}`,
       ),
+      idempotencyKey: `${this.options.turnId}:${sequence}:${type}`,
+    };
+  }
+
+  private createEvent(fields: EventFields, offset: number): LifecycleEvent {
+    const sequence = this.sequence + offset;
+    return LifecycleEventSchema.parse({
+      ...this.eventIdentity(sequence, fields.type),
       threadId: this.options.threadId,
       turnId: this.options.turnId,
       runAttemptId: this.options.runAttemptId,
       sequence,
-      idempotencyKey: `${this.options.turnId}:${sequence}:${fields.type}`,
       producer: { kind: "runtime_kernel", id: this.options.producerId },
       schemaVersion: LIFECYCLE_SCHEMA_VERSION,
       createdAt: this.options.clock.now(),

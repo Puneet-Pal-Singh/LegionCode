@@ -284,9 +284,10 @@ export class RunEngineRequestHandler {
     return {
       hasActiveOriginal: () => this.interruptRegistry.hasActiveOwner(turnId) || this.approvalResolutionRegistry.has(turnId),
       readAdmission: () => withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(turnId)),
-      interruptFenced: async (reason: string) => {
+      interruptFenced: async (reason: string, admission: TurnAdmissionRecord) => {
         const result = await settleFencedNativeStop({
           store: this.lifecycleStore, identity: settlementIdentity(identity), reason,
+          admittedUserId: userIdFromExternalId(admission.userId),
         });
         return "terminalEvent" in result ? result.terminalEvent : undefined;
       },
@@ -326,7 +327,7 @@ export class RunEngineRequestHandler {
         if (reason) {
           await reconcileFencedNativeStop(admission, {
             ...target,
-            interruptFenced: () => target.interruptFenced(reason),
+            interruptFenced: () => target.interruptFenced(reason, admission),
           });
           return;
         }
@@ -585,7 +586,7 @@ export class RunEngineRequestHandler {
           userId: current.userId, sessionId: current.sessionId, workspaceId: current.workspaceId!,
           runId: current.runId, threadId: current.threadId, turnId: current.turnId, runAttemptId: current.runAttemptId,
         })),
-      interruptFenced: () => target.interruptFenced(payload.reason),
+      interruptFenced: () => target.interruptFenced(payload.reason, admission),
     });
     return runEngineJsonResponse(request, this.env, {
       runId: payload.runId,
