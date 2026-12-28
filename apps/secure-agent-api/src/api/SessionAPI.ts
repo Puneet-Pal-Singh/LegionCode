@@ -1,4 +1,5 @@
 import { borrowedFilesystemRead } from "../schemas/filesystem";
+import { z } from "zod";
 import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitLookupResultSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
   NativeCheckoutSnapshotResultSchema, NativeRetainedArtifactLookupResultSchema,
@@ -56,6 +57,7 @@ import {
 } from "../core/security/LogSanitizer";
 
 type RuntimeStub = Record<string, unknown> & Partial<Pick<AgentRuntime,
+  | "observeBuildReservation"
   | "getNativeCheckoutQualifiedGitIdentity"
   | "getNativeCheckoutReadyEvidence"
   | "bootstrapNativeCheckout"
@@ -67,6 +69,36 @@ type RuntimeStub = Record<string, unknown> & Partial<Pick<AgentRuntime,
   | "readNativeRetainedArtifactPack"
 >>;
 type OriginalRuntime = Pick<AgentRuntime, "issueOriginalCheckout" | "originalCheckout" | "executeOriginalTask">;
+
+const BUILD_RESERVATION = "X-Build-Reservation";
+const buildProofPattern = /^[0-9a-f]{64}$/;
+// Brain compares these facts to its authorized repository, branch and base.
+const commitId = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+const observedStatus = z.object({
+  gitAvailable: z.literal(true), repoIdentity: z.string().trim().min(1),
+  branch: z.string().trim().min(1), headSha: commitId, verifiedBaseSha: commitId.nullish(),
+  files: z.array(z.unknown()), hasStaged: z.boolean(), hasUnstaged: z.boolean(),
+});
+const buildUnavailable = () => errorResponse("Build reservation unavailable", "BUILD_RESERVATION_UNAVAILABLE", 409);
+
+async function buildProof(request: Request, runtime: RuntimeStub, sessionId: string, session: SessionRecord) {
+  if (request.signal.aborted || typeof runtime.observeBuildReservation !== "function" ||
+      session.planAccess || session.originalCheckout || hasExecutionDomain(session) ||
+      session.lease.owner !== sessionId || session.lease.mutationMode !== "serialized") return null;
+  try {
+    const proof = await runtime.observeBuildReservation(sessionId, session.lease, session.token, session.expiresAt);
+    if (!request.signal.aborted && session.expiresAt > Date.now() && session.lease.expiresAt > Date.now() &&
+        typeof proof === "string" && buildProofPattern.test(proof)) return proof;
+  } catch {
+    // A lost observation is not permission to substitute a stored lease.
+    return null;
+  }
+  return null;
+}
+
+function buildHeaders(proof: string) {
+  return { "Cache-Control": "private, no-store", [BUILD_RESERVATION]: proof };
+}
 
 const SESSION_TTL_MS = 3600000;
 const EXECUTION_NOT_IMPLEMENTED_CODE = "EXECUTION_NOT_IMPLEMENTED";
@@ -358,10 +390,11 @@ async function fetchManifest(runtime: RuntimeStub): Promise<unknown> {
 function getRuntimeExecutionPort(
   runtime: RuntimeStub,
   requireOriginalNative = false,
+  observation?: Parameters<AgentRuntime["executeTask"]>[3],
 ): Pick<SandboxExecutionPort, "executeTask"> &
   Partial<Pick<SandboxExecutionPort, "cancelTask" | "getNativeCommandClosure">> | null {
   const candidate = runtime as Record<string, unknown>;
-  const executionPort = requireOriginalNative ? undefined : candidate.executionPort;
+  const executionPort = requireOriginalNative || observation ? undefined : candidate.executionPort;
   if (
     executionPort &&
     typeof executionPort === "object" &&
@@ -374,7 +407,9 @@ function getRuntimeExecutionPort(
   const direct = runtime as RuntimeStub & Pick<AgentRuntime, "executeTask" | "cancelTask" | "getNativeCommandClosure">;
   if (typeof direct.executeTask !== "function") return null;
   return {
-    executeTask: (sessionId, input) => direct.executeTask(sessionId, input),
+    executeTask: (sessionId, input) => observation
+      ? direct.executeTask(sessionId, input, undefined, observation)
+      : direct.executeTask(sessionId, input),
     ...(typeof direct.cancelTask === "function" ? {
       cancelTask: (leaseId: string, taskId: string) => direct.cancelTask(leaseId, taskId),
     } : {}),
@@ -708,6 +743,15 @@ export async function handleBorrowSession(
     }
     if (sessionId.startsWith("sess_oc_") !== !!session.originalCheckout)
       throw new Error("Original checkout binding unavailable");
+    const expected = request.headers.get(BUILD_RESERVATION);
+    if (expected !== null) {
+      if (!buildProofPattern.test(expected) || validation.data.nativeSandboxBinding ||
+          validation.data.requireNativeBootstrap || validation.data.observeNativeGitIdentity) return buildUnavailable();
+      const proof = await buildProof(request, runtime, sessionId, session);
+      if (!proof || !constantTimeEqual(proof, expected)) return buildUnavailable();
+      return jsonResponse({ sessionId, token: session.token, expiresAt: session.expiresAt,
+        lease: session.lease }, 200, buildHeaders(proof));
+    }
     if (session.originalCheckout) {
       const owner = session.originalCheckout;
       const sessions = new URL(request.url).searchParams.getAll("session");
@@ -1298,6 +1342,20 @@ export async function handleExecuteTask(
       );
     }
 
+    // Opt in only for an authenticated final status on an already running
+    // checkout. Initial cold setup continues through ordinary bootstrap.
+    const expected = request.headers.get(BUILD_RESERVATION);
+    let observation: Parameters<AgentRuntime["executeTask"]>[3];
+    if (expected !== null) {
+      const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
+      if (denied) return denied;
+      if (!borrowedLease || validation.data.action !== "git.execute" ||
+          validation.data.params.action !== "git_status" || validation.data.params.runId !== auth.session.runId ||
+          (expected !== "observe" && !buildProofPattern.test(expected))) return buildUnavailable();
+      const proof = await buildProof(request, runtime, sessionId, auth.session);
+      if (!proof || (expected !== "observe" && !constantTimeEqual(proof, expected))) return buildUnavailable();
+      observation = { proof, token: auth.session.token, expiresAt: auth.session.expiresAt };
+    }
     const marked = hasExecutionDomain(auth.session);
     if (marked && auth.session.lease.expiresAt <= Date.now()) {
       return errorResponse(
@@ -1352,7 +1410,7 @@ export async function handleExecuteTask(
       if (runtimeResult === null)
         return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
     } else {
-      const executionPort = getRuntimeExecutionPort(runtime, marked);
+      const executionPort = getRuntimeExecutionPort(runtime, marked, observation);
       if (!executionPort) {
         await recordLog(
           runtime,
@@ -1369,7 +1427,24 @@ export async function handleExecuteTask(
         );
       }
       await publishStart();
-      runtimeResult = await executionPort.executeTask(sessionId, input, {
+      if (observation) {
+        // Once started, even a cancelled dispatch or lost RPC needs a terminal task event.
+        const unavailable = {
+          taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
+          retryable: false,
+        };
+        if (request.signal.aborted) {
+          runtimeResult = { ...unavailable, status: "cancelled",
+            error: { code: "SANDBOX_ABORTED", message: "Build status cancelled" } } satisfies ExecuteTaskResponse;
+        } else {
+          try {
+            runtimeResult = await executionPort.executeTask(sessionId, input);
+          } catch {
+            runtimeResult = { ...unavailable, status: "failure",
+              error: { code: "BUILD_STATUS_UNCONFIRMED", message: "Build status unconfirmed" } } satisfies ExecuteTaskResponse;
+          }
+        }
+      } else runtimeResult = await executionPort.executeTask(sessionId, input, {
         onLog: async (entry) => {
           await recordLog(
             runtime,
@@ -1383,7 +1458,7 @@ export async function handleExecuteTask(
       });
     }
     const executionResult = parseExecutionResponse(runtimeResult);
-    if (!executionResult || (original && (executionResult.taskId !== input.taskId ||
+    if (!executionResult || ((original || observation) && (executionResult.taskId !== input.taskId ||
         executionResult.leaseId !== input.lease.leaseId || executionResult.correlationId !== input.lease.correlationId))) {
       console.error(
         `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${validation.data.taskId} action=${validation.data.action} status=invalid-runtime-response elapsedMs=${Date.now() - startedAt}`,
@@ -1420,6 +1495,17 @@ export async function handleExecuteTask(
     console.log(
       `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${executionResult.taskId} action=${validation.data.action} status=${executionResult.status} outputLength=${executionResult.output?.length ?? 0} durationMs=${executionResult.metrics?.duration ?? "none"} elapsedMs=${Date.now() - startedAt}`,
     );
+    if (observation && executionResult.status === "success") {
+      if (executionResult.error || !executionResult.output) return buildUnavailable();
+      try {
+        observedStatus.parse(JSON.parse(executionResult.output));
+      } catch {
+        return buildUnavailable();
+      }
+      const proof = await buildProof(request, runtime, sessionId, auth.session);
+      if (!proof || !constantTimeEqual(proof, observation.proof)) return buildUnavailable();
+      return jsonResponse(executionResult, 200, buildHeaders(proof));
+    }
     return jsonResponse(
       executionResult,
       getExecutionHttpStatus(executionResult),
