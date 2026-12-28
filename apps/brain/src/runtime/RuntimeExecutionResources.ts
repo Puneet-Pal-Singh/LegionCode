@@ -420,6 +420,21 @@ async function prepareOwnedRuntimeResources(
         throw new Error("NATIVE_SNAPSHOT_ORIGINAL_UNAVAILABLE");
       return await executionSession.bindNativeCheckoutSnapshots(buildCheckoutIntent);
     }, attemptSignal);
+    const settleBuildStop = async (store: RuntimeKernelNativeRunnerInput["lifecycleEvents"], reason: string) => {
+      // Before kernel startup only the empty lifecycle can be settled. Confirm
+      // the durable winner before the run owner settles and releases the checkout.
+      const result = await settleEmptyRuntimeLifecycle({
+        store,
+        identity: { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
+        outcome: { type: "interrupted", reason },
+      });
+      const terminal = "terminalEvent" in result ? result.terminalEvent : undefined;
+      if (terminal?.type !== "turn.interrupted" || terminal.turnId !== identity.turnId ||
+          terminal.runAttemptId !== identity.runAttemptId || terminal.threadId !== identity.threadId)
+        throw new DomainError("RUNTIME_TERMINAL_SETTLEMENT_MISSING",
+          "Build interruption could not be confirmed.", 502, false, payload.correlationId);
+      return "interrupted" as const;
+    };
     return {
       agent: dependencies.agent,
       cloudContext: prepared?.context,
@@ -454,6 +469,12 @@ async function prepareOwnedRuntimeResources(
         ...(artifacts ? {
           runEventListener: (event: Parameters<typeof artifacts.handleEvent>[0]) => artifacts.handleEvent(event),
         } : {}),
+        ...(prepared ? {
+          bootstrapInterruption: {
+            attemptSignal,
+            settle: store => settleBuildStop(store, "Build stopped during checkout verification."),
+          },
+        } : {}),
         prepareMutationCapture: async (store) => {
           if (artifacts) {
             if (!issued.restoreWorkspaceProgress) return;
@@ -463,30 +484,25 @@ async function prepareOwnedRuntimeResources(
             } catch (error) {
               if (!store) throw error;
               const stopped = attemptSignal?.aborted && error instanceof DOMException && error.name === "AbortError";
-              // Before activation only an empty lifecycle can be settled.
-              // The run owner still handles checkout settlement and release.
-              const result = await settleEmptyRuntimeLifecycle({
+              if (stopped) {
+                return await settleBuildStop(store, "Build stopped during workspace restoration.")
+                  .catch(() => { throw error; });
+              }
+              await settleEmptyRuntimeLifecycle({
                 store,
                 identity: { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
-                outcome: stopped
-                  ? { type: "interrupted", reason: "Build stopped during workspace restoration." }
-                  : { type: "failed", failure: {
-                      code: "workspace_prepare_failed",
-                      message: "Saved Build workspace progress could not be restored.",
-                      retryable: false,
-                      correlationId: null,
-                      details: null,
-                    } },
+                outcome: { type: "failed", failure: {
+                  code: "workspace_prepare_failed",
+                  message: "Saved Build workspace progress could not be restored.",
+                  retryable: false,
+                  correlationId: null,
+                  details: null,
+                } },
               }).catch(() => {
-                // An unreadable receipt cannot confirm Stop or replace the restore error.
+                // An unreadable receipt cannot replace the restore error.
                 throw error;
               });
-              if (!stopped || !("terminalEvent" in result)) throw error;
-              const terminal = result.terminalEvent;
-              if (terminal.type !== "turn.interrupted" || terminal.turnId !== identity.turnId ||
-                  terminal.runAttemptId !== identity.runAttemptId || terminal.threadId !== identity.threadId)
-                throw error;
-              return "interrupted" as const;
+              throw error;
             }
             return;
           }
