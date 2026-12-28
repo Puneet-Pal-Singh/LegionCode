@@ -85,6 +85,7 @@ interface PublicationRequest {
 }
 
 interface VerifiedPublicationArtifact {
+  readonly diff: TurnDiffPayload;
   readonly artifactId: string;
   readonly artifactSha256: string;
   readonly startTree: string;
@@ -351,6 +352,7 @@ async function readArtifact(
     }, snapshot.authorizedCommitId, original);
     if (scopeSha256 !== await sha256Hex(currentScope)) throw unavailable();
     publication = {
+      diff: frozen,
       artifactId: artifact.artifactId,
       artifactSha256: artifact.payloadRef.sha256,
       startTree: frozen.startSnapshot.treeId,

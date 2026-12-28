@@ -1396,9 +1396,11 @@ export async function handleExecuteTask(
         409,
       );
     }
-    if (marked) {
+    if (marked || validation.data.action === "bash.execute") {
       const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
       if (denied !== null) return denied;
+    }
+    if (marked) {
       // The physical owner validates Ready on the original lease before dispatch.
       // The HTTP route cannot qualify the sandbox or use the generic port instead.
       if (borrowedLease || auth.session.cleanupInProgress || auth.session.lease.owner !== sessionId ||

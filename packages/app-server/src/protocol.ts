@@ -138,12 +138,17 @@ const HostedArtifactIdSchema = z.string().regex(/^art_[a-f0-9]{64}$/u);
 const HostedArtifactDigestSchema = z.string().regex(/^[a-f0-9]{64}$/u);
 const HostedSavedCommitApprovalLineSchema = z.string().min(1).max(512)
   .refine((value) => value === value.trim() && !/[\x00-\x1f\x7f<>]/u.test(value));
-export const HostedSavedCommitTargetRequestSchema = z.object({
+const SavedTurnIdentitySchema = z.object({
   sessionId: z.string().min(1).max(160),
   turnId: TurnIdSchema,
   artifactSha256: HostedArtifactDigestSchema,
 }).strict();
-export const HostedSavedCommitRecoveryRequestSchema = HostedSavedCommitTargetRequestSchema.extend({
+// Only a target lookup can request the workspace publication path. Never
+// propagate its selector into the Native commit or recovery contracts.
+export const HostedSavedCommitTargetRequestSchema = SavedTurnIdentitySchema.extend({
+  draftWorkspaceId: z.string().min(1).max(200).optional(),
+});
+export const HostedSavedCommitRecoveryRequestSchema = SavedTurnIdentitySchema.extend({
   artifactId: HostedArtifactIdSchema,
 }).strict();
 export const HostedSavedCommitRequestSchema = HostedSavedCommitRecoveryRequestSchema.extend({
@@ -167,6 +172,13 @@ const HostedSavedDraftSchema = z.object({
   title: z.string().min(1).max(256).refine((value) => value === value.trim() && !/[\x00-\x1f\x7f]/u.test(value)),
   body: HostedSavedDraftBodySchema,
 }).strict();
+// Workspace checkouts publish the reviewed diff directly, without a Native Git lease.
+export const HostedWorkspaceDraftRequestSchema = HostedSavedCommitRequestSchema.omit({ artifactId: true }).extend({
+  base: HostedPublicationBaseSchema.extend({ sha: HostedPublicationCommitShaSchema }),
+  draft: HostedSavedDraftSchema,
+  authority: z.literal("workspace"),
+}).strict();
+export type HostedWorkspaceDraftRequest = z.infer<typeof HostedWorkspaceDraftRequestSchema>;
 const HostedSavedPublicationIdentityShape = {
   commitSha: HostedPublicationCommitShaSchema,
   base: HostedPublicationBaseSchema.extend({ sha: HostedPublicationCommitShaSchema }),
@@ -205,8 +217,13 @@ export type HostedSavedPublicationResult = z.infer<typeof HostedSavedPublication
 
 const HostedSavedCommitBranchSchema = z.string().regex(/^task\/[A-Za-z0-9_.-]+$/u);
 export const HostedSavedCommitTargetSchema = z.discriminatedUnion("state", [
-  z.object({ state: z.literal("unavailable") }).strict(),
-  HostedSavedCommitTargetRequestSchema.extend({
+  z.object({ state: z.literal("unavailable"), reason: z.literal("github_access").optional() }).strict(),
+  SavedTurnIdentitySchema.extend({
+    state: z.literal("workspace"),
+    draftWorkspaceId: z.string().min(1).max(200),
+    publicationBase: HostedPublicationBaseSchema.extend({ sha: HostedPublicationCommitShaSchema }),
+  }),
+  SavedTurnIdentitySchema.extend({
     state: z.literal("available"),
     artifactId: HostedArtifactIdSchema,
     branch: HostedSavedCommitBranchSchema,
@@ -347,12 +364,26 @@ const WorkspaceGrantSourceSchema = z.union([
   z.object({ path: z.string().min(1).max(4_096) }).strict(),
 ]);
 
+const LocalChildRequestSchema = z.object({
+  parentThreadId: ThreadIdSchema,
+  requestId: z.string().uuid(),
+}).strict();
+export type LocalChildRequest = z.infer<typeof LocalChildRequestSchema>;
+
+// Disjoint from randomly assigned root IDs. The same request always addresses
+// one creation stream, including after a lost response or a host restart.
+export function localChildThreadId(child: LocalChildRequest) {
+  return ThreadIdSchema.parse(`thr_child_${child.requestId.toLowerCase()}`);
+}
+
 export const ThreadCreateParamsSchema = z
   .object({
     title: z.string().trim().min(1).max(80).optional(),
     expectedWorkspace: LocalWorkspaceGrantSchema.pick({ workspaceId: true, grantedAt: true }).strict().optional(),
+    child: LocalChildRequestSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(request => !request.child || request.expectedWorkspace, "Local children require a workspace grant");
 export const ThreadRenameParamsSchema = z
   .object({ threadId: ThreadIdSchema, title: z.string().trim().min(1).max(80) })
   .strict();
@@ -806,6 +837,7 @@ export const AppServerMethodSchema = z.enum([
   "git/hostedSavedCommitTarget",
   "git/commitHostedSavedArtifact",
   "git/lookupHostedSavedCommit",
+  "git/publishHostedWorkspaceDraft",
   "git/publishHostedSavedArtifact",
   "git/recoverHostedSavedCommit",
   "git/publishRecoveredHostedSavedArtifact",
@@ -885,7 +917,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("repository/branches"), params: RepositoryBranchesRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("repository/tree"), params: RepositoryTreeRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("repository/contents"), params: RepositoryContentsRequestSchema }).strict(),
-  z.object({ ...AppServerRequestShape, method: z.literal("session/list"), params: z.object({ includeActivity: z.boolean().optional(), includeActivityContext: z.boolean().optional() }).strict() }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("session/list"), params: z.object({ includeActivity: z.boolean().optional(), includeActivityContext: z.boolean().optional(), includeDispatch: z.boolean().optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/create"), params: HostedSessionCreateRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/rename"), params: HostedSessionRenameRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("sidebar/preferences"), params: SidebarRequest }).strict(),
@@ -895,11 +927,11 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("session/archive"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/unarchive"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/delete"), params: HostedSessionParamsSchema }).strict(),
-  z.object({ ...AppServerRequestShape, method: z.literal("session/archived"), params: EmptyParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("session/archived"), params: z.object({ includeDispatch: z.boolean().optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/readReceipt"), params: HostedSessionReadReceiptRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/activityReview"), params: HostedSessionActivityReviewRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/workspaceContext"), params: HostedSessionWorkspaceContextRequestSchema }).strict(),
-  z.object({ ...AppServerRequestShape, method: z.literal("session/pullRequests"), params: HostedSessionParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("session/pullRequests"), params: HostedSessionParamsSchema.extend({ includePublishedTurn: z.literal(true).optional() }) }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/start"), params: LocalTurnStartParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/get"), params: z.object({ turnId: TurnIdSchema }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("thread/history"), params: LocalThreadHistoryParamsSchema }).strict(),
@@ -939,6 +971,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("git/hostedSavedCommitTarget"), params: HostedSavedCommitTargetRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/commitHostedSavedArtifact"), params: HostedSavedCommitRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/lookupHostedSavedCommit"), params: HostedSavedCommitRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/publishHostedWorkspaceDraft"), params: HostedWorkspaceDraftRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/publishHostedSavedArtifact"), params: HostedSavedPublicationRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/recoverHostedSavedCommit"), params: HostedSavedCommitRecoveryRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/publishRecoveredHostedSavedArtifact"), params: HostedRecoveredSavedPublicationRequestSchema }).strict(),
@@ -1072,6 +1105,7 @@ export const AppServerResultSchemas = {
   "git/hostedSavedCommitTarget": HostedSavedCommitTargetSchema,
   "git/commitHostedSavedArtifact": HostedSavedCommitResultSchema,
   "git/lookupHostedSavedCommit": HostedSavedCommitResultSchema,
+  "git/publishHostedWorkspaceDraft": HostedSavedPublicationResultSchema,
   "git/publishHostedSavedArtifact": HostedSavedPublicationResultSchema,
   "git/recoverHostedSavedCommit": HostedSavedCommitRecoveryResultSchema,
   "git/publishRecoveredHostedSavedArtifact": HostedSavedPublicationResultSchema,
@@ -1195,6 +1229,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("git/hostedSavedCommitTarget", AppServerResultSchemas["git/hostedSavedCommitTarget"]),
   success("git/commitHostedSavedArtifact", AppServerResultSchemas["git/commitHostedSavedArtifact"]),
   success("git/lookupHostedSavedCommit", AppServerResultSchemas["git/lookupHostedSavedCommit"]),
+  success("git/publishHostedWorkspaceDraft", AppServerResultSchemas["git/publishHostedWorkspaceDraft"]),
   success("git/publishHostedSavedArtifact", AppServerResultSchemas["git/publishHostedSavedArtifact"]),
   success("git/recoverHostedSavedCommit", AppServerResultSchemas["git/recoverHostedSavedCommit"]),
   success("git/publishRecoveredHostedSavedArtifact", AppServerResultSchemas["git/publishRecoveredHostedSavedArtifact"]),

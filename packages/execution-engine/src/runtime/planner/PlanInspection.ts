@@ -78,6 +78,7 @@ export function structuredPlanProvider(
   const pending = new Map<string, AcceptedThreadInput>();
   const steering: PlanSteering[] = [];
   return {
+    spawnAgents: inspector.spawnAgents.bind(inspector),
     enqueueThreadInput(accepted) {
       inspector.enqueueThreadInput(accepted);
       pending.set(accepted.inputId, accepted);
@@ -131,8 +132,8 @@ export function structuredPlanProvider(
         // Only the first call in a batch observes its receipt. Questions
         // never enter the workspace allowlist or inspection evidence map.
         let userInput: typeof step.userInput;
-        if (toolName === "request_user_input") {
-          const expected = parseNativeQuestions(content.input);
+        if (toolName === "request_user_input" || toolName === "read_chat" || toolName === "wait_for_chat") {
+          const expected = toolName === "request_user_input" ? parseNativeQuestions(content.input) : inspector.chatRequest(toolName, content.input);
           const form = UserInputRequestSchema.parse(step.userInput);
           if (!expected || JSON.stringify(form) !== JSON.stringify(expected) ||
               !callBatchId || (!measured && !measuredBatches.has(callBatchId)))
@@ -140,7 +141,7 @@ export function structuredPlanProvider(
           questions.push({ itemId, requestId: toolCallId, form });
           userInput = form;
         } else {
-          if (step.userInput !== undefined || !isPlanInspectionTool(toolName))
+          if (step.userInput !== undefined || (toolName !== "spawn_agents" && !isPlanInspectionTool(toolName)))
             throw new Error("Tool unavailable in Plan");
           calls.set(toolCallId, content);
         }
@@ -184,7 +185,8 @@ function selectPlanEvidence(
   const distinct = new Map<string, { score: number; text: string; index: number }>();
   for (const [index, result] of input.toolResults.entries()) {
     const call = calls.get(result.toolCallId);
-    if (!call) continue;
+    // Child reports inform synthesis but never count as checkout evidence.
+    if (!call || call.toolName === "spawn_agents") continue;
     const { path, offset, byteColumn, pattern } = call.input;
     const metadata = result.output.metadata;
     const partial = result.output.partial === true || result.output.truncated === true ||

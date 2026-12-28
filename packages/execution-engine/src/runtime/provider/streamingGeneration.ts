@@ -23,7 +23,6 @@ export async function generateWithVisibleDeltas(
   let stopped = false;
   let typed = true;
   const flush = async () => {
-    lastWrite = performance.now();
     const visible = visibleStreamPrefix(prefix, typed);
     while (sent < visible.length) {
       params.signal?.throwIfAborted();
@@ -32,6 +31,9 @@ export async function generateWithVisibleDeltas(
       await publish(visible.slice(sent, end));
       sent = end;
     }
+    // A slow durable write can outlast the coalescing interval. Start the
+    // next window after it settles so buffered tokens drain together.
+    lastWrite = performance.now();
   };
   try {
     while (true) {

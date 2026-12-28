@@ -1,3 +1,5 @@
+import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
+import { isDeviceChat } from "@repo/platform-protocol";
 import { mcpCatalogFailure } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { contextAction, contextAdmissions } from "./local-context-history.js";
 import type { LocalSkills } from "./skills/service.js";
@@ -93,6 +95,7 @@ export interface LocalNativeQueuedPreparation {
 }
 
 export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialPorts {
+  readonly runDeviceChat?: DeviceChatRunner;
   readonly connectBuildHooks?: LocalBuildHookConnection;
   readonly connectCommandHooks?: LocalCommandHookConnection;
   readonly loadBuildObservers?: LocalBuildObservers;
@@ -167,6 +170,12 @@ export function createLocalNativeRuntime(
       });
       binding.assertCurrent();
       const configuration = readConfiguration(preparedAdmission);
+      // A Cloud report can only narrow the parent turn's permissions. Its
+      // content must never activate a workspace skill or authorize a tool.
+      const report = preparedAdmission.clientRequestId.startsWith("agent-report-");
+      if (report && (configuration.mode !== "plan" || configuration.productMode !== PRODUCT_MODES.ASK_ALWAYS)) {
+        throw new Error("Cloud reports require a read-only parent turn.");
+      }
       assertLocalTurnReasoningEffort(modelSnapshot, configuration.reasoningEffort);
       const selectedProfileId = profileFor(configuration);
       const folder = "folderAnchor" in binding ? binding : undefined;
@@ -371,7 +380,7 @@ export function createLocalNativeRuntime(
           signal.throwIfAborted();
           const user = admission.userMessage;
           const text = user.type === "user_message" ? user.content.text : undefined;
-          const context = options.skills && typeof text === "string"
+          const context = !report && options.skills && typeof text === "string"
             ? await options.skills.withCatalog(bound, signal, access =>
                 skillContext(access, text, modelSnapshot.contextWindow, configuration.mode))
             : undefined;
@@ -399,6 +408,7 @@ export function createLocalNativeRuntime(
             skillContext: context,
             gateway,
             metadata: {
+              ...(report ? { featureFlags: { agenticLoopMaxToolCalls: 0 } } : {}),
               modelCapabilities: modelSnapshot.capabilities,
               ...(modelSnapshot.contextWindow !== undefined
                 ? { contextWindowTokens: modelSnapshot.contextWindow } : {}),
@@ -538,6 +548,7 @@ export function createLocalNativeRuntime(
       };
   };
   return {
+    runDeviceChat: options.runDeviceChat,
     createTitleGenerator(admission, model, credentialReference) {
       return createLocalNativeThreadTitleGenerator({
         admission, model, credentialReference, acquireRuntimeCredential: options.acquireRuntimeCredential,
@@ -550,6 +561,10 @@ export function createLocalNativeRuntime(
       return requireLocalNativeCredentialReference(reference, providerId);
     },
     async reconcileLostTurn(admission) {
+      if (admission.run.workerId === workerId && admission.run.mode === "plan" &&
+          isDeviceChat(admission.run.harnessSelection?.selection)) {
+        return recoverDeviceChat(admission, options.persistence.lifecycleEvents);
+      }
       const folder = admission.run.executionCapability === "folder_read_only";
       if (folder) {
         const admissions = options.persistence.turnAdmissions;

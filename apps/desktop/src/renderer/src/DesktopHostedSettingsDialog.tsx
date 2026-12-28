@@ -1,24 +1,18 @@
+import { DesktopPreferences } from "./DesktopPreferences";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopAgentSettings } from "./DesktopAgentSettings";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 import { DesktopHostedHooks } from "./DesktopHostedHooks";
-import { DesktopStorageSettings } from "./DesktopStorageSettings";
-import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
-import { restoreBrowserPreferences } from "./browserPreferences";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { createPortal } from "react-dom";
 import { WorkspaceScopeIdSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArchivedChatsSettingsView,
-  ComposerSettingsSection,
   HooksSettingsView,
   HarnessConnectionSettings,
   OpenCodeGoAllowance,
   useCloudHarnessConnectionLoader,
-  SharedSettingsDialog,
-  updateComposerPreferences,
-  useComposerPreferences,
   type ProviderSettingsPort,
   type SettingsSection, type SetupChat,
 } from "@legioncode/client-ui";
@@ -57,7 +51,6 @@ export interface DesktopHostedSettingsDialogProps {
 export function DesktopHostedSettingsDialog({ build, openSetup, open, active, onClose, provider, hostedAccount,
   client, workspaceClient = null, workspaceId = null, initialSection = "general", onAddProject, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
   const navigation = useProjectNavigation();
-  const preferences = useComposerPreferences();
   const isOpen = open && active;
   const [container] = useState(() => document.createElement("div"));
   const [attached, setAttached] = useState(false);
@@ -147,7 +140,7 @@ export function DesktopHostedSettingsDialog({ build, openSetup, open, active, on
     />,
     container,
   );
-  return <>{agents}<SharedSettingsDialog
+  return <>{agents}<DesktopPreferences
     key={JSON.stringify([accountKey, workspaceId])}
     isOpen={isOpen}
     onClose={onClose}
@@ -158,12 +151,6 @@ export function DesktopHostedSettingsDialog({ build, openSetup, open, active, on
     environment={{ kind: "cloud", chooseProject: onAddProject,
       project: target ? { client: target.client, workspaceId: target.workspaceId,
         scopeKey: target.accountKey, openSetup, onSaved: onSessionsChanged } : undefined }}
-    gitAvailable
-    terminalAvailable
-    storageContent={<DesktopStorageSettings />}
-    browserContent={<DesktopBrowserSettings />}
-    onRestoreBrowser={restoreBrowserPreferences}
-    composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
     archivedContent={<HostedArchivedSettings client={client} account={hostedAccount}
       enabled={isOpen} onSessionsChanged={onSessionsChanged} />}
     hooksContent={target && snapshot?.state === "signed_in" && snapshot.account
@@ -209,7 +196,7 @@ function HostedArchivedSettings({ client, account, enabled, onSessionsChanged }:
       setRead({ scope, rows, loading: false, error: null });
     }).catch(() => {
       if (observing && live.current === scope)
-        setRead({ scope, rows: [], loading: false, error: "Archived cloud chats could not be loaded. Check account access and reopen settings." });
+        setRead({ scope, rows: [], loading: false, error: "Archived Cloud chats could not be loaded. Check account access and reopen settings." });
     });
     return () => { observing = false; };
   }, [scope]);
@@ -235,18 +222,18 @@ function HostedArchivedSettings({ client, account, enabled, onSessionsChanged }:
         const restored = await expected.client.unarchiveSession(id);
         if (restored.id !== id || restored.userId !== expected.accountId || restored.archivedAt !== null ||
             restored.workspaceId !== row.workspaceId || restored.repository !== row.repository)
-          throw new Error("The restored cloud chat did not match its archived identity.");
+          throw new Error("The restored Cloud chat did not match its archived identity.");
       } else await expected.client.deleteArchivedSession(id);
       if (live.current !== expected) throw new Error("Hosted archived chat scope changed.");
       remove(expected, id);
       // A sidebar refresh failure cannot turn a confirmed mutation into another request.
       void Promise.resolve().then(onSessionsChanged).catch(() => {
         if (live.current === expected) setRead((current) => current?.scope === expected
-          ? { ...current, error: "The archived chat changed, but the sidebar could not refresh. Reopen the cloud task list." } : current);
+          ? { ...current, error: "The archived chat changed, but the sidebar could not refresh. Reopen the Cloud task list." } : current);
       });
     }).catch((error: unknown) => {
       if (live.current === expected) setRead((current) => current?.scope === expected
-        ? { ...current, error: "The archived cloud chat change could not be confirmed. Reopen settings before retrying." } : current);
+        ? { ...current, error: "The archived Cloud chat change could not be confirmed. Reopen settings before retrying." } : current);
       throw error;
     }).finally(() => {
       if (expected.mutation?.promise === promise) expected.mutation = null;
@@ -259,7 +246,7 @@ function HostedArchivedSettings({ client, account, enabled, onSessionsChanged }:
     sessions={(current?.rows ?? []).map((row) => ({ id: row.id, name: row.title, repository: row.repository,
       archivedAt: row.archivedAt, updatedAt: row.updatedAt }))}
     isLoading={Boolean(scope && (!current || current.loading))}
-    error={scope ? current?.error ?? null : "Sign in to view archived cloud chats."}
+    error={scope ? current?.error ?? null : "Sign in to view archived Cloud chats."}
     onUnarchiveSession={(id) => mutate(id, "restore")}
     removeSession={(id) => { if (scope) remove(scope, id); }}
     deleteSession={(id) => mutate(id, "delete")}

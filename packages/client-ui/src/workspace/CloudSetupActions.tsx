@@ -1,32 +1,35 @@
 import { useEffect, useState } from "react";
-import { Check, LoaderCircle, Settings } from "lucide-react";
+import { Check, ChevronRight, LoaderCircle, Settings } from "lucide-react";
 import type { CloudEnvironmentCatalog, CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { setupSuggestion, type SetupMessage } from "./cloudEnvironmentSetup.js";
-import { primary, secondary } from "./CloudEnvironmentEditor.js";
+import { PRIMARY_BUTTON as primary, SECONDARY_BUTTON as secondary } from "../actionStyles.js";
 
 type Entry = CloudEnvironmentCatalog["environments"][number];
 
-export function CloudSetupActions({ entry, messages, edit, disabled }: {
+export function CloudSetupActions({ entry, messages, edit, disabled, publish, operation, dirty }: {
   entry: Entry;
   messages?: readonly SetupMessage[];
   disabled?: boolean;
+  operation?: string;
+  dirty?: boolean;
+  publish: () => void;
   edit: (draft: CloudEnvironmentDefinition) => void;
 }) {
-  const [review, setReview] = useState(true);
+  const [review, setReview] = useState(false);
   const [skipped, setSkipped] = useState<string>();
   const suggestion = setupSuggestion(messages, entry.draft);
   const proposed = { ...entry.draft, ...suggestion };
   const changed = suggestion && (suggestion.description || suggestion.installScript !== entry.draft.installScript ||
     suggestion.startInstructions !== entry.draft.startInstructions);
   const key = JSON.stringify(suggestion);
-  const attention = changed && key !== skipped;
-  const published = entry.snapshot && JSON.stringify(entry.draft) === JSON.stringify(entry.published);
+  const attention = !dirty && changed && key !== skipped;
+  const published = !dirty && entry.snapshot && JSON.stringify(entry.draft) === JSON.stringify(entry.published);
   return <div className="mb-2 flex justify-center text-sm">
-    {review && attention ? <section className="w-full max-w-xl space-y-3 rounded-2xl border border-white/10 bg-zinc-900 p-4">
+    {operation ? <SetupProgress operation={operation}/> : review && attention ? <section className="w-full max-w-xl space-y-3 ui-surface-popover p-4">
       <h3 className="font-semibold">Configure setup instructions</h3>
       <p className="text-zinc-400">Check the proposed commands. Finish review opens the editor with unsaved changes.</p>
       {suggestion?.description && <p>{suggestion.description}</p>}
-      {([["Install script", proposed.installScript], ["Startup instructions", proposed.startInstructions]] as const).map(([label, text]) =>
+      {([["Install script", proposed.installScript], ["Start skill", proposed.startInstructions]] as const).map(([label, text]) =>
         <details key={label} className="rounded-xl bg-black/25 p-3">
           <summary className="cursor-pointer">{label}</summary>
           <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap break-words text-xs">{text || "Empty"}</pre>
@@ -35,13 +38,17 @@ export function CloudSetupActions({ entry, messages, edit, disabled }: {
         <button type="button" className={secondary} onClick={() => { setSkipped(key); setReview(false); }}>Skip</button>
         <button type="button" className={primary} disabled={disabled} onClick={() => { setReview(false); edit(proposed); }}>Finish review</button>
       </div>
-    </section> : <button type="button" disabled={disabled} className={secondary + " inline-flex items-center gap-2 border border-white/10"}
-      onClick={() => attention ? setReview(true) : edit(entry.draft)}>
-      {attention ? "Needs attention 1" : <>
-        {entry.prepared ? "Ready to publish · " : published ? <><Check size={15} className="text-emerald-400" />Environment published · </> : <Settings size={15} />}
-        Edit environment
+    </section> : <div className="inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-[var(--lc-color-surface-elevated)] px-2 py-1 text-zinc-300">
+      {attention ? <button type="button" className="px-2 py-1 hover:text-white" onClick={() => setReview(true)}>Needs attention 1</button> : <>
+        <button type="button" className="inline-flex items-center gap-1 px-2 py-1 hover:text-white" onClick={() => edit(entry.draft)}>
+          <Settings size={15}/>Edit environment
+        </button>
+        <span aria-hidden>·</span>
+        {published ? <span role="status" className="inline-flex items-center gap-1 px-2"><Check size={15} className="text-emerald-400"/>Environment published</span>
+          : <button type="button" disabled={disabled} className="inline-flex items-center gap-1 px-2 py-1 hover:text-white disabled:opacity-50"
+            onClick={publish}>Save and publish <ChevronRight size={14}/></button>}
       </>}
-    </button>}
+    </div>}
   </div>;
 }
 
@@ -55,7 +62,7 @@ export function SetupProgress({ operation }: { operation?: string }) {
   const time = [Math.floor(elapsed / 60), elapsed % 60].map(n => String(n).padStart(2, "0")).join(":");
   return <div className="flex w-full items-center gap-2 text-zinc-300">
     <LoaderCircle size={16} className="animate-spin" />
-    <span role="status">{operation === "setup" ? "Preparing a clean setup chat…" : operation === "build" ? "Building and verifying in a fresh sandbox…" : operation === "publish" ? "Checking revisions and publishing…" : "Saving…"}</span>
+    <span role="status">{operation === "setup" ? "Creating setup chat…" : operation === "build" ? "Building and verifying in a fresh sandbox…" : operation === "publish" ? "Checking revisions and publishing…" : "Saving…"}</span>
     <span className="ml-auto tabular-nums">{time}</span>
   </div>;
 }

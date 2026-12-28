@@ -48,11 +48,16 @@ export class MemoryTranscriptRepository implements TranscriptRepository {
     input: EnsureTranscriptSessionInput,
   ): Promise<SessionRecord> {
     const now = this.clock.now().toISOString();
-    const task = this.upsertTask(input, now);
     const existing = this.sessions.get(input.sessionId);
+    if (existing && existing.userId !== input.userId) throw new Error("Session unavailable.");
+    if (input.dispatch && (existing && JSON.stringify(existing.dispatch) !== JSON.stringify(input.dispatch) ||
+      [...this.sessions.values()].some(item => item.userId === input.userId && item.id !== input.sessionId &&
+        item.dispatch?.requestId === input.dispatch?.requestId))) throw new Error("Cloud dispatch conflict.");
+    const task = this.upsertTask(input, now);
     const titleSource =
       existing?.titleSource ?? input.titleSource ?? "preview";
     const session = {
+      dispatch: existing?.dispatch ?? input.dispatch,
       id: input.sessionId,
       userId: input.userId,
       workspaceId: readNullableInput(

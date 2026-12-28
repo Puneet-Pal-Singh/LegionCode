@@ -4,7 +4,7 @@ import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
 export { UserInputResponses } from "./user-input-responses.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
-import type { HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationRequest, HostedSavedPublicationResult } from "./protocol.js";
+import type { HostedWorkspaceDraftRequest, HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationRequest, HostedSavedPublicationResult } from "./protocol.js";
 import type { HostedRecoveredSavedPublicationRequest, HostedSavedCommitRecoveryRequest, HostedSavedCommitRecoveryResult } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
@@ -169,7 +169,7 @@ export type AppServerComposition = {
     readPage(params: ConversationHistoryRequest): Promise<ConversationHistoryResponse>;
   };
   hostedSessionPullRequestService?: {
-    read(sessionId: string): Promise<HostedSessionPullRequestsResponse>;
+    read(sessionId: string, includePublishedTurn?: boolean): Promise<HostedSessionPullRequestsResponse>;
   };
   hostedTurnScopeService?: {
     reserve(params: Extract<AppServerRequest, { method: "turn/reserve" }>['params']): Promise<TurnScopeBootstrap>;
@@ -228,6 +228,7 @@ export type AppServerComposition = {
     target(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
     commit(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
     lookup(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    publishWorkspaceDraft?(params: HostedWorkspaceDraftRequest): Promise<HostedSavedPublicationResult>;
     publish(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
     recover?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
     publishRecovered?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
@@ -468,11 +469,13 @@ async function dispatch(
     }
     case "session/list": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
-      return composition.sessionMetadataService.list(request.params);
+      const result = await composition.sessionMetadataService.list(request.params);
+      return request.params.includeDispatch ? result : { ...result, sessions: result.sessions.map(withoutDispatch) };
     }
     case "session/archived": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
-      return composition.sessionMetadataService.listArchived();
+      const result = await composition.sessionMetadataService.listArchived();
+      return request.params.includeDispatch ? result : { ...result, sessions: result.sessions.map(withoutDispatch) };
     }
     case "session/readReceipt": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -488,7 +491,7 @@ async function dispatch(
     }
     case "session/pullRequests": {
       if (!composition.hostedSessionPullRequestService) throw new Error("unsupported");
-      return composition.hostedSessionPullRequestService.read(request.params.sessionId);
+      return composition.hostedSessionPullRequestService.read(request.params.sessionId, request.params.includePublishedTurn);
     }
     case "turn/start": {
       if (composition.environment !== "local" || !composition.localTurnService) throw new Error("unsupported");
@@ -667,11 +670,16 @@ async function dispatch(
     case "git/hostedSavedCommitTarget":
     case "git/commitHostedSavedArtifact":
     case "git/lookupHostedSavedCommit":
+    case "git/publishHostedWorkspaceDraft":
     case "git/publishHostedSavedArtifact": {
       const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
       if (!service) throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit is unavailable.", undefined, false);
       if (request.method === "git/hostedSavedCommitTarget") return service.target(request.params);
       if (request.method === "git/commitHostedSavedArtifact") return service.commit(request.params);
+      if (request.method === "git/publishHostedWorkspaceDraft") {
+        if (!service.publishWorkspaceDraft) throw new Error("unsupported");
+        return service.publishWorkspaceDraft(request.params);
+      }
       if (request.method === "git/publishHostedSavedArtifact") return service.publish(request.params);
       return service.lookup(request.params);
     }
@@ -1108,4 +1116,11 @@ function isLoopbackOrigin(value: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+// Installed Desktop builds validate each session strictly. Only clients that
+// understand worker links can accept dispatch metadata in a session list.
+function withoutDispatch(session: HostedSession): HostedSession {
+  const { dispatch: _dispatch, ...compatible } = session;
+  return compatible;
 }

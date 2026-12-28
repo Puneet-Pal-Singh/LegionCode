@@ -21,6 +21,7 @@ export interface GenerationParams {
   temperature?: number;
   maxOutputTokens?: number;
   reasoningEffort?: ReasoningEffort;
+  requestReasoningSummary?: boolean;
   model?: string;
   signal?: AbortSignal;
 }

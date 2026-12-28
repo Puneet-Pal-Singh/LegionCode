@@ -85,6 +85,8 @@ export interface RunEngineDependencies {
   /** Issued by the checkout owner. An ordinary file lease cannot run Bash. */
   ownsNativeCommands?: boolean;
   reviewedGit?: import("@repo/shared-types").ReviewedGitPort;
+  /** Commands run on a disposable copy. Git and reviews stay with the original checkout. */
+  workspaceChecks?: boolean;
   pullRequests?: import("../tools/PullRequestTools.js").PullRequestPort;
   createTurnArtifactPort?: (input: {
     readonly run: Run;
@@ -92,6 +94,8 @@ export interface RunEngineDependencies {
     readonly runAttemptId: RunAttemptId;
   }) => RuntimeTurnArtifactPort;
   approvalGrants?: ApprovalGrantReader;
+  /** A fresh isolated lease can wait for an authorized worker call before materializing files. */
+  prepareWorkspaceOnFirstTool?: (signal: AbortSignal) => Promise<void>;
   /** Confirm the canonical Stop receipt before leaving prepared Build bootstrap. */
   bootstrapInterruption?: {
     readonly attemptSignal?: AbortSignal;

@@ -149,6 +149,8 @@ export {
   ReplayLifecycleEventsRequestSchema,
   ReplayLifecycleEventsResponseSchema,
   NativeExecutionRecoveryProjectionSchema,
+  RuntimeDiagnosticSchema,
+  type RuntimeDiagnostic,
   SubmitLifecycleApprovalRequestSchema,
   type FollowLifecycleRequest,
   type GetTurnDiffRequest,
@@ -258,6 +260,7 @@ export {
   type TurnStatus,
 } from "./conversation.js";
 export {
+  approvalOutcomes,
   isExecutionLimitCode,
   ProtocolErrorCodeSchema,
   ProtocolErrorSchema,
@@ -637,6 +640,8 @@ export {
   HostedSessionWorkspaceContextSchema,
   HostedSessionPullRequestSchema,
   HostedSessionPullRequestsResponseSchema,
+  cloudReportSender, createCloudWorkerRunId, isCloudExploreRun,
+  CloudDispatchSchema,
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,
   HostedSessionReadReceiptRequestSchema,
@@ -716,6 +721,7 @@ export {
 } from "./approval-presentation.js";
 
 export {
+  childChatRequest, chatLaunchForm, chatLaunchIssues,
   UserInputQuestionSchema,
   UserInputRequestSchema,
   UserInputResponseSchema,
@@ -728,3 +734,5 @@ export {
 } from "./questions.js";
 
 export * from "./cloud-access.js";
+export { DelegationIdSchema, type DelegationId } from "./ids.js";
+export { ObservedDelegationSchema, observedDelegationIdentityInput, type ObservedDelegation } from "./delegation.js";

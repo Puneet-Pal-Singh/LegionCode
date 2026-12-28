@@ -6,7 +6,7 @@ import { webSearchDefinition } from "./WebSearchTool.js";
 
 // Per-turn only. Keep the provider and authorization views in sync while the
 // capability manifest retains the fixed upper bound for this Build.
-export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[], ownsNativeCommands = false, supportsPullRequests = false) {
+export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[], ownsNativeCommands = false, supportsPullRequests = false, workspaceChecks = false) {
   const capabilities = [
     ...(supportsPullRequests ? pullRequestCapabilities : []),
     ...webSearchDefinition.requiredBackendCapabilities,
@@ -18,7 +18,7 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>, reque
   for (const [id, tool] of Object.entries(eligible)) {
     const definition = getCodingToolDefinition(id);
     if (!definition || definition.permission.mode === "deny") continue;
-    if (definition.sandboxClass === "shell" && !ownsNativeCommands) continue;
+    if (definition.sandboxClass === "shell" && !ownsNativeCommands && !(workspaceChecks && id === "bash")) continue;
     // Signed task dispatch requires a closure receipt for this exact command.
     // These plugins use the legacy Git runner or a separate network transport,
     // neither of which can produce that receipt. Dispatch would fence the lease.

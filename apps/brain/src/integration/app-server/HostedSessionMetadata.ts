@@ -111,7 +111,40 @@ export function composeHostedSessionMetadata(
         const authorized = await withWorkspaceRepository(env, async (repository) =>
           (await repository.listWorkspaces(userId, params.workspaceId)).some(({ workspace }) => workspace.id === params.workspaceId && workspace.status === "active"),
         );
-        if (!authorized) throw new AppServerOperationError(404, "not_found", "Workspace not found");
+        if (!authorized) throw new AppServerOperationError(404, "not_found", "Workspace not found", "CLOUD_DESTINATION_WORKSPACE");
+      }
+      const dispatch = params.dispatch;
+      const lookup = (id: string) => withTranscriptRepository(env, async repository =>
+        (await repository.listSessions(userId, id)).sessions.find(session => session.id === id));
+      if (!dispatch && (await lookup(params.sessionId))?.dispatch) {
+        throw new AppServerOperationError(409, "conflict", "Open the existing Cloud worker to continue.");
+      }
+      if (dispatch) {
+        if (dispatch.owner !== userId || !params.workspaceId || !params.repository ||
+            dispatch.runId !== params.runId || params.mode !== "build" ||
+            JSON.stringify(dispatch.destination) !== JSON.stringify(params.destination)) {
+          throw new AppServerOperationError(409, "conflict", "Review the Cloud account and destination again.");
+        }
+        const { source } = dispatch;
+        // Local thread IDs are correlation data only. They grant no hosted or device access.
+        if (source.kind === "hosted") {
+          const parent = await lookup(source.id);
+          if (!parent || parent.id === params.sessionId || parent.archivedAt || parent.dispatch ||
+              parent.workspaceId !== params.workspaceId || parent.repository !== params.repository) {
+            throw new AppServerOperationError(404, "not_found", "The source Cloud chat is unavailable.");
+          }
+        }
+        const existing = await lookup(params.sessionId);
+        if (existing) {
+          if (existing.workspaceId !== params.workspaceId || existing.repository !== params.repository ||
+              JSON.stringify(existing.dispatch) !== JSON.stringify(dispatch)) {
+            throw new AppServerOperationError(409, "conflict", "This Cloud request belongs to another task.");
+          }
+          // Only complete a partial creation. Never reset an admitted or settled child on retry.
+          if (existing.activeRunId || existing.latestRunId || existing.status !== "idle") {
+            return { session: await withReadState(existing) };
+          }
+        }
       }
       return { session: await withReadState(await createPersistedSession(params, userId, env)) };
     }),

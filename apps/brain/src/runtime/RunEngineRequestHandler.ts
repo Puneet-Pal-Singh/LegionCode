@@ -23,6 +23,8 @@ import {
   createRunAttemptId,
   EventSequenceSchema,
   RunAttemptIdSchema,
+  RuntimeDiagnosticSchema,
+  type RuntimeDiagnostic,
   ThreadIdSchema,
   type LifecycleEvent,
   RunIdSchema,
@@ -73,6 +75,7 @@ import {
   sanitizeUnknownError,
 } from "../core/security/LogSanitizer";
 import { buildRunEngineRuntimeDebugPayload } from "../core/observability/runtime";
+import { runtimeFailureCause } from "./RuntimeDiagnostic";
 import { formatDiagnosticLogLine } from "../lib/diagnostic-log";
 import { parseTraceparent } from "@repo/observability";
 import { reportBrainError } from "../core/observability/BrainErrorReporter";
@@ -296,6 +299,25 @@ export class RunEngineRequestHandler {
     };
   }
 
+  private async recordRuntimeFailure(identity: Pick<TurnRuntimeIdentity, "turnId" | "runAttemptId">,
+    phase: RuntimeDiagnostic["phase"], cause: RuntimeDiagnostic["cause"]) {
+    if (this.env.ENVIRONMENT !== "development") return;
+    const { turnId, runAttemptId } = identity;
+    const diagnostic: RuntimeDiagnostic = { turnId, runAttemptId, at: new Date().toISOString(), phase, cause };
+    try {
+      const key = "failure:" + turnId;
+      // Reconciliation describes the aftermath. Keep the original exception if known.
+      if (phase === "reconciliation") {
+        const saved = RuntimeDiagnosticSchema.safeParse(await this.ctx.storage.get(key));
+        if (saved.success && saved.data.turnId === turnId && saved.data.runAttemptId === runAttemptId) return;
+      }
+      await this.ctx.storage.put(key, diagnostic);
+      console.warn(formatDiagnosticLogLine("run/runtime", "execution-failed", diagnostic));
+    } catch {
+      console.warn("[run/runtime] Failed to record execution diagnostic");
+    }
+  }
+
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
   async reconcileRuntimeClaims(): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
@@ -331,6 +353,7 @@ export class RunEngineRequestHandler {
           return;
         }
 
+        await this.recordRuntimeFailure(identity, "reconciliation", "owner_missing");
         if (!identity.preparing) return;
         await settleEmptyRuntimeLifecycle({
           store: this.lifecycleStore,
@@ -356,6 +379,22 @@ export class RunEngineRequestHandler {
       waitForChange: new URL(request.url).searchParams.get("waitForChange") === "1",
       signal: request.signal,
     });
+    if (this.env.ENVIRONMENT === "development" && new URL(request.url).searchParams.get("diagnostics") === "1") {
+      const identity = this.turnRuntimeIdentities.get(input.value.turnId);
+      const diagnostic = RuntimeDiagnosticSchema.safeParse(await this.ctx.storage.get("failure:" + input.value.turnId));
+      if (identity) {
+        const runCache = replay.nextSequence === null
+          ? {
+              ...await new RunEventRepository(this.createRuntimeState()).inspectSize(identity.runId),
+              ...await new RunRepository(this.createRuntimeState()).inspectRecord(identity.runId),
+            } : undefined;
+        return runEngineJsonResponse(request, this.env, {
+          ...replay, runCache,
+          diagnostic: diagnostic.success && diagnostic.data.turnId === identity.turnId &&
+            diagnostic.data.runAttemptId === identity.runAttemptId ? diagnostic.data : undefined,
+        });
+      }
+    }
     return runEngineJsonResponse(request, this.env, replay);
   }
 
@@ -1410,7 +1449,7 @@ export class RunEngineRequestHandler {
     let retainedOwnerClaimed = false;
     let startupPhase = "provider-binding";
     let startupOwner = false;
-    let signedPlanPreparing = false;
+    let resumedPlanPreparing = false;
     const attemptController = new AbortController();
     let payload: ExecuteRunPayload;
     try {
@@ -1625,10 +1664,10 @@ export class RunEngineRequestHandler {
           startupInterruptReason = reason;
           attemptController.abort(new DOMException("Run cancelled", "AbortError"));
         };
-        // The original signed capture can suspend before a runtime runner exists.
-        signedPlanPreparing = this.env.NATIVE_CHECKOUT_MODE === "signed" &&
+        // Authority negotiation and original capture can suspend before a runtime runner exists.
+        resumedPlanPreparing =
           effectivePayload.input.mode === "plan" && Boolean(effectivePayload.resumeSnapshotRef);
-        const pendingStop = signedPlanPreparing
+        const pendingStop = resumedPlanPreparing
           ? this.interruptRegistry.register(turnId, async reason => cancelAttempt(reason))
           : this.interruptRegistry.takePendingRequest(turnId);
         startupInterruptReason = this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ?? pendingStop;
@@ -1649,7 +1688,7 @@ export class RunEngineRequestHandler {
           throw new DOMException("Run cancelled before Native checkout reservation", "AbortError");
         };
         startupPhase = "workspace-scope";
-        const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, nativeCredentials,
+        const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, claimedAdmission, nativeCredentials,
           receipt => { preparationCleanup = receipt; }, assertCanStartCheckout, attemptController.signal,
           phase => { startupPhase = phase; }, (requestId, stop) => {
             assertCanStartCheckout();
@@ -1689,7 +1728,7 @@ export class RunEngineRequestHandler {
               await runtimeRunner.interrupt(turnId, reason);
             },
           );
-          signedPlanPreparing = false;
+          resumedPlanPreparing = false;
           if (pendingInterruptReason) {
             cancelAttempt(pendingInterruptReason);
             await runtimeRunner.interrupt(turnId, pendingInterruptReason);
@@ -1920,7 +1959,7 @@ export class RunEngineRequestHandler {
             startupInterruptReason =
               this.interruptRegistry.takePendingRequest(turnId) ??
               startupInterruptReason;
-            if (!signedPlanPreparing) this.interruptRegistry.unregister(turnId);
+            if (!resumedPlanPreparing) this.interruptRegistry.unregister(turnId);
             this.approvalResolutionRegistry.unregister(turnId);
             this.userInputResponses.unregister(turnId);
             this.permissionOwners.delete(turnId);
@@ -1940,6 +1979,10 @@ export class RunEngineRequestHandler {
         claimId: string;
       } | null;
       if (claimedExecution) {
+        if (payload.identity) {
+          await this.recordRuntimeFailure(payload.identity, startupPhase === "runtime" ? "runtime" : "startup",
+            runtimeFailureCause(error));
+        }
         // Keep upstream prose, repository data and credential bindings out of diagnostics.
         if (this.env.ENVIRONMENT === "development" && startupPhase !== "runtime") {
           console.warn(formatDiagnosticLogLine("run/runtime", "startup-failed", {
@@ -1954,7 +1997,7 @@ export class RunEngineRequestHandler {
           this.interruptRegistry.takePendingRequest(claimedExecution.turnId) ??
           startupInterruptReason;
         // Keep the preparation owner through failure settlement. The outer finally releases it.
-        if (!signedPlanPreparing) this.interruptRegistry.unregister(claimedExecution.turnId);
+        if (!resumedPlanPreparing) this.interruptRegistry.unregister(claimedExecution.turnId);
         try {
           const identity = payload.identity;
           if (identity && payload.userId && startupPhase !== "runtime") {
@@ -1993,7 +2036,7 @@ export class RunEngineRequestHandler {
                   repository.getByTurnId(claimedExecution.turnId),
                 ),
               interruptReason: startupInterruptReason,
-              failure: preparationCleanup
+              failure: preparationCleanup || (domainError && startupFailureReasons.has(domainError.code))
                 ? toStartupLifecycleFailure(error, domainError, payload.correlationId)
                 : {
                     code: "workspace_prepare_failed", retryable: false, correlationId: payload.correlationId,
@@ -2007,10 +2050,9 @@ export class RunEngineRequestHandler {
             );
           }
         } catch (recoveryError) {
-          console.error(
-            "Failed to settle an owned execution claim",
-            recoveryError,
-          );
+          console.error(formatDiagnosticLogLine("run/runtime", "claim-settlement-failed", {
+            turnId: claimedExecution.turnId, cause: runtimeFailureCause(recoveryError),
+          }));
         }
       }
       if (domainError) {
@@ -2168,11 +2210,24 @@ export class RunEngineRequestHandler {
 }
 
 
+// These domain failures have user-facing diagnostics even if snapshot
+// acquisition failed before the checkout handed us a cleanup disposition.
+// Other preparation failures retain the generic message at that boundary.
+const startupFailureReasons = new Map([
+  ["TASK_SNAPSHOT_AUTH_REQUIRED", "github_repository_access_required"],
+  ["TASK_SNAPSHOT_AUTH_INVALID", "github_repository_access_required"],
+  ["CLOUD_REPOSITORY_ACCESS_DENIED", "github_repository_access_required"],
+  ["TASK_SNAPSHOT_RESOLUTION_FAILED", "repository_snapshot_unavailable"],
+  ["CLOUD_ENVIRONMENT_UNAVAILABLE", "cloud_environment_unavailable"],
+  ["NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE", "cloud_worker_unavailable"],
+]);
+
 function toStartupLifecycleFailure(
   error: unknown,
   domainError: DomainError | null,
   correlationId: string,
 ): ProtocolError {
+  const reason = domainError && startupFailureReasons.get(domainError.code);
   const message = sanitizeLogText(
     domainError?.message ?? sanitizeUnknownError(error),
   ).slice(0, 10_000);
@@ -2185,10 +2240,7 @@ function toStartupLifecycleFailure(
       ? {
           domainCode: sanitizeLogText(domainError.code),
           httpStatus: domainError.status,
-          ...(domainError.code === "TASK_SNAPSHOT_AUTH_REQUIRED" ||
-          domainError.code === "TASK_SNAPSHOT_AUTH_INVALID"
-            ? { reason: "github_repository_access_required" }
-            : {}),
+          ...(reason ? { reason } : {}),
         }
       : null,
   };
