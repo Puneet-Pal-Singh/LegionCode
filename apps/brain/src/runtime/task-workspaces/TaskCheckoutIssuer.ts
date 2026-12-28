@@ -464,7 +464,7 @@ export class TaskCheckoutIssuer {
               issued.checkout,
               workspaceScope,
               issuedCheckout.executionSession,
-              issuedCheckout.issuance.kind,
+              mode.kind,
               assertCanDispatch,
             ),
         };
@@ -643,7 +643,7 @@ export class TaskCheckoutIssuer {
     checkout: TaskCheckout,
     workspaceScope: SecureExecutionWorkspaceScope,
     executionSession: SecureExecutionSessionPort,
-    issuance: IssuedTaskCheckout["issuance"]["kind"],
+    issuance: CheckoutIssuanceMode["kind"] | "existing",
     assertCanDispatch: () => void,
   ): Promise<void> {
     // The preparation or run lifecycle that claimed this checkout owns cleanup.
@@ -690,6 +690,9 @@ export class TaskCheckoutIssuer {
         workspaceScope,
         executionSession,
         guard,
+        issuance === "legacy" && payload.input.mode === "plan"
+          ? checkout
+          : undefined,
       );
       const current = await git.captureWorktreeSnapshot();
       if (
@@ -954,7 +957,7 @@ export class TaskCheckoutIssuer {
             resumedCheckout,
             workspaceScope,
             issued.executionSession,
-            issued.issuance.kind,
+            "existing",
             assertCanDispatch,
           ),
       };
