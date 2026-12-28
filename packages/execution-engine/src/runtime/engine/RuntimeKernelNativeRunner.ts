@@ -317,10 +317,14 @@ export class RuntimeKernelNativeRunner {
     await this.prepareRun(run, input);
     const planMode = run.metadata.manifest?.mode === "plan";
     const repositoryPlan = planMode && input.workspace !== null;
+    const prepareWorkspaceOnFirstTool = !planMode && input.workspace && !this.dependencies.ownsNativeCommands
+      ? this.dependencies.prepareWorkspaceOnFirstTool : undefined;
     if (!planMode) {
-      const bootstrapResponse = await this.prepareBuildWorkspace(run, input.input);
-      if (bootstrapResponse) return bootstrapResponse;
-      await this.prepareMutationCapture?.();
+      if (!prepareWorkspaceOnFirstTool) {
+        const bootstrapResponse = await this.prepareBuildWorkspace(run, input.input);
+        if (bootstrapResponse) return bootstrapResponse;
+        await this.prepareMutationCapture?.();
+      }
       await this.activateBuildRun(run);
     } else {
       await this.activatePlanRun(run);
@@ -435,6 +439,7 @@ export class RuntimeKernelNativeRunner {
     }
     const kernel = new RuntimeKernel({
       lifecycleEvents: input.lifecycleEvents,
+      prepareWorkspaceOnFirstTool,
       workspaceManifests: protocol.manifest ? createWorkspaceManifestRepository(protocol.manifest) : undefined,
       gitSnapshots:
         protocol.manifest && !planMode ? this.gitSnapshots ?? createUnavailableSnapshotPort(protocol.manifest) : undefined,

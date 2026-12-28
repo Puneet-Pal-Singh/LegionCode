@@ -92,6 +92,8 @@ export interface RunEngineDependencies {
     readonly runAttemptId: RunAttemptId;
   }) => RuntimeTurnArtifactPort;
   approvalGrants?: ApprovalGrantReader;
+  /** A fresh isolated lease can wait for an authorized worker call before materializing files. */
+  prepareWorkspaceOnFirstTool?: (signal: AbortSignal) => Promise<void>;
   prepareMutationCapture?: () => Promise<void>;
   runEventListener?: (event: RunEvent) => Promise<void> | void;
 }
