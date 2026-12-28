@@ -35,8 +35,8 @@ const questions = [
     "Local commands run on your Mac. Your model provider receives context for each request, which can include source code. Cloud tasks also check out your repository in a remote sandbox.",
   ],
   [
-    "Does the Mac preview include everything in the demo?",
-    "The demo shows the development build. Available agents and Cloud features can differ in the public preview. Check the release notes on the download page before installing.",
+    "What do I need to run LegionCode on my Mac?",
+    "You’ll need a Mac with Apple silicon and a first-time installation of LegionCode. Local tasks also require Node.js and npm. The Mac install guide covers setup and preview limitations.",
   ],
 ];
 

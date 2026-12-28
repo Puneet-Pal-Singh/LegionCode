@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Header from "@/components/layout/header";
 import DownloadScene from "@/components/hero/download-scene";
 import LandingHero from "@/components/hero/landing-hero";
-import WorkspacePlayground from "@/components/playground/workspace-playground";
+import DesktopPreview from "@/components/playground/desktop-preview";
 import ProductTour from "@/components/features/product-tour";
 import Footer from "@/components/layout/footer";
 import ProductJsonLd from "@/components/seo/product-json-ld";
@@ -23,7 +23,7 @@ export default function Page() {
       <Header />
       <main className="landing">
         <LandingHero />
-        <WorkspacePlayground />
+        <DesktopPreview />
         <ProductTour />
         <DownloadScene />
       </main>

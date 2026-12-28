@@ -60,7 +60,12 @@ export default function Footer() {
               <h3 className="mb-4 font-medium text-white">{title}</h3>
               <ul className="grid gap-x-4 gap-y-1">
                 {links.map(([name, href]) => (
-                  <li key={name}>
+                  <li
+                    key={name}
+                    className={
+                      href === "/#workspace" ? "max-lg:hidden" : undefined
+                    }
+                  >
                     <a
                       className="group inline-flex items-center gap-1.5 py-1.5 text-zinc-400 transition-colors hover:text-white"
                       href={href}
