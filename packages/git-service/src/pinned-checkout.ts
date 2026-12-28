@@ -37,6 +37,9 @@ export async function clonePinnedWorkspace(
         "origin",
         input.authorizedCommitId,
       ],
+      // A cold pack download can exceed the 30s local Git command budget.
+      // Leave time for checkout and cleanup within the 120s Cloud clone.
+      timeoutMs: 90_000,
       environment: input.authEnvironment,
     },
     {

@@ -701,7 +701,7 @@ function normalizeExecutionAction(plugin: string, action: string): string {
 }
 
 function resolveExecutionTimeoutMs(plugin: string, action: string): number {
-  if (plugin !== "git") {
+  if (plugin !== "git" || action === "git_clone") {
     return DEFAULT_EXECUTION_TIMEOUT_MS;
   }
 
