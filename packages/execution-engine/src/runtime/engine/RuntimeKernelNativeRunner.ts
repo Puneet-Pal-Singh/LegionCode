@@ -451,8 +451,22 @@ export class RuntimeKernelNativeRunner {
           capturedPlan = null;
         })
       : agenticProvider;
+    const admittedMode = requirePersistedPermissionContext(run).state.productMode;
+    const permissions = { mode: admittedMode, revision: 0 };
+    const toolAuthorization = new RegistryToolAuthorization(
+      {
+        resolve: () => new NativePermissionPolicyResolver(permissions.mode).resolve(),
+        revision: () => permissions.revision,
+      },
+      this.dependencies.approvalGrants,
+      this.options.userId
+        ? toProtocolId("usr", this.options.userId)
+        : undefined,
+      availableToolIds,
+      this.dependencies.reviewedGit,
+    );
     const repositoryWorker = protocol.manifest
-      ? this.createRepositoryWorker(protocol.manifest, protocol.runAttemptId, protocol.turn, agenticProvider, buildTools?.manifestIds ?? [...availableToolIds], input.input, buildTools)
+      ? this.createRepositoryWorker(protocol.manifest, protocol.runAttemptId, protocol.turn, agenticProvider, toolAuthorization, buildTools?.manifestIds ?? [...availableToolIds], input.input, buildTools)
       : null;
     const worker: WorkerProtocolPort = planMode
       ? {
@@ -463,8 +477,6 @@ export class RuntimeKernelNativeRunner {
             : failed("policy_denied", "Plan requires a selected workspace and a read-only tool.", false, "recoverable"),
         }
       : repositoryWorker ?? { executeTool: async (): Promise<WorkerToolResult> => failed("policy_denied", "Select a project before using repository tools.", false, "recoverable"), awaitQuiescence: async () => true };
-    const admittedMode = requirePersistedPermissionContext(run).state.productMode;
-    const permissions = { mode: admittedMode, revision: 0 };
     if (!planMode && input.workspace && this.activeTurn?.turnId === protocol.turn.id) {
       this.activeTurn.permissions = permissions;
     }
@@ -484,18 +496,7 @@ export class RuntimeKernelNativeRunner {
       ...createNativeContextPorts(input.input, agenticProvider),
       provider,
       worker,
-      toolAuthorization: new RegistryToolAuthorization(
-        {
-          resolve: () => new NativePermissionPolicyResolver(permissions.mode).resolve(),
-          revision: () => permissions.revision,
-        },
-        this.dependencies.approvalGrants,
-        this.options.userId
-          ? toProtocolId("usr", this.options.userId)
-          : undefined,
-        availableToolIds,
-        this.dependencies.reviewedGit,
-      ),
+      toolAuthorization,
       approvals: new NativeApprovalWaitPort({
         env: this.options.env,
         runId: this.options.runId,
@@ -983,7 +984,7 @@ export class RuntimeKernelNativeRunner {
     return current?.status === "CANCELLED";
   }
 
-  private createRepositoryWorker(manifest: KernelWorkspaceManifest, runAttemptId: RunAttemptId, turn: Turn, provider: KernelAgenticProvider, availableToolIds: readonly string[], input: RunInput, buildTools?: HostedBuildTools): KernelToolWorker {
+  private createRepositoryWorker(manifest: KernelWorkspaceManifest, runAttemptId: RunAttemptId, turn: Turn, provider: KernelAgenticProvider, toolAuthorization: RegistryToolAuthorization, availableToolIds: readonly string[], input: RunInput, buildTools?: HostedBuildTools): KernelToolWorker {
     const capabilityManifest = createCloudSandboxRunCapabilityManifest({
       runId: manifest.runId, workspaceRoot: manifest.filesystemRoot,
       artifactRoot: `${manifest.filesystemRoot}/artifacts`, availableToolIds,
@@ -991,7 +992,7 @@ export class RuntimeKernelNativeRunner {
     });
     return new KernelToolWorker({
       runEventRecorder: this.runEventRecorder, tracker: provider, isRunCancelled: this.isRunCancelled.bind(this),
-      toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
+      toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest, toolAuthorization,
         reviewedGit: this.dependencies.reviewedGit,
         pullRequests: buildTools ? this.dependencies.pullRequests : undefined,
         webSearch: buildTools ? searchWithExa : undefined, buildTools,
@@ -1317,16 +1318,19 @@ class NativeApprovalWaitPort implements ApprovalWaitPort {
     request: ApprovalRequestedPayload;
     signal?: AbortSignal;
   }): Promise<ApprovalResolution> {
-    if (input.request.metadata.toolName === "git_commit") {
+    const issueRead = input.request.metadata.toolName === "github_issue_get";
+    if (issueRead || input.request.metadata.toolName === "git_commit") {
       // Only the live lifecycle resolver can approve. The wait port supplies
       // expiry and cancellation, never a legacy permission-store decision.
-      const review = CommitReviewSchema.parse(input.request.metadata.commitReview);
+      const expiresAt = issueRead ? Date.now() + 5 * 60_000
+        : CommitReviewSchema.parse(input.request.metadata.commitReview).expiresAt;
       return new Promise(resolve => {
         const timer = setTimeout(() => resolve({ decision: "denied", decidedBy: null,
-          timedOut: true, reason: "The staged commit review expired." }), Math.max(0, review.expiresAt - Date.now()));
+          timedOut: true, reason: issueRead ? "Issue approval expired." : "The staged commit review expired." }),
+        Math.max(0, expiresAt - Date.now()));
         const cancel = () => {
           clearTimeout(timer);
-          resolve({ decision: "cancelled", decidedBy: null, reason: "Commit review closed." });
+          resolve({ decision: "cancelled", decidedBy: null, reason: issueRead ? "Issue approval closed." : "Commit review closed." });
         };
         if (input.signal?.aborted) cancel();
         else input.signal?.addEventListener("abort", cancel, { once: true });

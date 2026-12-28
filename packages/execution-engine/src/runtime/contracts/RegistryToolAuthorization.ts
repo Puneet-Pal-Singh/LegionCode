@@ -23,6 +23,7 @@ import {
 import type {
   ToolAuthorizationPort,
   ToolAuthorizationResult,
+  WorkerToolApproval,
 } from "@repo/runtime-kernel";
 import {
   codingToolRegistry,
@@ -50,6 +51,7 @@ export interface ApprovalGrantReader {
   /** Local approvals expire with the specific physical workspace grant. */
   readonly workspaceGrantedAt?: string;
   supportsTool?(toolId: string): boolean;
+  issueReadBinding?(): Promise<string | null>;
   hasMatchingInChatGrant(input: {
     threadId: ThreadId;
     workspaceId: WorkspaceId;
@@ -68,6 +70,21 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     private readonly availableToolIds: ReadonlySet<string> = new Set(),
     private readonly reviewedGit?: import("@repo/shared-types").ReviewedGitPort,
   ) {}
+
+  // A reused grant has no worker approval receipt. Keep its exact call binding
+  // inside this turn and consume it only once, outside model-controlled input.
+  private readonly issueReads = new Map<string, {
+    binding: string; matcherKey: string; revision: number; reused: boolean;
+  }>();
+
+  takeIssueBinding(callId: string, matcherKey: string, approval?: WorkerToolApproval | null): string | undefined {
+    const read = this.issueReads.get(callId);
+    this.issueReads.delete(callId);
+    if (!read || read.matcherKey !== matcherKey || read.revision !== (this.policies.revision?.() ?? 0) ||
+        (read.reused ? approval != null : !approval || approval.decidedBy !== this.authenticatedOwnerUserId ||
+          approval.requestMetadata.issueReadBinding !== read.binding)) return undefined;
+    return read.binding;
+  }
 
   async authorize(
     input: Parameters<ToolAuthorizationPort["authorize"]>[0],
@@ -121,8 +138,9 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (decision.effect === "deny") {
       return reject("tool_policy_denied", decision.reason);
     }
+    const issue = resolved.definition.id === "github_issue_get";
     const commit = resolved.definition.id === "git_commit";
-    if ((internalApproval || commit) && decision.effect !== "ask") {
+    if ((internalApproval || commit || issue) && decision.effect !== "ask") {
       return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
     }
     if (decision.effect === "allow") {
@@ -165,7 +183,11 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       input.run.mode === "auto_edit" && input.run.executionCapability === "repository" &&
       hasAuthenticatedGrantIdentity(input.run, this.authenticatedOwnerUserId)
       ? this.grants : undefined;
-    const resource = grants && grantResource(toolId, resolved.toolCall.input, matcherKey);
+    const binding = issue ? await grants?.issueReadBinding?.() : undefined;
+    const callId = resolved.toolCall.toolCallId;
+    if (issue && (!binding || !/^[a-f0-9]{64}$/.test(binding)))
+      return reject("tool_policy_denied", "A current GitHub issue authorization is required.");
+    const resource = grants && grantResource(toolId, resolved.toolCall.input, matcherKey, binding ?? undefined);
     if (!resource || !grants) return mapAskDecision(decision, resolved, input, matcherKey);
 
     const { keys, workspaceEditKey } = await grantKeys(resource, input.run, grants.workspaceGrantedAt, revision);
@@ -181,7 +203,12 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (revision !== (this.policies.revision?.() ?? 0)) {
       return reject("tool_policy_denied", "Permissions changed while reviewing this action.");
     }
-    if (covered.length > 0 && covered.every(Boolean)) {
+    const reused = covered.length > 0 && covered.every(Boolean);
+    if (binding) {
+      if (this.issueReads.has(callId)) return reject("tool_policy_denied", "Duplicate GitHub issue request.");
+      this.issueReads.set(callId, { binding, matcherKey, revision, reused });
+    }
+    if (reused) {
       return { status: "authorized", toolCall: resolved.toolCall };
     }
     const missing = resource.targets.filter((_, index) => !covered[index]);
@@ -190,6 +217,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     return mapAskDecision(decision, resolved, input, matcherKey, {
       keys: keys.filter((_, index) => !covered[index]),
       workspaceGrantedAt: grants.workspaceGrantedAt,
+      issueReadBinding: binding ?? undefined,
       label: resource.label,
       description: `${resource.description} ${duration}`,
       workspaceEditKey,
@@ -312,6 +340,7 @@ function mapAskDecision(
   matcherKey: string,
   grant?: {
     keys: string[];
+    issueReadBinding?: string;
     workspaceGrantedAt: string | undefined;
     label: string;
     description: string;
@@ -359,6 +388,7 @@ function mapAskDecision(
         permissionProfileId: input.run.permissionProfileId,
         grantMatcherKey: matcherKey,
         grantWorkspaceId: input.run.workspaceId,
+        ...(grant?.issueReadBinding ? { issueReadBinding: grant.issueReadBinding } : {}),
         ...(grant ? { grantResourceKeys: grant.keys } : {}),
         ...(grant?.workspaceEditKey ? { grantWorkspaceEditKey: grant.workspaceEditKey } : {}),
         ...(grant?.workspaceGrantedAt ? { grantWorkspaceGrantedAt: grant.workspaceGrantedAt } : {}),

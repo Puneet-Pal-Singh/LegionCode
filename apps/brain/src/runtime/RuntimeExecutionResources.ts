@@ -572,7 +572,7 @@ async function prepareOwnedRuntimeResources(
             return verifySignedBase();
           },
         },
-        approvalGrants: new BrainApprovalGrantReader(env),
+        approvalGrants: new BrainApprovalGrantReader(env, userId, runId),
         gitSnapshots: nativeSnapshots ?? gitSnapshots,
         ownsNativeCommands: native,
         createTurnArtifactPort: ({ run, turnId, runAttemptId }) => {

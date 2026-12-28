@@ -1,3 +1,4 @@
+import { readIssueAccess } from "../services/AuthService";
 import { CommitPageRequestSchema, CommitReviewSchema, type ReviewedGitPort } from "@repo/shared-types";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
@@ -989,8 +990,10 @@ export class RunEngineRequestHandler {
     const grantScope = payload.grantScope === "once" ? undefined : payload.grantScope;
     const requested = lifecycleApproval.requested;
     const metadata = requested?.payload.metadata;
-    const gitRequest = metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
-      "toolName" in metadata && metadata.toolName === "git_commit";
+    const tool = metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+      "toolName" in metadata ? metadata : null;
+    const gitRequest = tool?.toolName === "git_commit";
+    const issueRequest = tool?.toolName === "github_issue_get";
     if (lifecycleApproval.decided) {
       if (
         (gitRequest && (lifecycleApproval.decided.payload.reason !== (payload.reason ?? null) ||
@@ -1026,7 +1029,7 @@ export class RunEngineRequestHandler {
     if (gitRequest && payload.decision !== "approved" && payload.reason != null)
       return runEngineErrorResponse(request, this.env, "A decline cannot carry review data.", 400);
     if (payload.decision === "approved" && (gitRequest || payload.reason?.startsWith("git_commit:"))) {
-      const review = CommitReviewSchema.safeParse(gitRequest && "commitReview" in metadata ? metadata.commitReview : null);
+      const review = CommitReviewSchema.safeParse(gitRequest && "commitReview" in tool ? tool.commitReview : null);
       const admission = await withTurnAdmissionRepository(this.env, repo => repo.getByTurnId(payload.turnId));
       if (!identity || !decidedBy || identity.ownerUserId !== request.headers.get("x-legioncode-approval-owner") ||
           !sameRuntimeAdmission(identity, admission) || admission.executionState !== "running" ||
@@ -1067,8 +1070,8 @@ export class RunEngineRequestHandler {
       );
     }
 
-    // Reviewed Git has exactly one pending request in the active kernel.
-    const approvalStore = gitRequest ? null : new PermissionApprovalStore(runtimeState, runId);
+    // The live kernel alone owns reviewed Git and account-bound issue approvals.
+    const approvalStore = gitRequest || issueRequest ? null : new PermissionApprovalStore(runtimeState, runId);
     if (approvalStore && (await approvalStore.getPendingRequest())?.requestId !== payload.approvalId) {
       return runEngineErrorResponse(
         request,
@@ -1076,6 +1079,15 @@ export class RunEngineRequestHandler {
         "No matching pending approval request",
         409,
       );
+    }
+
+    if (payload.decision === "approved" && issueRequest) {
+      const access = identity?.ownerUserId && decidedBy && !identity.pendingInterruptReason &&
+        identity.ownerUserId === request.headers.get("x-legioncode-approval-owner") &&
+        requested?.threadId === identity.threadId && requested.runAttemptId === identity.runAttemptId
+        ? await readIssueAccess(this.env, identity.ownerUserId, runId) : null;
+      if (!access || !("issueReadBinding" in tool) || tool.issueReadBinding !== access.binding)
+        return runEngineErrorResponse(request, this.env, "GitHub issue access changed. Request approval again.", 409);
     }
 
     let delivered: boolean;

@@ -39,7 +39,7 @@ function inspection(tool: string, input: Record<string, unknown>) {
   }
 }
 
-export function grantResource(tool: string, input: Record<string, unknown>, exactKey: string): Resource | undefined {
+export function grantResource(tool: string, input: Record<string, unknown>, exactKey: string, issueBinding?: string): Resource | undefined {
   if (isRoutineWorkspaceEdit(tool, input)) {
     const targets = tool === "multi_edit"
       ? MULTI_EDIT_TOOL_INPUT_SCHEMA.parse(input).edits.map(edit => edit.path)
@@ -80,8 +80,9 @@ export function grantResource(tool: string, input: Record<string, unknown>, exac
         description: `Read PRs, patches and checks from ${repository} only.`,
       };
     case "github_issue_get":
+      if (!issueBinding) return undefined;
       return {
-        kind: tool, targets: [`${target}#${input.number}`],
+        kind: tool, targets: [`${target}#${input.number}:${issueBinding}`],
         label: "Allow reads of this issue",
         description: `Read all pages of ${repository}#${input.number} only.`,
       };

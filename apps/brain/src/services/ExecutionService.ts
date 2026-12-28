@@ -21,7 +21,7 @@ import {
   GIT_MUTATION_TIMEOUT_MS,
   GIT_STATUS_TIMEOUT_MS,
 } from "./gitExecutionTimeouts";
-import { getUserSessionByUserId } from "./AuthService";
+import { getUserSessionByUserId, readIssueAccess } from "./AuthService";
 import {
   parseSecureExecutionOutcome,
   SecureExecutionContractViolationError,
@@ -65,6 +65,7 @@ interface LegacyExecutionResult {
 }
 
 interface ExecutionOptions {
+  issueReadBinding?: string;
   assertCanDispatch?: () => void;
   onOutput?: (chunk: { message: string; source?: "stdout" | "stderr"; timestamp?: number }) => Promise<void> | void;
   scope?: SecureExecutionWorkspaceScope;
@@ -87,6 +88,7 @@ interface GitHubAuthState {
  * - Tokens are passed securely from Brain to Muscle
  */
 export class ExecutionService {
+  private readonly issueOwner?: string;
   private readonly workspaceScope: SecureExecutionWorkspaceScope;
   private readonly executionSession: SecureExecutionSessionPort;
   private readonly nativeExecutionLifetime = new NativeExecutionLifetime();
@@ -102,6 +104,7 @@ export class ExecutionService {
     if (!workspaceScope) {
       throw new Error("workspaceScope is required for secure execution");
     }
+    this.issueOwner = userId;
     this.workspaceScope = Object.freeze({ ...workspaceScope });
     this.executionSession =
       executionSession ??
@@ -176,11 +179,12 @@ export class ExecutionService {
     );
 
     try {
-      payload = await this.prepareExecutionPayload(
-        plugin,
-        executionAction,
-        payload,
-      );
+      // Issue reads resolve their bound credential only after session acquisition.
+      if (plugin === "github" && executionAction === "issue_get") {
+        if (!options?.issueReadBinding || !this.issueOwner) throw new Error("GitHub issue approval required.");
+      } else {
+        payload = await this.prepareExecutionPayload(plugin, executionAction, payload);
+      }
 
       if (plugin === "git" && executionAction === "git_create_pull_request") {
         this.nativeExecutionLifetime.assertDispatchAllowed(operation);
@@ -417,6 +421,13 @@ export class ExecutionService {
       }),
     );
     try {
+      if (plugin === "github" && action === "issue_get") {
+        const access = this.issueOwner && await readIssueAccess(this.env, this.issueOwner, this.runId);
+        if (!access || access.binding !== options?.issueReadBinding)
+          throw new Error("GitHub issue access changed. Request approval again.");
+        options?.signal?.throwIfAborted();
+        payload = { ...payload, token: access.token };
+      }
       // Acquisition/auth may have crossed the final drain seal. Recheck at
       // the actual creator boundary, with no await before the original fetch.
       this.nativeExecutionLifetime.assertDispatchAllowed(operation);

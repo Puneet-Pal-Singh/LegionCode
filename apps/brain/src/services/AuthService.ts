@@ -27,6 +27,8 @@ import {
 } from "@legioncode/github-bridge";
 import type { GitCommitIdentityState } from "@repo/shared-types";
 import { DependencyError } from "../domain/errors";
+import { z } from "zod";
+import { resolveGitHubScopeBoundary } from "./github/GitHubScopeMatrix";
 import { hasCloudAccess } from "./auth/PrivateAlphaAccessPolicy";
 import type { Env } from "../types/ai";
 import { withWorkspaceRepository } from "./workspaces/WorkspacePersistenceFactory";
@@ -182,6 +184,25 @@ export async function getUserSessionByUserId(
   return await readSessionRecord(env, (repository, now) =>
     repository.findLatestGitHubSessionByUserId(userId, now),
   );
+}
+
+/** The link and credential must come from one active identity snapshot. */
+export async function readIssueAccess(env: Env, owner: string, runId: string) {
+  try {
+    const session = await withIdentitySessionRepository(env, repository =>
+      repository.findLatestGitHubSessionByUserId(owner, new Date().toISOString()));
+    if (!session || session.userId !== owner || !session.encryptedToken ||
+        !z.string().uuid().safeParse(session.githubLinkId).success ||
+        !Array.isArray(session.githubScopes) || resolveGitHubScopeBoundary({
+          plugin: "github", action: "issue_get", persistedScopes: session.githubScopes,
+        })) return null;
+    const binding = await hashSecret(JSON.stringify(["github_issue_get", owner, runId, session.githubLinkId]));
+    const token = await decryptToken(session.encryptedToken, env.GITHUB_TOKEN_ENCRYPTION_KEY);
+    return token.trim() ? { binding, token } : null;
+  } catch {
+    // Never propagate identity store or credential diagnostics to the tool.
+    return null;
+  }
 }
 
 export async function deleteAuthenticatedAccount(request: Request, env: Env, owner: string) {

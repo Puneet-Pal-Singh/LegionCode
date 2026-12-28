@@ -2,7 +2,7 @@ import { CommitReviewSchema, type ReviewedGitPort } from "@repo/shared-types";
 import { isPullRequestTool, parsePullRequestCommand, type PullRequestPort } from "../tools/PullRequestTools.js";
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
 import type { WorkerToolApproval, WorkerToolResult } from "@repo/runtime-kernel";
-import { createGrantMatcherKey } from "../contracts/RegistryToolAuthorization.js";
+import { createGrantMatcherKey, type RegistryToolAuthorization } from "../contracts/RegistryToolAuthorization.js";
 import type { HostedBuildTools } from "../tools/HostedBuildTools.js";
 import { discoveryDefinition } from "../tools/ToolDiscovery.js";
 import { webSearchDefinition } from "../tools/WebSearchTool.js";
@@ -86,6 +86,7 @@ export class RuntimeToolGateway {
   constructor(
     private readonly input: {
       readonly executor: RuntimeExecutionService;
+      readonly toolAuthorization?: Pick<RegistryToolAuthorization, "takeIssueBinding">;
       readonly reviewedGit?: ReviewedGitPort;
       readonly buildTools?: HostedBuildTools;
       readonly pullRequests?: PullRequestPort;
@@ -204,8 +205,22 @@ export class RuntimeToolGateway {
           if (plugin === "internal" && action === webSearchDefinition.route.action) {
             return this.executeWebSearch(payload, input);
           }
+          let issueReadBinding: string | undefined;
+          if (plugin === "github" && action === "issue_get") {
+            const { approval, taskId, toolName } = input;
+            const scope = this.input.scope.executionScope;
+            const matcher = await createGrantMatcherKey(toolName, payload);
+            if (approval && (approval.decision !== "approved" || approval.timedOut || !approval.decidedBy ||
+                approval.toolCallId !== taskId || approval.runId !== scope.runId || approval.turnId !== scope.turnId ||
+                approval.runAttemptId !== scope.runAttemptId || approval.requestMetadata.grantMatcherKey !== matcher))
+              throw new Error("Invalid GitHub issue approval.");
+            issueReadBinding = this.input.toolAuthorization?.takeIssueBinding(taskId, matcher, approval);
+            if (!issueReadBinding || this.dispatchSealed || input.signal?.aborted)
+              throw new Error("GitHub issue authorization is no longer current.");
+          }
           try {
             return await this.input.executor.execute(plugin, action, payload, {
+              ...(issueReadBinding ? { issueReadBinding } : {}),
               scope: this.input.scope.executionScope,
               onOutput: input.onOutput,
               signal: input.signal,
