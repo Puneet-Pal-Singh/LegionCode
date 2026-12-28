@@ -1,7 +1,7 @@
 import { DesktopSavedReads } from "./DesktopSavedRead";
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
-  WorkerAdmission, AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudDestinationToast, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
+  WorkerAdmission, AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudDestinationToast, useCloudDraftCheckout, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
   ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   SubagentWorkspace, WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, useRightSidebarWidth, newChatProductMode, useDevicePreferences,
@@ -297,6 +297,11 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     productMode: captured.draft.configuration.productMode ?? "ask_always",
     reasoningEffort: captured.draft.configuration.reasoningEffort,
   } : savedRunId ? emptyDraft : { ...emptyDraft, productMode: newChatProductMode(newChatPermissions) });
+  const checkout = useCloudDraftCheckout({
+    client: active ? workspaceClient : null, scope: viewKey, sessionId: session?.id, workspaceId,
+    repository: session?.repository, branch, destination, input: draft.input, mode: draft.mode, productMode: draft.productMode,
+    reload: () => { setDestination(undefined); refreshDestination(n => n + 1); void sessions.reload(); },
+  });
   const changeDraft = (patch: Partial<DesktopHostedComposerDraft>) => {
     draftRevisions.current.set(draftKey, (draftRevisions.current.get(draftKey) ?? 0) + 1);
     setDrafts((previous) => ({ ...previous, [draftKey]: { ...(previous[draftKey] ?? draft), ...patch } }));
@@ -329,6 +334,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const cloudError = sessions.error ?? (sidebarOpen ? null : actionError);
 
   return <>
+    {active && checkout.notice}
     {active && !session && captured?.phase === "destination-rejected" && captured.error &&
       <CloudDestinationToast message={captured.error}
         onDismiss={() => handoff.dismissDestinationError(captured.draft.id)}
@@ -458,7 +464,17 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     rememberDraft(outgoing, annotationIds);
                     return onFollowUpSubmit(outgoing, selection, delivery);
                   } : undefined}
-                  onSubmit={(outgoing, selection, annotationIds) => {
+                  onSubmit={async (outgoing, selection, annotationIds) => {
+                    // An idle task created in Web has a session but no first-turn checkout yet.
+                    if (session.repository && !session.threadId && !session.lastTerminalTurnId &&
+                        !controller.canonicalMessages.length && !captured?.locked) {
+                      if (!await checkout.verify() || !destination || !workspaceId ||
+                          current.current.reviewView !== reviewView || !current.current.active) return false;
+                      outgoing = { ...outgoing, firstTurnRepository: {
+                        workspaceId, repositoryId: destination.repository.id,
+                        providerRepoId: destination.repository.providerRepoId, branch: destination.selectedBranch,
+                      } };
+                    }
                     rememberDraft(outgoing, annotationIds);
                     setSelections((previous) => ({ ...previous, [draftKey]: selection }));
                     return handoff.submit(controller, session, outgoing, selection);

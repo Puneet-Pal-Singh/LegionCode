@@ -1,3 +1,4 @@
+export { useCloudDraftCheckout } from "./workspace/useCloudDraftCheckout.js";
 export { WorkspaceToast, CloudDestinationToast } from "./workspace/WorkspaceToast.js";
 export { SourcesPanel } from "./workspace/SourcesPanel.js";
 export { useSourcesTab } from "./workspace/SummaryContent.js";
