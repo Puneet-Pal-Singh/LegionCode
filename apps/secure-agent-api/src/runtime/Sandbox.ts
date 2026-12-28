@@ -430,7 +430,9 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           throw new Error("Invalid review command");
         await check();
         const result = await this.#executeRunning(argv, options, undefined, undefined, access);
-        await check();
+        // Publish returns one verified index transaction. Let reviewedCommit persist
+        // its outcome before the final session and reservation check below.
+        if (request.action.kind !== "publish") await check();
         return result;
       },
     };
