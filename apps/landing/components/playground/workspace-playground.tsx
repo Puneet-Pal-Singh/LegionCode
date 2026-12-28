@@ -19,7 +19,7 @@ export default function WorkspacePlayground() {
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [left, setLeft] = useState(true);
   const [right, setRight] = useState(true);
-  const [view, setView] = useState<"Projects" | "Activity">("Projects");
+  const [view, setView] = useState<"Projects" | "Activity">("Activity");
   const [mobile, setMobile] = useState("Chat");
   const workspace = useRef<HTMLElement>(null);
   const [visible, setVisible] = useState(false);
