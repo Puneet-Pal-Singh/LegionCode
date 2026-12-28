@@ -1709,7 +1709,9 @@ export class RunEngineRequestHandler {
             await runtimeRunner.compact(turnId);
           });
           this.userInputResponses.register(turnId, input => runtimeRunner.respondUserInput(input));
-          if (nativeObserver && resources.runEngineDeps.aiService && !attemptController.signal.aborted) {
+          const titleService = nativeObserver && resources.runEngineDeps.aiService;
+          const scheduleTitle = titleService && !attemptController.signal.aborted ? async () => {
+            if (attemptController.signal.aborted) return;
             await scheduleClaimedInitialThreadTitle(this.env, {
               admission: claimedAdmission, identity, prompt: effectivePayload.input.prompt,
               ...(effectivePayload.input.providerTransport && effectivePayload.input.providerEndpoint ? {
@@ -1719,7 +1721,7 @@ export class RunEngineRequestHandler {
                 },
               } : {}),
               modelCapabilities: effectivePayload.input.metadata?.modelCapabilities,
-              execution: Object.freeze({ service: resources.runEngineDeps.aiService,
+              execution: Object.freeze({ service: titleService,
                 scope: nativeCredentials.scope, signal: attemptController.signal }),
               owner: { waitUntil: operation => {
                 if (titleOperation) throw new Error("Native title operation was registered twice");
@@ -1727,10 +1729,12 @@ export class RunEngineRequestHandler {
                 void operation.catch(() => undefined);
               } },
             });
-          }
+          } : undefined;
+          if (!resources.ordinaryBuild && scheduleTitle) await scheduleTitle();
           // Kernel observers can settle before the original provider body. Keep
           // this attempt's checkout and execution ownership until that body drains.
           const executionResponse = await runtimeRunner.execute({
+            ...(resources.ordinaryBuild ? { onBuildPrepared: scheduleTitle } : {}),
             input: effectivePayload.input,
             messages: resources.cloudContext
               ? [{ role: "user", content: resources.cloudContext }, ...effectivePayload.messages as CoreMessage[]]

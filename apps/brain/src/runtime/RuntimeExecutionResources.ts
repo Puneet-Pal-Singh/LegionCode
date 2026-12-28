@@ -45,6 +45,7 @@ interface RuntimeExecutionResources {
   readonly checkoutLifecycle?: TaskCheckoutRunLifecycle;
   readonly checkoutId?: string;
   readonly cloudContext?: string;
+  readonly ordinaryBuild?: boolean;
   readonly hooks?: ProductionHookOrchestrator;
 }
 
@@ -494,6 +495,7 @@ async function prepareOwnedRuntimeResources(
     return {
       agent: dependencies.agent,
       cloudContext: prepared?.context,
+      ordinaryBuild,
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
         ...dependencies.runEngineDeps,

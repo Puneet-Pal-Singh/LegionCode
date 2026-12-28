@@ -149,6 +149,8 @@ type KernelWorkspaceManifest = NonNullable<
 >;
 
 export interface RuntimeKernelNativeRunnerInput {
+  /** Runs once after repository bootstrap and saved work preparation, before Build activation. */
+  onBuildPrepared?: () => Promise<void>;
   input: RunInput;
   messages: CoreMessage[];
   /** Only names constrain selection. Definitions always come from the registry. */
@@ -325,19 +327,29 @@ export class RuntimeKernelNativeRunner {
         ? AbortSignal.any([this.activeTurn.abortController.signal,
             ...(interruption.attemptSignal ? [interruption.attemptSignal] : [])])
         : undefined;
+      const finishInterruptedPreparation = async (owner: NonNullable<typeof interruption>) => {
+        this.interruptedTurns.delete(input.turnId);
+        await owner.settle(input.lifecycleEvents);
+        return finalizeInterruptedRun(run, this.getRunCompletionDependencies(), "");
+      };
       try {
         const bootstrapResponse = await this.prepareBuildWorkspace(run, input.input, signal);
         if (bootstrapResponse) return bootstrapResponse;
         signal?.throwIfAborted();
       } catch (error) {
         if (!interruption || !signal?.aborted || error !== signal.reason) throw error;
-        this.interruptedTurns.delete(input.turnId);
-        await interruption.settle(input.lifecycleEvents);
-        return finalizeInterruptedRun(run, this.getRunCompletionDependencies(), "");
+        return finishInterruptedPreparation(interruption);
+      }
+      if (input.onBuildPrepared && run.metadata.workspaceBootstrap?.status !== "ready") {
+        throw new Error("Repository Build requires a verified workspace.");
       }
       if (await this.prepareMutationCapture?.(input.lifecycleEvents) === "interrupted") {
         this.interruptedTurns.delete(input.turnId);
         return createStreamResponse("");
+      }
+      if (input.onBuildPrepared) {
+        if (!signal?.aborted && !this.interruptedTurns.has(input.turnId)) await input.onBuildPrepared();
+        if (interruption && signal?.aborted) return finishInterruptedPreparation(interruption);
       }
       await this.activateBuildRun(run);
     } else {
