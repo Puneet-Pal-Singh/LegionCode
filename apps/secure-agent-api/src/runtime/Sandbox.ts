@@ -962,8 +962,15 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   /** Only the original running WorkspaceSandbox may service a file request. */
-  async checkoutFile(sandboxId: string, root: string, input: Parameters<CloudFiles>[0], access?: PlanAccess) {
-    this.#checkAccess(access);
+  async checkoutFile(sandboxId: string, root: string, input: Parameters<CloudFiles>[0], access?: PlanAccess | SavedBuildAccess) {
+    // Only the bounded file port accepts Build access. No raw file, command
+    // or provisioning authority follows from publication.
+    if (access && "kind" in access) {
+      this.verifyBuild(access);
+      if (access.root !== root || access.sandboxId !== sandboxId) throw new Error("Build workspace mismatch");
+    } else {
+      this.#checkAccess(access);
+    }
     if (this.env.ENVIRONMENT !== "development" || !/^sb-[0-9a-f]{60}$/.test(sandboxId) ||
         this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString())
       throw new Error("Cloud checkout unavailable");
@@ -973,6 +980,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       { stdin: new Response(JSON.stringify(request)).body!, signal: AbortSignal.timeout(10000) },
     );
     const result = await process.output();
+    if (access && "kind" in access) this.verifyBuild(access);
     if (result.exitCode !== 0) throw new Error("Cloud file operation failed");
     return CloudFileResult.parse(JSON.parse(new TextDecoder().decode(result.stdout)));
   }
