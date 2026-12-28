@@ -9,7 +9,7 @@ import { getAuthenticatedUserSession, type UserSessionRecord } from "../AuthServ
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
 import { hostedReviewedPublicationOperationId, publishHostedReviewedCommit } from "./PublishHostedReviewedCommit";
 
-type PullRequestCandidate = { owner: string; repository: string; repositoryId: number; number: number };
+type PullRequestCandidate = { owner: string; repository: string; repositoryId: number; number: number; turnId: string };
 
 function withReceipts<T>(
   env: Env,
@@ -53,7 +53,7 @@ export async function readHostedReviewedPublicationSummaryCandidates(
       if (record.scope.userId !== userId || record.scope.sessionId !== sessionId ||
           locator.operationId !== hostedReviewedPublicationOperationId({ ...locator, userId })) continue;
       if (record.pullRequestNumber === null) pending.push(record);
-      else candidates.push(toCandidate(locator, record.pullRequestNumber));
+      else candidates.push(toCandidate(locator, record.pullRequestNumber, record.scope.turnId));
     }
     if (!pending.length || request.signal.aborted) return candidates;
 
@@ -66,14 +66,14 @@ export async function readHostedReviewedPublicationSummaryCandidates(
 
     // Keep optional reconciliation bounded when a chat has many old attempts.
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]);
-    for (const { locator } of pending) {
+    for (const { locator, scope } of pending) {
       if (signal.aborted) break;
       try {
         const result = await publishHostedReviewedCommit({
           ...locator, request, env, session, userId, signal, baseIsCurrent: false,
         }, "lookup");
         if (result.state === "published" && result.commitSha === locator.commitSha) {
-          candidates.push(toCandidate(locator, result.pullRequestNumber));
+          candidates.push(toCandidate(locator, result.pullRequestNumber, scope.turnId));
         }
       } catch { /* An unavailable original does not hide other verified PRs. */ }
     }
@@ -83,6 +83,6 @@ export async function readHostedReviewedPublicationSummaryCandidates(
   }
 }
 
-function toCandidate({ target }: HostedReviewedPublicationLocator, number: number): PullRequestCandidate {
-  return { owner: target.owner, repository: target.name, repositoryId: target.repositoryId, number };
+function toCandidate({ target }: HostedReviewedPublicationLocator, number: number, turnId: string): PullRequestCandidate {
+  return { owner: target.owner, repository: target.name, repositoryId: target.repositoryId, number, turnId };
 }
