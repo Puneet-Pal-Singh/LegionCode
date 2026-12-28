@@ -26,7 +26,9 @@ export class DesktopBrowserController {
   static async start(request: Request, env: Env): Promise<Response> {
     try {
       const { searchParams } = new URL(request.url);
-      const intent = searchParams.get("intent") ?? "login";
+      const requested = searchParams.get("intent") ?? "login";
+      const restoreOnly = requested === "restore";
+      const intent = restoreOnly ? "reauthorize" : requested;
       const provider = searchParams.get("provider") ?? "github";
       if ((provider !== "github" && provider !== "google") ||
           (intent !== "login" && intent !== "link" && intent !== "reauthorize") ||
@@ -42,12 +44,13 @@ export class DesktopBrowserController {
       if (!requestId) return renderDesktopBrowserError(400);
 
       const owner = intent === "login" ? undefined : await getAuthenticatedUserSession(request, env);
-      if (intent !== "login" && (!owner || owner.userId !== searchParams.get("owner"))) {
+      if (intent !== "login" && (!owner || owner.userId !== searchParams.get("owner") ||
+          (restoreOnly && !owner.session.providers?.includes("github")))) {
         const callback = await desktopBrowserFailureCallback(env, requestId, browserBinding, "sign_in_failed");
         return callback ? desktopBrowserRedirect(callback.href) : renderDesktopBrowserError(400);
       }
       const response = await beginOAuth(request, env, {
-        desktopRequestId: requestId, provider, intent, owner: owner?.userId, selectAccount: true,
+        desktopRequestId: requestId, provider, intent, owner: owner?.userId, restoreOnly, selectAccount: !restoreOnly,
       });
       if (response.status >= 400) {
         const callback = await desktopBrowserFailureCallback(env, requestId, browserBinding, "sign_in_failed");

@@ -17,6 +17,7 @@ export function DesktopHost() {
   const account = useDesktopHostedAccount();
   const { snapshot, busy, perform, error } = account;
   const [provider, setProvider] = useState<"github" | "google" | null>(null);
+  const [remember, setRemember] = useState(false);
   if (provider) return <BrowserSignIn provider={provider}
     reopen={() => void window.desktop.hostedAccount({ operation: "reopen-login" })}
     back={() => void window.desktop.hostedAccount({ operation: "cancel-login" })} />;
@@ -27,12 +28,19 @@ export function DesktopHost() {
   </section></main>;
   if (!snapshot?.account || !["signed_in", "offline"].includes(snapshot.state)) {
     const canResume = snapshot?.state === "saved" || snapshot?.state === "unavailable";
+    const temporary = snapshot?.sessionOnlyByDefault && !remember;
     return <Welcome desktop busy={busy}
+      signInOptions={snapshot?.sessionOnlyByDefault && <div className="sign-in__help">
+        <label><input type="checkbox" disabled={busy} checked={remember}
+          onChange={event => setRemember(event.target.checked)} /> Save new sign-in on this Mac</label>
+        <p>{remember ? "Your sign-in will be saved in your local Desktop profile." : "New sign-ins last until you quit Desktop."}</p>
+      </div>}
       resume={canResume ? () => void perform("resume") : undefined}
       error={error ?? (snapshot?.state === "unavailable" ? "Couldn’t open your saved session." : null)}
-      retry={() => void perform("resume")} login={choice => {
+      retry={() => void perform(temporary ? "status" : "resume")} login={choice => {
       setProvider(choice);
-      void perform(choice === "github" ? "connect" : "google").finally(() => setProvider(null));
+      const operation = temporary ? (`temporary-${choice}` as const) : choice === "github" ? "connect" : "google";
+      void perform(operation).finally(() => setProvider(null));
     }} />;
   }
   return <SignedIn key={snapshot.account.id} account={account} />;
@@ -95,6 +103,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     remove: method => account.perform(method === "repositories" ? "remove-repositories" :
       method === "github" ? "unlink-github" : "unlink-google"),
     connectGit: () => account.perform("reauthorize"),
+    restoreGit: () => account.perform("restore"),
     deleteAccount: async confirmation => {
       const result = await account.perform({ operation: "delete-account", owner: profile.id, confirmation });
       if (result?.deletionBlocked) return result.deletionBlocked;
@@ -109,21 +118,22 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
       accountId: profile.id, target: account.snapshot!.target, generation: account.snapshot!.generation,
     }, { clientVersion: build?.version ?? "0.1.0" }),
   }}>
-    {warning && <DesktopWorkspaceToast notice={{ message: warning.message, action: "cloud" }}
+    {navigation.link.error ? <DesktopWorkspaceToast notice={{ message: navigation.link.error }}
+      onDismiss={navigation.link.dismiss} onAction={navigation.link.dismiss} />
+      : warning && <DesktopWorkspaceToast notice={{ message: warning.message, action: "cloud" }}
       onDismiss={warning.dismiss} onAction={() => void warning.retry()} />}
-    <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
-      <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={navigation.switchLocation}
-        nativeOpenRequest={nativeOpenRequest} />
-    </div>
-    {placement === "cloud" && !canUseCloud && <CloudPending offline={offline} waitlistUrl={profile.waitlistUrl}
-      refresh={() => void account.refresh()} local={() => choosePlacement("local")}>
-      <PendingMenu />
-    </CloudPending>}
-    {cloudVisited && canUseCloud && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
-      <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
-        <DesktopHostedWorkspace onOpenLocal={openLocal} active={placement === "cloud"} build={build} cloud={cloud}
-          account={account} onPlacementChange={navigation.switchLocation} />
-      </Suspense>
-    </div> : null}
+    <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={navigation.switchLocation}
+      nativeOpenRequest={nativeOpenRequest}>
+      {placement === "cloud" && !canUseCloud && <CloudPending offline={offline} waitlistUrl={profile.waitlistUrl}
+        refresh={() => void account.refresh()} local={() => choosePlacement("local")}>
+        <PendingMenu />
+      </CloudPending>}
+      {cloudVisited && canUseCloud && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
+        <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
+          <DesktopHostedWorkspace onOpenLocal={openLocal} active={placement === "cloud"} build={build} cloud={cloud}
+            account={account} onPlacementChange={navigation.switchLocation} />
+        </Suspense>
+      </div> : null}
+    </DesktopLocalWorkspace>
   </AccountProvider></ThreadSidebarSession></DesktopNavigation.Provider>;
 }

@@ -9,6 +9,7 @@ import { prepareSavedBuild } from "../plugins/git/SavedPlan";
 import { RestoreCommandSchema, RestoreIndexId, restoreIndex, type RestoreCommand } from "../schemas/original-restore";
 import { parseGitIndexTransactionResult } from "@repo/git-service/executor";
 import { CloudFileRequest, CloudFileResult, type CloudFiles } from "../ports/CloudFiles";
+import { developmentWorkspace, runCheck, stageCheck } from "./WorkspaceCheck";
 import type { Outbound } from "./EnvironmentOutbound";
 import { type RuntimeAccess, archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
 import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/sandbox";
@@ -47,6 +48,12 @@ const buildOwner = z.object({
     build.access.root === root && build.access.receipt.expiresAt === expiresAt : phase !== "published") &&
   (phase !== "issued" || !generation) && (phase !== "ready" || !!generation) &&
   (!build.sealed || (!!generation && phase !== "starting")));
+
+function checkDeadline(deadline: number) {
+  const remaining = deadline - Date.now();
+  if (!Number.isSafeInteger(remaining) || remaining <= 0 || remaining > 120_000) throw new Error("Check expired");
+  return AbortSignal.timeout(remaining);
+}
 
 interface Reservation {
   generation: string;
@@ -619,7 +626,9 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         generation = await this.capacity.reserve(id);
       }
       try {
-        const idleMs = this.ctx.id.name?.startsWith("draft-")
+        const check = this.ctx.id.name?.startsWith("check-");
+        if (check && (!developmentWorkspace(this.env) || unrestricted !== undefined)) throw new Error("Invalid check");
+        const idleMs = check ? 120_000 : this.ctx.id.name?.startsWith("draft-")
           ? DRAFT_IDLE_MS
           : WORKSPACE_IDLE_MS;
         const reservation: Reservation = { generation, idleMs };
@@ -646,7 +655,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         if (this.#original?.build && (!physicalGeneration.test(generation) ||
             this.reservation?.generation !== generation || this.#original.phase !== "starting"))
           throw new Error("Invalid Build reservation");
-        container.start({ image, instance, enableInternet: unrestricted ?? true });
+        container.start({ image, instance, enableInternet: check ? false : unrestricted ?? true });
         if (bootstrap) {
           // DirectoryBackup needs its own hostname before the HTTP catch-all.
           // Initially deny all requests. Only restore() can grant a scoped read.
@@ -1034,6 +1043,35 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       }
     } finally { await reader.cancel(); }
     return { kind: "http" as const, body: body + decoder.decode(), status: response.status };
+  }
+
+  // The original workspace is only an archive source. Do not follow symlinks,
+  // include Git internals or start another instance to replace a lost checkout.
+  async copyForCheck(sandboxId: string, root: string, target: string, deadline: number) {
+    if (this.originalOnly || !developmentWorkspace(this.env) || !/^sb-[0-9a-f]{60}$/.test(sandboxId) ||
+        this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString() ||
+        !/^\/home\/sandbox\/checkouts\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(root) ||
+        !/^check-[a-f0-9-]{36}$/.test(target)) throw new Error("Invalid check source");
+    const archive = await this.readyContainer.exec(["/bin/sh", "-ec",
+      'test "$(realpath -e "$1")" = "$1"; exec /usr/bin/tar -C "$1" --exclude=.git -cf - .', "export", root],
+      { stdout: "pipe", stderr: "ignore", signal: checkDeadline(deadline) });
+    if (!archive.stdout) throw new Error("Missing workspace stream");
+    const [status] = await Promise.all([archive.exitCode,
+      this.env.Sandbox.getByName(target).receiveCheck(archive.stdout, deadline)]);
+    if (status !== 0) throw new Error("Workspace changed while preparing check");
+  }
+
+  async receiveCheck(archive: ReadableStream, deadline: number) {
+    if (!developmentWorkspace(this.env) || !this.ctx.id.name?.startsWith("check-") || this.container.running)
+      throw new Error("Fresh check required");
+    const signal = checkDeadline(deadline);
+    await this.ensureRunning("basic");
+    await stageCheck(this.readyContainer, archive, signal);
+  }
+
+  async executeCheck(command: string, cwd: string, deadline: number) {
+    if (!developmentWorkspace(this.env) || !this.ctx.id.name?.startsWith("check-")) throw new Error("Invalid check");
+    return runCheck(this.readyContainer, command, cwd, checkDeadline(deadline));
   }
 
   /** Only the original running WorkspaceSandbox may service a file request. */

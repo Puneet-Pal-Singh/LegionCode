@@ -10,10 +10,8 @@ import {
   type RepositoryListRequest,
   type RepositoryTreeRequest,
 } from "@repo/platform-protocol";
-import {
-  getGitHubClient,
-  isSessionStoreUnavailableError,
-} from "../../services/AuthService";
+import { requireRepositoryClient, repositoryApiError } from "./RepositoryAccess";
+import { isSessionStoreUnavailableError } from "../../services/AuthService";
 import {
   listRepositories,
   listRepositoryBranches,
@@ -56,11 +54,7 @@ async function withGitHubClient<T>(
   operation: (client: GitHubAPIClient) => Promise<T>,
 ): Promise<T> {
   try {
-    const auth = await getGitHubClient(request, env);
-    if (!auth || auth.userId !== userId) {
-      throw new AppServerOperationError(401, "unauthorized", "Unauthorized");
-    }
-    return await operation(auth.client);
+    return await operation(await requireRepositoryClient(request, env, userId));
   } catch (error) {
     throw mapRepositoryReadError(error, fallbackMessage);
   }
@@ -82,20 +76,9 @@ function mapRepositoryReadError(
       true,
     );
   }
-  if (error instanceof GitHubAPIError || error instanceof ZodError) {
-    return new AppServerOperationError(
-      500,
-      "server_unavailable",
-      error.message,
-      error instanceof GitHubAPIError ? "GITHUB_API_ERROR" : "INVALID_RESPONSE_CONTRACT",
-      true,
-    );
-  }
+  if (error instanceof GitHubAPIError) return repositoryApiError(error);
   return new AppServerOperationError(
-    500,
-    "server_unavailable",
-    error instanceof Error ? error.message : fallbackMessage,
-    "GITHUB_API_ERROR",
-    true,
+    503, "server_unavailable", fallbackMessage,
+    error instanceof ZodError ? "INVALID_RESPONSE_CONTRACT" : "GITHUB_API_ERROR", true,
   );
 }

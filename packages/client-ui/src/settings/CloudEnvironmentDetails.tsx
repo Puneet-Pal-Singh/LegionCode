@@ -12,7 +12,7 @@ export function CloudComputerSettings({ environment, onProjects }: {
   onProjects: () => void;
 }) {
   const hosted = environment?.kind === "cloud" ? environment : undefined;
-  const check = hosted?.project?.client.initialize;
+  const check = environment?.project?.client.initialize;
   return <>
     <PreferenceGroupView title="Connection">
       {check ? <CloudEnvironmentDetails check={check} initial={hosted?.status} /> :
@@ -22,7 +22,7 @@ export function CloudComputerSettings({ environment, onProjects }: {
             <strong>No Cloud project open</strong>
             <small>Open a project to check its connection.</small>
           </div>
-          <button type="button" className="lc-key-action" onClick={onProjects}>Cloud projects</button>
+          <button type="button" className="lc-key-action" onClick={onProjects}>LegionCode Cloud</button>
         </div>}
     </PreferenceGroupView>
     <PreferenceGroupView title="Workspace">
@@ -46,7 +46,7 @@ export function CloudComputerSettings({ environment, onProjects }: {
           <strong>Environment storage</strong>
           <small>Install dependencies inside the checkout. Snapshots exclude system packages, home directories and running processes.</small>
         </div>
-        {hosted?.project && <button type="button" className="lc-key-action" onClick={onProjects}>Manage environments</button>}
+        {environment?.project && <button type="button" className="lc-key-action" onClick={onProjects}>Manage environments</button>}
       </div>
     </PreferenceGroupView>
   </>;

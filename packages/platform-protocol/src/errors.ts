@@ -89,6 +89,7 @@ const PublicClassificationSchema = z.object({
 const PublicErrorDetailsSchema = z.object({
   providerStatusCode: z.number().int().min(100).max(599).optional(),
   reason: z.enum(["steering_received", "observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale", "github_repository_access_required",
+    "approval_denied", "approval_timed_out",
     "provider_cooldown", "provider_quota", "provider_connection", "provider_payload_too_large", "provider_context_limit",
     "provider_timeout", "provider_invalid_response", "provider_stream_interrupted", "provider_after_tools"]).optional(),
 });
@@ -213,8 +214,7 @@ export function toPublicProtocolError(
         ? providerFailureMessage(publicDetails)
         : code === "worker_unavailable" && publicDetails.reason === "mcp_catalog_unavailable"
         ? "Could not load MCP tools. Check the MCP server in Settings and retry in a new turn."
-        : code === "policy_denied" && publicDetails.reason === "mcp_selection_stale"
-          ? "An attached MCP tool changed or access was revoked. Refresh the server and reattach the tool, or remove it before retrying."
+        : code === "policy_denied" ? permissionMessage(publicDetails.reason)
           : code === "workspace_prepare_failed" && publicDetails.reason === "github_repository_access_required"
             ? "Reconnect GitHub repository access in Settings → Git & worktrees, then retry this task."
             : PUBLIC_ERROR_MESSAGES[code],
@@ -231,6 +231,35 @@ export function toPublicProtocolError(
       correlationId: trustedCorrelationId,
       details: null,
     };
+  }
+}
+
+export const approvalOutcomes = {
+  approval_denied: {
+    title: "You declined the request.",
+    detail: "The requested action did not run.",
+    nextStep: "You can leave it there or ask for a preview without making changes.",
+  },
+  approval_timed_out: {
+    title: "The approval request expired before a decision was recorded.",
+    detail: "The requested action did not run.",
+    nextStep: "Ask for the action again if you still want to review it.",
+  },
+} as const;
+
+function permissionMessage(reason: unknown) {
+  switch (reason) {
+    case "approval_denied":
+      // A tool result addresses the model. Keep the actor explicit.
+      return "The user declined the request. " + approvalOutcomes.approval_denied.detail;
+    case "approval_timed_out": {
+      const { title, detail } = approvalOutcomes.approval_timed_out;
+      return title + " " + detail;
+    }
+    case "mcp_selection_stale":
+      return "An attached MCP tool changed or access was revoked. Refresh the server and reattach the tool, or remove it before retrying.";
+    default:
+      return PUBLIC_ERROR_MESSAGES.policy_denied;
   }
 }
 

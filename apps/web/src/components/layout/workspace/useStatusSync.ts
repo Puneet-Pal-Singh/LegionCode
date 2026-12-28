@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
+import { useEffect, useRef, type MutableRefObject } from "react";
 import type { SessionStatus } from "../../../types/session";
 
 interface UseStatusSyncProps {
@@ -6,13 +6,13 @@ interface UseStatusSyncProps {
   canonicalRunStatus: string | null;
   isApprovalWaitingRun: boolean;
   pendingApprovalRequestId: string | null;
-  stop: () => void;
+  stop: () => Promise<boolean>;
   refetchGitStatus: (force?: boolean) => Promise<unknown>;
   onSessionStatusChange?: (runId: string, status: SessionStatus) => void;
 }
 
 export interface UseStatusSyncResult {
-  handleStopRun: () => void;
+  handleStopRun: UseStatusSyncProps["stop"];
 }
 
 type AppliedRunStatusRef = MutableRefObject<{
@@ -55,9 +55,6 @@ export function useStatusSync({
     status: string;
     requestId?: string | null;
   } | null>(null);
-  const handleStopRun = useCallback(() => {
-    stop();
-  }, [stop]);
 
   useEffect(() => {
     if (!canonicalRunStatus) return;
@@ -95,7 +92,7 @@ export function useStatusSync({
     refetchGitStatus,
   ]);
 
-  return { handleStopRun };
+  return { handleStopRun: stop };
 }
 
 interface DispatchCanonicalStatusArgs {

@@ -7,6 +7,7 @@
     "./client": "./src/client.ts",
     "./settings": "./src/settings.ts",
     "./runtime": "./src/server/runtime.ts",
+    "./standalone": "./src/server/VerifiedCodex.ts",
     "./server": "./src/server.ts"
   },
   "scripts": {

@@ -21,7 +21,7 @@ function findSettings(query: string, available: FrameProps["available"]) {
   const matches = (text: string) => words.every((word) => text.toLowerCase().includes(word));
   const results: Result[] = [];
   for (const { items } of navigation) {
-    for (const section of items.filter(available)) {
+    for (const section of items) {
       const { title, terms } = sections[section];
       const hostTerms = section === "mcp"
         ? available("skills") ? "gateway installed discover activity import stdio environment variables headers /mcp /prompts /webmcp" : "browser streamable https cors"
@@ -30,6 +30,7 @@ function findSettings(query: string, available: FrameProps["available"]) {
       if (section === "account" && matches("Delete account permanently advanced settings")) {
         results.push({ section, label: "Delete account", id: "delete-account" });
       }
+      if (!available(section)) continue;
       for (const group of groups.filter((item) => item.section === section)) {
         for (const row of group.rows) {
           if (!availablePreference(row, available("browser"))) continue;
@@ -49,7 +50,7 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
   const reset = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
-  const titleOf = (section: SettingsSection) => section === "git" && !available("terminal") ? "Git" : sections[section].title;
+  const titleOf = (section: SettingsSection) => sections[section].title;
   const searching = Boolean(query.trim());
   const results = searching ? findSettings(query, available) : [];
   useModalFocus({ isOpen: true, modalRef: modal, initialFocusRef: search, onClose });
@@ -145,9 +146,9 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
                 <Icon size={16} aria-hidden /><span>{label}{id && <small>{titleOf(section)}</small>}</span>
               </button>;
             })}
-          </div> : navigation.filter(group => group.items.some(available)).map(({ title, items }) => <div key={title}>
+          </div> : navigation.map(({ title, items }) => <div key={title}>
             <p>{title}</p>
-            {items.filter(available).map((section) => {
+            {items.map((section) => {
               const Icon = sections[section].icon;
               return <button key={section} type="button" aria-current={active === section ? "page" : undefined}
                 onClick={() => navigate(section)}>
@@ -162,8 +163,8 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
           <h2 id="settings-dialog-title"><span>Settings</span><span aria-hidden>/</span>{titleOf(active)}</h2>
           <div className="lc-settings-mobile">
             <select aria-label="Settings section" value={active} onChange={(event) => navigate(event.currentTarget.value as SettingsSection)}>
-              {navigation.filter(group => group.items.some(available)).map(({ title, items }) => <optgroup key={title} label={title}>
-                {items.filter(available).map((key) => <option key={key} value={key}>{titleOf(key)}</option>)}
+              {navigation.map(({ title, items }) => <optgroup key={title} label={title}>
+                {items.map((key) => <option key={key} value={key}>{titleOf(key)}</option>)}
               </optgroup>)}
             </select><ChevronDown size={14} />
           </div>

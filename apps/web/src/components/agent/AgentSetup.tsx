@@ -5,6 +5,7 @@ import {
   useImperativeHandle,
   type Ref,
 } from "react";
+import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import { DEFAULT_RUN_MODE, type ProductMode, type RunMode } from "@repo/shared-types";
 import { motion } from "framer-motion";
 import { useGitHub } from "../github/GitHubContextProvider";
@@ -16,7 +17,7 @@ import { useFileLoader } from "../layout/workspace/useFileLoader";
 import type { FileExplorerHandle } from "../FileExplorer";
 import {
   type EnvironmentProject,
-  CloudEnvironments, ConversationHero, ResumeCloudSetup,
+  useCloudDraftCheckout, CloudEnvironments, ConversationHero, ResumeCloudSetup,
   useChatImageAttachmentDraft,
   type ChatSubmitAttachments,
   ProjectChooser,
@@ -123,11 +124,21 @@ export function AgentSetup({
   const hasRepositoryContext = Boolean(repo?.full_name);
   const missingRepository = requiresRepository && !hasRepositoryContext;
 
+  const projectScope = JSON.stringify([sessionId, repo?.full_name, branch, environmentProject?.scopeKey, environmentProject?.workspaceId, requiresRepository]);
+  const [destination, setDestination] = useState<HostedWorkspaceConfiguration>();
+  const [refresh, setRefresh] = useState(0);
+  const checkout = useCloudDraftCheckout({
+    client: environmentProject?.client, scope: projectScope, sessionId, destination, input: task, mode, productMode,
+    workspaceId: environmentProject?.workspaceId, repository: repo?.full_name, branch,
+    reload: () => { setDestination(undefined); setRefresh(n => n + 1); },
+  });
+
   const submit = async (attachments?: ChatSubmitAttachments) => {
     if (starting.current || missingRepository) return false;
     launch?.cancel();
     starting.current = true;
     try {
+      if (requiresRepository && !await checkout.verify()) return false;
       await onStart({
         repo: repo?.full_name || "",
         branch: branch || "main",
@@ -143,7 +154,6 @@ export function AgentSetup({
     }
   };
 
-  const projectScope = JSON.stringify([sessionId, repo?.full_name, branch]);
   const renderProjectTrigger: ComposerWorkspaceBarProps["renderProjectTrigger"] =
     onRepoClick || onProjectSelect || onNoProject
       ? (trigger) => (
@@ -168,6 +178,7 @@ export function AgentSetup({
       isReviewDataEnabled={isGitReviewOpen}
       onReviewOpenChange={setIsGitReviewOpen}
     >
+      {checkout.notice}
       <motion.div
         className="flex-1 flex bg-black relative overflow-hidden"
         initial={{ opacity: 0 }}
@@ -187,14 +198,14 @@ export function AgentSetup({
             {cloudSetup && !recover && environmentProject && <CloudEnvironments project={environmentProject} composer={{ input: task, onChange: setTask }} />}
             <WebChatInputBar
               layout="hero"
-              setupLaunch={environmentProject && repo?.full_name === launch?.repository &&
+              setupLaunch={destination && environmentProject && repo?.full_name === launch?.repository &&
                 productMode === "ask_always" && !imageDraft.attachments.length ? launch : undefined}
               requireProvider
               sessionId={sessionId}
               input={task}
               onChange={input => { launch?.cancel(); setTask(input); }}
               onSubmit={submit}
-              submissionUnavailableReason={missingRepository ? "Connect a repository to start." : undefined}
+              submissionUnavailableReason={checkout.checking ? "Checking Cloud checkout…" : missingRepository ? "Connect a repository to start." : undefined}
               imageDraft={imageDraft}
               mode={mode}
               onModeChange={onModeChange ?? setSetupMode}
@@ -206,10 +217,13 @@ export function AgentSetup({
               retryRepoTree={retryRepoTree}
               workspaceBar={
                 <WebComposerWorkspaceBar
+                  key={refresh}
                   scopeKey={projectScope}
+                  projectless={!requiresRepository}
+                  onDestination={setDestination}
                   projectName={repo?.name}
                   renderProjectTrigger={renderProjectTrigger}
-                  environments={environmentProject ? { project: environmentProject, composer: { input: task, onChange: setTask } } : undefined}
+                  environments={requiresRepository && environmentProject ? { project: environmentProject, composer: { input: task, onChange: setTask } } : undefined}
                   branchControl={hasRepositoryContext ? <ChatBranchSelector onBranchSelect={onBranchSelect} /> : null}
                 />
               }

@@ -1,3 +1,7 @@
+export { useCloudDraftCheckout } from "./workspace/useCloudDraftCheckout.js";
+export { WorkspaceToast, CloudDestinationToast } from "./workspace/WorkspaceToast.js";
+export { SourcesPanel } from "./workspace/SourcesPanel.js";
+export { useSourcesTab } from "./workspace/SummaryContent.js";
 export { useSetupChatIds } from "./workspace/useSetupChatIds.js";
 export { environmentTab, useEnvironmentTab } from "./workspace/EnvironmentTab.js";
 export { CloudEnvironments, type EnvironmentProject } from "./workspace/CloudEnvironments.js";
@@ -74,12 +78,13 @@ export * from "./review/reviewComments.js";
 export { InlineCommentComposer } from "./review/InlineCommentComposer.js";
 export { CanonicalWorkflowSurface } from "./conversation/workflow/CanonicalWorkflowSurface.js";
 export { PendingWorkflowSurface } from "./conversation/workflow/PendingWorkflowSurface.js";
-export { QuestionDock, hasPendingQuestion } from "./conversation/approval/QuestionDock.js";
+export { QuestionDock, hasPendingChatExchange, hasPendingQuestion } from "./conversation/approval/QuestionDock.js";
 export { useCommitReview } from "./conversation/approval/useCommitReview.js";
 export { ApprovalDock } from "./conversation/approval/ApprovalDock.js";
 export { getDisplayedApprovalDecisions } from "./conversation/approval/approvalDecisions.js";
 export { TurnControls } from "./conversation/TurnControls.js";
 export { ChatInputBar, type ChatInputBarProps } from "./conversation/ChatInputBar.js";
+export { useHostedSubmissionReceipt } from "./conversation/hosted/useHostedSubmissionReceipt.js";
 export { useHostedNativeConversation } from "./conversation/hosted/useHostedNativeConversation.js";
 export { captureHostedNativeDraft, HostedFirstTurnRepositoryMismatchError } from "./conversation/hosted/hostedNativeConversation.js";
 export type {
@@ -165,7 +170,7 @@ export { WorkspaceContentView } from "./workspace/WorkspaceContentView.js";
 export { PickerModal } from "./workspace/PickerModal.js";
 export { HeroComposer as ConversationHero } from "./conversation/chat-interface/ChatInterfaceView.js";
 
-export { getInitialRightSidebarWidth, clampRightSidebarWidth } from "./workspace/rightPanelSizing.js";
+export { getInitialRightSidebarWidth, useRightSidebarWidth, clampRightSidebarWidth } from "./workspace/rightPanelSizing.js";
 
 export { EnvironmentSummaryMenu, type EnvironmentSummaryMenuProps, type EnvironmentSavedSources } from "./workspace/EnvironmentSummaryMenu.js";
 
@@ -191,7 +196,8 @@ export { ArchivedChatsSettingsView, type ArchivedSettingsItem } from "./settings
 export { HooksSettingsView } from "./settings/HooksSettingsView.js";
 
 export { DeviceAppearance } from "./settings/DeviceAppearance.js";
-export { useDevicePreferences, readDevicePreferences, updateDevicePreferences } from "./settings/devicePreferences.js";
+export { loadStoredProductMode, persistProductMode } from "./settings/sessionProductMode.js";
+export { newChatProductMode, useDevicePreferences, readDevicePreferences, updateDevicePreferences } from "./settings/devicePreferences.js";
 export { SharedSettingsDialog, SettingsGeneralPanel, type SharedSettingsDialogProps, type SettingsSection } from "./settings/SettingsDialog.js";
 
 export { ReviewDialogFrame, ReviewDialogCloseButton } from "./workspace/ReviewDialogFrame.js";
@@ -248,3 +254,11 @@ export { createLauncherTab, changesTab, openWorkspaceTool, closeWorkspaceTool } 
 
 export { ResumeCloudSetup } from "./workspace/ResumeCloudSetup.js";
 export { createSetupLaunch, type SetupChat, type SetupLaunch } from "./workspace/cloudEnvironmentSetup.js";
+export { SubagentWorkspace } from "./conversation/workflow/SubagentWorkspace.js";
+export { useSubagentTab, type SubagentTab } from "./workspace/useSubagentTab.js";
+
+export { WorkerAdmission } from "./conversation/hosted/WorkerAdmission.js";
+export type { LocalPeer } from "./conversation/hosted/cloudDispatch.js";
+export type { SpawnedChat } from "./conversation/hosted/ChatPopup.js";
+export { cloudRequest } from "./conversation/hosted/cloudIntent.js";
+export { CloudWorkerHost, useCloudWorkers } from "./conversation/hosted/CloudWorkers.js";

@@ -1,0 +1,25 @@
+{
+  "name": "@legioncode/cli",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "bin": { "legioncode": "dist/legioncode.mjs" },
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/legioncode.mjs",
+    "check-types": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@legioncode/sdk": "workspace:*",
+    "@repo/harness-codex": "workspace:*",
+    "@repo/platform-protocol": "workspace:*",
+    "@repo/shared-types": "workspace:*",
+    "zod": "3.25.1"
+  },
+  "devDependencies": {
+    "@repo/typescript-config": "workspace:*",
+    "@types/node": "20.19.30",
+    "esbuild": "0.27.3",
+    "typescript": "5.9.2"
+  }
+}

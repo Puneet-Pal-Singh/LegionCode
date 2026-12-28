@@ -15,6 +15,7 @@ export interface SafeCommandSpec {
   timeoutMs?: number;
   borrowedLease?: boolean;
   nativeCommands?: NativeCommandCapability;
+  workspaceCheck?: import("../../toolbox/contracts/ToolboxSession").ToolboxCommandExecutor;
 }
 
 interface CommandResult {
@@ -39,7 +40,7 @@ export async function runSafeCommand(
   const service = new ToolboxSessionService(
     spec.nativeCommands ? new OwnedSandboxCommand(spec.nativeCommands, {
       argv: [spec.command, ...(spec.args ?? [])], cwd: spec.cwd, env: spec.env, timeoutMs: spec.timeoutMs,
-    }) : new CloudflareToolboxAdapter(sandbox),
+    }) : spec.workspaceCheck ?? new CloudflareToolboxAdapter(sandbox),
   );
   const result = await service.execute(
     {
@@ -59,8 +60,8 @@ export async function runSafeCommand(
   // Synthetic exit codes for transport errors, Stop or policy decisions must
   // never be interpreted as a foreground program's result.
   if (result.policyDenied) throw new ToolboxPolicyDeniedError("Command denied by toolbox policy.");
-  if (spec.nativeCommands && !result.confirmedExit) {
-    throw new Error("Native command exit could not be confirmed.");
+  if ((spec.nativeCommands || spec.workspaceCheck) && !result.confirmedExit) {
+    throw new Error("Command exit could not be confirmed.");
   }
   return {
     exitCode: result.exitCode,

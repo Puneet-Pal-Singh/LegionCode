@@ -61,7 +61,7 @@ export function Preferences({ section, desktop = false, composer }: {
               : failure ?? (Notification.permission === "denied" ? "Notifications are blocked. Enable them in your browser or system settings." : undefined)}
             onChange={(value) => void toggleSystemAlerts(Boolean(value))} />;
           if (!(id in settings)) return null;
-          return <PreferenceControl key={id} field={field} value={settings[id as keyof typeof settings]}
+          return <PreferenceControl key={id} field={field} value={settings[id as keyof typeof settings & typeof id]}
             onChange={(value) => updateDevicePreferences({ [id]: value })} />;
         })}
         {section === "terminal" && (
@@ -120,12 +120,13 @@ export function Shortcuts({ openChat, skills }: { openChat: () => void; skills: 
   </PreferenceGroupView>;
 }
 
-export function SettingsGeneralPanel({ composerSettings, scopeDescription }: {
+export function SettingsGeneralPanel({ composerSettings, scopeDescription, desktop }: {
+  desktop?: boolean;
   composerSettings?: ReactNode;
   scopeDescription?: string;
 }) {
   return <>
-    <Preferences section="general" />
+    <Preferences section="general" desktop={desktop} />
     {scopeDescription && <p className="lc-settings-note">{scopeDescription}</p>}
     {composerSettings}
   </>;

@@ -1,3 +1,5 @@
+import { SubagentActivity } from "./SubagentActivity.js";
+import { useSubagents } from "./SubagentWorkspace.js";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import {
   groupToolActivity,
@@ -42,6 +44,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
+  const agents = useSubagents(projection.turnId, precedingActivity ? undefined : projection.delegations);
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [override, setOverride] = useState<boolean>();
   const expanded = turnDisclosure?.expanded ?? override ?? expandWorkflow;
@@ -62,7 +65,8 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const visible = useMemo(() => {
     const progress = precedingActivity && activity.filter(segment => segment.children[0]?.kind === "commentary").at(-1);
     return activity.filter(segment => segment === progress || segment.children.some(item =>
-      item.request?.state === "pending" || (item.kind === "user_input_request" && item.request?.state === "answered")));
+      !item.request?.form?.chatExchange && (item.request?.state === "pending" ||
+        (item.kind === "user_input_request" && item.request?.state === "answered"))));
   }, [activity, precedingActivity]);
   const segments = !collapsible || expanded ? activity : visible;
   const attachments = useMemo(() => {
@@ -83,7 +87,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const title = resolveWorkflowTitle(projection, duration);
 
   const canExpand = hasTools || activity.length > visible.length;
-  if (!showLive && !showSummary && !imageActivity && !segments.length) return null;
+  if (!showLive && !showSummary && !imageActivity && !segments.length && !agents?.length) return null;
 
   return (
     <section
@@ -95,7 +99,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     >
       {showSummary ? <WorkflowSummaryButton
         expanded={expanded}
-        phase={projection.phase}
+        projection={projection}
         title={title}
         collapsible={canExpand}
         onToggle={turnDisclosure?.onToggle ?? (() => setOverride(!expanded))}
@@ -112,6 +116,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
           />
         </WorkflowEdits.Provider>
       ) : null}
+      {agents?.length ? <SubagentActivity agents={agents} /> : null}
     </section>
   );
 });

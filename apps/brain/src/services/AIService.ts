@@ -85,6 +85,7 @@ export class AIService {
     temperature = 0.7,
     maxOutputTokens,
     reasoningEffort,
+    requestReasoningSummary,
     system,
     tools,
     signal,
@@ -98,6 +99,7 @@ export class AIService {
     temperature?: number;
     maxOutputTokens?: number;
     reasoningEffort?: ReasoningEffort;
+    requestReasoningSummary?: boolean;
     system?: string;
     tools?: Record<string, CoreTool>;
     signal?: AbortSignal;
@@ -127,6 +129,7 @@ export class AIService {
       temperature,
       maxOutputTokens,
       reasoningEffort,
+      requestReasoningSummary,
       signal,
     });
   }

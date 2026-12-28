@@ -3,7 +3,7 @@ import {
   ChatErrorNotice, ThreadInputQueuePanel, updateComposerPreferences,
   captureHostedNativeDraft, useComposerPreferences, useThreadInputQueue, type HostedNativeDraft,
 } from "@legioncode/client-ui";
-import { createChatThreadInputConfiguration, createConversationInputCommands, readCanonicalTurnId, type AppServerClient, type ConversationScope } from "@legioncode/sdk";
+import { canResumeConversationTurn, sameConversationScope, createChatThreadInputConfiguration, createConversationInputCommands, hasSubmissionReceipt, type AppServerClient, type ConversationScope } from "@legioncode/sdk";
 import type { HostedSession, ThreadInputConfiguration } from "@repo/platform-protocol";
 import type { BYOKResolution } from "@repo/shared-types";
 import type { DesktopHostedConversationController } from "./DesktopHostedConversation";
@@ -23,6 +23,7 @@ type PendingInput = { readonly capture: CapturedInput; readonly state: "sending"
 function createCommandOwner() {
   const listeners = new Set<() => void>();
   return {
+    resume: null as { scope: ConversationScope; state: "sending" | "accepted" } | null,
     commands: createConversationInputCommands(), pending: null as PendingInput | null,
     operation: null as Promise<boolean> | null, error: null as string | null, revision: 0,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -91,8 +92,7 @@ function admittedRunningScope(controller: DesktopHostedConversationController | 
   if (controller.isSubmitting || controller.pendingDraft) {
     const pending = controller.pendingDraft;
     // A long-lived original HTTP response is not an admission receipt. Saved history is.
-    if (!pending || !controller.canonicalMessages.some((message) => message.role === "user" &&
-      message.id === pending.id && message.content === pending.prompt && readCanonicalTurnId(message) === scope.turnId)) return null;
+    if (!pending || !hasSubmissionReceipt(controller.canonicalMessages, pending.id, scope)) return null;
   }
   return scope;
 }
@@ -248,17 +248,59 @@ export function useDesktopHostedInputQueue(options: DesktopHostedInputQueueOptio
       fingerprint: JSON.stringify([bindingKey, session.id, capturedScope, delivery, capturedDraft]),
     }));
   };
-  const allowed = () => canAct() && !owner.pending;
+  const continuing = owner.resume && sameConversationScope(owner.resume.scope, matchingScope)
+    ? owner.resume.state : null;
+  const allowed = () => canAct() && !owner.pending && !continuing;
+  const canResume = controller?.canSubmit && canResumeConversationTurn(projection, matchingScope);
+  const resume = async () => {
+    const selected = current.current.options.controller;
+    if (!allowed() || !selected?.canSubmit || !matchingScope || !projection || owner.resume?.state === "sending" ||
+        !sameConversationScope(selected.scope, matchingScope) ||
+        !canResumeConversationTurn(selected.activeProjection, matchingScope) ||
+        projection.lastSequence !== selected.activeProjection?.lastSequence) return;
+    owner.resume = { scope: matchingScope, state: "sending" };
+    owner.error = null;
+    owner.notify();
+    try {
+      const receipt = await owner.commands.resumeInterruptedTurn(client, {
+        scope: matchingScope, expectedTerminalSequence: projection.lastSequence,
+        fingerprint: JSON.stringify([bindingKey, matchingScope, projection.lastSequence]),
+        // Inherit the original model and mode from the saved run.
+        configuration: {},
+      });
+      if (receipt.status === "resumed") {
+        owner.resume = { scope: matchingScope, state: "accepted" };
+      } else {
+        owner.resume = null;
+        owner.error = receipt.message;
+      }
+    } catch {
+      owner.resume = null;
+      owner.error = "Resume could not be confirmed. Check saved status before retrying the same continuation.";
+    } finally {
+      owner.notify();
+      refreshSession();
+    }
+  };
   const notice = owner.error;
   const pending = owner.pending;
   const mutationUnavailableReason = controller?.recoveryRequired
     ? "This task needs recovery review before queued inputs can be changed."
     : undefined;
   return {
-    pendingDelivery: pending !== null,
+    pendingDelivery: pending !== null || Boolean(continuing),
     canFollowUp: active && running && pending === null && session.archivedAt === null && controller?.isMutationAllowed() === true,
     onFollowUpSubmit,
     queuePanel: active ? <>
+      {continuing ? (
+        <div role="status" className="flex justify-between px-3 py-2 text-sm">
+          {continuing === "sending" ? "Resuming…" : "Resume accepted. Loading the continuation…"}
+          {continuing === "accepted" && <button type="button" onClick={refreshSession}>Refresh saved status</button>}
+        </div>
+      ) : canResume && !pending ? (
+        <button type="button" className="mx-3 my-2 rounded-full border border-white/20 px-3 py-1.5 text-sm"
+          onClick={() => void resume()}>Resume interrupted turn</button>
+      ) : null}
       {notice ? <ChatErrorNotice message={notice}
         remediation="The hosted runtime owns input delivery. Retry preserves the original input identity and target; refreshing does not resend it."
         actionLabel={pending?.state === "uncertain" && !mutationUnavailableReason ? "Retry unchanged input" : "Refresh queue"}

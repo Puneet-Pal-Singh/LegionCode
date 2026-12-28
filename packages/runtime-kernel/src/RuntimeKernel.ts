@@ -6,6 +6,7 @@ import { DelegatedTurnCoordinator, type DelegatedExecutionDependencies } from ".
 import { omitsReadOnlyArtifacts } from "./ReadOnlyArtifactPolicy.js";
 import {
   ItemIdSchema,
+  ObservedDelegationSchema,
   RunAttemptIdSchema,
   RunSchema,
   TurnSchema,
@@ -59,6 +60,8 @@ const systemClock: RuntimeKernelClock = { now: () => new Date().toISOString() };
 export interface RuntimeKernelDependencies {
   readonly lifecycleEvents: RuntimeLifecycleEventStore;
   readonly gitSnapshots?: RuntimeGitSnapshotPort;
+  /** Fresh isolated checkout only. Hooks must be observers with no filesystem access. */
+  readonly prepareWorkspaceOnFirstTool?: (signal: AbortSignal) => Promise<void>;
   readonly turnArtifacts?: RuntimeTurnArtifactPort;
   /** Explicit opt-in for a backend that cannot mutate the workspace. */
   readonly artifactCapture?: "required" | "omitted_read_only";
@@ -328,6 +331,8 @@ export class RuntimeKernel {
     const omitArtifacts = omitsReadOnlyArtifacts(this.dependencies, run, input.execution);
     const artifactSettlement = workspace && !omitArtifacts
       ? this.createArtifactSettlement(run, turn, workspace) : null;
+    const prepareWorkspace = !delegatedInput && artifactSettlement
+      ? this.dependencies.prepareWorkspaceOnFirstTool : undefined;
     const recoverySession = recoveryRequested ? delegatedInput?.resumeSession : null;
     if (recoveryRequested && (!recoverySession || recoverySession.runAttemptId !== runAttemptId || recoverySession.instanceId !== delegatedInput?.selection.instanceId)) {
       throw new RuntimeKernelError("invalid_turn_identity", "Same-attempt recovery requires its exact persisted session");
@@ -342,7 +347,7 @@ export class RuntimeKernel {
         await lifecycle.restoreHarnessHistory(restored.recovery.lifecycleEvents);
         artifactSettlement?.restoreCommittedStart(restored.start);
         startArtifacts = restored.start;
-      } else startArtifacts = await artifactSettlement?.begin();
+      } else if (!prepareWorkspace) startArtifacts = await artifactSettlement?.begin();
     } catch (error) {
       this.lifecycles.delete(turn.id);
       throw error;
@@ -354,8 +359,19 @@ export class RuntimeKernel {
     );
     this.approvalCoordinators.set(turn.id, approvals);
     const native = delegatedInput ? null : this.requireNativePorts();
-    const tools = native ? new ToolExecutionCoordinator(native.worker, native.toolAuthorization, approvals, lifecycle) : null;
     const executionController = new AbortController();
+    // No worker can see the checkout before the immutable baseline is durable.
+    // A text-only turn never exposes a filesystem and has no diff to settle.
+    const beforeDispatch = prepareWorkspace && artifactSettlement ? async () => {
+      const { signal } = executionController;
+      await prepareWorkspace(signal);
+      signal.throwIfAborted();
+      const baseline = await artifactSettlement.begin();
+      signal.throwIfAborted();
+      await lifecycle.captureWorkspaceSnapshot(baseline);
+      startArtifacts = baseline;
+    } : undefined;
+    const tools = native ? new ToolExecutionCoordinator(native.worker, native.toolAuthorization, approvals, lifecycle, beforeDispatch) : null;
     if (this.dependencies.signal?.aborted) {
       executionController.abort(this.dependencies.signal.reason);
     }
@@ -382,7 +398,7 @@ export class RuntimeKernel {
       folderReadScope,
       lifecycle,
       delegated,
-      artifacts: artifactSettlement,
+      get artifacts() { return startArtifacts ? artifactSettlement : null; },
       tools,
       questions: new NativeUserInput(lifecycle, executionController.signal),
       executionSignal: executionController.signal,
@@ -396,7 +412,7 @@ export class RuntimeKernel {
   private async executePreparedTurn(
     prepared: PreparedTurn,
   ): Promise<StartTurnResult> {
-    const { turn, workspace, lifecycle, artifacts } = prepared;
+    const { turn, workspace, lifecycle } = prepared;
     try {
       if (lifecycle.isTerminal) {
         return {
@@ -422,7 +438,7 @@ export class RuntimeKernel {
       }
       // Native output is fixed by reserveCompletion. Delegated output still
       // requires the harness to quiesce before its final item can be published.
-      const publishBeforeCapture = !prepared.delegated && artifacts !== null;
+      const publishBeforeCapture = !prepared.delegated && prepared.artifacts !== null;
       if (!publishBeforeCapture) await this.settleWorkspace(prepared);
       await lifecycle.complete(
         result.output, result.finalItemId, () => !prepared.executionSignal.aborted,
@@ -459,7 +475,7 @@ export class RuntimeKernel {
           await this.settleArtifacts(
             turn.id,
             lifecycle,
-            artifacts,
+            prepared.artifacts,
             true,
             resumeQuiescent,
             requiresQuiescence && !resumeQuiescent
@@ -837,6 +853,14 @@ export class RuntimeKernel {
       if (dispatched.has(step.content.toolCallId)) {
         throw new RuntimeKernelError("invalid_tool_input", "Repeated tool call identity");
       }
+      const proposesCloud = step.content.toolName === "propose_cloud_work";
+      const exchange = ["read_chat", "send_message_to_chat", "wait_for_chat", "start_child_chats"].includes(step.content.toolName);
+      if ((step.content.toolName === "request_user_input" || proposesCloud || exchange) !== (step.userInput !== undefined) ||
+          exchange !== Boolean(step.userInput?.chatExchange) ||
+          (exchange && step.userInput?.chatExchange?.action !== step.content.toolName) ||
+          proposesCloud !== Boolean(step.userInput?.cloudAssignments)) {
+        throw new RuntimeKernelError("invalid_tool_input", "Question tool and form must match");
+      }
       dispatched.add(step.content.toolCallId);
       if (!step.commentary) await prepared.lifecycle.discardPreview();
       if (step.commentary) {
@@ -870,11 +894,23 @@ export class RuntimeKernel {
           step.reasoning.displaySafe,
         );
       }
-      if (step.userInput) {
+      if (step.userInput !== undefined) {
         // A conversation request is never sent to a workspace executor.
         const toolCallId = step.content.toolCallId;
         const output = await prepared.questions.ask(step.itemId, toolCallId, step.userInput);
         toolResults.push({ toolCallId, output });
+        continue;
+      }
+      if (step.content.toolName === "spawn_agents") {
+        const { provider } = this.requireNativePorts();
+        if (!provider.spawnAgents) {
+          throw new RuntimeKernelError("tool_policy_denied", "Provider delegation is unavailable.");
+        }
+        const output = await provider.spawnAgents(providerInput, step.content, event =>
+          prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse(event)),
+        );
+        prepared.executionSignal.throwIfAborted();
+        toolResults.push({ toolCallId: step.content.toolCallId, output });
         continue;
       }
       const toolScope = workspace ?? prepared.folderReadScope;

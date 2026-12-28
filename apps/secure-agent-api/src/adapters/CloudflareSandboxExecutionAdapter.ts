@@ -537,7 +537,14 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
         };
       }
       const files = input.cloudFiles;
+      const check = input.workspaceCheck;
       const pluginContext: PluginExecutionContext = {
+        ...(check && mapping.pluginName === "bash" && !input.borrowedLease && !input.nativeCommands &&
+          input.lease.executionDomainDigest === undefined && input.lease.mutationMode === "serialized"
+          ? { workspaceCheck: (command, cwd) => {
+              if (signal.aborted || !this.isActiveLease(input.lease)) throw new Error("Cloud task is no longer active");
+              return check(command, cwd, signal);
+            } } : {}),
         ...(files && mapping.pluginName === "filesystem" && !input.borrowedLease &&
           input.lease.executionDomainDigest === undefined && input.lease.mutationMode === "serialized"
           ? { cloudFiles: request => {
