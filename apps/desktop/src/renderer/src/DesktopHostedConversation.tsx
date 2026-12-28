@@ -457,7 +457,7 @@ export function DesktopHostedConversation({
     } : null}
     continuation={continuation}
     canStopPendingTurn={active && controller.canStop}
-    renderComposer={(layout) => <TurnControls client={client} scope={active && mutationsAllowed &&
+    renderComposer={(layout) => <TurnControls client={client} projection={projection} scope={active && mutationsAllowed &&
       session.mode !== "plan" && !controller.recoveryRequired && projection && !projection.terminal &&
       projection.turnId === controller.scope?.turnId ? controller.scope : null}>
       {controller.recoveryRequired ? <ChatErrorNotice
