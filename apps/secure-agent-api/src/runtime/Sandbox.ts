@@ -240,7 +240,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       }
       const owner = this.#original;
       if (owner?.build?.requestId !== requestId) throw new Error("Build cancellation mismatch");
-      await this.terminateOriginal(owner.leaseId, owner.generation);
+      await this.#stopContainer(owner.leaseId, owner.generation, requestId);
+      this.originalTermination(owner.leaseId, owner.generation);
       return { state: "stopped" as const, requestId };
     }
 
@@ -963,9 +964,18 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return { leaseId: owner.leaseId, generation: owner.generation, stopped: true as const, sealed };
   }
 
-  async #stopContainer(originalLeaseId?: string, generation?: string): Promise<void> {
+  async #stopContainer(originalLeaseId?: string, generation?: string, buildRequestId?: string): Promise<void> {
     await this.withLifecycleLock(async () => {
       const build = this.#original?.build;
+      if (buildRequestId !== undefined) {
+        // Startup may have pinned its first generation while Stop waited for the lock.
+        // Never replace an already observed generation or follow another owner.
+        const owner = this.#original;
+        if (owner?.build?.requestId !== buildRequestId || owner.leaseId !== originalLeaseId ||
+            !buildOwner.safeParse(owner).success || this.ctx.storage.kv.get("checkout:ordinary") !== undefined)
+          throw new Error("Build cancellation mismatch");
+        generation ??= owner.generation;
+      }
       const checkCleanup = () => {
         if (!build) return;
         const owner = this.#original;
