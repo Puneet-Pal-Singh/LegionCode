@@ -30,7 +30,8 @@ import { buildLifecycleMessageMetadata } from "./messageMetadata.js";
 import type { LifecycleTerminalViewModel } from "./LifecycleTerminalTypes.js";
 import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { EditArtifactIdentity } from "@repo/shared-types";
-import type { LifecycleProjection } from "@legioncode/sdk";
+import type { HostedReceiptProjection, LifecycleProjection } from "@legioncode/sdk";
+import { formatCost, formatTokenCount } from "../context/context-format.js";
 import { buildLifecycleTerminalViewModel } from "./LifecycleTerminalViewModel.js";
 import { workspaceSnapshotNotice } from "./workspace-snapshot-status.js";
 import {
@@ -141,6 +142,7 @@ export interface ChatInterfaceViewProps {
   loadCompletedTurnFileDiff: (file: FileStatus) => Promise<DiffContent>;
   completedTurnReview: CompletedTurnReview;
   lifecycleProjection: LifecycleProjection | null;
+  hostedReceipt?: HostedReceiptProjection | null;
   onUserMessageEdit?: (turnId: string, content: string) => Promise<boolean>;
   onCompact?: () => void;
   pendingWorkflow: boolean;
@@ -537,12 +539,36 @@ function TurnWorkflowEntry({
             hookAudits={entry.projection.hookAudits}
             metadata={metadata}
           />
+          {isCurrentTurn && props.hostedReceipt && terminal?.eventId === props.hostedReceipt.terminalEventId &&
+            props.hostedReceipt.scope.turnId === turnId && props.hostedReceipt.scope.threadId === props.threadId &&
+            props.hostedReceipt.scope.runAttemptId === props.runAttemptId &&
+            <ProviderReceipts receipt={props.hostedReceipt} />}
           {props.renderTurnSupplement?.(entry.projection)}
           {snapshotNotice ? <ConversationNoticeMarker message={snapshotNotice} /> : null}
         </div>
       ) : null}
     </section>
   );
+}
+
+function ProviderReceipts({ receipt }: { receipt: HostedReceiptProjection }) {
+  if ("error" in receipt) {
+    return <p role="status" className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+      Provider measurements unavailable. {receipt.error === "limit_exceeded"
+        ? "This run exceeds the receipt limit."
+        : receipt.error === "invalid_measurement" ? "A measurement was invalid." : "The receipts could not be read."}
+    </p>;
+  }
+  const { receiptCount, promptTokens, completionTokens, cachedInputTokens, cacheWriteTokens, reasoningTokens, costUsd } = receipt.summary;
+  const tokens = (value: number | null) => value === null ? "Unknown" : formatTokenCount(value);
+  const cost = costUsd === null ? "Unknown" : costUsd > 0 && costUsd < 0.0001 ? "<$0.0001" : formatCost(costUsd);
+  return <details className="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-400">
+    <summary className="cursor-pointer">
+      Measured provider receipts ({receiptCount}) · {tokens(promptTokens)} input · {tokens(completionTokens)} output
+    </summary>
+    <p>Cache read: {tokens(cachedInputTokens)} · Cache write: {tokens(cacheWriteTokens)} · Reasoning: {tokens(reasoningTokens)}</p>
+    <p>Receipt cost: {cost}. These measurements may already be included in reported usage.</p>
+  </details>;
 }
 
 function parseValidTimestamp(value: string | null): string | null {
