@@ -691,18 +691,24 @@ export class TaskCheckoutIssuer {
         executionSession,
         guard,
       );
-      const currentTree = await git.captureWorktreeSnapshot();
-      const restoredTree =
-        currentTree.treeSha === ref.terminalTreeSha
-          ? currentTree.treeSha
-          : !verifyOnly && currentTree.treeSha === baseSnapshot.authorizedTreeId
-            ? await git.restoreWorktreeSnapshot(patch)
-            : "";
+      const current = await git.captureWorktreeSnapshot();
       if (
-        restoredTree !== ref.terminalTreeSha ||
-        checkout.startTreeId !== baseSnapshot.authorizedTreeId
+        checkout.startTreeId !== baseSnapshot.authorizedTreeId ||
+        current.headSha !== baseSnapshot.authorizedCommitId
       ) {
-        throw new Error("Restored workspace tree did not match its provenance");
+        throw new Error("Workspace checkout did not match its saved base");
+      }
+      if (current.treeSha !== ref.terminalTreeSha) {
+        if (verifyOnly || current.treeSha !== baseSnapshot.authorizedTreeId) {
+          throw new Error("Workspace tree cannot accept saved progress");
+        }
+        const restored = await git.restoreWorktreeSnapshot(patch, current);
+        if (
+          restored.headSha !== baseSnapshot.authorizedCommitId ||
+          restored.treeSha !== ref.terminalTreeSha
+        ) {
+          throw new Error("Restored workspace did not match its provenance");
+        }
       }
       guard();
     } catch (error) {

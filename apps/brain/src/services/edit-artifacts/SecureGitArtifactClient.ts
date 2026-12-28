@@ -87,6 +87,7 @@ type CanonicalExecutionResponse = z.infer<
   typeof CanonicalExecutionResponseSchema
 >;
 export type CapturedGitStatus = z.infer<typeof GitStatusPayloadSchema>;
+type WorktreeSnapshot = Readonly<z.infer<typeof WorktreeSnapshotPayloadSchema>>;
 export type CapturedGitSnapshotDiff = z.infer<typeof SnapshotDiffPayloadSchema>;
 
 export class SecureGitArtifactClient {
@@ -110,10 +111,7 @@ export class SecureGitArtifactClient {
     return parsed.patch.trim().length > 0 ? parsed : null;
   }
 
-  async captureWorktreeSnapshot(): Promise<{
-    readonly treeSha: string;
-    readonly headSha: string;
-  }> {
+  async captureWorktreeSnapshot(): Promise<WorktreeSnapshot> {
     const payload = await this.executeGitAction("git_worktree_snapshot", {});
     assertPluginSuccess(payload, "git_worktree_snapshot");
     return WorktreeSnapshotPayloadSchema.parse(parseJsonOutput(payload.output));
@@ -171,9 +169,12 @@ export class SecureGitArtifactClient {
     });
   }
 
-  async restoreWorktreeSnapshot(patch: string): Promise<string> {
-    if (patch.length > 0) await this.applyPatch(patch);
-    return (await this.captureWorktreeSnapshot()).treeSha;
+  async restoreWorktreeSnapshot(
+    patch: string,
+    base: WorktreeSnapshot,
+  ): Promise<WorktreeSnapshot> {
+    if (patch.length > 0) await this.applyCheckedPatch(patch, base);
+    return this.captureWorktreeSnapshot();
   }
 
   async getStatus(): Promise<CapturedGitStatus | null> {
@@ -185,11 +186,30 @@ export class SecureGitArtifactClient {
   }
 
   async applyPatch(patch: string): Promise<void> {
+    await this.applyCheckedPatch(patch);
+  }
+
+  private async applyCheckedPatch(
+    patch: string,
+    restoreBase?: WorktreeSnapshot,
+  ): Promise<void> {
     const dryRun = await this.executeGitAction("git_patch_apply", {
       patch,
       dryRun: true,
     });
     assertPluginSuccess(dryRun, "git_patch_apply --check");
+
+    // Preview and apply are separate requests. Recheck the authorized base
+    // before writing saved progress, even if only HEAD changed.
+    if (restoreBase) {
+      const current = await this.captureWorktreeSnapshot();
+      if (
+        current.headSha !== restoreBase.headSha ||
+        current.treeSha !== restoreBase.treeSha
+      ) {
+        throw new Error("Workspace changed during saved progress preview");
+      }
+    }
 
     const applied = await this.executeGitAction("git_patch_apply", {
       patch,
