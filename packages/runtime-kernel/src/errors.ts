@@ -8,6 +8,7 @@ export const RUNTIME_KERNEL_ERROR_CODES = [
   "invalid_turn_identity",
   "workspace_not_found",
   "workspace_not_executable",
+  "workspace_prepare_failed",
   "model_final_missing",
   "provider_failed",
   "model_output_limit_exceeded",
@@ -152,6 +153,8 @@ function mapProtocolErrorCode(code: RuntimeKernelErrorCode): ProtocolErrorCode {
   switch (code) {
     case "workspace_not_found":
       return "not_found";
+    case "workspace_prepare_failed":
+      return code;
     case "workspace_not_executable":
     case "invalid_turn_identity":
       return "conflict";

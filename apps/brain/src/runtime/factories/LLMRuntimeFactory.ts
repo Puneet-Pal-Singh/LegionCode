@@ -55,7 +55,7 @@ async function guardedGeneration<T>(guard: BuildDispatchGuard, signal: AbortSign
     } catch (error) {
       denial = error instanceof DOMException && error.name === "AbortError"
         ? new NativeRunCancelledError()
-        : new RuntimeKernelError("workspace_not_executable", "Build checkout verification is unavailable.");
+        : new RuntimeKernelError("workspace_prepare_failed", "Build checkout verification is unavailable.");
       throw denial;
     }
     signal?.throwIfAborted();

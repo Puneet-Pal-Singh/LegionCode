@@ -792,17 +792,15 @@ export class RuntimeKernelNativeRunner {
       // The kernel has already failed the turn. A denied model dispatch
       // did not execute a tool and must not create a synthetic tool failure.
       const checkoutDenied = guardedBuild && error instanceof RuntimeKernelError &&
-        error.code === "workspace_not_executable";
+        error.code === "workspace_prepare_failed";
       if (!checkoutDenied) provider.recordTerminalError(error);
       // Plan projects the canonical terminal exactly once in finalizeCanonicalPlanTurn.
       if (repositoryPlan) return createStreamResponse("");
       if (!checkoutDenied) recordAgenticLoopMetadata(run, provider.buildResult());
-      const limit = error instanceof RuntimeKernelError && isExecutionLimitCode(error.code)
+      const failure = error instanceof RuntimeKernelError && (checkoutDenied || isExecutionLimitCode(error.code))
         ? toPublicProtocolError(error) : undefined;
-      const terminalState = limit || checkoutDenied ? RUN_TERMINAL_STATES.FAILED_RUNTIME : resolveNativeKernelTerminalState(error);
-      const message = checkoutDenied
-        ? "Build stopped because the original checkout could no longer be verified."
-        : limit?.message ?? buildNativeKernelTerminalMessage(error, terminalState);
+      const terminalState = failure ? RUN_TERMINAL_STATES.FAILED_RUNTIME : resolveNativeKernelTerminalState(error);
+      const message = failure?.message ?? buildNativeKernelTerminalMessage(error, terminalState);
       console.error(
         formatRuntimeDiagnosticLogLine("runtime-kernel/native", "turn-failed", {
           runId: run.id,
@@ -816,7 +814,7 @@ export class RuntimeKernelNativeRunner {
       await finalizeRunWithAssistantMessage({
         run,
         runtimeFinal: createRuntimeFinalText(message),
-        metadata: { terminalState, ...(limit ? { code: limit.code, retryable: false } : {}) },
+        metadata: { terminalState, ...(failure ? { code: failure.code, retryable: false } : {}) },
         deps: this.getRunCompletionDependencies(),
       });
       // The lifecycle terminal is the canonical failed-turn renderer. Do not
