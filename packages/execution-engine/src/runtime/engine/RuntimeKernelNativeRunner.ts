@@ -1202,6 +1202,9 @@ class KernelToolWorker implements WorkerProtocolPort {
       return {
         kind: "completed",
         output: JsonRecordSchema.parse({
+          // BashPlugin only completes on confirmed exit zero. Preserve that
+          // signal for silent builds without adding synthetic stdout.
+          ...(toolName === "bash" ? { exitCode: 0 } : {}),
           content: result.output?.content ?? "",
           metadata: result.output?.metadata ?? {},
         }),
