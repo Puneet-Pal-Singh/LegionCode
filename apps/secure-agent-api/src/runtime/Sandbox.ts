@@ -94,7 +94,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     const owner = this.#original;
     if (!owner) return;
     if (owner.expiresAt > Date.now()) return this.ctx.storage.setAlarm(owner.expiresAt);
-    await this.terminateOriginal(owner.leaseId, owner.generation);
+    try {
+      await this.terminateOriginal(owner.leaseId, owner.generation);
+    } catch (error) {
+      if (owner.build) await this.ctx.storage.setAlarm(Date.now() + 60_000);
+      throw error;
+    }
   }
 
   private get reservation(): Reservation | undefined {
@@ -122,8 +127,22 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   async #release(): Promise<void> {
     const reservation = this.reservation;
-    if (!reservation) return;
-    await this.capacity.release(this.ctx.id.toString(), reservation.generation);
+    const owner = this.#original;
+    if (owner?.build && owner.generation) {
+      const generation = owner.generation;
+      if (owner.phase !== "closed" || this.container.running ||
+          (reservation && reservation.generation !== generation))
+        throw new Error("Build capacity cleanup unavailable");
+      const release = async () => this.capacity.releaseBuild(this.ctx.id.toString(), generation);
+      // Reconcile a lost acknowledgement with a fresh stub and the same fence.
+      // On continued uncertainty keep both the durable intent and cleanup alarm.
+      const receipt = await release().catch(release);
+      if (receipt !== generation || this.reservation?.generation !== reservation?.generation)
+        throw new Error("Build capacity release unconfirmed");
+    } else {
+      if (!reservation) return;
+      await this.capacity.release(this.ctx.id.toString(), reservation.generation);
+    }
     this.ctx.storage.kv.delete("sandbox:reservation");
   }
 
@@ -445,7 +464,30 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       const name = this.ctx.id.name;
       const workspace = deadline === undefined && (instance === "lite" || !name ||
         (name.startsWith("sb-") && this.env.Sandbox.idFromName(name).toString() === id));
-      const generation = await this.capacity.reserve(id);
+      const owner = this.#original;
+      let generation: string;
+      if (owner?.build) {
+        if (owner.phase !== "starting" || owner.generation || owner.expiresAt !== deadline || this.reservation)
+          throw new Error("Build capacity unavailable");
+        generation = crypto.randomUUID();
+        // Reserve may commit without returning. Persist the only identity that
+        // Stop and the expiry alarm can retire before sending the request.
+        this.ctx.storage.kv.put("checkout:original", { ...owner, generation });
+        this.ctx.storage.kv.put("sandbox:reservation", {
+          generation, idleMs: WORKSPACE_IDLE_MS, starting: true,
+        } satisfies Reservation);
+        await this.ctx.storage.sync();
+        if (this.#original?.phase !== "starting" || this.#original.generation !== generation ||
+            this.#original.leaseId !== owner.leaseId || deadline <= Date.now())
+          throw new Error("Build capacity revoked");
+        const confirmed = await this.capacity.reserveBuild(id, generation, deadline);
+        if (confirmed !== generation || this.#original?.generation !== generation ||
+            this.#original.phase !== "starting" || this.#original.leaseId !== owner.leaseId ||
+            this.ctx.storage.kv.get<Reservation>("sandbox:reservation")?.generation !== generation)
+          throw new Error("Build capacity unconfirmed");
+      } else {
+        generation = await this.capacity.reserve(id);
+      }
       try {
         const idleMs = this.ctx.id.name?.startsWith("draft-")
           ? DRAFT_IDLE_MS
@@ -468,11 +510,6 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         });
         if (bootstrap) await container.interceptOutboundHttps("*", bootstrap);
         if (deadline !== undefined) {
-          const owner = this.#original;
-          if (owner?.build) {
-            // Pin cleanup to the reserved generation even if boot never returns.
-            this.ctx.storage.kv.put("checkout:original", { ...owner, generation });
-          }
           await this.ctx.storage.sync();
           if (deadline <= Date.now()) throw new Error("Original checkout expired");
         }
