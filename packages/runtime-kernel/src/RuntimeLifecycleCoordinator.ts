@@ -54,6 +54,7 @@ import {
 import { RuntimeLifecycleSettlementError, toProtocolError } from "./errors.js";
 import {
   restoreRuntimeLifecycle,
+  FAILED_QUESTION_REASON,
   validateNativeStopHistory,
   compactionFailure,
   type RestoredItemSettlement,
@@ -128,6 +129,7 @@ export class RuntimeLifecycleCoordinator {
   private readonly pendingItemSettlements: Record<string, RestoredItemSettlement> = {};
   private readonly activeCompactions: Record<string, ContextCompactionPayload> = {};
   private processLossRestored = false;
+  private restoredQuestionStop?: string;
   private accepted = false;
   private completionReserved = false;
   private preview?: { itemId: ItemId; text: string };
@@ -392,7 +394,8 @@ export class RuntimeLifecycleCoordinator {
         });
         await this.settleItem(itemId as ItemId, "failed", { failure: compactionFailure(failed) });
       }
-      await this.failNow(failure);
+      if (this.restoredQuestionStop) await this.interruptNow(this.restoredQuestionStop);
+      else await this.failNow(failure);
       this.processLossRestored = false;
     });
   }
@@ -1494,9 +1497,32 @@ export class RuntimeLifecycleCoordinator {
 
   private async failNow(failure: ProtocolError): Promise<void> {
     await this.cancelPendingApprovals("Turn failed before approval resolution");
-    await this.cancelPendingUserInput("Turn failed before user input");
+    await this.cancelPendingUserInput(FAILED_QUESTION_REASON);
     await this.settleOpenWork("failed", { failure });
     await this.settleTurn({ status: "failed", failure });
+  }
+
+  /** A local chat has no hooks or workspace work. Serialize with answers and
+   * commit cancellation, unblock, item and terminal receipts together. */
+  async settleAbortedChat(outcome: { status: "interrupted" } | { status: "failed"; failure: ProtocolError }): Promise<void> {
+    await this.enqueue(async () => {
+      if (this.isTerminal) return;
+      if (this.liveHooks || this.processLossRestored) throw new Error("Expected a live chat without hooks");
+      const batch: LifecycleEvent[] = [];
+      const draft = new RuntimeLifecycleCoordinator({
+        ...this.options,
+        sink: { appendBatch: async pending => { batch.push(...pending); return pending; } },
+      });
+      draft.copyStateFrom(this);
+      if (outcome.status === "interrupted") await draft.interrupt("Stopped by user");
+      else await draft.fail(outcome.failure);
+      try {
+        await this.options.sink.appendBatch(batch);
+      } catch (error) {
+        if (await this.readTerminalBatch(batch) !== "committed") throw error;
+      }
+      this.copyStateFrom(draft);
+    });
   }
 
   async interrupt(_reason: string): Promise<void> {

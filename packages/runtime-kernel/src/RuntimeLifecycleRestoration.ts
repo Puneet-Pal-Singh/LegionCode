@@ -1,7 +1,7 @@
 import { HookInvocationLifecycleAuditSchema } from "@repo/hook-protocol";
 import {
   JsonRecordSchema, TurnWorkspaceSnapshotSchema, UserIdSchema,
-  UserInputRequestSchema, normalizeUserInputResponse,
+  ProtocolErrorSchema, UserInputRequestSchema, normalizeUserInputResponse, toPublicProtocolError,
 } from "@repo/platform-protocol";
 import type {
   ItemId,
@@ -71,6 +71,8 @@ export interface RestoredItemSettlement {
   payload: JsonRecord;
 }
 
+export const FAILED_QUESTION_REASON = "Turn failed before user input";
+
 export interface RestoredLifecycleState {
   status: TurnStatus;
   blockingState: TurnBlockingState;
@@ -85,7 +87,8 @@ export interface RestoredLifecycleState {
   approvalItems: Record<string, ItemId>;
   approvalParents: Record<string, ItemId>;
   userInputItems: Record<string, ItemId>;
-  userInputStatuses: Record<string, "pending" | "responded">;
+  userInputStatuses: Record<string, "pending" | "responded" | "cancelled">;
+  restoredQuestionStop?: string;
   pendingItemSettlements: Record<string, RestoredItemSettlement>;
   activeCompactions: Record<string, ContextCompactionPayload>;
   accepted: boolean;
@@ -239,6 +242,28 @@ export function restoreRuntimeLifecycle(
       question = UserInputRequestSchema.parse(event.payload);
       state.userInputItems[event.requestId] = event.itemId;
       state.userInputStatuses[event.requestId] = "pending";
+    } else if (policy === "process_loss" && event.type === "request.resolved") {
+      // Stop and failure write cancellation, unblock, then item settlement.
+      // A crash can leave any prefix, but no later work can follow it.
+      const focus = state.blockingState;
+      const reason = event.payload.reason;
+      const stopped = reason === toPublicProtocolError({ code: "command_cancelled" }).message;
+      const clear = events[event.sequence];
+      const item = events[event.sequence + 1];
+      if (!question || focus.kind !== "waiting_for_user_input" || focus.requestId !== event.requestId ||
+          focus.itemId !== event.itemId || (!stopped && reason !== FAILED_QUESTION_REASON) ||
+          !equalJson(event.payload, { status: "cancelled", reason }) ||
+          (clear && (clear.type !== "turn.blocking_changed" || !equalJson(clear.payload.blockingState, { kind: "none" }))) ||
+          events.length > event.sequence + 2)
+        throw invalid(event, "Invalid native question cancellation");
+      if (item && (stopped
+        ? item.type !== "item.interrupted" || item.itemId !== event.itemId || !equalJson(item.payload, { reason })
+        : item.type !== "item.failed" || item.itemId !== event.itemId ||
+          ProtocolErrorSchema.parse(item.payload.failure).code !== "worker_unavailable"))
+        throw invalid(event, "Question settlement conflicts with cancellation");
+      state.userInputStatuses[event.requestId] = "cancelled";
+      if (stopped) state.restoredQuestionStop = reason;
+      question = undefined;
     } else if (policy === "process_loss" && event.type === "user_input.responded") {
       const focus = state.blockingState;
       const completed = events[event.sequence];
@@ -269,7 +294,8 @@ export function restoreRuntimeLifecycle(
       );
       if (policy === "process_loss" && blocking.kind === "waiting_for_user_input") {
         const next = events[event.sequence];
-        if (lastEvent?.type !== "user_input.requested" || (next && next.type !== "user_input.responded"))
+        if (lastEvent?.type !== "user_input.requested" ||
+            (next && next.type !== "user_input.responded" && next.type !== "request.resolved"))
           throw invalid(event, "Question focus does not match the pending request");
       } else if (
         blocking.kind !== "none" &&
@@ -684,6 +710,7 @@ const NATIVE_PROCESS_LOSS_EVENT_TYPES = new Set([
   "approval.decided",
   "user_input.requested",
   "user_input.responded",
+  "request.resolved",
   "context_budget.updated",
   "usage.updated",
   "context_compaction.requested",
