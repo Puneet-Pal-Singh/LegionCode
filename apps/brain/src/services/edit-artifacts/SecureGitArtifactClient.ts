@@ -1,3 +1,4 @@
+import type { TaskCheckout } from "@repo/platform-protocol";
 import { z } from "zod";
 import type { SecureExecutionWorkspaceScope } from "../../runtime/RuntimeWorkspaceScope";
 import type { Env } from "../../types/ai";
@@ -98,6 +99,9 @@ export class SecureGitArtifactClient {
     private readonly workspaceScope: SecureExecutionWorkspaceScope,
     private readonly executionSession: SecureExecutionSessionPort,
     private readonly assertCanDispatch?: () => void,
+    private readonly restoreCheckout?: Readonly<Pick<TaskCheckout,
+      "checkoutId" | "secureSessionId" | "leaseId" | "sandboxId" | "generation"
+    >>,
   ) {}
 
   async capturePatch(input: {
@@ -112,9 +116,16 @@ export class SecureGitArtifactClient {
   }
 
   async captureWorktreeSnapshot(): Promise<WorktreeSnapshot> {
-    const payload = await this.executeGitAction("git_worktree_snapshot", {});
+    return this.captureSnapshot();
+  }
+
+  private async captureSnapshot(restoreCheckoutId?: TaskCheckout["checkoutId"]): Promise<WorktreeSnapshot> {
+    const payload = await this.executeGitAction("git_worktree_snapshot", { restoreCheckoutId });
     assertPluginSuccess(payload, "git_worktree_snapshot");
-    return WorktreeSnapshotPayloadSchema.parse(parseJsonOutput(payload.output));
+    const schema = restoreCheckoutId
+      ? WorktreeSnapshotPayloadSchema.extend({ restoreCheckoutId: z.literal(restoreCheckoutId) })
+      : WorktreeSnapshotPayloadSchema;
+    return schema.parse(parseJsonOutput(payload.output));
   }
 
   async diffWorktreeSnapshots(input: {
@@ -202,7 +213,7 @@ export class SecureGitArtifactClient {
     // Preview and apply are separate requests. Recheck the authorized base
     // before writing saved progress, even if only HEAD changed.
     if (restoreBase) {
-      const current = await this.captureWorktreeSnapshot();
+      const current = await this.captureSnapshot(this.restoreCheckout?.checkoutId);
       if (
         current.headSha !== restoreBase.headSha ||
         current.treeSha !== restoreBase.treeSha
@@ -227,6 +238,20 @@ export class SecureGitArtifactClient {
     // Each snapshot, dry run and real apply acquires independently. A Stop
     // observed during any of them must prevent the next dispatch.
     this.assertCanDispatch?.();
+    const checkout = this.restoreCheckout;
+    if (checkout && (
+      secureSession.nativeSandboxBinding !== undefined ||
+      !Number.isSafeInteger(secureSession.expiresAt) ||
+      secureSession.expiresAt <= Date.now() ||
+      secureSession.sessionId !== checkout.secureSessionId ||
+      secureSession.lease.leaseId !== checkout.leaseId ||
+      secureSession.lease.sandboxId !== checkout.sandboxId ||
+      secureSession.lease.generation !== checkout.generation ||
+      secureSession.lease.executionDomainDigest !== undefined
+    )) {
+      throw new Error("Saved progress checkout lease changed");
+    }
+    const taskId = `artifact-${crypto.randomUUID()}`;
     const response = await this.env.SECURE_API.fetch(
       buildSecureApiUrl(this.brainSessionId, "/api/v1/execute"),
       {
@@ -242,7 +267,7 @@ export class SecureGitArtifactClient {
           // idempotency key together with the run, session, and event type.
           // Keep it opaque and bounded; repeating the action/run here can push
           // otherwise valid internal Git operations past the 200 byte contract.
-          taskId: `artifact-${crypto.randomUUID()}`,
+          taskId,
           action: "git.execute",
           params: {
             action,
@@ -260,7 +285,13 @@ export class SecureGitArtifactClient {
       throw new Error(`Git ${action} failed with HTTP ${response.status}`);
     }
 
-    return normalizeCanonicalGitResponse((await response.json()) as unknown);
+    const schema = checkout
+      ? CanonicalExecutionResponseSchema.extend({
+          taskId: z.literal(taskId),
+          leaseId: z.literal(checkout.leaseId),
+        })
+      : CanonicalExecutionResponseSchema;
+    return normalizeCanonicalGitResponse(schema.parse(await response.json()));
   }
 }
 
@@ -271,9 +302,8 @@ function buildSecureApiUrl(muscleSession: string, pathname: string): string {
 }
 
 function normalizeCanonicalGitResponse(
-  payload: unknown,
+  response: CanonicalExecutionResponse,
 ): PluginSuccessPayload | PluginErrorPayload {
-  const response = parseCanonicalExecutionResponse(payload);
   if (response.status === "success") {
     return { success: true, output: response.output };
   }
@@ -281,12 +311,6 @@ function normalizeCanonicalGitResponse(
     success: false,
     error: response.error?.message ?? `Git execution ${response.status}`,
   };
-}
-
-function parseCanonicalExecutionResponse(
-  payload: unknown,
-): CanonicalExecutionResponse {
-  return CanonicalExecutionResponseSchema.parse(payload);
 }
 
 function assertPluginSuccess(
