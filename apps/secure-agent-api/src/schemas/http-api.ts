@@ -487,7 +487,8 @@ export const SavedBuildRequestSchema = z.discriminatedUnion("action", [
   buildRequest.extend({ action: z.literal("prepare"), expiresAt: z.number().int().positive(),
     patch: RestorePatchSchema.or(z.literal("")), gitToken: z.string().min(1).max(4096).regex(/^[!-~]+$/) }),
   buildRequest.extend({ action: z.literal("lookup") }),
-  buildRequest.extend({ action: z.literal("stop") }),
+  buildRequest.extend({ action: z.literal("publish"), access: SavedBuildAccessSchema }),
+  buildRequest.extend({ action: z.literal("stop"), access: SavedBuildAccessSchema.optional() }),
 ]);
 export type SavedBuildRequest = z.infer<typeof SavedBuildRequestSchema>;
 

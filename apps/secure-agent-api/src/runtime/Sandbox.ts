@@ -1,6 +1,6 @@
 import { savedPlanLeaseId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { OriginalSearchSchema, type OriginalSearch } from "../schemas/filesystem";
-import { SavedBuildRequestSchema, validateSavedBuild, type SavedBuildRequest } from "../schemas/http-api";
+import { SavedBuildAccessSchema, type SavedBuildAccess, SavedBuildRequestSchema, validateSavedBuild, type SavedBuildRequest } from "../schemas/http-api";
 import { createSandboxId, MAX_SANDBOX_LEASE_TTL_MS } from "../ports/SandboxExecutionLease";
 import { prepareSavedBuild } from "../plugins/git/SavedPlan";
 import { RestoreCommandSchema, RestoreIndexId, restoreIndex, type RestoreCommand } from "../schemas/original-restore";
@@ -24,13 +24,17 @@ const buildOwner = z.object({
   build: z.object({
     requestId: z.string().regex(/^[a-f0-9]{64}$/),
     sealed: z.literal(true).optional(),
+    access: SavedBuildAccessSchema.optional(),
   }).strict(),
   leaseId: z.string().regex(physicalGeneration),
   root: z.string().regex(/^\/home\/sandbox\/checkouts\/checkout_[a-f0-9]{48}$/),
   expiresAt: z.number().int().positive().safe(),
-  phase: z.enum(["issued", "starting", "ready", "quarantined", "closed"]),
+  phase: z.enum(["issued", "starting", "ready", "published", "quarantined", "closed"]),
   generation: z.string().regex(physicalGeneration).optional(),
-}).strict().refine(({ build, phase, generation }) =>
+}).strict().refine(({ build, phase, generation, root, expiresAt }) =>
+  (build.access ? (phase === "published" || phase === "closed") && build.sealed &&
+    build.access.receipt.requestId === build.requestId && build.access.receipt.reservationId === generation &&
+    build.access.root === root && build.access.receipt.expiresAt === expiresAt : phase !== "published") &&
   (phase !== "issued" || !generation) && (phase !== "ready" || !!generation) &&
   (!build.sealed || (!!generation && phase !== "starting")));
 
@@ -57,7 +61,7 @@ export interface PlanAccess {
 }
 
 interface OriginalCheckout {
-  build?: { requestId: string; sealed?: true };
+  build?: z.infer<typeof buildOwner>["build"];
   plan?: { requestId: string; preparation: "verify" | "apply"; accessId?: string };
   leaseId: string;
   root: string;
@@ -242,6 +246,42 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     if (this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString())
       throw new Error("Build destination mismatch");
 
+    if ("access" in request && request.access) {
+      const { receipt, preparation } = request.access;
+      if (request.access.sandboxId !== sandboxId || request.access.root !== root ||
+          preparation !== (intent.snapshot.byteLength ? "apply" : "verify") ||
+          receipt.requestId !== requestId || receipt.headSha !== intent.repository.authorizedCommitId ||
+          receipt.treeSha !== intent.snapshot.terminalTreeSha ||
+          receipt.reservationId !== this.#original?.generation || receipt.expiresAt !== this.#original.expiresAt)
+        throw new Error("Build binding mismatch");
+    }
+    if (request.action === "publish") {
+      const { access } = request;
+      await this.withLifecycleLock(async () => {
+        const owner = this.#original;
+        if (owner?.phase === "published") {
+          this.verifyBuild(access);
+          await this.ctx.storage.sync();
+          return;
+        }
+        const receipt = this.#buildReceipt(requestId, intent);
+        if (!owner?.build || JSON.stringify(access.receipt) !== JSON.stringify(receipt))
+          throw new Error("Build publication mismatch");
+        this.ctx.storage.kv.put("checkout:original", {
+          ...owner, phase: "published", build: { ...owner.build, access },
+        } satisfies OriginalCheckout);
+        try {
+          await this.ctx.storage.sync();
+        } catch {
+          // Do not serve an optimistic capability after a failed flush.
+          this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "quarantined" });
+          await this.ctx.storage.sync();
+          throw new Error("Build publication unconfirmed");
+        }
+      });
+      this.verifyBuild(access);
+      return { state: "published" as const, requestId, reservationId: access.receipt.reservationId };
+    }
     if (request.action === "lookup") {
       await this.ctx.storage.sync();
       return this.#buildReceipt(requestId, intent);
@@ -259,7 +299,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       }
       const owner = this.#original;
       if (owner?.build?.requestId !== requestId) throw new Error("Build cancellation mismatch");
-      await this.#stopContainer(owner.leaseId, owner.generation, requestId);
+      await this.#stopContainer(owner.leaseId, owner.generation, requestId, request.access);
       this.originalTermination(owner.leaseId, owner.generation);
       return { state: "stopped" as const, requestId };
     }
@@ -301,17 +341,40 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     }
   }
 
-  #buildReceipt(requestId: string, intent: SavedBuildRequest["intent"]) {
-    const owner = this.#original;
+  #sealedBuild(requestId: string, root: string, applied: boolean, phase: "ready" | "published") {
+    const parsed = buildOwner.safeParse(this.#original);
     const seal = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
-    if (owner?.build?.requestId !== requestId || owner.build.sealed !== true ||
-        owner.root !== intent.workspaceScope.root || !owner.generation ||
-        this.observeOriginal(owner.leaseId).generation !== owner.generation ||
+    if (!parsed.success || parsed.data.phase !== phase || !parsed.data.generation ||
+        parsed.data.build.requestId !== requestId || !parsed.data.build.sealed || parsed.data.root !== root ||
+        this.ctx.storage.kv.get("checkout:ordinary") !== undefined ||
+        this.ctx.storage.kv.get("checkout:executing") !== undefined || !this.readyContainer.running ||
         seal?.taskId !== requestId || seal.sequence !== 3 || seal.outcome !== "success" ||
-        seal.restoreState !== (intent.snapshot.byteLength ? "started" : undefined) || seal.scratch)
+        !Number.isSafeInteger(seal.commands) || seal.commands < 1 ||
+        seal.restoreState !== (applied ? "started" : undefined) || seal.scratch !== undefined)
       throw new Error("Build preparation unavailable");
-    return { state: "prepared" as const, requestId, reservationId: owner.generation,
-      expiresAt: owner.expiresAt, headSha: intent.repository.authorizedCommitId, treeSha: intent.snapshot.terminalTreeSha };
+    return { reservationId: parsed.data.generation, expiresAt: parsed.data.expiresAt };
+  }
+
+  #buildReceipt(requestId: string, intent: SavedBuildRequest["intent"]) {
+    const physical = this.#sealedBuild(requestId, intent.workspaceScope.root, intent.snapshot.byteLength > 0, "ready");
+    return { state: "prepared" as const, requestId, ...physical,
+      headSha: intent.repository.authorizedCommitId, treeSha: intent.snapshot.terminalTreeSha };
+  }
+
+  #matchBuildAccess(input: SavedBuildAccess) {
+    const parsed = SavedBuildAccessSchema.safeParse(input);
+    const owner = buildOwner.safeParse(this.#original);
+    if (!parsed.success || !owner.success || !owner.data.build.access ||
+        JSON.stringify(owner.data.build.access) !== JSON.stringify(parsed.data) ||
+        this.env.Sandbox.idFromName(parsed.data.sandboxId).toString() !== this.ctx.id.toString())
+      throw new Error("Build access mismatch");
+    return parsed.data;
+  }
+
+  verifyBuild(input: SavedBuildAccess) {
+    const access = this.#matchBuildAccess(input);
+    this.#sealedBuild(access.receipt.requestId, access.root, access.preparation === "apply", "published");
+    return true;
   }
 
   async claimPlan(secret: string, sandboxId: string, custody: string, checkoutId: string,
@@ -1001,7 +1064,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return { leaseId: owner.leaseId, generation: owner.generation, stopped: true as const, sealed };
   }
 
-  async #stopContainer(originalLeaseId?: string, generation?: string, buildRequestId?: string): Promise<void> {
+  async #stopContainer(originalLeaseId?: string, generation?: string, buildRequestId?: string, access?: SavedBuildAccess): Promise<void> {
     await this.withLifecycleLock(async () => {
       const build = this.#original?.build;
       if (buildRequestId !== undefined) {
@@ -1011,6 +1074,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         if (owner?.build?.requestId !== buildRequestId || owner.leaseId !== originalLeaseId ||
             !buildOwner.safeParse(owner).success || this.ctx.storage.kv.get("checkout:ordinary") !== undefined)
           throw new Error("Build cancellation mismatch");
+        if (owner.build.access) {
+          if (!access) throw new Error("Published Build requires matching access");
+          this.#matchBuildAccess(access);
+        }
         generation ??= owner.generation;
       }
       const checkCleanup = () => {
