@@ -253,6 +253,11 @@ export function finishSubmissionAttempt(
   pruneSettledRecords();
 }
 
+export function findSubmissionIntent(sessionId: string, clientMessageId: string) {
+  const record = records.get(`${sessionId}\u0000${clientMessageId}`);
+  return record && { intentKey: record.intentKey, accepted: record.outcome?.status === "accepted" };
+}
+
 export function findSubmissionAttempt(
   sessionId: string,
   clientMessageId: string,

@@ -1,6 +1,6 @@
 import { isCloudExploreRun, runIdFromTurnId, RunIdSchema, turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
 import { z } from "zod";
-import { findSubmissionAttempt } from "./submission-attempt-registry.js";
+import { findSubmissionAttempt, findSubmissionIntent } from "./submission-attempt-registry.js";
 import type { AppServerClient } from "./app-server-client.js";
 import type { ConversationScope } from "./conversation-scope.js";
 import { interruptAndAwaitTerminal } from "./conversation-interruption.js";
@@ -43,8 +43,7 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
   const runId = RunIdSchema.parse(input.runId);
   const explore = isCloudExploreRun(runId);
   const prior = input.followUpTo;
-  if (prior && (first || session.activeRunId || session.waitingForInputTurnId ||
-      !["idle", "completed", "failed"].includes(session.status) || session.latestRunId !== runId ||
+  if (prior && (first || session.latestRunId !== runId ||
       prior.sessionId !== sessionId || prior.workspaceId !== workspaceId || prior.threadId !== session.threadId ||
       prior.turnId !== session.lastTerminalTurnId || prior.runId !== runId || runIdFromTurnId(prior.turnId) !== runId ||
       requestId === session.dispatch?.requestId || turnIdFromRunId(runId, requestId) === prior.turnId))
@@ -78,8 +77,20 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
       interruptTurn: request => client.interruptTurn(request) }, scope, () => undefined);
   };
   let step: CloudTurnError["step"] = "resolve the worker model";
-  const intentKey = `explicit:${requestId}`;
+  let intentKey = `explicit:${requestId}`;
   const fingerprint = (model?: CloudModel) => JSON.stringify([requestId, prompt, model?.providerId, model?.modelId]);
+  if (prior) {
+    // Settled records discard prompt text. Bind the receipt to the original follow-up without retaining it.
+    const intent = JSON.stringify([owner, sessionId, workspaceId, prior.threadId, runId,
+      prior.turnId, prior.runAttemptId, fingerprint(selection)]);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(intent));
+    guard();
+    intentKey = "explicit:follow-up:" + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  }
+  const original = findSubmissionIntent(sessionId, requestId);
+  if (original && original.intentKey !== intentKey) throw new Error("The Cloud request changed.");
+  if (prior && !original?.accepted && (session.activeRunId || session.waitingForInputTurnId ||
+      !["idle", "completed", "failed"].includes(session.status))) throw new Error("The previous Cloud turn changed.");
   const retained = first && session.dispatch && findSubmissionAttempt(sessionId, requestId);
   if (retained) {
     const scope = retained.scope;
