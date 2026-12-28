@@ -53,7 +53,7 @@ export default function CloudPage() {
             </p>
             <div className="mt-5 flex flex-wrap gap-5 text-sm">
               <a href="/download/" className="hover:underline">
-                Download Desktop →
+                Desktop setup →
               </a>
               <a href="/pricing/" className="hover:underline">
                 Compare costs →

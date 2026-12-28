@@ -22,7 +22,7 @@ const options = [
       "Open source under the MIT license",
     ],
     href: "/download/",
-    label: "Download for macOS",
+    label: "View Mac installer",
   },
   {
     name: "Cloud",

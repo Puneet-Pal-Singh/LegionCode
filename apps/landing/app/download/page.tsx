@@ -3,6 +3,11 @@ import { FaApple } from "react-icons/fa6";
 import Header from "@/components/layout/header";
 import Footer from "@/components/layout/footer";
 import { site } from "@/lib/site";
+import {
+  desktopInstaller,
+  desktopRelease as release,
+  desktopReleaseNotes,
+} from "@/lib/desktop-release";
 import DesktopChip from "./desktop-chip";
 
 export const metadata = {
@@ -11,15 +16,6 @@ export const metadata = {
     "Get LegionCode Desktop for Apple silicon. Check requirements, verify the installer and set up local execution.",
   alternates: { canonical: "/download/" },
 };
-
-// Pin the evaluated package. GitHub's release order is not preview version order.
-const release = {
-  tag: "v0.1.0-preview.13",
-  file: "LegionCode.Native.Setup-0.1.0-arm64.pkg",
-  size: "156.5 MB",
-  sha256: "386230d2aff0631c93b55fd2b583ab173654b5d5a0dc5a7bc7b437e0d41554e4",
-};
-const notes = `${site.desktopReleases}/tag/${release.tag}`;
 
 const steps = [
   [
@@ -63,13 +59,14 @@ export default function DownloadPage() {
             <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-4 text-sm font-medium">
               <a
                 className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-3 text-black hover:bg-zinc-200"
-                href={`${site.desktopReleases}/download/${release.tag}/${release.file}`}
+                href={desktopInstaller}
+                download={release.file}
               >
                 <FaApple aria-hidden size={17} /> Download PKG · {release.size}
               </a>
               <a
                 className="inline-flex items-center gap-1 text-zinc-200 hover:underline"
-                href={notes}
+                href={desktopReleaseNotes}
               >
                 Release notes <ArrowUpRight size={16} />
               </a>
