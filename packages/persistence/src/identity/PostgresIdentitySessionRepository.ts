@@ -24,6 +24,7 @@ interface AccountRow extends SqlRow {
 
 interface SessionRow extends SqlRow {
   auth_session_id: string;
+  github_link_id?: string;
   user_id: string;
   providers: IdentityProvider[];
   provider_login: string;
@@ -185,7 +186,7 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
   async findLatestGitHubSessionByUserId(
     userId: string,
     now: string,
-  ): Promise<IdentitySessionRecord | null> {
+  ) {
     const result = await this.client.query<SessionRow>(
       FIND_LATEST_ACTIVE_GITHUB_SESSION_SQL,
       [userId, now],
@@ -200,7 +201,7 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
       [row.auth_session_id, now],
     );
 
-    return mapSessionRow(row);
+    return { ...mapSessionRow(row), githubLinkId: row.github_link_id };
   }
 
   async hasCloudInvitation(userId: string, logins: string[]): Promise<boolean> {
@@ -512,7 +513,7 @@ ${GITHUB_ACCOUNT_AND_TOKEN_JOIN_SQL}
 `;
 
 const FIND_LATEST_ACTIVE_GITHUB_SESSION_SQL = `
-  SELECT
+  SELECT accounts.id AS github_link_id,
 ${SESSION_SELECT_COLUMNS}
   FROM auth_sessions
   INNER JOIN users

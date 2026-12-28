@@ -5,6 +5,8 @@ import type {
   IdentitySessionRepository,
 } from "./types.js";
 
+type LinkedIdentity = ProviderIdentity & { linkId: string };
+
 interface StoredSession {
   sessionHash: string;
   record: IdentitySessionRecord;
@@ -12,7 +14,7 @@ interface StoredSession {
 }
 
 export class MemoryIdentitySessionRepository implements IdentitySessionRepository {
-  private readonly users = new Map<string, Map<IdentityProvider, ProviderIdentity>>();
+  private readonly users = new Map<string, Map<IdentityProvider, LinkedIdentity>>();
   private readonly sessions = new Map<string, StoredSession>();
 
   private owner(identity: ProviderIdentity) {
@@ -28,8 +30,11 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
 
   async signIn(input: AccountSignIn) {
     const userId = this.owner(input) ?? crypto.randomUUID();
-    const providers = this.users.get(userId) ?? new Map<IdentityProvider, ProviderIdentity>();
-    providers.set(input.provider, { ...input, grant: input.grant ?? providers.get(input.provider)?.grant });
+    const providers = this.users.get(userId) ?? new Map<IdentityProvider, LinkedIdentity>();
+    const existing = providers.get(input.provider);
+    providers.set(input.provider, {
+      ...input, linkId: existing?.linkId ?? crypto.randomUUID(), grant: input.grant ?? existing?.grant,
+    });
     this.users.set(userId, providers);
     const record: IdentitySessionRecord = {
       authSessionId: crypto.randomUUID(), userId, login: input.login, avatar: input.avatarUrl,
@@ -45,8 +50,10 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
     const owner = this.owner(identity);
     if (identity.grant && (identity.provider !== "github" || owner !== userId)) return false;
     if (!providers || (owner && owner !== userId) || (!owner && providers.has(identity.provider))) return false;
-    const grant = identity.grant ?? providers.get(identity.provider)?.grant;
-    providers.set(identity.provider, { ...identity, grant });
+    const existing = providers.get(identity.provider);
+    providers.set(identity.provider, {
+      ...identity, linkId: existing?.linkId ?? crypto.randomUUID(), grant: identity.grant ?? existing?.grant,
+    });
     return true;
   }
 
@@ -104,7 +111,7 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
   async findLatestGitHubSessionByUserId(
     userId: string,
     now: string,
-  ): Promise<IdentitySessionRecord | null> {
+  ) {
     const sessions = Array.from(this.sessions.values())
       .filter(
         (session): session is StoredSession =>
@@ -113,7 +120,9 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
       .sort((left, right) => right.record.createdAt - left.record.createdAt);
 
     const record = sessions[0] && this.hydrate(sessions[0].record, now);
-    return record?.encryptedToken ? record : null;
+    return record?.encryptedToken
+      ? { ...record, githubLinkId: this.users.get(userId)?.get("github")?.linkId }
+      : null;
   }
 
   private readonly invitations = new Map<string, string>();

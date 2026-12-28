@@ -70,7 +70,7 @@ export interface IdentitySessionRepository {
   findLatestGitHubSessionByUserId(
     userId: string,
     now: string,
-  ): Promise<IdentitySessionRecord | null>;
+  ): Promise<(IdentitySessionRecord & { readonly githubLinkId?: string }) | null>;
   hasCloudInvitation?(userId: string, logins: string[]): Promise<boolean>;
   revokeSession(sessionHash: string, now: string): Promise<void>;
 }
