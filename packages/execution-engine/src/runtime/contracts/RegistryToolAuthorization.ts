@@ -77,13 +77,19 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     binding: string; matcherKey: string; revision: number; reused: boolean;
   }>();
 
-  takeIssueBinding(callId: string, matcherKey: string, approval?: WorkerToolApproval | null): string | undefined {
+  takeIssueBinding(callId: string, matcherKey: string, approval?: WorkerToolApproval | null) {
     const read = this.issueReads.get(callId);
     this.issueReads.delete(callId);
     if (!read || read.matcherKey !== matcherKey || read.revision !== (this.policies.revision?.() ?? 0) ||
         (read.reused ? approval != null : !approval || approval.decidedBy !== this.authenticatedOwnerUserId ||
           approval.requestMetadata.issueReadBinding !== read.binding)) return undefined;
-    return read.binding;
+    return {
+      issueReadBinding: read.binding,
+      assertCanDispatch: () => {
+        if (read.revision !== (this.policies.revision?.() ?? 0))
+          throw new Error("Permissions changed before GitHub issue dispatch.");
+      },
+    };
   }
 
   async authorize(

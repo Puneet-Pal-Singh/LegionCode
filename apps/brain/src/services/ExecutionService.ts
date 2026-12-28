@@ -181,7 +181,8 @@ export class ExecutionService {
     try {
       // Issue reads resolve their bound credential only after session acquisition.
       if (plugin === "github" && executionAction === "issue_get") {
-        if (!options?.issueReadBinding || !this.issueOwner) throw new Error("GitHub issue approval required.");
+        if (!options?.issueReadBinding || !options.assertCanDispatch || !this.issueOwner)
+          throw new Error("GitHub issue approval required.");
       } else {
         payload = await this.prepareExecutionPayload(plugin, executionAction, payload);
       }

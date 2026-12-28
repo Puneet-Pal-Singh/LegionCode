@@ -452,6 +452,7 @@ export interface RuntimeExecutionService {
     payload: Record<string, unknown>,
     options?: {
       issueReadBinding?: string;
+      assertCanDispatch?: () => void;
       onOutput?: (chunk: ExecutionOutputChunk) => Promise<void> | void;
       signal?: AbortSignal;
       scope?: {

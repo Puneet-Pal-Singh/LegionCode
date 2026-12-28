@@ -205,7 +205,7 @@ export class RuntimeToolGateway {
           if (plugin === "internal" && action === webSearchDefinition.route.action) {
             return this.executeWebSearch(payload, input);
           }
-          let issueReadBinding: string | undefined;
+          let issueAccess: ReturnType<RegistryToolAuthorization["takeIssueBinding"]>;
           if (plugin === "github" && action === "issue_get") {
             const { approval, taskId, toolName } = input;
             const scope = this.input.scope.executionScope;
@@ -214,13 +214,13 @@ export class RuntimeToolGateway {
                 approval.toolCallId !== taskId || approval.runId !== scope.runId || approval.turnId !== scope.turnId ||
                 approval.runAttemptId !== scope.runAttemptId || approval.requestMetadata.grantMatcherKey !== matcher))
               throw new Error("Invalid GitHub issue approval.");
-            issueReadBinding = this.input.toolAuthorization?.takeIssueBinding(taskId, matcher, approval);
-            if (!issueReadBinding || this.dispatchSealed || input.signal?.aborted)
+            issueAccess = this.input.toolAuthorization?.takeIssueBinding(taskId, matcher, approval);
+            if (!issueAccess || this.dispatchSealed || input.signal?.aborted)
               throw new Error("GitHub issue authorization is no longer current.");
           }
           try {
             return await this.input.executor.execute(plugin, action, payload, {
-              ...(issueReadBinding ? { issueReadBinding } : {}),
+              ...issueAccess,
               scope: this.input.scope.executionScope,
               onOutput: input.onOutput,
               signal: input.signal,
