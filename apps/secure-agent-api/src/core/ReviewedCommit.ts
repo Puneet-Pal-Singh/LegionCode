@@ -4,6 +4,7 @@ import { acknowledgeCommitReview, CommitDetailSchema, displayCommitReview, MAX_R
 
 type Selection = Awaited<ReturnType<DefaultGitService["readStagedSelection"]>>;
 type Receipt = { commitSha: string; branchName: string };
+export interface BuildCommitDispatch { state: "pending" | "started" | "refused" }
 export interface CommitRecord {
   binding: string;
   lookupBinding?: string;
@@ -125,7 +126,8 @@ export async function lookupHostedReceipt(tx: DurableObjectTransaction, request:
 // The transaction owns the irreversible claim. Never run Git in a storage
 // callback that can be retried, or reconstruct a selection on publication.
 export async function reviewedCommit(storage: DurableObjectStorage, executor: GitCommandExecutor,
-  request: ReviewedGitRequest, verifySession: (tx: DurableObjectTransaction) => Promise<number>, signal?: AbortSignal) {
+  request: ReviewedGitRequest, verifySession: (tx: DurableObjectTransaction) => Promise<number>, signal?: AbortSignal,
+  expectedBranch?: string, dispatch?: BuildCommitDispatch) {
   const { action, ...bindingFields } = request;
   if (action.kind === "publish") assertReviewablePaths(request.intent.files);
   const binding = await digest(bindingFields);
@@ -138,6 +140,8 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
     const deadline = await storage.transaction(verifySession);
     const expiresAt = Math.min(deadline, Date.now() + 300000);
     const prepared = await prepareCommit(executor, request, expiresAt);
+    if (expectedBranch !== undefined && prepared.selection.branchName !== expectedBranch)
+      throw new Error("Checkout branch changed");
     await storage.transaction(async tx => {
       if (await verifySession(tx) < expiresAt || expiresAt <= Date.now() || await tx.get(key))
         throw new Error("Review no longer available");
@@ -156,7 +160,8 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
   const claimed = await storage.transaction(async tx => {
     const deadline = await verifySession(tx);
     const record = await tx.get<CommitRecord>(key);
-    if (!record || record.binding !== binding || action.decidedBy !== request.actor ||
+    if (!record || (expectedBranch !== undefined && record.selection.branchName !== expectedBranch) ||
+        record.binding !== binding || action.decidedBy !== request.actor ||
         action.acknowledgment !== record.acknowledgment) throw new Error("Review does not match");
     if (action.kind === "cancel" && !record.consumedBy) {
       await tx.put(key, { ...record, cancelled: true });
@@ -206,6 +211,13 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
     });
     receipt = { commitSha, branchName };
   } catch (error) {
+    // Fence delayed execution before recording non-dispatch. Propagate the
+    // original failure so a rejected caller cannot receive a result.
+    if (record.lookupBinding && dispatch?.state === "pending") {
+      dispatch.state = "refused";
+      await settleRefusal();
+      throw error;
+    }
     // Only a definitive pre-publication refusal permits fresh review.
     if (!record.lookupBinding || !(error instanceof GitServiceError) ||
         (error.code !== "git_artifact_conflict" && error.code !== "git_commit_hook_rejected"))
