@@ -1,4 +1,4 @@
-import { SavedPlanReceiptSchema, type SavedPlanReceipt } from "@repo/worker-protocol/private/cloud-filesystem";
+import { SavedPlanReceiptSchema, type SavedPlanReceipt } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { SavedPlanRequestSchema, validateSavedPlan, type SavedPlanRequest } from "../schemas/http-api";
 import { prepareSavedPlan, publishedSandbox, restoreOperation } from "../plugins/git/SavedPlan";
 import type { PlanAccess } from "../runtime/Sandbox";
@@ -1926,12 +1926,12 @@ export class AgentRuntime extends DurableObject<Env> {
     const lease = await createSandboxLease({ owner: sessionId, workspaceScope, now: createdAt,
       correlationId: "secure-api:" + sessionId });
     const { leaseId, expiresAt } = lease;
-    const publisher = this.#originalPublisher();
     const claim = await this.underSessionLock(async () => {
       const prior = await read();
       if (prior && prior.requestId !== requestId) throw new Error("Plan identity changed");
       if (request.action === "lookup") {
-        if (prior?.state !== "published") throw new Error("No published Plan");
+        if (!prior) return { absent: true, requestId };
+        if (prior.state !== "published") throw new Error("No published Plan");
         const row = await this.getExecutionSession(prior.receipt.sessionId);
         if (!row?.planAccess || row.planAccess.generation !== prior.receipt.reservationId ||
             row.lease.leaseId !== prior.receipt.leaseId || row.lease.expiresAt <= Date.now() ||
@@ -1955,6 +1955,8 @@ export class AgentRuntime extends DurableObject<Env> {
     });
     if (claim !== undefined) return claim;
     if (request.action !== "acquire") throw new Error("Plan acquisition required");
+    const publisher = this.#originalPublisher();
+    await publisher.confirmPlan(runId, requestId);
     const { generation, root } = await box.startOriginal(custody);
     const confirm = async () => {
       const current = await read();
@@ -1968,7 +1970,11 @@ export class AgentRuntime extends DurableObject<Env> {
       await this.ctx.storage.put(key, { ...current, generation });
     });
     await prepareSavedPlan(box, { intent, restoration, patch: request.patch, gitToken: request.gitToken,
-      custody, generation, requestId, deadline: Math.min(expiresAt, Date.now() + 90_000), confirm });
+      custody, generation, requestId, deadline: Math.min(expiresAt, Date.now() + 90_000), confirm,
+      confirmMutation: async () => {
+        await publisher.confirmPlan(runId, requestId);
+        await confirm();
+      } });
     await confirm();
     const receipt = SavedPlanReceiptSchema.parse({ sessionId, requestId, leaseId, sandboxId, expiresAt,
       generation: lease.generation, reservationId: generation, headSha: intent.repository.authorizedCommitId,
@@ -1977,9 +1983,10 @@ export class AgentRuntime extends DurableObject<Env> {
       idempotencyKey: "plan:" + requestId + ":" + generation, payloadSchemaVersion: 1,
       payload: { ...receipt, runId, checkoutId, artifactId: intent.snapshot.artifactId,
         patchSha256: intent.snapshot.patchSha256, byteLength: intent.snapshot.byteLength, baseTreeSha: intent.baseTreeSha } });
+    await publisher.confirmPlan(runId, requestId);
     return this.underSessionLock(async () => {
       await confirm();
-      const planAccess = { generation, leaseId };
+      const planAccess = { generation, leaseId, accessId: crypto.randomUUID() };
       await box.publishPlan(custody, planAccess);
       await confirm();
       await this.ctx.storage.put({

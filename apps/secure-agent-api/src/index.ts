@@ -1,6 +1,6 @@
 export { EnvironmentOutbound } from "./runtime/EnvironmentOutbound";
 export { DirectoryBackupGateway } from "@cloudflare/sandbox";
-import { CLOUD_FILESYSTEM_PATH, SAVED_PLAN_PATH } from "@repo/worker-protocol/private/cloud-filesystem";
+import { CLOUD_FILESYSTEM_PATH } from "@repo/worker-protocol/private/cloud-filesystem";
 import { handleCloudFilesystem } from "./api/CloudFilesystem";
 import { AgentRuntime } from "./core/AgentRuntime";
 import { Sandbox } from "./runtime/Sandbox";
@@ -8,7 +8,7 @@ import { SandboxCapacity } from "./runtime/SandboxCapacity";
 import { AGENT_DRAFT_PATH } from "@repo/shared-types";
 import { handleAgentDraft } from "./api/AgentDraft";
 import {
-  NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
+  SAVED_PLAN_PATH, NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
   NATIVE_CHECKOUT_SNAPSHOT_PATH,
 } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { NativeSandbox } from "./core/NativeSandbox";

@@ -1,4 +1,4 @@
-import { SavedPlanIntentSchema, savedPlanCheckoutId, savedPlanRequestId } from "@repo/worker-protocol/private/cloud-filesystem";
+import { SavedPlanIntentSchema, savedPlanCheckoutId, savedPlanRequestId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { OriginalRestoreSchema, RestorePatchSchema, type OriginalRestore } from "./original-restore";
 import { NativeSandboxPhysicalBindingSchema } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitAuthorizationSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,

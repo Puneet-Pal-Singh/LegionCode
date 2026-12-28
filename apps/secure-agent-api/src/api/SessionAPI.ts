@@ -757,6 +757,7 @@ export async function handleBorrowSession(
       catch { return errorResponse("Original Native platform evidence unavailable", "NATIVE_BOOTSTRAP_PROVENANCE_REQUIRED", 409); }
     }
     return jsonResponse({
+      ...(session.planAccess ? { reservationId: session.planAccess.generation } : {}),
       ...(nativeCheckoutReady ? { nativeCheckoutReady } : {}),
       ...(nativeGitIdentity ? { nativeGitIdentity } : {}),
       sessionId,
@@ -1053,6 +1054,8 @@ export async function handleResumeSession(
       return errorResponse("Original checkout requires borrowing", "SESSION_BORROW_REQUIRED", 409);
     const rawSession =
       await getRuntimeSessionStore(runtime)?.getExecutionSession(sessionId);
+    if (rawSession?.planAccess)
+      return errorResponse("Saved Plan requires original borrowing", "SESSION_BORROW_REQUIRED", 409);
     if (
       rawSession &&
       (!(await matchesStoredDomain(request, rawSession, domain)) ||
@@ -1394,7 +1397,7 @@ export async function handleExecuteTask(
       result: executionResult,
     });
 
-    if (executionResult.status === "sandbox_unavailable" && !marked && !borrowedLease &&
+    if (executionResult.status === "sandbox_unavailable" && !auth.session.planAccess && !marked && !borrowedLease &&
       executionResult.error?.code !== "NATIVE_COMMAND_CLOSURE_UNKNOWN" && executionResult.nativeCommandClosure?.state !== "unknown") {
       await replaceDeadLease(runtime, sessionId, auth.session);
     }

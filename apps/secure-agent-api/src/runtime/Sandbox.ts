@@ -30,12 +30,13 @@ interface OriginalOperation {
 }
 
 export interface PlanAccess {
+  accessId: string;
   leaseId: string;
   generation: string;
 }
 
 interface OriginalCheckout {
-  plan?: { leaseId: string; requestId: string };
+  plan?: { leaseId: string; requestId: string; accessId?: string };
   leaseId: string;
   root: string;
   expiresAt: number;
@@ -177,19 +178,23 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     await this.withLifecycleLock(async () => {
       const owner = this.#original;
       const seal = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
-      if (!owner?.plan || owner.plan.leaseId !== access.leaseId || owner.phase !== "ready" ||
+      if (!access.accessId || !owner?.plan || owner.plan.leaseId !== access.leaseId || owner.phase !== "ready" ||
           this.observeOriginal(custody).generation !== access.generation ||
           seal?.taskId !== owner.plan.requestId || seal.sequence !== 3 || seal.outcome !== "success" ||
           seal.restoreState !== "started" || seal.scratch)
         throw new Error("Plan restoration unconfirmed");
-      this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "published" });
+      // Receipt fields are evidence, never the capability used for ordinary RPC.
+      this.ctx.storage.kv.put("checkout:original", {
+        ...owner, plan: { ...owner.plan, accessId: access.accessId }, phase: "published",
+      });
       await this.ctx.storage.sync();
     });
   }
 
   verifyPlan(access: PlanAccess) {
     const owner = this.#original;
-    if (!owner?.plan || owner.phase !== "published" || owner.plan.leaseId !== access.leaseId ||
+    if (!owner?.plan?.accessId || owner.plan.accessId !== access.accessId ||
+        owner.phase !== "published" || owner.plan.leaseId !== access.leaseId ||
         owner.generation !== access.generation || !this.readyContainer.running)
       throw new Error("Plan checkout unavailable");
     return true;
@@ -742,7 +747,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   async closePlan(access: PlanAccess) {
     const owner = this.#original;
-    if (!owner?.plan || (owner.phase !== "published" && owner.phase !== "closed") ||
+    if (!owner?.plan?.accessId || owner.plan.accessId !== access.accessId ||
+        (owner.phase !== "published" && owner.phase !== "closed") ||
         owner.plan.leaseId !== access.leaseId || owner.generation !== access.generation)
       throw new Error("Plan cleanup mismatch");
     await this.#stopContainer(owner.leaseId, access.generation);

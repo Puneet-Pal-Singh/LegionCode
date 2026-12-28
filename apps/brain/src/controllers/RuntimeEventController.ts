@@ -1,3 +1,6 @@
+import { RunIdSchema } from "@repo/platform-protocol";
+import { z } from "zod";
+import { RuntimeEventSignatureVerifier } from "../services/runtime-events/RuntimeEventSignatureVerifier";
 import type { RuntimeEventInboxAcceptResult } from "@repo/persistence";
 import { isDomainError, mapDomainErrorToHttp } from "../domain/errors";
 import { errorResponse, jsonResponse } from "../http/response";
@@ -25,6 +28,18 @@ export class RuntimeEventController {
   ): Promise<Response> {
     try {
       const rawBody = await request.text();
+      if (request.headers.get("X-Plan-Confirmation") === "1") {
+        const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
+        if (!secret) return new Response(null, { status: 403 });
+        await new RuntimeEventSignatureVerifier(secret).verify({ rawBody, headers: request.headers });
+        const { runId, requestId } = z.object({
+          runId: RunIdSchema, requestId: z.string().regex(/^[a-f0-9]{64}$/),
+        }).strict().parse(JSON.parse(rawBody));
+        const engine = env.RUN_ENGINE_RUNTIME.get(env.RUN_ENGINE_RUNTIME.idFromName(runId));
+        return await engine.fetch("https://run-engine/plan/confirm", {
+          method: "POST", headers: { "X-Plan-Confirmation": requestId },
+        }) as unknown as Response;
+      }
       const result = await dependencies.withService(env, (service) =>
         service.accept({
           rawBody,

@@ -33,6 +33,21 @@ export class InternalRuntimeEventClient implements RuntimeEventPublisher {
     this.now = config.now ?? (() => Date.now());
   }
 
+  async confirmPlan(runId: string, requestId: string) {
+    const rawBody = JSON.stringify({ runId, requestId });
+    const timestamp = String(this.now());
+    const response = await this.config.brain.fetch(BRAIN_RUNTIME_EVENT_URL, {
+      method: "POST", redirect: "manual", body: rawBody,
+      headers: {
+        "Content-Type": "application/json", "X-Plan-Confirmation": "1",
+        [INTERNAL_RUNTIME_EVENT_TIMESTAMP_HEADER]: timestamp,
+        [INTERNAL_RUNTIME_EVENT_SIGNATURE_HEADER]: await signRuntimeEvent(this.config.secret, timestamp, rawBody),
+      },
+    });
+    if (response.redirected || response.status !== 204 || response.headers.get("X-Plan-Confirmation") !== requestId)
+      throw new Error("Plan producer unavailable");
+  }
+
   async publish(event: InternalRuntimeEventRequest): Promise<void> {
     const rawBody = JSON.stringify(event);
     const timestamp = String(this.now());

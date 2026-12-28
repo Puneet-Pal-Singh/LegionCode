@@ -1,4 +1,5 @@
-import type { SavedPlanIntent } from "@repo/worker-protocol/private/cloud-filesystem";
+import type { PlanAccess } from "../../runtime/Sandbox";
+import type { SavedPlanIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import type { Env } from "../../index";
 import type { Sandbox } from "../../ports/Sandbox";
 import { RestoreIndexId, type OriginalRestore, type RestoreCommand } from "../../schemas/original-restore";
@@ -24,7 +25,7 @@ export function restoreOperation(evidence: OriginalRestore, patch: string, dispa
   };
 }
 
-export function publishedSandbox(box: Box, access: { leaseId: string; generation: string }): Sandbox {
+export function publishedSandbox(box: Box, access: PlanAccess): Sandbox {
   const exec: Sandbox["exec"] = (argv, options) => box.execIfRunning(argv, options, access);
   return {
     exec, execIfRunning: exec, readFile: path => box.readFile(path, access),
@@ -35,7 +36,7 @@ export function publishedSandbox(box: Box, access: { leaseId: string; generation
 
 export async function prepareSavedPlan(box: Box, input: {
   intent: SavedPlanIntent; restoration: OriginalRestore; patch: string; gitToken: string;
-  custody: string; generation: string; requestId: string; deadline: number; confirm(): Promise<void>;
+  custody: string; generation: string; requestId: string; deadline: number; confirm(): Promise<void>; confirmMutation(): Promise<void>;
 }) {
   const { intent, custody, generation, requestId, confirm, deadline } = input;
   const { workspaceScope, repository } = intent;
@@ -55,7 +56,7 @@ export async function prepareSavedPlan(box: Box, input: {
     const pending: Promise<unknown>[] = [];
     const dispatch = (command: string[] | RestoreCommand, options: Parameters<Sandbox["execIfRunning"]>[1]) => {
       const operation = confirm().then(() => box.execOriginal(custody, generation, requestId, sequence,
-        ++commands, command, options, Array.isArray(command) ? undefined : confirm, restoring ? deadline : undefined));
+        ++commands, command, options, Array.isArray(command) ? undefined : input.confirmMutation, restoring ? deadline : undefined));
       pending.push(operation);
       return operation;
     };
