@@ -120,8 +120,9 @@ export class MemoryIdentitySessionRepository implements IdentitySessionRepositor
       .sort((left, right) => right.record.createdAt - left.record.createdAt);
 
     const record = sessions[0] && this.hydrate(sessions[0].record, now);
+    const github = this.users.get(userId)?.get("github");
     return record?.encryptedToken
-      ? { ...record, githubLinkId: this.users.get(userId)?.get("github")?.linkId }
+      ? { ...record, githubLinkId: github?.linkId, githubTokenExpiresAt: github?.grant?.tokenExpiresAt ?? null }
       : null;
   }
 

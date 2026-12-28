@@ -188,7 +188,7 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
     now: string,
     options?: { readonly readOnly: boolean },
   ) {
-    const result = await this.client.query<SessionRow>(
+    const result = await this.client.query<SessionRow & { github_token_expires_at: string | Date | null }>(
       FIND_LATEST_ACTIVE_GITHUB_SESSION_SQL,
       [userId, now],
     );
@@ -204,7 +204,8 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
       );
     }
 
-    return { ...mapSessionRow(row), githubLinkId: row.github_link_id };
+    return { ...mapSessionRow(row), githubLinkId: row.github_link_id,
+      githubTokenExpiresAt: row.github_token_expires_at === null ? null : toIsoString(row.github_token_expires_at) };
   }
 
   async hasCloudInvitation(userId: string, logins: string[]): Promise<boolean> {
@@ -491,7 +492,7 @@ const GITHUB_ACCOUNT_AND_TOKEN_JOIN_SQL = `
     ON accounts.user_id = users.id
     AND accounts.provider = 'github'
   LEFT JOIN LATERAL (
-    SELECT encrypted_access_token_json, scopes_json
+    SELECT encrypted_access_token_json, scopes_json, expires_at
     FROM oauth_tokens
     WHERE oauth_tokens.account_id = accounts.id
       AND oauth_tokens.provider = 'github'
@@ -516,7 +517,7 @@ ${GITHUB_ACCOUNT_AND_TOKEN_JOIN_SQL}
 `;
 
 const FIND_LATEST_ACTIVE_GITHUB_SESSION_SQL = `
-  SELECT accounts.id AS github_link_id,
+  SELECT accounts.id AS github_link_id, oauth_tokens.expires_at AS github_token_expires_at,
 ${SESSION_SELECT_COLUMNS}
   FROM auth_sessions
   INNER JOIN users
