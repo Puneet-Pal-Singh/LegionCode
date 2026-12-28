@@ -400,7 +400,7 @@ export class ExecutionService {
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
         {
           method: "POST",
-          ...(internalOnly ? { redirect: "error" as const } : {}),
+          redirect: "manual",
           headers: {
             Authorization: `Bearer ${executionSession.token}`,
             "Content-Type": "application/json",
@@ -420,6 +420,9 @@ export class ExecutionService {
           }),
         },
       ).then(async response => {
+        if (response.status >= 300 && response.status < 400) {
+          throw new SecureExecutionContractViolationError("Unexpected secure execution redirect.", response.status);
+        }
         const outcome = await parseSecureExecutionResponse(response, async body => {
           const candidate = body && typeof body === "object" && "nativeCommandClosure" in body
             ? body.nativeCommandClosure : undefined;
