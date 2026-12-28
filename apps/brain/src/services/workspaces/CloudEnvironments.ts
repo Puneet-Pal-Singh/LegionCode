@@ -99,11 +99,27 @@ export async function readCloudEnvironments(env: Env, userId: string) {
   return (await readCatalog(env, userId)).catalog;
 }
 
-export async function cloudSecretValues(env: Env, user: string, id: string, access: CloudAccess) {
-  if (!access.secrets.length) return [];
+async function publishedVault(env: Env, user: string, id: string, access: CloudAccess) {
   const { vault, catalog } = await readCatalog(env, user);
   const active = catalog.environments.find(item => item.id === id)?.published?.access;
-  if (!active || !access.secrets.every(s => active.secrets.some(current => current.ref === s.ref))) throw conflict("HTTP secrets changed. Apply the latest publication.");
+  // Older chat pins can still use unchanged references after republication.
+  if (!active || !access.secrets.every(secret => secret.ref && vault[secret.ref] &&
+      active.secrets.some(current => current.ref === secret.ref && current.key === secret.key &&
+        current.scope === secret.scope && JSON.stringify(current.domains) === JSON.stringify(secret.domains)))) {
+    throw conflict("HTTP secrets changed. Apply the latest publication.");
+  }
+  return vault;
+}
+
+export async function verifyCloudSecretReferences(env: Env, user: string, id: string | undefined, access?: CloudAccess) {
+  if (!access?.secrets.length) return;
+  if (!id) throw conflict();
+  await publishedVault(env, user, id, access);
+}
+
+export async function cloudSecretValues(env: Env, user: string, id: string, access: CloudAccess) {
+  if (!access.secrets.length) return [];
+  const vault = await publishedVault(env, user, id, access);
   return resolveSecrets(env, user, id, vault, access);
 }
 

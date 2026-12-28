@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
+import { CloudFilesystemSnapshotSchema, type CloudFilesystemSnapshot, type ResumeWorkspaceSnapshotRef, type WorkspaceSnapshot } from "@repo/platform-protocol";
 import type { WorkspaceBootstrapper } from "@legioncode/execution-engine/runtime";
 import { DomainError } from "../../domain/errors";
-import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
+import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments, verifyCloudSecretReferences } from "../../services/workspaces/CloudEnvironments";
 import { authorizeSnapshotRepositories } from "../../services/workspaces/CloudFilesystem";
 import { filesystemOperation, SecureExecutionSessionClient, type SecureExecutionSessionHandle } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
@@ -18,6 +18,7 @@ type CheckoutGuards = {
   issuedCheckout: Checkout;
   resolveActiveCheckout(): Promise<Checkout>;
   assertCanDispatch(): void;
+  verifyResumedPlan?(): Promise<void>;
 };
 
 export function sameCheckout(row: Checkout, expected: Checkout) {
@@ -66,25 +67,74 @@ export function checkoutAuthority(env: Env, sessionId: string, runId: string, is
   };
 }
 
+async function readSelection(env: Env, userId: string, sessionId: string) {
+  if (!env.EDIT_ARTIFACTS) throw new Error("Cloud storage unavailable");
+  const object = await env.EDIT_ARTIFACTS.get(chatSnapshotKey(userId, sessionId));
+  return object && {
+    id: object.customMetadata?.environmentId,
+    snapshot: CloudFilesystemSnapshotSchema.nullable().parse(await object.json()),
+  };
+}
+
+export async function readChatPin(env: Env, userId: string, sessionId: string) {
+  return (await readSelection(env, userId, sessionId))?.snapshot;
+}
+
+export function matchesResumeBase(base: WorkspaceSnapshot, ref: ResumeWorkspaceSnapshotRef) {
+  return base.provenance.kind === "authorized_repository" && base.provenance.authorizedByUserId === ref.userId &&
+    base.workspaceId === ref.workspaceId && base.snapshotId === ref.baseSnapshotId &&
+    base.authorizedCommitId === ref.baseCommitSha;
+}
+
+export function matchesResumeRepository(base: WorkspaceSnapshot, owner: string, name: string) {
+  return base.repository.owner?.toLowerCase() === owner.toLowerCase() &&
+    base.repository.name.toLowerCase() === name.toLowerCase();
+}
+
+// A fresh signed or prepared checkout can only reproduce the authorized base.
+// Existing checkouts instead require live evidence and may already contain edits.
+export function matchesFreshPlanBase(base: WorkspaceSnapshot, ref: ResumeWorkspaceSnapshotRef,
+  signed: boolean, prepared: CloudFilesystemSnapshot | null | undefined) {
+  const primary = prepared?.repositories[0];
+  return base.authorizedTreeId === ref.terminalTreeSha &&
+    (!prepared || (!signed && primary?.commit === ref.baseCommitSha && primary.tree === ref.terminalTreeSha &&
+      matchesResumeRepository(base, primary.owner, primary.name)));
+}
+
+async function defaultEnvironment(env: Env, userId: string, project: Project) {
+  const catalog = await readCloudEnvironments(env, userId);
+  return catalog.environments.find(entry => {
+    const primary = entry.snapshot?.repositories[0];
+    return primary && catalog.defaults?.[primary.id] === entry.id &&
+      primary.owner.toLowerCase() === project.owner.toLowerCase() &&
+      primary.name.toLowerCase() === project.repo.toLowerCase();
+  });
+}
+
+export async function verifyPlanEnvironment(env: Env, userId: string, sessionId: string, project: Project,
+  base: WorkspaceSnapshot, ref: ResumeWorkspaceSnapshotRef) {
+  // A stored null snapshot explicitly selects the ordinary checkout.
+  const selection = await readSelection(env, userId, sessionId) ?? await defaultEnvironment(env, userId, project);
+  const prepared = selection?.snapshot;
+  const signed = env.NATIVE_CHECKOUT_MODE === "signed";
+  if ((signed || prepared) && !matchesFreshPlanBase(base, ref, signed, prepared)) return false;
+  if (prepared) {
+    await authorizeSnapshotRepositories(env, userId, prepared.repositories);
+    await verifyCloudSecretReferences(env, userId, selection.id, prepared.access);
+  }
+  return true;
+}
+
 // First writer pins even the default. A later publication or another client
 // changing the project selection must never redirect an existing conversation.
 export async function pin(env: Env, scope: Scope) {
   const bucket = env.EDIT_ARTIFACTS;
   if (!bucket) throw new Error("Cloud storage unavailable");
   const key = chatSnapshotKey(scope.userId, scope.sessionId);
-  const read = async () => {
-    const object = await bucket.get(key);
-    return object ? CloudFilesystemSnapshotSchema.nullable().parse(await object.json()) : undefined;
-  };
+  const read = () => readChatPin(env, scope.userId, scope.sessionId);
   const previous = await read();
   if (previous !== undefined) return previous;
-  const catalog = await readCloudEnvironments(env, scope.userId);
-  const choice = catalog.environments.find(entry => {
-    const primary = entry.snapshot?.repositories[0];
-    return primary && catalog.defaults?.[primary.id] === entry.id &&
-      primary.owner.toLowerCase() === scope.project.owner.toLowerCase() &&
-      primary.name.toLowerCase() === scope.project.repo.toLowerCase();
-  });
+  const choice = await defaultEnvironment(env, scope.userId, scope.project);
   const snapshot = choice?.snapshot ?? null;
   const saved = await bucket.put(key, JSON.stringify(snapshot), {
     onlyIf: { etagDoesNotMatch: "*" },
@@ -98,7 +148,7 @@ export async function pin(env: Env, scope: Scope) {
 
 export async function prepareCloudCheckout(env: Env, scope: Scope, issued: IssuedTaskCheckout,
   bootstrapper: WorkspaceBootstrapper | undefined, signed: boolean, guards: CheckoutGuards,
-  onPhase?: (phase: CloudCheckoutPhase) => void): Promise<{ bootstrapper: WorkspaceBootstrapper; context: string } | undefined> {
+  onPhase?: (phase: CloudCheckoutPhase) => void): Promise<{ bootstrapper: WorkspaceBootstrapper; context: string; verifyReady(): Promise<void> } | undefined> {
   onPhase?.("environment-pin");
   const snapshot = await pin(env, scope);
   if (!snapshot) return;
@@ -141,6 +191,12 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
         lease.expiresAt !== original.expiresAt || lease.mutationMode !== original.mutationMode ||
         lease.correlationId !== original.correlationId) throw unavailable();
   };
+  if (guards.verifyResumedPlan && issued.issuance.kind === "existing") {
+    // Never bootstrap or merge a prepared layer into an unverified original.
+    await guards.verifyResumedPlan();
+    await verifyReady();
+    assertCanDispatch();
+  }
   const operation = {
     owner: scope.userId, snapshot: { ...snapshot, startInstructions: undefined }, runId: scope.runId, sessionId: session.sessionId,
     leaseId: checkout.leaseId, generation: checkout.generation, root: checkout.filesystemRoot,
@@ -156,6 +212,11 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
   const ready = await bootstrapper.bootstrap(request);
   if (ready.status !== "ready") throw fail("Could not prepare the primary repository for the snapshot.");
   assertCanDispatch();
+  if (guards.verifyResumedPlan && issued.issuance.kind === "new") {
+    await guards.verifyResumedPlan();
+    await verifyReady();
+    assertCanDispatch();
+  }
   onPhase?.("environment-secrets");
   const pinId = policy && (await env.EDIT_ARTIFACTS!.head(chatSnapshotKey(scope.userId, scope.sessionId)))?.customMetadata?.environmentId;
   const access = policy ? { policy, values: await cloudSecretValues(env, scope.userId, pinId || "", policy) } : undefined;
@@ -171,7 +232,7 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
     snapshot.startInstructions ? "Saved startup guidance (subject to current permissions and request):\n" + snapshot.startInstructions : "",
   ].filter(Boolean).join("\n");
   await verifyReady();
-  return { context, bootstrapper: { async bootstrap(input) {
+  return { context, verifyReady, bootstrapper: { async bootstrap(input) {
     const repo = input?.repositoryContext;
     if (!repo || input.runId !== scope.runId || repo.owner !== scope.project.owner || repo.repo !== scope.project.repo ||
         repo.branch !== scope.project.branch || repo.baseUrl !== scope.project.baseUrl) return { status: "invalid-context" };
