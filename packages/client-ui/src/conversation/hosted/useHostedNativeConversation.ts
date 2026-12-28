@@ -15,7 +15,6 @@ import {
   RunIdSchema,
   submitConversationMessage,
   TurnIdSchema,
-  type AppServerClient,
   type ConversationScope,
   type SubmissionAttempt,
   type SubmissionOutcome,
@@ -63,39 +62,6 @@ interface DeliveryState {
   readonly stopping: boolean;
 }
 
-// Start the first page alongside the transcript on a cold open. This is a
-// single-use transport read, never a projection. The normal lifecycle reader
-// still validates scope, attempt and event order before publishing anything.
-function useOpeningReplay(identity: HostedConversationIdentity) {
-  const opening = useMemo(() => {
-    const client = identity.client;
-    const turnId = identity.openingReplayTurnId;
-    let pending: Promise<ReplayLifecycleEventsResponse> | undefined;
-    const replayLifecycleEvents: AppServerClient["replayLifecycleEvents"] = (request, options) => {
-      if (pending && request.turnId === turnId && (request.afterSequence ?? 0) === 0 && request.limit === 1_000) {
-        const first = pending;
-        pending = undefined;
-        return first;
-      }
-      return client.replayLifecycleEvents(request, options);
-    };
-    return {
-      replayLifecycleEvents,
-      start() {
-        if (!identity.enabled || !turnId) return;
-        const controller = new AbortController();
-        pending = client.replayLifecycleEvents({ turnId, afterSequence: null, limit: 1_000 }, { signal: controller.signal });
-        // A switched session may never consume this request. When consumed,
-        // the original rejection follows the SDK's normal retry/error path.
-        void pending.catch(() => undefined);
-        return () => { pending = undefined; controller.abort(); };
-      },
-    };
-  }, [identity]);
-  useEffect(() => opening.start(), [opening]);
-  return opening;
-}
-
 /** Shared hosted Native controller. The injected client owns transport and authentication. */
 export function useHostedNativeConversation(options: HostedNativeConversationOptions) {
   const { client, session, binding, runId, enabled } = options;
@@ -116,8 +82,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   recoveryObserver.setIdentity(identity);
   const observedTerminal = useRef<{ identity: HostedConversationIdentity; eventId: string } | null>(null);
   const [delivery, setDelivery] = useState<DeliveryState | null>(null);
-  const opening = useOpeningReplay(identity);
-  const history = useHostedConversationHistory(identity, opening);
+  // Restore the authenticated attempt before starting its single replay.
+  const history = useHostedConversationHistory(identity, client);
   const receipt = useHostedSubmissionReceipt(identity.enabled ? JSON.stringify([binding.target, binding.accountId]) : null,
     identity.sessionId, history.messages);
   const visibleDelivery = identity.enabled && delivery?.identity === identity ? delivery : null;
@@ -135,8 +101,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   const observeReplay = useCallback((page: ReplayLifecycleEventsResponse) => {
     recoveryObserver.observeReplay(identity, page);
   }, [identity, recoveryObserver]);
-  const lifecycle = useMemo(() => hostedLifecycleClient(opening, scope, identity, observeReplay), [opening, scope, identity, observeReplay]);
-  const live = useConversationTurnLifecycle(scope?.turnId, identity.enabled && scope !== null, lifecycle);
+  const lifecycle = useMemo(() => hostedLifecycleClient(client, scope, identity, observeReplay), [client, scope, identity, observeReplay]);
+  const live = useConversationTurnLifecycle(scope?.turnId, identity.enabled && scope !== null, lifecycle, scope);
   const activeProjection = identity.enabled && live.isReplayReady ? live.projection : null;
   const commitReview = useCommitReview(client, activeProjection?.turnId, activeProjection?.pendingApproval);
   const liveTurn = activeProjection && !activeProjection.terminal ? activeProjection.turnId : null;
@@ -505,6 +471,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
 
   return {
     messages, canonicalMessages, conversationTurns, projections, activeProjection, scope, commitReview,
+    hostedReceipt: live.hostedReceipt,
     workspaceContext: history.workspaceContext,
     historyReady: history.historyReady, loading: history.loading,
     historyError: history.historyError ?? (missingRunningScope && history.historyReady ? "The saved running task has no recoverable canonical turn scope." : null),
