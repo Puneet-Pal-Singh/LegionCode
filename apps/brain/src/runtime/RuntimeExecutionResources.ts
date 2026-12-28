@@ -1,6 +1,6 @@
 import { resolveCommitIdentityForStoredOAuthSession } from "../services/git/GitCommitIdentityService";
 import { reviewedGitClient } from "../services/git/ReviewedGitClient";
-import { prepareCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
+import { checkoutAuthority, prepareCloudCheckout, sameCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
   IAgent,
@@ -25,8 +25,6 @@ import { BrainApprovalGrantReader } from "../services/lifecycle/BrainApprovalGra
 import { ProductionHookOrchestrator } from "../services/hooks/ProductionHookOrchestrator";
 import { buildRuntimeDependencies } from "./factories/ExecutionGatewayFactory";
 import { WorkspaceBootstrapService } from "./services/WorkspaceBootstrapService";
-import { z } from "zod";
-import type { SecureExecutionWorkspaceScope } from "./RuntimeWorkspaceScope";
 import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { settleEmptyRuntimeLifecycle } from "./RuntimeLifecycleSettlement";
 import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
@@ -35,22 +33,8 @@ import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifec
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
 import {
   assertSecureNativeCheckoutPreflight,
-  SecureExecutionSessionClient,
   type SecureExecutionSessionHandle,
 } from "../services/secure-execution/SecureExecutionSessionClient";
-
-function planLeaseSchema(scope: SecureExecutionWorkspaceScope, owner: string) {
-  return z.object({
-    expiresAt: z.number().int().safe().positive(),
-    owner: z.literal(owner),
-    mutationMode: z.literal("serialized"),
-    workspaceScope: z.object({
-      runId: z.literal(scope.runId), workspaceId: z.literal(scope.workspaceId),
-      threadId: z.literal(scope.threadId), turnId: z.literal(scope.turnId),
-      runAttemptId: z.literal(scope.runAttemptId), root: z.literal(scope.root),
-    }),
-  });
-}
 
 interface RuntimeExecutionResources {
   readonly agent: IAgent | undefined;
@@ -258,20 +242,22 @@ async function prepareOwnedRuntimeResources(
       pullRequestRepository: session.repository,
       nativeProviderCredentials: nativeCredentials,
     });
-    const prepared = await prepareCloudCheckout(env, {
-      userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
-    }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native, onPhase);
-    assertCanStartCheckout?.();
     // A startup Stop can be pending in the runtime before the attempt
     // signal is aborted. Check both synchronously at the transport boundary.
     const assertCanDispatch = () => {
       assertCanStartCheckout?.();
       attemptSignal?.throwIfAborted();
     };
+    const resolveActiveCheckout = () => orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
+    const prepared = await prepareCloudCheckout(env, {
+      userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
+    }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native,
+    { issuedCheckout: issued.checkout, resolveActiveCheckout, assertCanDispatch }, onPhase);
+    assertCanStartCheckout?.();
     if (!native && !prepared && payload.input.mode === "plan") {
       onPhase?.("environment-bootstrap");
       const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
-      const { issuance, workspaceScope, executionSession } = issued;
+      const { issuance, executionSession } = issued;
       const expected = claimedCheckout.checkout;
       const unavailable = () => new DomainError("PLAN_CHECKOUT_UNAVAILABLE",
         "The private repository checkout could not be verified for planning.", 409, false, payload.correlationId);
@@ -286,42 +272,21 @@ async function prepareOwnedRuntimeResources(
           snapshot.repository.name.toLowerCase() !== selected.repo.toLowerCase() ||
           snapshot.workspaceId !== expected.workspaceId || snapshot.snapshotId !== expected.snapshotId ||
           snapshot.authorizedTreeId !== expected.startTreeId || snapshot.authorizedCommitId !== issued.authorizedCommitId ||
-          expected.status !== "active" || expected.workingBranch !== `task/${expected.checkoutId}` ||
-          workspaceScope.root !== expected.filesystemRoot || workspaceScope.runId !== runId ||
-          workspaceScope.workspaceId !== expected.workspaceId || workspaceScope.threadId !== expected.threadId ||
-          workspaceScope.turnId !== expected.turnId || workspaceScope.runAttemptId !== expected.runAttemptId)
-        throw unavailable();
+          expected.workingBranch !== `task/${expected.checkoutId}`) throw unavailable();
 
-      const leaseSchema = planLeaseSchema(workspaceScope, expected.secureSessionId);
-      const assertSession = (session: SecureExecutionSessionHandle, now: number) => {
-        const lease = session.lease;
-        const binding = leaseSchema.safeParse(lease);
-        if (session.nativeSandboxBinding || lease.executionDomainDigest !== undefined ||
-            !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= now ||
-            !binding.success || binding.data.expiresAt <= now ||
-            session.sessionId !== expected.secureSessionId || lease.leaseId !== expected.leaseId ||
-            lease.sandboxId !== expected.sandboxId || lease.generation !== expected.generation) throw unavailable();
-        return binding.data.expiresAt;
-      };
+      const { verify, borrow } = checkoutAuthority(env, sessionId, runId, claimedCheckout, unavailable, "serialized");
       const assertActive = async (live?: SecureExecutionSessionHandle) => {
         assertCanDispatch();
         const original = await executionSession.acquire();
         assertCanDispatch();
-        const current = await orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
+        const current = await resolveActiveCheckout();
         assertCanDispatch();
         const now = Date.now();
-        const leaseExpiry = assertSession(original, now);
+        const originalLease = verify(original, now);
         if (live && (live.token !== original.token || live.expiresAt !== original.expiresAt ||
-            assertSession(live, now) !== leaseExpiry)) throw unavailable();
-        if (current.status !== "active" || ![issued.checkout, current].every(row =>
-              row.workspaceId === expected.workspaceId && row.threadId === expected.threadId &&
-              row.turnId === expected.turnId && row.runAttemptId === expected.runAttemptId &&
-              row.checkoutId === expected.checkoutId && row.snapshotId === expected.snapshotId &&
-              row.secureSessionId === expected.secureSessionId && row.leaseId === expected.leaseId &&
-              row.sandboxId === expected.sandboxId && row.generation === expected.generation &&
-              row.filesystemRoot === expected.filesystemRoot && row.gitDir === expected.gitDir &&
-              row.indexFile === expected.indexFile && row.workingBranch === expected.workingBranch &&
-              row.startTreeId === expected.startTreeId)) throw unavailable();
+            verify(live, now).expiresAt !== originalLease.expiresAt)) throw unavailable();
+        if (current.status !== "active" || !sameCheckout(issued.checkout, expected) ||
+            !sameCheckout(current, expected)) throw unavailable();
       };
       // Derive the clone URL from the authenticated GitHub selection. A client
       // URL cannot redirect credentials or substitute another repository.
@@ -339,12 +304,7 @@ async function prepareOwnedRuntimeResources(
       }
       // Both acquire and borrow cache their handles. Read the stored original
       // once after the final status without taking over Git or release.
-      const live = await new SecureExecutionSessionClient(
-        env, sessionId, runId, workspaceScope, {
-          secureSessionId: expected.secureSessionId, leaseId: expected.leaseId,
-          sandboxId: expected.sandboxId, generation: expected.generation,
-        },
-      ).borrowOriginal().catch(() => {
+      const live = await borrow().catch(() => {
         assertCanDispatch();
         throw unavailable();
       });
@@ -460,6 +420,21 @@ async function prepareOwnedRuntimeResources(
         throw new Error("NATIVE_SNAPSHOT_ORIGINAL_UNAVAILABLE");
       return await executionSession.bindNativeCheckoutSnapshots(buildCheckoutIntent);
     }, attemptSignal);
+    const settleBuildStop = async (store: RuntimeKernelNativeRunnerInput["lifecycleEvents"], reason: string) => {
+      // Before kernel startup only the empty lifecycle can be settled. Confirm
+      // the durable winner before the run owner settles and releases the checkout.
+      const result = await settleEmptyRuntimeLifecycle({
+        store,
+        identity: { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
+        outcome: { type: "interrupted", reason },
+      });
+      const terminal = "terminalEvent" in result ? result.terminalEvent : undefined;
+      if (terminal?.type !== "turn.interrupted" || terminal.turnId !== identity.turnId ||
+          terminal.runAttemptId !== identity.runAttemptId || terminal.threadId !== identity.threadId)
+        throw new DomainError("RUNTIME_TERMINAL_SETTLEMENT_MISSING",
+          "Build interruption could not be confirmed.", 502, false, payload.correlationId);
+      return "interrupted" as const;
+    };
     return {
       agent: dependencies.agent,
       cloudContext: prepared?.context,
@@ -467,7 +442,7 @@ async function prepareOwnedRuntimeResources(
       runEngineDeps: {
         ...dependencies.runEngineDeps,
         reviewedGit: native ? undefined : reviewedGitClient(env, userId, sessionId, claimedCheckout,
-          () => orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId),
+          resolveActiveCheckout,
           () => resolveCommitIdentityForStoredOAuthSession(env, userId), attemptSignal),
         workspaceBootstrapper: !native ? prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper : {
           async bootstrap({ runId: requestedRunId, repositoryContext }) {
@@ -494,6 +469,12 @@ async function prepareOwnedRuntimeResources(
         ...(artifacts ? {
           runEventListener: (event: Parameters<typeof artifacts.handleEvent>[0]) => artifacts.handleEvent(event),
         } : {}),
+        ...(prepared ? {
+          bootstrapInterruption: {
+            attemptSignal,
+            settle: store => settleBuildStop(store, "Build stopped during checkout verification."),
+          },
+        } : {}),
         prepareMutationCapture: async (store) => {
           if (artifacts) {
             if (!issued.restoreWorkspaceProgress) return;
@@ -503,30 +484,25 @@ async function prepareOwnedRuntimeResources(
             } catch (error) {
               if (!store) throw error;
               const stopped = attemptSignal?.aborted && error instanceof DOMException && error.name === "AbortError";
-              // Before activation only an empty lifecycle can be settled.
-              // The run owner still handles checkout settlement and release.
-              const result = await settleEmptyRuntimeLifecycle({
+              if (stopped) {
+                return await settleBuildStop(store, "Build stopped during workspace restoration.")
+                  .catch(() => { throw error; });
+              }
+              await settleEmptyRuntimeLifecycle({
                 store,
                 identity: { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
-                outcome: stopped
-                  ? { type: "interrupted", reason: "Build stopped during workspace restoration." }
-                  : { type: "failed", failure: {
-                      code: "workspace_prepare_failed",
-                      message: "Saved Build workspace progress could not be restored.",
-                      retryable: false,
-                      correlationId: null,
-                      details: null,
-                    } },
+                outcome: { type: "failed", failure: {
+                  code: "workspace_prepare_failed",
+                  message: "Saved Build workspace progress could not be restored.",
+                  retryable: false,
+                  correlationId: null,
+                  details: null,
+                } },
               }).catch(() => {
-                // An unreadable receipt cannot confirm Stop or replace the restore error.
+                // An unreadable receipt cannot replace the restore error.
                 throw error;
               });
-              if (!stopped || !("terminalEvent" in result)) throw error;
-              const terminal = result.terminalEvent;
-              if (terminal.type !== "turn.interrupted" || terminal.turnId !== identity.turnId ||
-                  terminal.runAttemptId !== identity.runAttemptId || terminal.threadId !== identity.threadId)
-                throw error;
-              return "interrupted" as const;
+              throw error;
             }
             return;
           }

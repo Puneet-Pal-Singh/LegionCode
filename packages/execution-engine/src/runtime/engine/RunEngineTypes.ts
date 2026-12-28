@@ -92,6 +92,11 @@ export interface RunEngineDependencies {
     readonly runAttemptId: RunAttemptId;
   }) => RuntimeTurnArtifactPort;
   approvalGrants?: ApprovalGrantReader;
+  /** Confirm the canonical Stop receipt before leaving prepared Build bootstrap. */
+  bootstrapInterruption?: {
+    readonly attemptSignal?: AbortSignal;
+    settle(store: RuntimeLifecycleEventStore): Promise<"interrupted">;
+  };
   /** Only a durably interrupted turn may stop here without entering the kernel. */
   prepareMutationCapture?: (store?: RuntimeLifecycleEventStore) => Promise<void | "interrupted">;
   runEventListener?: (event: RunEvent) => Promise<void> | void;

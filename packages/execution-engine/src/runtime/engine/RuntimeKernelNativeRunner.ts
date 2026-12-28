@@ -89,6 +89,7 @@ import { createRunManifest, ensureManifestMatch } from "./RunManifestPolicy.js";
 import {
   createStreamResponse,
   finalizeCanonicalPlanTurn,
+  finalizeInterruptedRun,
   finalizeRunWithAssistantMessage,
   type RunCompletionDependencies,
 } from "./RunCompletionPolicy.js";
@@ -318,8 +319,22 @@ export class RuntimeKernelNativeRunner {
     const planMode = run.metadata.manifest?.mode === "plan";
     const repositoryPlan = planMode && input.workspace !== null;
     if (!planMode) {
-      const bootstrapResponse = await this.prepareBuildWorkspace(run, input.input);
-      if (bootstrapResponse) return bootstrapResponse;
+      const interruption = this.dependencies.bootstrapInterruption;
+      // The checkout owner can observe a pending Stop before interrupt() runs.
+      const signal = interruption && this.activeTurn?.turnId === input.turnId
+        ? AbortSignal.any([this.activeTurn.abortController.signal,
+            ...(interruption.attemptSignal ? [interruption.attemptSignal] : [])])
+        : undefined;
+      try {
+        const bootstrapResponse = await this.prepareBuildWorkspace(run, input.input, signal);
+        if (bootstrapResponse) return bootstrapResponse;
+        signal?.throwIfAborted();
+      } catch (error) {
+        if (!interruption || !signal?.aborted || error !== signal.reason) throw error;
+        this.interruptedTurns.delete(input.turnId);
+        await interruption.settle(input.lifecycleEvents);
+        return finalizeInterruptedRun(run, this.getRunCompletionDependencies(), "");
+      }
       if (await this.prepareMutationCapture?.(input.lifecycleEvents) === "interrupted") {
         this.interruptedTurns.delete(input.turnId);
         return createStreamResponse("");
@@ -822,14 +837,16 @@ export class RuntimeKernelNativeRunner {
   private async prepareBuildWorkspace(
     run: Run,
     input: RunInput,
+    signal?: AbortSignal,
   ): Promise<Response | null> {
     const bootstrapEvaluation = await evaluateWorkspaceBootstrap(
       run.id,
       input.prompt,
       input.repositoryContext,
       this.workspaceBootstrapper,
-      { force: true },
+      { force: true, signal },
     );
+    signal?.throwIfAborted();
     console.log(
       formatRuntimeDiagnosticLogLine(
         "runtime-kernel/native",
@@ -868,6 +885,7 @@ export class RuntimeKernelNativeRunner {
       );
     }
 
+    signal?.throwIfAborted();
     if (!bootstrapEvaluation.message) {
       return null;
     }

@@ -1,9 +1,10 @@
+import { z } from "zod";
 import { CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
 import type { WorkspaceBootstrapper } from "@legioncode/execution-engine/runtime";
 import { DomainError } from "../../domain/errors";
 import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
 import { authorizeSnapshotRepositories } from "../../services/workspaces/CloudFilesystem";
-import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
+import { filesystemOperation, SecureExecutionSessionClient, type SecureExecutionSessionHandle } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "./TaskCheckoutIssuer";
 
@@ -11,6 +12,59 @@ type Project = { owner: string; repo: string; branch?: string; baseUrl?: string 
 type Scope = { userId: string; sessionId: string; runId: string; correlationId: string; project: Project };
 export type CloudCheckoutPhase = "environment-pin" | "environment-revision" | "environment-access" |
   "environment-session" | "environment-network" | "environment-bootstrap" | "environment-secrets" | "environment-restore";
+
+type Checkout = IssuedTaskCheckout["checkout"];
+type CheckoutGuards = {
+  issuedCheckout: Checkout;
+  resolveActiveCheckout(): Promise<Checkout>;
+  assertCanDispatch(): void;
+};
+
+export function sameCheckout(row: Checkout, expected: Checkout) {
+  return row.workspaceId === expected.workspaceId && row.threadId === expected.threadId &&
+    row.turnId === expected.turnId && row.runAttemptId === expected.runAttemptId &&
+    row.checkoutId === expected.checkoutId && row.snapshotId === expected.snapshotId &&
+    row.secureSessionId === expected.secureSessionId && row.leaseId === expected.leaseId &&
+    row.sandboxId === expected.sandboxId && row.generation === expected.generation &&
+    row.filesystemRoot === expected.filesystemRoot && row.gitDir === expected.gitDir &&
+    row.indexFile === expected.indexFile && row.workingBranch === expected.workingBranch &&
+    row.startTreeId === expected.startTreeId;
+}
+
+export function checkoutAuthority(env: Env, sessionId: string, runId: string, issued: IssuedTaskCheckout,
+  unavailable: () => DomainError, policy: "serialized" | "prepared") {
+  const { workspaceScope: scope, checkout } = issued;
+  if (checkout.status !== "active" || scope.runId !== runId || scope.root !== checkout.filesystemRoot ||
+      scope.workspaceId !== checkout.workspaceId || scope.threadId !== checkout.threadId ||
+      scope.turnId !== checkout.turnId || scope.runAttemptId !== checkout.runAttemptId) throw unavailable();
+  const { secureSessionId, leaseId, sandboxId, generation } = checkout;
+  const schema = z.object({
+    expiresAt: z.number().int().safe().positive(),
+    owner: z.literal(secureSessionId),
+    correlationId: z.string().optional(),
+    mutationMode: policy === "serialized" ? z.literal("serialized") : z.enum(["serialized", "read_only"]),
+    workspaceScope: z.object({
+      runId: z.literal(scope.runId), workspaceId: z.literal(scope.workspaceId),
+      threadId: z.literal(scope.threadId), turnId: z.literal(scope.turnId),
+      runAttemptId: z.literal(scope.runAttemptId), root: z.literal(scope.root),
+    }),
+  });
+  return {
+    verify(session: SecureExecutionSessionHandle, now: number) {
+      const lease = session.lease;
+      const binding = schema.safeParse(lease);
+      if (session.nativeSandboxBinding || lease.executionDomainDigest !== undefined ||
+          !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= now ||
+          !binding.success || binding.data.expiresAt <= now ||
+          session.sessionId !== secureSessionId || lease.leaseId !== leaseId ||
+          lease.sandboxId !== sandboxId || lease.generation !== generation) throw unavailable();
+      return binding.data;
+    },
+    // Each client memoizes its first borrow. Never reuse it as proof of liveness.
+    borrow: () => new SecureExecutionSessionClient(env, sessionId, scope.runId, scope,
+      { secureSessionId, leaseId, sandboxId, generation }).borrowOriginal(),
+  };
+}
 
 // First writer pins even the default. A later publication or another client
 // changing the project selection must never redirect an existing conversation.
@@ -43,7 +97,7 @@ async function pin(env: Env, scope: Scope) {
 }
 
 export async function prepareCloudCheckout(env: Env, scope: Scope, issued: IssuedTaskCheckout,
-  bootstrapper: WorkspaceBootstrapper | undefined, signed: boolean,
+  bootstrapper: WorkspaceBootstrapper | undefined, signed: boolean, guards: CheckoutGuards,
   onPhase?: (phase: CloudCheckoutPhase) => void): Promise<{ bootstrapper: WorkspaceBootstrapper; context: string } | undefined> {
   onPhase?.("environment-pin");
   const snapshot = await pin(env, scope);
@@ -58,12 +112,35 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
   onPhase?.("environment-access");
   await authorizeSnapshotRepositories(env, scope.userId, snapshot.repositories);
   onPhase?.("environment-session");
-  const { checkout, executionSession } = issued;
+  const { checkout } = issued;
+  const unavailable = () => fail("The prepared checkout lease is no longer available.");
+  if (!sameCheckout(guards.issuedCheckout, checkout)) throw unavailable();
+  const { verify, borrow } = checkoutAuthority(env, scope.sessionId, scope.runId, issued, unavailable, "prepared");
   const request = { runId: scope.runId, repositoryContext: scope.project, mode: "read_only" as const };
-  const session = await executionSession.acquire();
-  if (session.sessionId !== checkout.secureSessionId || session.lease.leaseId !== checkout.leaseId ||
-      session.lease.generation !== checkout.generation || session.lease.sandboxId !== checkout.sandboxId)
-    throw fail("The checkout lease changed during environment setup.");
+  const { assertCanDispatch, resolveActiveCheckout } = guards;
+  const readOriginal = async () => {
+    assertCanDispatch();
+    try {
+      const current = await resolveActiveCheckout();
+      assertCanDispatch();
+      if (current.status !== "active" || !sameCheckout(current, checkout)) throw unavailable();
+      return await borrow();
+    } catch {
+      assertCanDispatch();
+      throw unavailable();
+    }
+  };
+  const session = await readOriginal();
+  assertCanDispatch();
+  const original = verify(session, Date.now());
+  const verifyReady = async () => {
+    const live = await readOriginal();
+    assertCanDispatch();
+    const lease = verify(live, Date.now());
+    if (live.token !== session.token || live.expiresAt !== session.expiresAt ||
+        lease.expiresAt !== original.expiresAt || lease.mutationMode !== original.mutationMode ||
+        lease.correlationId !== original.correlationId) throw unavailable();
+  };
   const operation = {
     owner: scope.userId, snapshot: { ...snapshot, startInstructions: undefined }, runId: scope.runId, sessionId: session.sessionId,
     leaseId: checkout.leaseId, generation: checkout.generation, root: checkout.filesystemRoot,
@@ -74,12 +151,15 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
     onPhase?.("environment-network");
     await filesystemOperation(env, { ...operation, action: "configure" }, auth);
   }
+  assertCanDispatch();
   onPhase?.("environment-bootstrap");
   const ready = await bootstrapper.bootstrap(request);
   if (ready.status !== "ready") throw fail("Could not prepare the primary repository for the snapshot.");
+  assertCanDispatch();
   onPhase?.("environment-secrets");
   const pinId = policy && (await env.EDIT_ARTIFACTS!.head(chatSnapshotKey(scope.userId, scope.sessionId)))?.customMetadata?.environmentId;
   const access = policy ? { policy, values: await cloudSecretValues(env, scope.userId, pinId || "", policy) } : undefined;
+  assertCanDispatch();
   onPhase?.("environment-restore");
   const result = await filesystemOperation(env, { ...operation, action: "restore", access }, auth);
   if (result.restored !== snapshot.id) throw fail("Snapshot verification failed.");
@@ -90,10 +170,20 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
     paths.length ? "Additional checkouts relative to the main project: " + paths.join(", ") : "",
     snapshot.startInstructions ? "Saved startup guidance (subject to current permissions and request):\n" + snapshot.startInstructions : "",
   ].filter(Boolean).join("\n");
+  await verifyReady();
   return { context, bootstrapper: { async bootstrap(input) {
-    const repo = input.repositoryContext;
-    if (input.runId !== scope.runId || repo.owner !== scope.project.owner || repo.repo !== scope.project.repo ||
+    const repo = input?.repositoryContext;
+    if (!repo || input.runId !== scope.runId || repo.owner !== scope.project.owner || repo.repo !== scope.project.repo ||
         repo.branch !== scope.project.branch || repo.baseUrl !== scope.project.baseUrl) return { status: "invalid-context" };
-    return ready;
+    if (input.mode !== "read_only" && input.mode !== "mutation" && input.mode !== "git_write")
+      return { status: "invalid-context" };
+    if (original.mutationMode === "read_only" && input.mode !== "read_only") return { status: "invalid-context" };
+    try {
+      await verifyReady();
+      return ready;
+    } catch (error) {
+      if (!(error instanceof DomainError)) throw error;
+      return { status: "sync-failed", message: error.message };
+    }
   } } };
 }
