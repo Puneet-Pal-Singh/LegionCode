@@ -16,6 +16,8 @@ const DRAFT_IDLE_MS = 5 * 60_000;
 interface Reservation {
   generation: string;
   idleMs: number;
+  /** A capacity slot alone is not proof of a finished workspace boot. */
+  starting?: true;
 }
 
 interface OriginalOperation {
@@ -65,7 +67,13 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return this.ctx.storage.kv.get<Reservation>("sandbox:reservation");
   }
 
+  #assertBootSettled() {
+    if (this.reservation?.starting !== undefined)
+      throw new Error("Workspace startup unconfirmed. Cleanup required.");
+  }
+
   private get readyContainer(): Container {
+    this.#assertBootSettled();
     const container = this.container;
     if (this.originalOnly) {
       const owner = this.original;
@@ -78,7 +86,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return container;
   }
 
-  private async release(): Promise<void> {
+  async #release(): Promise<void> {
     const reservation = this.reservation;
     if (!reservation) return;
     await this.capacity.release(this.ctx.id.toString(), reservation.generation);
@@ -113,6 +121,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   async activateNetwork(access: RuntimeAccess) {
+    this.#assertBootSettled();
     const { policy, values } = access;
     if (!this.container.running || this.ctx.storage.kv.get("network:mode") !== (policy.unrestricted ? "open" : "restricted"))
       throw new Error("Missing environment isolation");
@@ -158,7 +167,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           this.container.running || this.reservation) throw new Error("Original start unavailable");
       this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "starting" });
       await this.ctx.storage.sync();
-      const generation = await this.startContainer("lite", undefined, owner.expiresAt);
+      const generation = await this.#startContainer("lite", undefined, owner.expiresAt);
       if (!generation || owner.expiresAt <= Date.now()) throw new Error("Original start unavailable");
       const process = await this.container.exec(["/bin/mkdir", "-p", "--", owner.root]);
       if ((await process.output()).exitCode !== 0 || !this.container.running ||
@@ -179,14 +188,16 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   protected async ensureRunning(instance: "basic" | "lite" = "lite", unrestricted?: boolean): Promise<void> {
     if (this.originalOnly) throw new Error("Original checkout requires explicit start");
+    this.#assertBootSettled();
     if (this.container.running && unrestricted === undefined) return;
     await this.withLifecycleLock(async () => {
       if (this.originalOnly) throw new Error("Original checkout requires explicit start");
-      await this.startContainer(instance, unrestricted);
+      await this.#startContainer(instance, unrestricted);
     });
   }
 
-  private async startContainer(instance: "basic" | "lite", unrestricted?: boolean, deadline?: number) {
+  async #startContainer(instance: "basic" | "lite", unrestricted?: boolean, deadline?: number) {
+      this.#assertBootSettled();
       const container = this.container;
       if (container.running) {
         if (unrestricted !== undefined) throw new Error("A new container is required for network isolation");
@@ -197,15 +208,25 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       const image = container.images.sandbox;
       if (!image) throw new Error("Sandbox image is not configured");
       const id = this.ctx.id.toString();
+      // Never let a caller select a different startup protocol by passing
+      // "basic". Native uses a separate namespace with the same sb- names.
+      const name = this.ctx.id.name;
+      const workspace = deadline === undefined && (instance === "lite" || !name ||
+        (name.startsWith("sb-") && this.env.Sandbox.idFromName(name).toString() === id));
       const generation = await this.capacity.reserve(id);
       try {
         const idleMs = this.ctx.id.name?.startsWith("draft-")
           ? DRAFT_IDLE_MS
           : WORKSPACE_IDLE_MS;
-        this.ctx.storage.kv.put("sandbox:reservation", { generation, idleMs });
+        const reservation: Reservation = { generation, idleMs };
+        this.ctx.storage.kv.put("sandbox:reservation", workspace
+          ? { ...reservation, starting: true }
+          : reservation);
         this.ctx.storage.kv.delete("network:variables");
         this.ctx.storage.kv.delete("network:ports");
         this.ctx.storage.kv.delete("network:mode");
+        // Survive eviction before any container effect, including network setup.
+        if (workspace) await this.ctx.storage.sync();
         // Register HTTPS before startup so the container receives its CA certificate.
         const bootstrap = unrestricted === undefined ? undefined : this.ctx.exports.EnvironmentOutbound({
           props: { policy: { unrestricted: false, packages: false, domains: ["github.com"], secrets: [] }, values: [] },
@@ -227,10 +248,20 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           this.ctx.storage.kv.put("network:mode", unrestricted ? "open" : "restricted");
         }
         await container.setInactivityTimeout(idleMs);
+        if (workspace) {
+          const current = this.reservation;
+          if (!container.running || current?.generation !== generation || current.starting !== true)
+            throw new Error("Workspace reservation changed during startup");
+          this.ctx.storage.kv.put("sandbox:reservation", reservation);
+          await this.ctx.storage.sync();
+        }
         return generation;
       } catch (error) {
+        // A failed reply cannot prove the workspace did not start. Only the
+        // normal lifecycle cleanup may retire this reservation.
+        if (workspace) throw error;
         if (container.running) await container.destroy();
-        await this.release();
+        await this.#release();
         throw error;
       }
   }
@@ -676,7 +707,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       this.ctx.storage.kv.delete("network:variables");
       this.ctx.storage.kv.delete("network:ports");
       this.ctx.storage.kv.delete("network:mode");
-      await this.release();
+      await this.#release();
       if (originalLeaseId !== undefined) await this.ctx.storage.deleteAlarm();
     });
   }
