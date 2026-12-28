@@ -1383,9 +1383,8 @@ export class RuntimeLifecycleCoordinator {
         const saved = await this.options.sink.appendBatch(events);
         if (!sameBatch(events, saved)) throw new Error("Canonical answer append returned different events");
       } catch (error) {
-        // Keep Stop aligned with a proven commit without redelivering a reply.
-        if (await this.readBatch(events) === "committed") this.copyStateFrom(draft);
-        throw error;
+        // Only the exact committed batch can acknowledge this in-flight delivery.
+        if (await this.readBatch(events) !== "committed") throw error;
       }
       this.copyStateFrom(draft);
       await this.notifyCommitted(events);

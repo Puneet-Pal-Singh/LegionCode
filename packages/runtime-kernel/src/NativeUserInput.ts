@@ -56,6 +56,10 @@ export class NativeUserInput {
     pending.responding = true;
     try {
       await this.lifecycle.respondUserInput(requestId, response, respondedBy);
+      // Stop may have ended this wait while the append was being confirmed.
+      if (this.signal.aborted || this.pending !== pending) {
+        throw new RuntimeKernelError("turn_not_active", "This question is no longer waiting for an answer");
+      }
       pending.resolve(response);
     } catch (error) {
       pending.responding = false;
