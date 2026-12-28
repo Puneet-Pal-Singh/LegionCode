@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CloudFilesystemSnapshotSchema, type CloudFilesystemSnapshot, type ResumeWorkspaceSnapshotRef, type WorkspaceSnapshot } from "@repo/platform-protocol";
 import type { WorkspaceBootstrapper } from "@legioncode/execution-engine/runtime";
 import { DomainError } from "../../domain/errors";
-import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
+import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments, verifyCloudSecretReferences } from "../../services/workspaces/CloudEnvironments";
 import { authorizeSnapshotRepositories } from "../../services/workspaces/CloudFilesystem";
 import { filesystemOperation, SecureExecutionSessionClient, type SecureExecutionSessionHandle } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
@@ -67,10 +67,17 @@ export function checkoutAuthority(env: Env, sessionId: string, runId: string, is
   };
 }
 
-export async function readChatPin(env: Env, userId: string, sessionId: string) {
+async function readSelection(env: Env, userId: string, sessionId: string) {
   if (!env.EDIT_ARTIFACTS) throw new Error("Cloud storage unavailable");
   const object = await env.EDIT_ARTIFACTS.get(chatSnapshotKey(userId, sessionId));
-  return object ? CloudFilesystemSnapshotSchema.nullable().parse(await object.json()) : undefined;
+  return object && {
+    id: object.customMetadata?.environmentId,
+    snapshot: CloudFilesystemSnapshotSchema.nullable().parse(await object.json()),
+  };
+}
+
+export async function readChatPin(env: Env, userId: string, sessionId: string) {
+  return (await readSelection(env, userId, sessionId))?.snapshot;
 }
 
 export function matchesResumeBase(base: WorkspaceSnapshot, ref: ResumeWorkspaceSnapshotRef) {
@@ -94,7 +101,7 @@ export function matchesFreshPlanBase(base: WorkspaceSnapshot, ref: ResumeWorkspa
       matchesResumeRepository(base, primary.owner, primary.name)));
 }
 
-export async function defaultEnvironment(env: Env, userId: string, project: Project) {
+async function defaultEnvironment(env: Env, userId: string, project: Project) {
   const catalog = await readCloudEnvironments(env, userId);
   return catalog.environments.find(entry => {
     const primary = entry.snapshot?.repositories[0];
@@ -102,6 +109,20 @@ export async function defaultEnvironment(env: Env, userId: string, project: Proj
       primary.owner.toLowerCase() === project.owner.toLowerCase() &&
       primary.name.toLowerCase() === project.repo.toLowerCase();
   });
+}
+
+export async function verifyPlanEnvironment(env: Env, userId: string, sessionId: string, project: Project,
+  base: WorkspaceSnapshot, ref: ResumeWorkspaceSnapshotRef) {
+  // A stored null snapshot explicitly selects the ordinary checkout.
+  const selection = await readSelection(env, userId, sessionId) ?? await defaultEnvironment(env, userId, project);
+  const prepared = selection?.snapshot;
+  const signed = env.NATIVE_CHECKOUT_MODE === "signed";
+  if ((signed || prepared) && !matchesFreshPlanBase(base, ref, signed, prepared)) return false;
+  if (prepared) {
+    await authorizeSnapshotRepositories(env, userId, prepared.repositories);
+    await verifyCloudSecretReferences(env, userId, selection.id, prepared.access);
+  }
+  return true;
 }
 
 // First writer pins even the default. A later publication or another client

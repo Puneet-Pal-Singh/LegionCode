@@ -8,7 +8,7 @@ import {
 } from "@repo/platform-protocol";
 import { PostgresTaskWorkspaceRepository } from "@repo/persistence";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
-import { defaultEnvironment, matchesFreshPlanBase, matchesResumeBase, matchesResumeRepository, readChatPin } from "../../runtime/task-workspaces/CloudCheckout";
+import { matchesResumeBase, matchesResumeRepository, verifyPlanEnvironment } from "../../runtime/task-workspaces/CloudCheckout";
 import { ResumeWorkspaceSnapshotStore } from "../../runtime/task-workspaces/ResumeWorkspaceSnapshotStore";
 import { toRuntimeRunMode } from "../chat/RuntimeRunMode";
 import {
@@ -71,12 +71,10 @@ export class ResumeTurnService {
     if (!base || !matchesResumeBase(base, ref) ||
         !matchesResumeRepository(base, repository.repositoryOwner, repository.repositoryName)) throw unavailable();
 
-    const pinned = await readChatPin(this.env, input.userId, input.sessionId);
-    const prepared = pinned === undefined ? (await defaultEnvironment(this.env, input.userId, {
+    const ready = await verifyPlanEnvironment(this.env, input.userId, input.sessionId, {
       owner: repository.repositoryOwner, repo: repository.repositoryName,
-    }))?.snapshot : pinned;
-    const signed = this.env.NATIVE_CHECKOUT_MODE === "signed";
-    if ((signed || prepared) && !matchesFreshPlanBase(base, ref, signed, prepared)) throw unavailable();
+    }, base, ref).catch(() => false);
+    if (!ready) throw unavailable();
   }
 
   async resume(input: ResumeTurnInput): Promise<ResumedTurn> {
