@@ -191,6 +191,7 @@ export function ChatInterface({
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const localActiveTurn = useActiveTurnProjection({
+    hostedScope: conversationScope?.sessionId === sessionId ? conversationScope : null,
     turnId: serverTurnId,
     transportLoading: isLoading,
     enabled: !chatProps.activeTurnProjection,
@@ -730,6 +731,7 @@ export function ChatInterface({
       loadCompletedTurnFileDiff={completedTurnReview.loadFileDiff}
       completedTurnReview={completedTurnReview}
       lifecycleProjection={lifecycleProjection}
+      hostedReceipt={activeTurn.hostedReceipt?.scope.sessionId === sessionId ? activeTurn.hostedReceipt : null}
       onUserMessageEdit={chatProps.reviseTurn}
       pendingWorkflow={awaitingCanonicalLifecycle}
     />

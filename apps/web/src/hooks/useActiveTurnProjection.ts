@@ -1,12 +1,13 @@
 import { useMemo } from "react";
 import { TurnIdSchema } from "@legioncode/sdk";
 import { useTurnLifecycleProjection } from "./useTurnLifecycleProjection.js";
-import type { LifecycleProjection } from "@legioncode/sdk";
+import type { ConversationScope, HostedReceiptProjection, LifecycleProjection } from "@legioncode/sdk";
 
 export interface ActiveTurnProjection {
   readonly readCurrentProjection: () => LifecycleProjection | null;
   readonly turnId: string | null;
   readonly projection: LifecycleProjection | null;
+  readonly hostedReceipt?: HostedReceiptProjection | null;
   readonly hasCanonicalTurn: boolean;
   readonly hasReplay: boolean;
   readonly isReplayReady: boolean;
@@ -46,6 +47,7 @@ export function resolveActiveProjectionTurnId(input: {
 export function useActiveTurnProjection(input: {
   turnId: string | null | undefined;
   transportLoading: boolean;
+  hostedScope?: ConversationScope | null;
   locallyReserved?: boolean;
   enabled?: boolean;
 }): ActiveTurnProjection {
@@ -54,10 +56,12 @@ export function useActiveTurnProjection(input: {
     ? TurnIdSchema.safeParse(normalizedTurnId)
     : null;
   const turnId = parsedTurnId?.success ? parsedTurnId.data : null;
-  const { projection, readCurrentProjection, isReplayReady: initialReplayComplete, error, continuationStatus, retry } =
+  const { projection, hostedReceipt, readCurrentProjection, isReplayReady: initialReplayComplete, error, continuationStatus, retry } =
     useTurnLifecycleProjection(
       turnId,
       Boolean(turnId) && input.enabled !== false,
+      undefined,
+      input.hostedScope,
     );
 
   return useMemo(() => {
@@ -71,6 +75,7 @@ export function useActiveTurnProjection(input: {
       readCurrentProjection,
       turnId,
       projection,
+      hostedReceipt,
       hasCanonicalTurn: Boolean(turnId),
       hasReplay,
       isReplayReady,
@@ -87,6 +92,7 @@ export function useActiveTurnProjection(input: {
     continuationStatus,
     error,
     initialReplayComplete,
+    hostedReceipt,
     input.transportLoading,
     input.locallyReserved,
     projection,
