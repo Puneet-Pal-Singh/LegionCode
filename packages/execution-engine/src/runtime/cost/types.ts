@@ -2,7 +2,7 @@
 // Phase 3.1: Cost hardening canonical types
 
 import type { UsageCostSnapshot } from "@repo/platform-protocol";
-import type { LLMPhase } from "../llm/types.js";
+import type { LLMPhase, NativeDispatchScope } from "../llm/types.js";
 
 export interface RuntimeStorage {
   get<T>(key: string): Promise<T | undefined>;
@@ -41,6 +41,8 @@ export type PricingSource = "provider" | "litellm" | "registry" | "unknown";
 export interface CostEvent {
   eventId: string;
   idempotencyKey: string;
+  /** Absent for historical receipts and calls outside native dispatch. */
+  readonly nativeDispatch?: NativeDispatchScope;
   runId: string;
   sessionId: string;
   taskId?: string;
