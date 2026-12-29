@@ -132,6 +132,18 @@ async function matchesPatch(restoration: OriginalRestore, patch: string) {
   return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") === restoration.snapshot.patchSha256;
 }
 
+export const WorkspaceRestoreSchema = z.object({
+  action: z.literal("workspace_restore"),
+  workspaceScope: WorkspaceScopeSchema,
+  restoration: PlanRestoreSchema,
+  patch: z.union([RestorePatchSchema, z.literal("")]),
+}).strict().refine(({ restoration, workspaceScope }) =>
+  restoration.runAttemptId === workspaceScope.runAttemptId &&
+  restoration.snapshot.workspaceId === workspaceScope.workspaceId &&
+  restoration.snapshot.threadId === workspaceScope.threadId &&
+  workspaceScope.root === "/home/sandbox/checkouts/" + restoration.checkoutId)
+  .refine(({ restoration, patch }) => matchesPatch(restoration, patch), "Invalid saved progress");
+
 const originalReference = OriginalCheckoutScopeSchema.extend({
   sessionId: z.string().regex(/^sess_oc_[0-9]+_[a-f0-9]{16}$/),
   leaseId: z.string().regex(/^lease_[0-9a-f-]{36}$/),

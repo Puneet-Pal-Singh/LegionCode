@@ -5,6 +5,8 @@ import { SavedBuildIntentSchema, savedBuildRequestId, savedPlanLeaseId } from "@
 import { OriginalSearchSchema, type OriginalSearch } from "../schemas/filesystem";
 import { SavedBuildAccessSchema, type SavedBuildAccess, SavedBuildRequestSchema, validateSavedBuild, type SavedBuildRequest } from "../schemas/http-api";
 import { createSandboxId, MAX_SANDBOX_LEASE_TTL_MS, sameWorkspaceScope } from "../ports/SandboxExecutionLease";
+import { restoreWorkspaceBuild } from "../plugins/git/WorkspaceRestore";
+import type { OriginalRestore } from "../schemas/original-restore";
 import { prepareSavedBuild } from "../plugins/git/SavedPlan";
 import { RestoreCommandSchema, RestoreIndexId, restoreIndex, type RestoreCommand } from "../schemas/original-restore";
 import { parseGitIndexTransactionResult } from "@repo/git-service/executor";
@@ -133,6 +135,11 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   private get readyContainer(): Container {
+    if (this.#workspaceRestore?.state === "pending") throw new Error("Workspace restore unconfirmed");
+    return this.#runningContainer;
+  }
+
+  get #runningContainer(): Container {
     this.#assertBootSettled();
     const container = this.container;
     if (this.originalOnly) {
@@ -183,6 +190,60 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         !this.readyContainer.running)
       throw new Error("Ordinary Build reservation unavailable");
     return generation;
+  }
+
+  #workspaceUsers = 0;
+
+  get #workspaceRestore() {
+    return this.ctx.storage.kv.get<{ binding: string; state: "pending" | "verified"; index?: string }>("workspace:restore");
+  }
+
+  async stopWorkspaceRestore(secret: string, proof: string) {
+    if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() || !/^[a-f0-9]{64}$/.test(proof))
+      throw new Error("Workspace restore Stop denied");
+    // A delayed apply cannot outrun Stop, including after actor restart.
+    await this.ctx.storage.put("workspace:stop:" + proof, true);
+  }
+
+  // A pending record survives actor loss. Only the original producer can use
+  // the container until both Git and the session owner confirm completion.
+  async restoreWorkspace(secret: string, sandboxId: string, generation: string, proof: string,
+    runId: string, evidence: OriginalRestore, patch: string, deadline: number, confirm: () => Promise<void>) {
+    if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim())
+      throw new Error("Workspace restore denied");
+    const binding = JSON.stringify([generation, proof, runId, evidence]);
+    const storage = this.ctx.storage;
+    const key = "workspace:restore";
+    let index: string | undefined;
+    await this.withLifecycleLock(async () => {
+      const previous = this.#workspaceRestore;
+      if (this.#workspaceUsers || storage.kv.get("workspace:stop:" + proof) || this.observeBuildReservation(sandboxId) !== generation ||
+          (previous && (previous.binding !== binding || previous.state !== "verified" || !previous.index)))
+        throw new Error("Workspace restore unavailable");
+      index = previous?.index;
+      storage.kv.put(key, { binding, state: "pending" });
+      await storage.sync();
+    });
+    const check = () => {
+      const pending = this.#workspaceRestore;
+      if (pending?.binding !== binding || pending.state !== "pending" ||
+          storage.kv.get("workspace:stop:" + proof) || this.reservation?.generation !== generation || Date.now() >= deadline)
+        throw new Error("Workspace restore custody lost");
+    };
+    const verified = await restoreWorkspaceBuild((argv, options, stdin) => {
+      check();
+      return this.#executeRunning(argv, options ?? {}, undefined, stdin, undefined, check);
+    }, runId, evidence, patch, confirm, index);
+    await confirm();
+    check();
+    storage.kv.put(key, { binding, state: "verified", index: verified });
+    await storage.sync();
+  }
+
+  async #useWorkspace<T>(operation: () => Promise<T>) {
+    this.#workspaceUsers++;
+    try { return await operation(); }
+    finally { this.#workspaceUsers--; }
   }
 
   isRunning(): boolean {
@@ -574,6 +635,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   protected async ensureRunning(instance: "basic" | "lite" = "lite", unrestricted?: boolean): Promise<void> {
     if (this.originalOnly) throw new Error("Original checkout requires explicit start");
+    if (this.#workspaceRestore?.state === "pending") throw new Error("Workspace restore unconfirmed");
     this.#assertBootSettled();
     if (this.container.running && unrestricted === undefined) return;
     await this.withLifecycleLock(async () => {
@@ -706,7 +768,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   ) {
     if (access) this.verifyPlan(access);
     else if (this.originalOnly) throw new Error("Original lease required");
-    return this.#executeRunning(argv, options);
+    return this.#useWorkspace(() => this.#executeRunning(argv, options));
   }
 
   private originalOperation(leaseId: string, generation: string, taskId: string, sequence: number) {
@@ -978,8 +1040,9 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   async #executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>, stdin?: ReadableStream,
-    review?: { access: SavedBuildAccess; startDispatch?: () => void }) {
-    const container = this.readyContainer;
+    review?: { access: SavedBuildAccess; startDispatch?: () => void }, restore?: () => void) {
+    restore?.();
+    const container = restore ? this.#runningContainer : this.readyContainer;
     const env: Record<string, string> = { HOME: "/root", LANG: "C.UTF-8" };
     // Never inject user variables into Git credential handling or trusted preparation helpers.
     if (argv[0] === "bash" && argv[1] === "-lc") {
@@ -1083,11 +1146,13 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString())
       throw new Error("Cloud checkout unavailable");
     const request = CloudFileRequest.parse(input);
-    const process = await this.readyContainer.exec(
-      ["/usr/bin/python3", "-I", "/opt/legioncode/checkout-files.py", root],
-      { stdin: new Response(JSON.stringify(request)).body!, signal: AbortSignal.timeout(10000) },
-    );
-    const result = await process.output();
+    const result = await this.#useWorkspace(async () => {
+      const process = await this.readyContainer.exec(
+        ["/usr/bin/python3", "-I", "/opt/legioncode/checkout-files.py", root],
+        { stdin: new Response(JSON.stringify(request)).body!, signal: AbortSignal.timeout(10000) },
+      );
+      return process.output();
+    });
     if (access && "kind" in access) this.verifyBuild(access);
     if (result.exitCode !== 0) throw new Error("Cloud file operation failed");
     return CloudFileResult.parse(JSON.parse(new TextDecoder().decode(result.stdout)));
@@ -1102,7 +1167,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   async writeFile(path: string, content: string, access?: PlanAccess): Promise<void> {
     this.#checkAccess(access);
     // Files only operate on a prepared workspace. A lost draft must fail closed.
-    await new Files(this.readyContainer).writeFile(path, content);
+    await this.#useWorkspace(() => new Files(this.readyContainer).writeFile(path, content));
   }
 
   private environmentStorage(owner: string) {
