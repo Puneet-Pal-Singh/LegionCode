@@ -7,7 +7,7 @@ import { NativeFilesystemBridge } from "@legioncode/execution-engine/runtime/des
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { LocalWorkspaceExecutionBinding, LocalWorkspaceFilesystemBinding, LocalWorkspaceService } from "../local-workspace.js";
 import type { LocalSkillsParams, LocalSkillsResult, SkillSummary } from "./contract.js";
-import { appSkills } from "./builtins.js";
+import { appSkills } from "@repo/platform-protocol/app-skills";
 import { discoverSkills, readSkill, redactHome } from "./discovery.js";
 
 type Catalog = Awaited<ReturnType<typeof discoverSkills>>;

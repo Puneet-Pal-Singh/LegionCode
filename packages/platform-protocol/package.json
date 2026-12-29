@@ -12,6 +12,7 @@
     }
   },
   "exports": {
+    "./app-skills": "./src/skills/app/index.ts",
     "./skills": "./src/skills/index.ts",
     "./cloud-skills": "./src/skills/cloud/index.ts",
     ".": "./src/index.ts",
@@ -32,9 +33,10 @@
     "./private/runtime-credential-reference": "./src/private/runtime-credential-reference.ts"
   },
   "scripts": {
-    "build": "tsc",
+    "postinstall": "node bundle-skills.mjs",
+    "build": "node bundle-skills.mjs && tsc",
     "lint": "eslint .",
-    "check-types": "tsc --noEmit",
+    "check-types": "node bundle-skills.mjs && tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {

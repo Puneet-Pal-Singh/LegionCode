@@ -66,3 +66,6 @@ local/
 tasks/
 /docs/
 plans/
+
+# Bundled skill documents
+/packages/platform-protocol/src/skills/*/catalog.generated.ts
