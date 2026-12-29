@@ -17,13 +17,3 @@
     scrollbar-width: none;  /* Firefox */
   }
 }
-
-@media (prefers-reduced-motion: no-preference) {
-  .desktop-chip {
-    animation: lift-chip 1.2s cubic-bezier(.2,.8,.2,1) both;
-  }
-  @keyframes lift-chip {
-    from { transform: translateY(28px); }
-    to { transform: translateY(0); }
-  }
-}
