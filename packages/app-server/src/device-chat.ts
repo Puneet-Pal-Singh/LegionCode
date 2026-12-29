@@ -57,6 +57,7 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
   const input = new NativeUserInput(lifecycle, signal);
   const pair = launch ? childChatRequest(prompt) : undefined;
   let settled = false;
+  let stopping = false;
   async function work() {
     binding.assertCurrent();
     signal.throwIfAborted();
@@ -91,7 +92,8 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
         signal.throwIfAborted();
         await lifecycle.complete(answer, item(), () => !signal.aborted);
       } catch {
-        await lifecycle.settleAbortedChat(cancel.signal.aborted ? { status: "interrupted" } : { status: "failed", failure: {
+        stopping = cancel.signal.aborted;
+        await lifecycle.settleAbortedChat(stopping ? { status: "interrupted" } : { status: "failed", failure: {
           code: "worker_unavailable", retryable: false, correlationId: null, details: {},
           message: signal.aborted ? "Local chat timed out or lost project access."
             : "Local agent could not complete the task. Check the CLI sign-in and selected model.",
@@ -102,6 +104,12 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
     async interrupt(id) {
       if (id !== admission.turn.id) throw new Error("Chat changed");
       cancel.abort();
+      // Only after work has unwound. The coordinator serializes retries with
+      // the original answer and Stop, and ignores an already settled turn.
+      if (stopping && !settled) {
+        await lifecycle.settleAbortedChat({ status: "interrupted" });
+        settled = true;
+      }
     },
     async awaitResourceRelease(id) { return settled && id === admission.turn.id; },
     async resolveApproval() { throw new Error("Device chats cannot approve changes"); },

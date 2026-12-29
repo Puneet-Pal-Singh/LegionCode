@@ -26,6 +26,7 @@ export type LocalInterruptionServiceOptions = {
   executor: {
     /** Reject an unowned attempt; never queue Stop for a future execution. */
     interrupt(turnId: TurnId, reason: string): Promise<void>;
+    retryCleanup(identity: LocalInterruptionIdentity): Promise<void>;
   };
 };
 
@@ -66,8 +67,11 @@ export class LocalInterruptionService {
       });
     // A duplicate Stop after restart must read durable truth, not require a live handle.
     const terminal = await this.readTerminal(request);
-    if (terminal) return response(terminal);
     try {
+      if (terminal) {
+        await this.options.executor.retryCleanup(request);
+        return response(terminal);
+      }
       await this.options.executor.interrupt(request.turnId, request.reason);
     } catch (error) {
       // The runtime may have appended the terminal before its acknowledgement failed.

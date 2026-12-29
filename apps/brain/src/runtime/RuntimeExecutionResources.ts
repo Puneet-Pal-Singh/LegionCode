@@ -209,6 +209,11 @@ async function prepareOwnedRuntimeResources(
   });
   const native = authority === "signed";
   assertCanDispatch();
+  // Authority can change after admission. Signed Build has no patch restore
+  // operation, so reject before pinning an environment or issuing a checkout.
+  if (native && payload.input.mode === "build" && payload.resumeSnapshotRef)
+    throw new DomainError("RESUME_WORKSPACE_RESTORE_FAILED",
+      "Saved workspace progress cannot be restored into this Native checkout.", 409, false, payload.correlationId);
   const scope = { userId, sessionId, runId, correlationId: payload.correlationId,
     project: { ...selected, owner: selected.owner, repo: selected.repo } };
   const selection = await resolvePinnedCloudCheckout(env, scope, authority, onPhase);

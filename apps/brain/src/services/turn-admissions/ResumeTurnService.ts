@@ -8,9 +8,9 @@ import {
 } from "@repo/platform-protocol";
 import { PostgresTaskWorkspaceRepository } from "@repo/persistence";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
-import { matchesResumeBase, matchesResumeRepository, verifyPlanEnvironment } from "../../runtime/task-workspaces/CloudCheckout";
+import { matchesResumeBase, matchesResumeRepository, verifyResumeEnvironment } from "../../runtime/task-workspaces/CloudCheckout";
 import { ResumeWorkspaceSnapshotStore } from "../../runtime/task-workspaces/ResumeWorkspaceSnapshotStore";
-import { toRuntimeRunMode } from "../chat/RuntimeRunMode";
+import { toRuntimeRunMode, type RuntimeRunMode } from "../chat/RuntimeRunMode";
 import {
   type AuthorizedWorkspaceRepositoryContext,
 } from "../workspaces/AuthorizedWorkspaceRepositoryContext";
@@ -63,15 +63,17 @@ export class ResumeTurnError extends Error {
 export class ResumeTurnService {
   constructor(private readonly env: Env) {}
 
-  private async checkFreshPlan(input: ResumeTurnInput, ref: ResumeWorkspaceSnapshotRef,
+  private async checkFreshResume(mode: RuntimeRunMode, input: ResumeTurnInput, ref: ResumeWorkspaceSnapshotRef,
     repository: AuthorizedWorkspaceRepositoryContext) {
-    const unavailable = () => new ResumeTurnError("This checkout cannot restore the saved Plan tree.", "resume_snapshot_unavailable");
+    const unavailable = () => new ResumeTurnError(mode === "plan"
+      ? "This checkout cannot restore the saved Plan tree."
+      : "This checkout cannot restore the saved Build workspace.", "resume_snapshot_unavailable");
     const base = await withBrainPersistenceRepository(this.env, this.env.AUTH_TASK_WORKSPACE_REPOSITORY,
       client => new PostgresTaskWorkspaceRepository(client), repo => repo.getBySnapshotId(ref.baseSnapshotId));
     if (!base || !matchesResumeBase(base, ref) ||
         !matchesResumeRepository(base, repository.repositoryOwner, repository.repositoryName)) throw unavailable();
 
-    const ready = await verifyPlanEnvironment(this.env, input.userId, input.sessionId, {
+    const ready = await verifyResumeEnvironment(this.env, mode, input.userId, input.sessionId, {
       owner: repository.repositoryOwner, repo: repository.repositoryName,
     }, base, ref).catch(() => false);
     if (!ready) throw unavailable();
@@ -110,8 +112,9 @@ export class ResumeTurnService {
       env: this.env, userId: input.userId, sessionId: input.sessionId,
       workspaceId: input.workspaceId, preferredBranch: target.run.branch,
     });
+    let mode: RuntimeRunMode;
     try {
-      toRuntimeRunMode(explicitConfiguration.mode ?? target.run.mode);
+      mode = toRuntimeRunMode(explicitConfiguration.mode ?? target.run.mode);
     } catch {
       throw new ResumeTurnError(
         "The interrupted turn uses a run mode that cannot be resumed.",
@@ -161,11 +164,11 @@ export class ResumeTurnService {
       modelId: explicitConfiguration.modelId ?? target.run.modelId,
       branch: target.run.branch,
     };
-    if (configuration.mode === "plan" && resumeSnapshot && repository) {
+    if (resumeSnapshot && repository) {
       // A new continuation consumes the interrupted target. An existing command
       // must still reconcile its original receipt under the admission fingerprint.
       const existing = await withTurnAdmissionRepository(this.env, repo => repo.getByTurnId(input.turnId));
-      if (!existing) await this.checkFreshPlan(input, resumeSnapshot, repository);
+      if (!existing) await this.checkFreshResume(mode, input, resumeSnapshot, repository);
     }
     const fingerprint = await buildResumeFingerprint({
       sourceTurnId: target.admission.turnId,

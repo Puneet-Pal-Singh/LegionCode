@@ -7,7 +7,7 @@ import {
   type UserInputRequest,
   type UserInputResponse,
 } from "@repo/platform-protocol";
-import { RuntimeKernelError } from "./errors.js";
+import { RuntimeKernelError, UserInputConfirmationRequired } from "./errors.js";
 import type { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.js";
 
 /** One live model question per turn. The lifecycle receipt must precede the next model step. */
@@ -17,6 +17,11 @@ export class NativeUserInput {
     form: UserInputRequest;
     resolve: (response: UserInputResponse) => void;
     responding: boolean;
+    confirmation?: {
+      readonly response: UserInputResponse;
+      readonly respondedBy: UserId | null;
+      readonly delivery: UserInputConfirmationRequired;
+    };
   };
 
   constructor(
@@ -54,12 +59,39 @@ export class NativeUserInput {
     }
     const response = normalizeUserInputResponse(pending.form, input);
     pending.responding = true;
-    try {
-      await this.lifecycle.respondUserInput(requestId, response, respondedBy);
+    const active = () => !this.signal.aborted && this.pending === pending;
+    const finish = () => {
+      if (!active())
+        throw new RuntimeKernelError("turn_not_active", "This question is no longer waiting for an answer");
       pending.resolve(response);
+    };
+    try {
+      const prior = pending.confirmation;
+      if (prior) {
+        if (prior.respondedBy !== respondedBy || JSON.stringify(prior.response) !== JSON.stringify(response))
+          throw new RuntimeKernelError("invalid_tool_input", "Another answer awaits confirmation");
+        if (await prior.delivery.confirm(active) === "committed") return;
+        this.signal.throwIfAborted();
+      }
+      await this.lifecycle.respondUserInput(requestId, response, respondedBy);
+      finish();
     } catch (error) {
       pending.responding = false;
-      throw error;
+      if (!(error instanceof UserInputConfirmationRequired)) throw error;
+      if (pending.confirmation) throw pending.confirmation.delivery;
+      // Keep the original normalized answer bound to this wait. Reconciliation
+      // never uses a later submission as the answer or starts a new delivery.
+      const confirmation = new UserInputConfirmationRequired(async stillOwned => {
+        const outcome = await error.confirm(stillOwned);
+        if (pending.confirmation?.delivery === confirmation) {
+          if (!stillOwned() || !active()) throw new RuntimeKernelError("turn_not_active", "Question owner changed");
+          pending.confirmation = undefined;
+          if (outcome === "committed") finish();
+        }
+        return outcome;
+      });
+      pending.confirmation = { response, respondedBy, delivery: confirmation };
+      throw confirmation;
     }
   }
 }
