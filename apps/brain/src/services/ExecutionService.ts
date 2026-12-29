@@ -188,7 +188,7 @@ export class ExecutionService {
       if (plugin === "git" && executionAction === "git_create_pull_request") {
         this.nativeExecutionLifetime.assertDispatchAllowed(operation);
         const result = await this.executeGitCreatePullRequest(payload, scope);
-        operation.receivedResult = true;
+        operation.ordinaryResultReceived = true;
         return result;
       }
 
@@ -418,26 +418,33 @@ export class ExecutionService {
         if (response.status >= 300 && response.status < 400) {
           throw new SecureExecutionContractViolationError("Unexpected secure execution redirect.", response.status);
         }
-        const outcome = await parseSecureExecutionResponse(response, async body => {
-          const candidate = body && typeof body === "object" && "nativeCommandClosure" in body
-            ? body.nativeCommandClosure : undefined;
-          const closure = await this.executionSession.parseNativeClosure?.(candidate, taskId);
-          this.nativeExecutionLifetime.recordClosure(operation, closure);
-        });
+        const { outcome, receipt } = await parseSecureExecutionResponse(response);
         if (outcome) {
-          if (outcome.taskId !== taskId || outcome.leaseId !== executionSession.lease.leaseId) {
+          if (outcome.taskId !== taskId || outcome.leaseId !== executionSession.lease.leaseId ||
+              (marked && outcome.correlationId !== executionSession.lease.correlationId)) {
             throw new SecureExecutionContractViolationError(
-              "Secure execution response did not match the requested task and lease.",
+              "Secure execution response did not match the requested task, lease or correlation.",
               response.status,
             );
           }
-          if (marked && outcome.status === "failure" && operation.closure?.state !== "settled") {
-            throw new SecureExecutionContractViolationError(
-              "Native tool failure did not include a settled command receipt.",
-              response.status,
-            );
+          if (!marked) {
+            operation.ordinaryResultReceived = true;
+          } else if (outcome.status !== "sandbox_unavailable") {
+            if (response.status === 503 || outcome.error?.code === "NATIVE_COMMAND_CLOSURE_UNKNOWN") {
+              throw new SecureExecutionContractViolationError(
+                "Native task result contradicts the unavailable command scope.",
+                response.status,
+              );
+            }
+            const closure = await this.executionSession.parseNativeClosure?.(receipt, taskId);
+            if ((outcome.status === "success" || outcome.status === "failure") && closure?.state !== "settled") {
+              throw new SecureExecutionContractViolationError(
+                "Native tool result did not include a settled command receipt.",
+                response.status,
+              );
+            }
+            this.nativeExecutionLifetime.recordClosure(operation, closure);
           }
-          operation.receivedResult = true;
         }
         return { response, outcome };
       });
@@ -481,6 +488,7 @@ export class ExecutionService {
             }
           })()
         : await request;
+      if (marked && operation.cancelled) throw new DOMException("Run was cancelled", "AbortError");
       const { response: res, outcome: executionResult } = observed;
       if (!res.ok) {
         const expectedBootstrapMiss =
@@ -717,23 +725,20 @@ function createExecutionTaskId(plugin: string, action: string): string {
 
 async function parseSecureExecutionResponse(
   response: Awaited<ReturnType<Env["SECURE_API"]["fetch"]>>,
-  onBody?: (body: unknown) => Promise<void>,
-): Promise<SecureExecutionTaskResponse | null> {
+): Promise<{ outcome: SecureExecutionTaskResponse | null; receipt?: unknown }> {
   const text = await response.text();
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    return null;
+    return { outcome: null };
   }
 
-  await onBody?.(body);
   const outcome = parseSecureExecutionOutcome(body);
-  if (outcome && !response.ok && outcome.status !== "success") {
-    return outcome;
-  }
-  if (outcome && response.ok && outcome.status === "success") {
-    return outcome;
+  if (outcome && response.ok === (outcome.status === "success")) {
+    const receipt = body && typeof body === "object" && "nativeCommandClosure" in body
+      ? body.nativeCommandClosure : undefined;
+    return { outcome, receipt };
   }
   if (outcome && response.ok) {
     throw new SecureExecutionContractViolationError(
@@ -741,7 +746,7 @@ async function parseSecureExecutionResponse(
       response.status,
     );
   }
-  return null;
+  return { outcome: null };
 }
 
 function toLegacyExecutionResult(
