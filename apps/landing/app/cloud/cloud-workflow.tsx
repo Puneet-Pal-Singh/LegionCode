@@ -51,7 +51,7 @@ export default function CloudWorkflow() {
         className="sticky grid items-center gap-7 md:grid-cols-[1.2fr_1fr] lg:grid-cols-[1.4fr_1fr] lg:gap-14"
       >
         <CloudWindow active={stage.scene} />
-        <div>
+        <div className="cloud-tabs grid lg:block">
           <h2 className="mb-5 text-sm font-medium text-zinc-400">
             Try the Cloud workflow
           </h2>
@@ -70,7 +70,7 @@ export default function CloudWorkflow() {
           {stages.map(({ title, body, guide }, i) => (
             <div
               key={title}
-              className={`lg:border-t lg:border-white/15 lg:last:border-b ${index === i ? "" : "hidden lg:block"}`}
+              className={`cloud-option max-lg:col-start-1 max-lg:row-start-3 lg:border-t lg:border-white/15 lg:last:border-b ${index === i ? "" : "max-lg:invisible"}`}
             >
               <button
                 aria-expanded={index === i}
@@ -87,21 +87,26 @@ export default function CloudWorkflow() {
               </button>
               <div
                 id={`stage-${i}`}
-                hidden={index !== i}
-                className="pb-5 lg:pl-8"
+                aria-hidden={index !== i}
+                inert={index !== i}
+                className="cloud-copy"
               >
-                <h3 className="mb-2 text-xl font-medium tracking-tight lg:hidden">
-                  {title}
-                </h3>
-                <p className="text-[15px] leading-relaxed text-zinc-400">
-                  {body}
-                </p>
-                <a
-                  href={`/docs/${guide}`}
-                  className="mt-4 inline-block text-sm text-blue-200 hover:underline"
-                >
-                  Read the guide →
-                </a>
+                <div className="overflow-hidden">
+                  <div className="pb-5 lg:pl-8">
+                    <h3 className="mb-2 text-xl font-medium tracking-tight lg:hidden">
+                      {title}
+                    </h3>
+                    <p className="text-[15px] leading-relaxed text-zinc-400">
+                      {body}
+                    </p>
+                    <a
+                      href={`/docs/${guide}`}
+                      className="mt-4 inline-block text-sm text-blue-200 hover:underline"
+                    >
+                      Read the guide →
+                    </a>
+                  </div>
+                </div>
               </div>
             </div>
           ))}

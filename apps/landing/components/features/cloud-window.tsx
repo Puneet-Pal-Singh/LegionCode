@@ -260,9 +260,9 @@ function PatchReview() {
 const scenes = [CloudChat, Sandboxes, Environment, PatchReview];
 
 export function CloudWindow({ active = 0 }: { active?: number }) {
-  const [replay, setReplay] = useState(0);
+  const [replays, setReplays] = useState<number[]>([]);
   const frame = useRef<HTMLDivElement>(null);
-  const Scene = scenes[active];
+
   useEffect(() => {
     const element = frame.current;
     if (!element) return;
@@ -303,7 +303,11 @@ export function CloudWindow({ active = 0 }: { active?: number }) {
           </div>
           <button
             type="button"
-            onClick={() => setReplay((value) => value + 1)}
+            onClick={() =>
+              setReplays((counts) =>
+                scenes.map((_, i) => (counts[i] ?? 0) + Number(i === active)),
+              )
+            }
             aria-label="Replay Cloud demo"
             title="Replay Cloud demo"
             className="cursor-pointer rounded-md p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white"
@@ -311,11 +315,17 @@ export function CloudWindow({ active = 0 }: { active?: number }) {
             <RotateCcw size={14} />
           </button>
         </div>
-        <div
-          key={active + "-" + replay}
-          className="cloud-view flex min-h-[304px] flex-col gap-4 px-4 py-5 sm:px-6"
-        >
-          <Scene />
+        {/* Keep the chrome fixed to the tallest scene and preserve completed actions. */}
+        <div className="grid">
+          {scenes.map((Scene, i) => (
+            <div
+              key={i + "-" + (replays[i] ?? 0)}
+              inert={active !== i}
+              className="cloud-view col-start-1 row-start-1 flex min-h-[304px] min-w-0 flex-col gap-4 px-4 py-5 sm:px-6"
+            >
+              <Scene />
+            </div>
+          ))}
         </div>
       </div>
     </div>

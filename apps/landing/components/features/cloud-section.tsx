@@ -17,7 +17,7 @@ const views = [
   },
   {
     title: "Reusable cloud environments",
-    copy: "Configure your repositories, dependencies and environment variables once. Start new tasks with everything your agents need already in place.",
+    copy: "Set up repositories, install scripts and environment variables once. Reuse that setup for every new task.",
     Icon: Settings2,
   },
 ];
