@@ -58,6 +58,8 @@ import {
 
 type RuntimeStub = Record<string, unknown> & Partial<Pick<AgentRuntime,
   | "observeBuildReservation"
+  | "restoreWorkspace"
+  | "stopWorkspaceRestore"
   | "getNativeCheckoutQualifiedGitIdentity"
   | "getNativeCheckoutReadyEvidence"
   | "bootstrapNativeCheckout"
@@ -1372,6 +1374,31 @@ export async function handleExecuteTask(
         "WORKSPACE_SCOPE_MISMATCH",
         409,
       );
+    }
+
+    const operation = validation.data.params.action;
+    if (operation === "workspace_restore" || operation === "workspace_restore_stop") {
+      const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
+      if (denied) return denied;
+      const proof = request.headers.get(BUILD_RESERVATION);
+      const { lease, token, expiresAt } = auth.session;
+      if (!proof || !buildProofPattern.test(proof) || !borrowedLease || original ||
+          hasExecutionDomain(auth.session) || auth.session.planAccess || validation.data.action !== "git.execute" ||
+          validation.data.retryable || !runtime.restoreWorkspace || !runtime.stopWorkspaceRestore)
+        return buildUnavailable();
+      try {
+        if (operation === "workspace_restore_stop") {
+          await runtime.stopWorkspaceRestore(sessionId, lease, token, expiresAt, proof);
+          return new Response(null, { status: 204 });
+        }
+        request.signal.throwIfAborted();
+        const treeSha = await runtime.restoreWorkspace(sessionId, lease, token, expiresAt, proof, validation.data.params);
+        if (!currentBuildProof(auth.session, await buildProof(request, runtime, sessionId, auth.session), proof))
+          return buildUnavailable();
+        return jsonResponse({ taskId: validation.data.taskId, leaseId: lease.leaseId, treeSha }, 200, buildHeaders(proof));
+      } catch {
+        return buildUnavailable();
+      }
     }
 
     // Opt in only for an authenticated final status on an already running
