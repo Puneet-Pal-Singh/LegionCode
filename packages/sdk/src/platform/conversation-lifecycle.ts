@@ -30,7 +30,11 @@ export function matchesNativeReceiptSelection(
 export type HostedReceiptProjection = {
   readonly terminalEventId: string;
   readonly scope: ConversationScope;
-} & ({ readonly summary: NativeReceiptSummary } | { readonly error: NonNullable<ReplayLifecycleEventsResponse["nativeReceiptError"]> });
+} & (
+  // A settled interrupted replay can have no measurements. Pending reads publish nothing.
+  | { readonly summary: NativeReceiptSummary | null }
+  | { readonly error: NonNullable<ReplayLifecycleEventsResponse["nativeReceiptError"]> }
+);
 
 export interface ConversationLifecycleProjectionBindings {
   readonly hostedReceipts?: {
@@ -136,6 +140,8 @@ export async function followConversationLifecycleProjection(
           if (page.nativeReceiptError) receipts.publish({ ...key, error: page.nativeReceiptError });
           else if (summary && matchesNativeReceiptSelection(summary, input.turnId, selection.data)) {
             receipts.publish({ ...key, summary });
+          } else if (!summary && receiptPageComplete && terminal.type === "turn.interrupted") {
+            receipts.publish({ ...key, summary: null });
           }
         },
       };
