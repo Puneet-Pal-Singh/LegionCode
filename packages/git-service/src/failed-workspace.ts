@@ -69,8 +69,15 @@ function edition(treeSha) {
   if (names.length) requireSafe(!git(["check-ignore", "--no-index", "-z", "--stdin"], scratch, names.join("\0") + "\0", true));
   const patch = git(["diff", "--no-ext-diff", "--no-textconv", "--full-index", "--no-renames", base, treeSha]);
   requireSafe(!/^(Binary files |GIT binary patch|.* 1[26]0000\b)/m.test(patch));
+  // Inside a hunk, even lines starting with --- or +++ are file content.
+  let inHunk = false;
+  const content = patch.split("\n").filter(line => {
+    if (line.startsWith("diff --git ")) inHunk = false;
+    if (line.startsWith("@@ ")) inHunk = true;
+    return inHunk && /^[ +\-]/.test(line);
+  });
   requireSafe(!/PRIVATE KEY|bearer\s+\S+|:\/\/[^\s/]+:[^\s/]+@|(?:password|passwd|secret|token|api[_-]?key|authorization|credential|access[_-]?key|cookie)\s*["']?\s*[:=]|[a-z0-9+/_=-]{32,}/im.test(
-    patch.split("\n").filter(line => /^[ +\-]/.test(line)).join("\n")));
+    content.join("\n")));
   git(["read-tree", base]);
   if (patch) git(["apply", "--cached", "--whitespace=nowarn", "-"], scratch, patch);
   requireSafe(git(["write-tree"]) === treeSha + "\n");
