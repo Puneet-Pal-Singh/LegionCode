@@ -1,6 +1,6 @@
 import type { LifecycleEventStore } from "@repo/persistence";
 import type { TaskCheckout, TurnId } from "@repo/platform-protocol";
-import type { FailedWorkspaceCapture } from "@repo/worker-protocol/private/failed-workspace";
+import type { FailedWorkspaceCapture } from "../secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
 import { sameCheckout } from "../../runtime/task-workspaces/CloudCheckout";
 import { readArtifactCheckout, readAuthorizedScope } from "./HostedTurnDiffReader";

@@ -1,4 +1,4 @@
-import { SAVED_PLAN_PATH, SavedPlanIntentSchema, SavedPlanReceiptSchema, SavedPlanReservationSchema, savedPlanLeaseId, savedPlanCheckoutId, savedPlanRequestId,
+import { FailedWorkspaceCaptureSchema, SAVED_PLAN_PATH, SavedPlanIntentSchema, SavedPlanReceiptSchema, SavedPlanReservationSchema, savedPlanLeaseId, savedPlanCheckoutId, savedPlanRequestId,
   type SavedPlanIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import { CLOUD_FILESYSTEM_PATH, type CloudFilesystemRequest } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -26,6 +26,7 @@ import {
   TaskCheckoutIdSchema,
   type LeaseId,
   type TaskCheckoutId,
+  type TaskCheckout,
 } from "@repo/platform-protocol";
 import { z } from "zod";
 import { GIT_STATUS_TIMEOUT_MS } from "../gitExecutionTimeouts";
@@ -39,6 +40,11 @@ import {
 } from "../../core/security/LogSanitizer";
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
 import { parseNativeCommandClosure, type NativeCommandClosure } from "@repo/shared-types/native-command-closure";
+
+export function parseFailedWorkspaceCapture(input: unknown) {
+  return FailedWorkspaceCaptureSchema.parse(input);
+}
+export type FailedWorkspaceCapture = ReturnType<typeof parseFailedWorkspaceCapture>;
 
 const buildReservationHeader = "X-Build-Reservation";
 const buildReservationPattern = /^[0-9a-f]{64}$/;
@@ -352,6 +358,38 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         result.correlationId !== session.lease.correlationId)
       throw new Error("Build status unavailable");
     return { proof, output: result.output };
+  }
+
+  async captureFailedBuild(checkout: TaskCheckout, baseCommitSha: string, proof: string, signal?: AbortSignal) {
+    const secret = this.requireInternalSecret();
+    const session = await this.borrowBuild(proof, signal);
+    const { leaseId, sandboxId, generation } = checkout;
+    if (session.nativeSandboxBinding || session.lease.executionDomainDigest ||
+        session.sessionId !== checkout.secureSessionId || session.lease.leaseId !== leaseId ||
+        session.lease.sandboxId !== sandboxId || session.lease.generation !== generation ||
+        checkout.status !== "active" || !(session.expiresAt > Date.now()))
+      throw new Error("Original Build unavailable");
+    const taskId = crypto.randomUUID();
+    const timeout = AbortSignal.timeout(30_000);
+    const stop = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    stop.throwIfAborted();
+    const response = await this.env.SECURE_API.fetch(`http://internal/api/v1/execute?session=${encodeURIComponent(this.brainSessionId)}`, {
+      method: "POST", redirect: "manual", signal: stop as import("@cloudflare/workers-types").AbortSignal,
+      headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json",
+        "X-Internal-Runtime-Secret": secret, [buildReservationHeader]: proof },
+      body: JSON.stringify({ sessionId: session.sessionId, taskId, action: "git.execute",
+        borrowedLease: { leaseId, sandboxId, generation },
+        params: { action: "capture_failed_build", workspaceScope: this.workspaceScope,
+          checkoutId: checkout.checkoutId, baseCommitSha, baseTreeSha: checkout.startTreeId } }),
+    });
+    if (response.status !== 200 || response.redirected || response.headers.get(buildReservationHeader) !== proof)
+      throw new Error("Build capture unavailable");
+    const { capture } = z.object({ taskId: z.literal(taskId), leaseId: z.literal(leaseId),
+      capture: FailedWorkspaceCaptureSchema }).strict().parse(await response.json());
+    stop.throwIfAborted();
+    if (capture.baseCommitSha !== baseCommitSha || capture.baseTreeSha !== checkout.startTreeId)
+      throw new Error("Build capture base changed");
+    return capture;
   }
 
   borrowBuild(proof: string, signal?: AbortSignal): Promise<SecureExecutionSessionHandle> {

@@ -1,5 +1,6 @@
 import type { R2Bucket } from "@cloudflare/workers-types";
-import { FAILED_WORKSPACE_BYTES, FailedWorkspaceCaptureSchema, type FailedWorkspaceCapture } from "@repo/worker-protocol/private/failed-workspace";
+import { parseFailedWorkspaceCapture, type FailedWorkspaceCapture } from "../secure-execution/SecureExecutionSessionClient";
+import { MAX_RUNTIME_TURN_ARTIFACT_BYTES } from "./EditArtifactObjectStore";
 import type { TaskCheckout } from "@repo/platform-protocol";
 import { z } from "zod";
 import { sha256Hex } from "./EditArtifactStorageBackend";
@@ -10,7 +11,7 @@ const envelope = z.object({
   version: z.literal(1),
   binding: z.string().regex(/^[0-9a-f]{64}$/),
   capturedAt: z.string().datetime(),
-  capture: FailedWorkspaceCaptureSchema,
+  capture: z.unknown().transform(parseFailedWorkspaceCapture),
 }).strict();
 
 export interface FailedWorkspaceScope {
@@ -49,7 +50,7 @@ export class FailedWorkspaceStore {
     const capturedAt = new Date().toISOString();
     const record = envelope.parse({ version: 1, binding, capturedAt, capture });
     const body = JSON.stringify(record);
-    if (encoder.encode(body).length > FAILED_WORKSPACE_BYTES) throw unavailable();
+    if (encoder.encode(body).length > MAX_RUNTIME_TURN_ARTIFACT_BYTES) throw unavailable();
     const sha256 = await sha256Hex(body);
     try {
       await this.bucket.put(key, body, {
@@ -69,7 +70,7 @@ export class FailedWorkspaceStore {
     const object = await this.bucket.get(key);
     if (!object) return null;
     const metadata = object.customMetadata;
-    if (object.key !== key || metadata?.binding !== binding || object.size > FAILED_WORKSPACE_BYTES ||
+    if (object.key !== key || metadata?.binding !== binding || object.size > MAX_RUNTIME_TURN_ARTIFACT_BYTES ||
         !metadata.capturedAt || !metadata.sha256 || object.checksums.toJSON().sha256 !== metadata.sha256) throw unavailable();
     const bytes = await object.arrayBuffer();
     const body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
