@@ -53,12 +53,53 @@ export interface InternalRuntimeEventEnvelope {
 
 /** Scrub complete command text before display clipping or log chunking. */
 export function redactStructuredCommandOutput(text: string): string {
-  return text
-    .replace(
-      /("(?:password|cookie|set-cookie)"\s*:\s*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"?|[^\s,}\]]+)/giu,
-      '$1"[REDACTED]"',
-    )
-    .replace(/(cookie[ \t]*:)[^\r\n]*/giu, "$1 [REDACTED]");
+  const field = /"(?:password|cookie|set-cookie)"|cookie/giu;
+  const parts: string[] = [];
+  let copied = 0;
+  for (let match = field.exec(text); match; match = field.exec(text)) {
+    const json = match[0].startsWith('"');
+    const space = json ? /\s/ : /[ \t]/;
+    let start = field.lastIndex;
+    while (start < text.length && space.test(text[start]!)) start++;
+    if (text[start] !== ":") continue;
+    start++;
+    if (json) {
+      while (start < text.length && /\s/.test(text[start]!)) start++;
+    }
+    parts.push(text.slice(copied, start), json ? '"[REDACTED]"' : " [REDACTED]");
+    if (json) {
+      copied = jsonValueEnd(text, start);
+    } else {
+      copied = start;
+      while (copied < text.length && text[copied] !== "\r" && text[copied] !== "\n") copied++;
+    }
+    field.lastIndex = copied;
+  }
+  return parts.length ? parts.join("") + text.slice(copied) : text;
+}
+
+// Skip a whole value once, without recursion or parsing the surrounding log.
+// If a string or container is cut short, withhold the remaining fragment.
+function jsonValueEnd(text: string, start: number): number {
+  let depth = 0;
+  let quoted = false;
+  for (let i = start; i < text.length; i++) {
+    const char = text[i]!;
+    if (quoted) {
+      if (char === "\\") i++;
+      else if (char === '"') {
+        quoted = false;
+        if (depth === 0) return i + 1;
+      }
+    } else if (char === '"') quoted = true;
+    else if (char === "[" || char === "{") depth++;
+    else if (char === "]" || char === "}") {
+      if (depth === 0) return i;
+      depth--;
+      if (depth === 0) return i + 1;
+    } else if (depth === 0 && /[\s,]/.test(char)) return i;
+  }
+  return text.length;
 }
 
 export function buildRuntimeEventSignatureBase(
