@@ -115,8 +115,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     history.refreshMessages(controller.signal);
     return () => controller.abort();
   }, [identity, liveTurn, admittedDraft, activeProjection?.inputSequence, history.historyReady]);
-  const selectedProjection = useRef(activeProjection);
-  selectedProjection.current = activeProjection;
+  const selectedProjection = useRef(live.readCurrentProjection);
+  selectedProjection.current = live.readCurrentProjection;
   const selectedContext = useRef(history.workspaceContext);
   selectedContext.current = history.workspaceContext;
   const projections = useMemo(() => mergeLifecycleProjections(history.projections, {}, activeProjection),
@@ -125,10 +125,11 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   const recovery = recoveryObserver.recovery;
   const readerStopped = useRef(false);
   readerStopped.current = Boolean(live.error || recovery);
-  // Both Stop paths leave settlement and the transcript refresh to the live reader.
+  // The Stop follower can observe settlement before the selected reader projects it.
+  const canRetryReader = (selected: ConversationScope) =>
+    sameConversationScope(recoveryObserver.selectedScope, selected) && !selectedProjection.current()?.terminal;
   const resumeAfterStop = (selected: ConversationScope) => {
-    if (readerStopped.current && sameConversationScope(recoveryObserver.selectedScope, selected) &&
-        !recoveryObserver.hasObservedTerminal(identity, selected)) live.retry();
+    if (readerStopped.current && canRetryReader(selected)) live.retry();
   };
   // Only the canonical history reader can confirm a durable source message.
   // Optimistic rows below may already carry reserved identity and are not receipts.
@@ -330,7 +331,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
               throw new Error("The hosted task changed before command dispatch.");
           }), attempt: acquired, request,
           onAcknowledgement: () => {
-            if (active(captured) && !recoveryObserver.hasObservedTerminal(identity, reserved)) live.retry();
+            if (active(captured) && canRetryReader(reserved)) live.retry();
           },
         });
       },
@@ -364,9 +365,9 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         return outcome;
       }
       // A late submission response must not replace a reader draining receipts.
-      if (outcome.scope && recoveryObserver.hasObservedTerminal(identity, outcome.scope)) return outcome;
+      if (outcome.scope && !canRetryReader(outcome.scope)) return outcome;
       if (confirmed || outcome.scope) history.reload();
-      live.retry();
+      if (outcome.scope) live.retry();
       return outcome;
     }).finally(() => { if (active(captured)) command.current = null; });
     command.current = operation;
@@ -419,7 +420,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       !approval || activeProjection?.terminal || approval.approvalId !== decision.approvalId) {
       throw new Error("Read the current hosted approval before deciding it.");
     }
-    if (selectedProjection.current?.terminal || selectedProjection.current?.pendingApproval?.approvalId !== decision.approvalId) {
+    const projected = selectedProjection.current();
+    if (projected?.terminal || projected?.pendingApproval?.approvalId !== decision.approvalId) {
       throw new Error("The hosted approval changed before this decision.");
     }
     const chosen = Object.freeze({ ...decision });
@@ -444,7 +446,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     if (chosen.decision === "approved" && approval.metadata?.toolName === "git_commit") {
       const review = CommitReviewSchema.parse(approval.metadata.commitReview);
       if (review.approvalId !== chosen.approvalId || review.expiresAt <= Date.now() || !commitReview?.acknowledgment ||
-          review.nonce !== CommitReviewSchema.parse(selectedProjection.current?.pendingApproval?.metadata?.commitReview).nonce)
+          review.nonce !== CommitReviewSchema.parse(projected.pendingApproval.metadata?.commitReview).nonce)
         throw new Error("Commit review changed or expired.");
       reason = commitReview.acknowledgment;
     }
@@ -461,13 +463,11 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         receipt.itemId !== approval.itemId || receipt.payload.grantScope !== (chosen.grantScope === "once" ? undefined : chosen.grantScope)) {
         throw new Error("Approval receipt belongs to another hosted request.");
       }
-      live.retry();
     }).catch((error: unknown) => {
-      if (active(captured)) {
-        if (approvalCommand.current === capturedCommand) approvalCommand.current = null;
-        live.retry();
-      }
+      if (active(captured) && approvalCommand.current === capturedCommand) approvalCommand.current = null;
       throw error;
+    }).finally(() => {
+      if (active(captured) && canRetryReader(selected)) live.retry();
     });
     capturedCommand = { decision: chosen, operation };
     approvalCommand.current = capturedCommand;
