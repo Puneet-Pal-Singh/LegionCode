@@ -5,10 +5,49 @@ import {
   NativeReceiptSummarySchema, ReplayLifecycleEventsRequestSchema, ReplayLifecycleEventsResponseSchema,
   runIdFromTurnId, type ReplayLifecycleEventsResponse,
 } from "@repo/platform-protocol";
+import type { NativeProviderBindingScope } from "@repo/persistence";
 import type { Env } from "../types/ai";
 import { runEngineJsonResponse } from "./RunEngineHttpResponse";
 
 export const RECEIPT_SELECTION_HEADER = "x-legioncode-receipt-selection";
+
+// Activation-local signals only. A replay must never start or fence provider work.
+const drains = new WeakMap<object, Map<string, AbortSignal>>();
+function drainKey(scope: Pick<NativeProviderBindingScope, "sessionId" | "threadId" | "turnId" | "runAttemptId">) {
+  return JSON.stringify([scope.sessionId, scope.threadId, scope.turnId, scope.runAttemptId]);
+}
+
+export function trackProviderDrain(ctx: object, scope: NativeProviderBindingScope, drain: () => Promise<void>) {
+  const attempts = drains.get(ctx) ?? new Map<string, AbortSignal>();
+  drains.set(ctx, attempts);
+  const key = drainKey(scope);
+  const done = new AbortController();
+  attempts.set(key, done.signal);
+  return async () => {
+    try {
+      await drain();
+      done.abort(true);
+    } finally {
+      if (attempts.get(key) === done.signal) attempts.delete(key);
+      if (!done.signal.aborted) done.abort(false);
+    }
+  };
+}
+
+function waitForDrain(done: AbortSignal, cancelled: AbortSignal): Promise<boolean> {
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      cancelled.removeEventListener("abort", finish);
+      done.removeEventListener("abort", finish);
+      resolve(done.reason === true && !cancelled.aborted);
+    };
+    const timer = setTimeout(finish, 3_000);
+    done.addEventListener("abort", finish);
+    cancelled.addEventListener("abort", finish);
+    if (done.aborted || cancelled.aborted) finish();
+  });
+}
 
 // The existing storage API returns one complete run value. Bound work after that single read.
 const MAX_RECEIPT_ROWS = 1_000;
@@ -46,6 +85,13 @@ export async function projectNativeReceipts(
   const runId = runIdFromTurnId(turnId);
   const unavailable = (nativeReceiptError: NonNullable<ReplayLifecycleEventsResponse["nativeReceiptError"]>) =>
     runEngineJsonResponse(request, env, { ...page, nativeReceiptError });
+  const { terminalEventId, ...selection } = receiptSelection;
+  if (terminalEventId && last.eventId !== terminalEventId) return unavailable("read_failed");
+  const pending = drains.get(ctx)?.get(drainKey({ ...selection, turnId }));
+  if (pending) {
+    if (!terminalEventId) return runEngineJsonResponse(request, env, { ...page, nativeReceiptsPending: true });
+    if (!await waitForDrain(pending, request.signal)) return unavailable("read_failed");
+  }
   let events: CostEvent[];
   try {
     events = await new CostLedger(ctx).getEvents(runId);
@@ -83,7 +129,7 @@ export async function projectNativeReceipts(
   }
   if (!receiptCount) return runEngineJsonResponse(request, env, page);
   const summary = NativeReceiptSummarySchema.safeParse({
-    ...receiptSelection, turnId, receiptCount, promptTokens, completionTokens,
+    ...selection, turnId, receiptCount, promptTokens, completionTokens,
     cachedInputTokens, cacheWriteTokens, reasoningTokens, costUsd,
   });
   if (!summary.success) return unavailable("invalid_measurement");

@@ -154,7 +154,7 @@ async function replay(
         ReplayLifecycleEventsResponseSchema,
       );
       const summary = page.nativeReceipts;
-      if (!before?.eligible && (summary || page.nativeReceiptError)) throw notFound("Run not found");
+      if (!before?.eligible && (summary || page.nativeReceiptError || page.nativeReceiptsPending)) throw notFound("Run not found");
       const after = selection && await authorizeReceiptReplay(request, env, userId, params.turnId, selection);
       if (selection && after) {
         if (before?.eligible && (!after.eligible || after.admission.workspaceId !== before.admission.workspaceId ||
@@ -165,6 +165,13 @@ async function replay(
         if (summary && (summary.turnId !== params.turnId || summary.sessionId !== selection.sessionId ||
             summary.threadId !== selection.threadId || summary.runAttemptId !== selection.runAttemptId)) {
           throw notFound("Run not found");
+        }
+        // Settlement may have committed with this terminal after the first check.
+        // Let the reader publish it before requesting accounting for just that event.
+        const last = page.events.at(-1);
+        if (!before?.eligible && after.eligible && last &&
+            (last.type === "turn.completed" || last.type === "turn.failed" || last.type === "turn.interrupted")) {
+          return { page: { ...page, nativeReceiptsPending: true as const }, verified: after };
         }
       }
       return { page, verified: after };
