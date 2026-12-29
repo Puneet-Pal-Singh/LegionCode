@@ -51,6 +51,16 @@ export interface InternalRuntimeEventEnvelope {
   payload: JsonValue;
 }
 
+/** Scrub complete command text before display clipping or log chunking. */
+export function redactStructuredCommandOutput(text: string): string {
+  return text
+    .replace(
+      /("(?:password|cookie|set-cookie)"\s*:\s*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"?|[^\s,}\]]+)/giu,
+      '$1"[REDACTED]"',
+    )
+    .replace(/(cookie[ \t]*:)[^\r\n]*/giu, "$1 [REDACTED]");
+}
+
 export function buildRuntimeEventSignatureBase(
   timestamp: string,
   rawBody: string,
