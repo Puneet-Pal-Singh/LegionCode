@@ -98,6 +98,7 @@ const PublicErrorDetailsSchema = z.object({
 // errors. Only closed classifications and bounded process facts survive replay.
 const CommandDetails = z.object({
   reason: z.enum(["github_pr_unconfirmed", "git_commit_indeterminate", "git_review_unavailable", "git_output_too_large", "git_read_failed", "executable_missing",
+    "mcp_call_not_started", "mcp_call_unconfirmed",
     "executable_unavailable", "command_setup_failed", "command_cleanup_failed",
     "no_matches", "subprocess_unavailable", "command_exited", "command_signalled",
     "command_deadline"]).optional(),
@@ -111,6 +112,8 @@ const CommandDetails = z.object({
 
 function commandFailureMessage(details: NonNullable<ProtocolError["details"]>): string {
   switch (details.reason) {
+    case "mcp_call_not_started": return "The MCP call did not start. Check the selected tool and its approval before trying again.";
+    case "mcp_call_unconfirmed": return "The MCP call may have taken effect. Check the connected service for the result before trying again. Do not retry automatically.";
     case "git_review_unavailable": return "Commit review unavailable. Exclude sensitive paths, then verify HEAD, author and fully staged UTF-8 files. Select fewer files if the complete escaped review exceeds 5 MB.";
     case "git_commit_indeterminate": return "Commit unconfirmed. Inspect HEAD and staging before a new review. Do not retry automatically.";
     case "git_output_too_large": return "Git output exceeded the read limit. Request git_diff for a single changed path or read smaller file ranges.";
