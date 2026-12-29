@@ -1,6 +1,7 @@
 import { InspectionContext, useDescription } from "./useCloudDescription.js";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
 import { EnvironmentList } from "./EnvironmentList.js";
+import { beginAutomaticSetup, pendingSetup, takeSetup, canRetrySetup } from "./automaticSetup.js";
 import { publishEnvironment } from "./publishEnvironment.js";
 import { defaultEnvironmentAccess } from "./EnvironmentAccess.js";
 import { createPortal } from "react-dom";
@@ -31,6 +32,7 @@ export type EnvironmentProject = {
   workspaceId: string;
   scopeKey: string;
   sessionTitle?: string | null;
+  terminal?: { turnId: string; outcome: "completed" | "failed" | "stopped" } | null;
   openSetup?: (chat: SetupChat) => Promise<void>;
 };
 type Composer = { messages?: readonly SetupMessage[]; input: string; onChange: (input: string) => void; disabled?: boolean };
@@ -163,19 +165,35 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   const panel = environmentTab?.panel;
   const editingSetup = Boolean(setup && panel?.id === setup.id && environmentTab?.project.workspaceId === workspaceId);
   const canSave = Boolean(editor?.draft.name.trim() && editor.draft.repositories.length && !saving);
-  async function save(change: CloudEnvironmentChange, mode: "publish" | "setup" | "draft" = "publish") {
+  const sessionId = composer && !menu ? inspection?.sessionId : undefined;
+  const automatic = pendingSetup(sessionId);
+  const terminal = environmentTab?.project.terminal;
+  useEffect(() => {
+    const messages = composer?.messages;
+    if (!automatic || !sessionId || !setup || !catalog || !checkout || !messages ||
+        saving || !terminal || terminal.turnId !== inspection?.turnId) return;
+    if (terminal.outcome === "completed" && (composer?.disabled || inspection.preview ||
+        messages.at(-1)?.role !== "assistant")) return;
+    const draft = takeSetup(sessionId, workspaceId, catalog.revision, setup.id, setup.draft, checkout, messages, terminal.outcome);
+    if (!draft || setup.published || (editingSetup && (panel?.dirty || panel?.operation))) {
+      setError("Setup paused. Review the repository choices and the agent’s findings before continuing.");
+      return;
+    }
+    void save({ action: "save", id: setup.id, draft, revision: catalog.revision }, "automatic");
+  });
+  async function save(change: CloudEnvironmentChange, mode: "publish" | "setup" | "draft" | "automatic" | "retry" = "publish") {
     if (!config || saving) return;
     setOperation(change.action); setSaving(true); setError(""); setNotice("");
     let step = change.action;
     try {
-      if (change.action === "save" && mode === "publish") {
-        const result = await publishEnvironment(project, config, change, Boolean(dirty), (action, next, id) => {
+      if (change.action === "save" && (mode === "publish" || mode === "automatic")) {
+        const result = await publishEnvironment(project, config, change, mode === "automatic" || dirty, (action, next, id) => {
           step = action;
           setOperation(action);
           setConfig(next);
           const saved = next.catalog!.environments.find(item => item.id === id)!;
           if (editor) openEditor(saved.draft, id);
-        });
+        }, mode === "automatic" ? checkout?.revisions : undefined);
         setConfig(result.config);
         if (editor) openEditor(result.item.draft, result.item.id);
         setUpdated(true);
@@ -196,12 +214,16 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         const target = await resolveSetupTarget(client, result, workspaceId, draft.repositories[0]!);
         if (!opener.current) return;
         const sessionId = crypto.randomUUID();
+        const auto = change.action === "save" && (!change.id || mode === "retry");
         await client.updateHostedWorkspaceConfiguration({
           workspaceId: target.workspaceId, expectedVersion: target.config.version,
-          patch: { environmentChange: { action: "setup", sessionId, id, revision: result.catalog.revision } },
+          patch: { environmentChange: { action: "setup", sessionId, id, revision: result.catalog.revision, ...(auto && { automatic: true as const }) } },
         });
         if (!opener.current) return;
-        await opener.current({ workspaceId: target.workspaceId, selection: target.selection, sessionId, title: "Set up " + draft.name, prompt: setupRequest(draft),
+        const prompt = auto
+          ? beginAutomaticSetup(sessionId, target.workspaceId, id, result.catalog.revision, draft)
+          : setupRequest(draft);
+        await opener.current({ workspaceId: target.workspaceId, selection: target.selection, sessionId, title: "Set up " + draft.name, prompt,
           repository: repoName(draft.repositories[0]!) });
         setPicking(false); setEditor(undefined); setManage(false); menu?.("");
       };
@@ -332,15 +354,10 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
           {picking ? <>
             <span className="mr-auto text-zinc-400">{editor.draft.repositories.length || "None"} selected</span>
             <button type="button" className={secondary} disabled={saving} onClick={dismiss}>Cancel</button>
-            <button type="button" className="text-xs text-zinc-300 hover:underline disabled:opacity-40" disabled={saving || !editor.draft.repositories.length} onClick={() => {
-              const name = nextEnvironmentName(editor.draft.repositories[0]!.name, catalog);
-              setEditor({ ...editor, draft: { ...editor.draft, name } });
-              setPicking(false);
-            }}>Configure manually</button>
             <button type="button" className={primary} disabled={saving || !editor.draft.repositories.length || (!entry && !project.openSetup)} onClick={() => {
               const name = nextEnvironmentName(editor.draft.repositories[0]!.name, catalog);
               void save({ action: "save", draft: { ...editor.draft, name }, revision: catalog.revision }, "setup");
-            }}>Get started</button>
+            }}>Set up and publish</button>
           </> : settingsEditor ? <>
             <span className="mr-auto text-zinc-400">{!entry || dirty ? "Unsaved changes" : "All changes saved"}</span>
             {entry && !dirty && (!entry.snapshot || JSON.stringify(entry.published) !== JSON.stringify(entry.draft)) &&
@@ -408,9 +425,14 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         </>}
       </>}
     </div> : composer && setup ? <>{!modal && status}
-      <CloudSetupActions key={setup.id} entry={setup} messages={composer.messages}
+      {automatic && !operation ? <p role="status" className="mb-2 text-center text-sm text-zinc-400">
+        Checking repositories for {setup.draft.name}… Setup will publish privately after verification.
+      </p> : <CloudSetupActions key={setup.id} entry={setup} messages={composer.messages}
       operation={operation ?? (editingSetup ? panel?.operation : undefined)}
       dirty={editingSetup && panel?.dirty} disabled={composer.disabled || saving}
+      retry={catalog && project.openSetup && !editingSetup && !setup.published && canRetrySetup(setup.draft, composer.messages)
+        ? () => void save({ action: "save", id: setup.id, draft: setup.draft, revision: catalog.revision }, "retry")
+        : undefined}
       publish={() => {
         if (editingSetup && environmentTab?.publish.current) environmentTab.publish.current();
         else if (catalog) void save({ action: "save", id: setup.id, draft: setup.draft, revision: catalog.revision });
@@ -425,7 +447,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         }
         setPicking(false); setNotice(""); setError("");
         setEditor({ id: setup.id, initial: setup.draft, draft });
-      }} /></> : composer ? <>
+      }} />}</> : composer ? <>
         {status}
         {description?.failed && <p role="alert" className="text-sm text-rose-300">Couldn’t verify the setup checkout. Open Environment settings to retry.</p>}
         {match && !match.matches && <p role="alert">The repositories changed. Continue setup from Environments.</p>}

@@ -45,7 +45,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
         <Cloud size={44} strokeWidth={1.35} aria-hidden />
       </div>
       <h2 className="text-2xl font-semibold tracking-tight">Create a cloud environment</h2>
-      <p className="mx-auto mt-2 max-w-md text-zinc-400">LegionCode helps you set up the tools your repositories need. Reuse that setup across cloud chats.</p></>}
+      <p className="mx-auto mt-2 max-w-md text-zinc-400">Choose repositories. The agent will inspect them in chat, install dependencies in a fresh sandbox and publish a private environment after verification.</p></>}
       <label className="my-4 inline-flex items-center gap-1.5 text-zinc-300"><Github size={16} aria-hidden />
         <select aria-label="GitHub owner" className="max-w-56 ui-input px-2 py-1" value={owner} onChange={e => setOwner(e.target.value)}>
           <option value="">All owners</option>
