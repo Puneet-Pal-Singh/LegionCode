@@ -59,7 +59,8 @@ async function describe(edition: FailedWorkspaceCapture["editions"]["head"]) {
     sha256: await sha256Hex(edition.patch) };
 }
 
-export type FailedWorkspaceRecovery = {
+export type FailedWorkspaceRecovery = Pick<TaskCheckout, "workspaceId" | "threadId" | "checkoutId"> & {
+  sessionId: string;
   turnId: TurnId;
   runId: string;
   runAttemptId: TaskCheckout["runAttemptId"];
@@ -78,7 +79,8 @@ export async function readFailedWorkspaceRecovery(env: Env, store: LifecycleEven
   const saved = await new FailedWorkspaceStore(env.EDIT_ARTIFACTS).read(scope);
   if (!saved) return null;
   const { baseCommitSha, observedHeadSha, editions } = saved.capture;
-  return { turnId, runId: scope.runId, runAttemptId: scope.checkout.runAttemptId,
+  const { workspaceId, threadId, checkoutId, runAttemptId } = scope.checkout;
+  return { turnId, runId: scope.runId, sessionId: scope.sessionId, workspaceId, threadId, checkoutId, runAttemptId,
     baseCommitSha, observedHeadSha, capturedAt: saved.capturedAt, expiresAt: saved.expiresAt,
     editions: { head: await describe(editions.head), index: await describe(editions.index),
       worktree: await describe(editions.worktree) } };
