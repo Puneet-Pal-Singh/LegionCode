@@ -245,12 +245,25 @@ export class TaskCheckoutIssuer {
       : undefined;
     if (resumeSnapshot) this.assertResumeSnapshotScope(payload, resumeSnapshot);
 
+    // Resolve the authorized remote normally. A writer precondition may
+    // only reject a checkout, never select another ref or grant access.
+    const assertWriterBase = (snapshot: WorkspaceSnapshot) => {
+      const approved = payload.input.metadata?.writerBaseCommit;
+      if (approved !== undefined && snapshot.authorizedCommitId !== approved)
+        throw new DomainError(
+          "WRITER_BASE_CHANGED",
+          "The branch moved from the approved writer base. Review the new revision before starting another writer.",
+          409, false, payload.correlationId,
+        );
+    };
+
     expose(); // A failed lookup cannot prove an existing checkout is absent.
     const existing = await this.findExistingCheckout(
       identity.runAttemptId,
       payload.correlationId,
     );
     if (existing) {
+      assertWriterBase(existing.snapshot);
       expose(); // Existing physical ownership cannot be inferred clean from a failed resume.
       if (
         resumeSnapshot &&
@@ -289,6 +302,7 @@ export class TaskCheckoutIssuer {
           },
           correlationId: payload.correlationId,
         });
+    assertWriterBase(capturedSnapshot);
     const snapshot: WorkspaceSnapshot = Object.freeze({
       ...capturedSnapshot,
       repository: Object.freeze({ ...capturedSnapshot.repository }),
