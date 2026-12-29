@@ -147,7 +147,7 @@ export function ChatContinuation({ route, current, builders, input, available, c
           : !sources && !history.length ? <p role="status">Wait for the conversation to load.</p>
           : freeOnly ? <p role="alert">This connection can’t verify a zero-cost handoff.</p>
           : sensitive ? <p role="alert">Remove possible credentials or reduce the shared history.</p>
-          : prepared.overLimit ? <p role="alert">Shorten your request to 32,000 characters.</p>
+          : prepared.overLimit ? <p role="alert">Shorten your request to 32,000 UTF-8 bytes.</p>
           : pending ? <p role="status">{pending === "select" ? "Checking model…" : "Sending…"}</p>
           : !confirmed || !available ? <p role="status">Confirm an available model and account before sending.</p> : null}
         {error && <p role="alert">{error}</p>}

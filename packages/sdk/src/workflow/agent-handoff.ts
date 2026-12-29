@@ -55,14 +55,17 @@ export function prepareAgentHandoff(
 ) {
   const seen = new Set<string>();
   const eligible = messages.map(originalRequest).filter(message => {
+    if (message.role !== "user" && message.role !== "assistant" && message.role !== "activity") return false;
     if (!message.text.trim() || !message.id || seen.has(message.id) ||
         (message.role === "activity" && !options.activity)) return false;
     seen.add(message.id);
     return true;
   });
-  const history = options.mode === "none" ? [] : options.mode === "recent" ? eligible.slice(-4) : eligible;
+  const history = options.mode === "history" ? eligible : options.mode === "recent" ? eligible.slice(-4) : [];
   const cap = Number.isFinite(options.bytes) ? Math.max(0, Math.min(64_000, Math.floor(options.bytes))) : 0;
-  let remaining = Math.min(cap, limit - prompt.length) - cost(heading + footer);
+  const promptBytes = cost(prompt);
+  const budget = Number.isSafeInteger(limit) && limit >= 0 ? limit : 0;
+  let remaining = Math.min(cap, budget - promptBytes) - cost(heading + footer);
   const selected = new Map<number, { line: string; message: HandoffMessage }>();
   let shortened = 0;
   function quote(message: HandoffMessage, text: string) {
@@ -92,7 +95,8 @@ export function prepareAgentHandoff(
       shortened++;
     }
     remaining -= cost(line);
-    selected.set(index, { line, message: { ...message, text } });
+    const { id, role, agent } = message;
+    selected.set(index, { line, message: { id, role, text, ...(role === "assistant" && agent ? { agent } : {}) } });
   }
   const first = history.findIndex(item => item.role === "user");
   // Prefer a complete short chat. Only reserve a share for the original
@@ -120,6 +124,6 @@ export function prepareAgentHandoff(
     omitted: eligible.length - ordered.length,
     shortened,
     bytes: cost(context),
-    overLimit: prompt.length > limit,
+    overLimit: promptBytes > budget,
   };
 }
