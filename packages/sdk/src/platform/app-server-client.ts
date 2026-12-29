@@ -511,9 +511,19 @@ export function createAppServerClient(
     sidebarPreferences: params => request(options, {
       method: "sidebar/preferences", params,
     }, AppServerResultSchemas["sidebar/preferences"]),
-    reviewedHandoffs: params => request(options, {
-      method: "handoff/reviewed", params,
-    }, AppServerResultSchemas["handoff/reviewed"]),
+    reviewedHandoffs: async input => {
+      const params = structuredClone(input);
+      const result = await request(options, { method: "handoff/reviewed", params }, AppServerResultSchemas["handoff/reviewed"]);
+      if (result.items.some(item => item.workspaceId !== params.workspaceId))
+        throw invalidResponse("handoff/reviewed", "Handoff workspace changed");
+      if (params.action !== "list") {
+        const saved = result.items.find(item => item.id === params.id);
+        if (params.action === "delete" ? !!saved : !saved || saved.messages.length !== params.messages.length ||
+            saved.messages.some(({ role, text }, i) => role !== params.messages[i]?.role || text !== params.messages[i]?.text))
+          throw invalidResponse("handoff/reviewed", "Handoff receipt does not match the request");
+      }
+      return result;
+    },
     listSessions: async (params) => {
       const list = (fields: { includeActivity?: boolean; includeActivityContext?: boolean }) => request(options, {
         method: "session/list", params: fields,
@@ -1049,6 +1059,23 @@ async function request<Schema extends z.ZodTypeAny>(
         connectionId: z.literal(envelope.params.connectionId),
       }) })
     : undefined;
+  const selectionScope = envelope.method === "harness/selection/read" || envelope.method === "harness/selection/select"
+    ? z.object({ result: z.object({
+        workspaceId: z.literal(envelope.params.workspaceId),
+        environmentId: z.literal(envelope.params.environmentId),
+        threadId: z.literal(envelope.params.threadId),
+        sessionId: z.literal(envelope.params.sessionId),
+        ...(envelope.method === "harness/selection/select" ? {
+          revision: z.literal(envelope.params.expectedRevision + 1),
+          selection: envelope.params.selection ? z.object({
+            harness: z.literal(envelope.params.selection.harness),
+            instanceId: z.literal(envelope.params.selection.instanceId),
+            connectionId: z.literal(envelope.params.selection.connectionId),
+            modelId: z.literal(envelope.params.selection.modelId),
+          }).strict() : z.null(),
+        } : {}),
+      }) })
+    : undefined;
   let payload: unknown;
   try {
     payload = signal
@@ -1074,6 +1101,8 @@ async function request<Schema extends z.ZodTypeAny>(
       parsed.data.error,
     );
   }
+  if (selectionScope && !selectionScope.safeParse(payload).success)
+    throw invalidResponse(envelope.method, "Harness selection receipt changed");
   if (harnessScope && !harnessScope.safeParse(payload).success)
     throw invalidResponse(envelope.method, "Harness response scope changed");
   // The discriminated success envelope has already parsed this exact schema.

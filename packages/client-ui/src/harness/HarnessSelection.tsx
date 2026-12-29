@@ -181,7 +181,7 @@ function HarnessSelectionContent({
   return (
     <div className="space-y-2" aria-label="Agent for future attempts">
       <p className="text-xs text-zinc-400">
-        Changes apply to future attempts in this environment.
+        Changes apply to future attempts. Switching accounts starts fresh context. Review a handoff to share earlier messages.
       </p>
       {busy ? <p role="status">Loading agent selection…</p> : null}
       {error ? <p role="alert">{error}</p> : null}

@@ -150,5 +150,5 @@ export function useDesktopHostedLead(target?: Target) {
       } })}>Continue with Native</button>}
     </div>}
   </div>;
-  return { control, blocked, selected, capture };
+  return { control, blocked, selected, capture, receipt };
 }

@@ -779,6 +779,19 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     });
   }
 
+  /** Read frozen writers in admission order, including turns with no prompt
+   * of their own. Never derive a historical account from current settings. */
+  async contextAdmissions(sessionId: string, userId: string, turnId: string) {
+    const result = await this.client.query<AdmissionRow>(`SELECT a.*, s.user_id AS owner_user_id
+      FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id
+      JOIN canonical_turn_admissions current_turn ON current_turn.session_id = a.session_id
+        AND current_turn.turn_id = $3 AND current_turn.admission_state = 'admitted'
+      WHERE a.session_id = $1 AND s.user_id = $2 AND a.admission_state = 'admitted'
+        AND a.admission_order <= current_turn.admission_order
+      ORDER BY a.admission_order DESC`, [sessionId, userId, turnId]);
+    return result.rows.map(mapAdmission);
+  }
+
   async getByTurnId(turnId: string): Promise<TurnAdmissionRecord | null> {
     const result = await this.client.query<AdmissionRow>(READ_BY_TURN_SQL, [turnId]);
     return result.rows[0] ? mapAdmission(result.rows[0]) : null;

@@ -1,3 +1,4 @@
+import { containsTeamCredential } from "@repo/platform-protocol";
 import { useContext, useId, useImperativeHandle, useState, type Ref } from "react";
 import type { HandoffMessage } from "@legioncode/sdk";
 import type { ModelPickerHarness, PickerHarnessChoice } from "../provider/ModelPickerPopover.js";
@@ -51,10 +52,12 @@ function LocalAgentHandoff({ agent, choice, text, history, append, close }: Loca
   const [prompt, setPrompt] = useState(text);
   const [error, setError] = useState(false);
   const preview = useHandoffPreview(history, prompt.trim());
+  const sensitive = containsTeamCredential(preview.prepared.text);
   const draft = preview.prepared.text.trimEnd();
   const empty = !prompt.trim() && !preview.prepared.included;
 
   function launch(value?: string) {
+    if (value && (sensitive || preview.prepared.overLimit)) return;
     if (agent.openTerminal?.(choice, value, append)) close();
     else setError(true);
   }
@@ -72,10 +75,11 @@ function LocalAgentHandoff({ agent, choice, text, history, append, close }: Loca
             onChange={event => setPrompt(event.target.value)} />
         </label>
         <HandoffPreview dialog {...preview} />
-        {preview.prepared.overLimit && <p role="alert">Shorten your request to 32,000 characters.</p>}
+        {sensitive && <p role="alert">Remove possible credentials or reduce the shared history.</p>}
+        {preview.prepared.overLimit && <p role="alert">Shorten your request to 32,000 UTF-8 bytes.</p>}
         {error && <p role="alert">Check the model, project access and available terminal tabs.</p>}
         <div className="flex flex-wrap gap-2">
-          {!empty && <button type="button" className="lc-dialog-primary px-3 py-1.5" disabled={!prompt.trim() || preview.prepared.overLimit}
+          {!empty && <button type="button" className="lc-dialog-primary px-3 py-1.5" disabled={!prompt.trim() || sensitive || preview.prepared.overLimit}
             onClick={() => launch(draft)}>Open with handoff</button>}
           <button type="button" className="lc-dialog-button px-3 py-1.5" onClick={() => launch()}>Open empty terminal</button>
         </div>
