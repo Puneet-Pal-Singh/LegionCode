@@ -1,5 +1,5 @@
 import { failedWorkspaceRunnerArgs } from "@repo/git-service/executor";
-import { FailedWorkspaceCaptureSchema } from "@repo/worker-protocol/private/failed-workspace";
+import { FailedWorkspaceCaptureSchema } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { lookupHostedReceipt, reviewedCommit } from "../core/ReviewedCommit";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
 import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";

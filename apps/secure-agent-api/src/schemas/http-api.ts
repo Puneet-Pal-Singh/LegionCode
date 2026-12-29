@@ -20,7 +20,7 @@ import { ServerExecutionDomainBindingSchema, ExecutionDomainDigestSchema } from 
  * Session Management Schemas
  */
 
-import { FailedWorkspaceBaseSchema } from "@repo/worker-protocol/private/failed-workspace";
+import { FailedWorkspaceBaseSchema } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 
 const WorkspaceScopeSchema = z
   .object({

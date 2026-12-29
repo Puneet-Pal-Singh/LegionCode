@@ -370,6 +370,7 @@ async function prepareOwnedRuntimeResources(
     const repoName = selected.repo.toLowerCase();
     const ordinaryBuild = !native && !deferCheckout && !prepared && payload.input.mode === "build";
     let reservation: string | undefined;
+    let captureFailure: RuntimeExecutionResources["captureFailure"];
     let buildGuard: { assertActive(): Promise<void>; assertCanDispatch(): void } | undefined;
     let workspaceBootstrapper = prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper;
     if (!native && !deferCheckout && !prepared) {
@@ -482,6 +483,17 @@ async function prepareOwnedRuntimeResources(
           },
         };
         dependencies.bindBuildGuard(buildGuard);
+        captureFailure = async store => {
+          const proof = reservation;
+          if (!proof || phase !== "ready") throw unavailable();
+          await retainFailedWorkspace(env, store, { userId, sessionId, runId, checkout,
+            baseCommitSha: issued.authorizedCommitId }, async () => {
+            await guard.assertActive();
+            const capture = await physical.captureFailedBuild(checkout, issued.authorizedCommitId, proof, attemptSignal);
+            await guard.assertActive();
+            return capture;
+          });
+        };
         workspaceBootstrapper = {
           async bootstrap(request) {
             assertCanDispatch();
@@ -555,10 +567,14 @@ async function prepareOwnedRuntimeResources(
       executionSession: issued.executionSession,
     });
     const artifactBucket = env.EDIT_ARTIFACTS;
-    const gitClient = native ? undefined : new SecureGitArtifactClient(env, sessionId, runId,
-      issued.workspaceScope, issued.executionSession);
-    const gitSnapshots = !gitClient ? undefined : new SecureRuntimeGitSnapshotPort(
-      gitClient,
+    const gitSnapshots = native ? undefined : new SecureRuntimeGitSnapshotPort(
+      new SecureGitArtifactClient(
+        env,
+        sessionId,
+        runId,
+        issued.workspaceScope,
+        issued.executionSession,
+      ),
       artifactBucket
         ? {
             bucket: artifactBucket,
@@ -774,19 +790,7 @@ async function prepareOwnedRuntimeResources(
         artifactNamespace: `task-checkouts/${checkout.checkoutId}`,
       },
       artifacts,
-      captureFailure: ordinaryBuild && gitClient ? async store => {
-        const proof = reservation;
-        const guard = buildGuard;
-        if (!proof || !guard) throw new Error("Original Build reservation unavailable");
-        await guard.assertActive();
-        await retainFailedWorkspace(env, store, { userId, sessionId, runId, checkout,
-          baseCommitSha: issued.authorizedCommitId }, async () => {
-          await guard.assertActive();
-          const capture = await gitClient.captureFailedBuild(checkout, issued.authorizedCommitId, proof, attemptSignal);
-          await guard.assertActive();
-          return capture;
-        });
-      } : undefined,
+      captureFailure,
       checkoutLifecycle,
       checkoutId: checkout.checkoutId,
       hooks: new ProductionHookOrchestrator(env, {
