@@ -1,5 +1,6 @@
 import { isDeviceChat, type TurnAdmission, type TurnId } from "@repo/platform-protocol";
 import type { LocalNativeFileIdentity } from "@repo/event-store";
+import type { LocalInterruptionIdentity } from "./local-interruption.js";
 import type { LocalTurnExecutor } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding, LocalWorkspaceNativeTurnBinding, LocalWorkspaceFolderPlanBinding } from "./local-workspace.js";
 import { AppServerOperationError } from "./server.js";
@@ -28,6 +29,7 @@ interface OwnedTurnExecution {
   readonly started: Promise<void>;
   readonly execution: Promise<unknown>;
   readonly cleanup: Promise<void>;
+  retryCleanup(): Promise<void>;
   stop?: Promise<void>;
 }
 
@@ -163,39 +165,42 @@ export class LocalTurnResources {
           });
         }
       });
-    let retryCleanup: Promise<void> | undefined;
-    const cleanup = release();
+    const initialCleanup = release();
+    let cleanup = initialCleanup;
     const owned: OwnedTurnExecution = {
       admission,
       get executor() { return deviceChat || executor.prepareResourceSettlement ? recoveryExecutor : executor; },
       binding,
       started,
       execution,
-      get cleanup() { return retryCleanup ?? cleanup; },
+      get cleanup() { return cleanup; },
+      async retryCleanup() {
+        if (!deviceChat && !releaseStarted) return;
+        // Join the original release. Only missing proof permits another attempt,
+        // never a failed close or receipt. Concurrent Stops share the retry.
+        try {
+          await initialCleanup;
+        } catch {
+          if (awaitingProof) {
+            awaitingProof = false;
+            cleanup = release();
+          }
+          await cleanup;
+        }
+      },
     };
     const recoveryExecutor: LocalTurnExecutor = {
       ...executor,
       interrupt: async (id, reason) => {
         await executor.interrupt(id, reason);
-        if (!deviceChat && !releaseStarted) return;
         if (deviceChat && !(await executor.awaitResourceRelease(id))) return;
-        // Join the original cleanup before retrying a missing proof.
-        // Concurrent Stops share the retry. Never repeat a close or capture.
-        try {
-          await cleanup;
-        } catch {
-          if (awaitingProof) {
-            awaitingProof = false;
-            retryCleanup = release();
-          }
-          await owned.cleanup;
-        }
+        await owned.retryCleanup();
       },
     };
     this.executors.set(admission.turn.id, owned);
     preparation.binding = undefined;
     preparation.releaseUnadmitted = undefined;
-    void cleanup.catch(() => {
+    void initialCleanup.catch(() => {
       console.error(
         "Local runtime resource release was not confirmed; binding retained",
       );
@@ -207,6 +212,15 @@ export class LocalTurnResources {
 
   getExecutor(turnId: TurnId): LocalTurnExecutor | undefined {
     return this.executors.get(turnId)?.executor;
+  }
+
+  async retryCleanup(identity: LocalInterruptionIdentity): Promise<void> {
+    const owned = this.executors.get(identity.turnId);
+    if (!owned?.executor.prepareResourceSettlement) return;
+    const { run, runAttemptId } = owned.admission;
+    if (run.workspaceId !== identity.workspaceId || run.threadId !== identity.threadId ||
+        run.id !== identity.runId || runAttemptId !== identity.runAttemptId) return;
+    await owned.retryCleanup();
   }
 
   shutdown(): Promise<void> {
