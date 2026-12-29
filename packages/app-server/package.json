@@ -45,7 +45,6 @@
     "@repo/runtime-kernel": "workspace:*",
     "@repo/shared-types": "workspace:*",
     "@repo/workspace-core": "workspace:*",
-    "@repo/skill-catalog": "workspace:*",
     "zod": "^3.25.0"
   },
   "devDependencies": {

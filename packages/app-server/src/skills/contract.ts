@@ -1,6 +1,6 @@
 import { LocalWorkspaceGrantSchema } from "@repo/platform-protocol";
 import { z } from "zod";
-import { SkillBundle, SkillName } from "@repo/skill-catalog";
+import { SkillBundle, SkillName } from "@repo/platform-protocol/skills";
 export { SkillBundle, SkillName };
 
 const EntryName = z.string().regex(/^\/?[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);

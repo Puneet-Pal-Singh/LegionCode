@@ -1,6 +1,6 @@
 import { HostedWorkerLeases } from "./task-workspaces/HostedWorkerLeases";
 import { nativePreparedArchive } from "./task-workspaces/NativeCheckoutBootstrap";
-import { cloudSkillContext } from "@repo/skill-catalog/cloud";
+import { cloudSkillContext } from "./CloudSkillContext";
 import { onboardingContext, describeCloudCheckout, prepareCloudCheckout, resolvePinnedCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {

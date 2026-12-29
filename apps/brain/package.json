@@ -37,7 +37,6 @@
     "@repo/observability": "workspace:*",
     "@repo/platform-protocol": "workspace:*",
     "@repo/runtime-kernel": "workspace:*",
-    "@repo/skill-catalog": "workspace:*",
     "@repo/worker-protocol": "workspace:*",
     "@repo/provider-core": "workspace:*",
     "@legioncode/context-pruner": "workspace:*",

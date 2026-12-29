@@ -86,9 +86,6 @@ importers:
       '@repo/runtime-kernel':
         specifier: workspace:*
         version: link:../../packages/runtime-kernel
-      '@repo/skill-catalog':
-        specifier: workspace:*
-        version: link:../../packages/skill-catalog
       '@repo/worker-protocol':
         specifier: workspace:*
         version: link:../../packages/worker-protocol
@@ -606,9 +603,6 @@ importers:
       '@repo/shared-types':
         specifier: workspace:*
         version: link:../shared-types
-      '@repo/skill-catalog':
-        specifier: workspace:*
-        version: link:../skill-catalog
       '@repo/workspace-core':
         specifier: workspace:*
         version: link:../workspace-core
@@ -1306,6 +1300,9 @@ importers:
 
   packages/platform-protocol:
     dependencies:
+      yaml:
+        specifier: 2.9.0
+        version: 2.9.0
       zod:
         specifier: ^3.25.0
         version: 3.25.1
@@ -1446,9 +1443,6 @@ importers:
       '@repo/shared-types':
         specifier: workspace:*
         version: link:../shared-types
-      '@repo/skill-catalog':
-        specifier: workspace:*
-        version: link:../skill-catalog
       zod:
         specifier: ^3.25.0
         version: 3.25.1
@@ -1484,22 +1478,6 @@ importers:
       vitest:
         specifier: ^1.0.0
         version: 1.6.1(@types/node@20.19.30)(jsdom@23.2.0)(lightningcss@1.30.2)
-
-  packages/skill-catalog:
-    dependencies:
-      yaml:
-        specifier: 2.9.0
-        version: 2.9.0
-      zod:
-        specifier: ^3.25.0
-        version: 3.25.1
-    devDependencies:
-      '@repo/typescript-config':
-        specifier: workspace:*
-        version: link:../typescript-config
-      typescript:
-        specifier: ^5.0.0
-        version: 5.9.3
 
   packages/token-budgeting:
     devDependencies:

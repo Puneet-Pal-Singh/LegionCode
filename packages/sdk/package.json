@@ -40,7 +40,6 @@
     "@repo/platform-protocol": "workspace:*",
     "@repo/provider-core": "workspace:*",
     "@repo/shared-types": "workspace:*",
-    "@repo/skill-catalog": "workspace:*",
     "zod": "^3.25.0"
   },
   "devDependencies": {

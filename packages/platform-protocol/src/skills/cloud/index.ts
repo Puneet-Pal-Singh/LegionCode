@@ -2,7 +2,6 @@ import { z } from "zod";
 import { desktop, runtime, setup } from "#cloud-documents";
 import { SkillBundle } from "../contract.js";
 import { yaml } from "../metadata.js";
-import { skillMentions } from "../mentions.js";
 
 const frontmatter = z.object({ name: z.string(), description: z.string() });
 const title = (name: string) => name.split("-").map(part => part[0]!.toUpperCase() + part.slice(1)).join(" ");
@@ -25,15 +24,3 @@ export const onboardingSkill = plugin("cloud-environment-onboarding", [setup], f
 export const cloudSkills = Object.freeze([...plugin("cloud-environment", [desktop, runtime]), onboardingSkill]);
 export const setupPrompt = "Use " + onboardingSkill.reference + " to set up this cloud environment";
 export const reviewPrompt = "Use " + onboardingSkill.reference + " to propose setup changes for review";
-
-const invocable = new Map(cloudSkills.filter(skill => skill.userInvocable).map(skill => [skill.reference.slice(1), skill]));
-export function cloudSkillContext(prompt: string) {
-  const { names } = skillMentions(prompt);
-  const selected = [];
-  for (const name of names) {
-    const skill = invocable.get(name);
-    if (skill) selected.push(skill.reference + "\n" + skill.body);
-    if (selected.length === 4) break;
-  }
-  if (selected.length) return ["Selected Cloud skills for this turn. Follow the request and current permissions.", ...selected].join("\n\n");
-}
