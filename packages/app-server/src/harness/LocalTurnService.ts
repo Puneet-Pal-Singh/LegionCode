@@ -14,6 +14,7 @@ import { RuntimeKernel, RuntimeKernelError, RuntimeLifecycleCoordinator,
 import type { HarnessExecutionPort, HarnessInstanceScope, createHarnessHost } from "@repo/harness-core/server";
 import { LocalTurnStartParamsSchema, type LocalTurnStartParams, type LocalTurnInterruptParams } from "@legioncode/app-server/protocol";
 import { z } from "zod";
+import { LocalApprovalService } from "../local-approvals.js";
 import { AppServerOperationError } from "../server.js";
 import type { LocalThreadService } from "../local-threads.js";
 import type { LocalWorkspaceService } from "../local-workspace.js";
@@ -70,6 +71,7 @@ interface ActiveExecution {
 /** Local admission and task composition; the kernel is the sole lifecycle/approval/artifact owner. */
 export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = LocalHarnessRuntimeBinding> {
   private readonly active = new Map<TurnId, ActiveExecution>();
+  private readonly approvals: LocalApprovalService;
   private startup: Promise<void> | undefined;
   constructor(private readonly options: {
     readonly persistence: LocalPersistence;
@@ -84,7 +86,19 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
     readonly composeRuntime: (binding: Binding,
       prepared: Awaited<ReturnType<LocalHarnessRuntimeBinding["prepare"]>>,
       selection: HarnessSelection) => RuntimeKernel;
-  }) {}
+  }) {
+    this.approvals = new LocalApprovalService({
+      lifecycleEvents: options.persistence.lifecycleEvents,
+      threads: options.threads,
+      resolveApproval: async (turnId, approvalId, resolution) => {
+        const execution = this.active.get(turnId);
+        if (!execution?.runtime || execution.controller.signal.aborted ||
+            execution.admission.run.userId !== resolution.decidedBy)
+          throw new AppServerOperationError(409, "conflict", "Local approval has no live runtime owner");
+        await execution.runtime.resolveApproval(turnId, approvalId, resolution);
+      },
+    });
+  }
 
   initialize(): Promise<void> {
     return this.startup ??= reconcileLocalHarnessRestart(this.options.persistence);
@@ -212,23 +226,12 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
   }
 
   async submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent> {
-    if (params.backend && params.backend !== "execution-engine-v1") throw new AppServerOperationError(400, "invalid_request", "Hosted execution backends are unavailable locally");
     const admission = await this.getTurn(params.turnId);
-    if (params.decidedBy !== null && params.decidedBy !== admission.run.userId) throw new AppServerOperationError(403, "unauthorized", "Approval actor does not own the local turn");
-    const runtime = this.active.get(params.turnId)?.runtime;
-    if (!runtime) throw new AppServerOperationError(409, "server_unavailable", "Local approval has no live runtime owner");
-    await runtime.resolveApproval(params.turnId, params.approvalId, {
-      decision: params.decision, decidedBy: admission.run.userId, reason: params.reason, grantScope: params.grantScope === "matching_in_chat" ? params.grantScope : undefined,
+    if (params.grantScope && params.grantScope !== "once")
+      throw new AppServerOperationError(400, "invalid_request", "Local harness approvals are single-use");
+    return this.approvals.submitLifecycleApproval({
+      ...params, decidedBy: params.decidedBy ?? admission.run.userId,
     });
-    let afterSequence: number | null = null;
-    for (let page = 0; page < 100; page += 1) {
-      const replay = await this.options.persistence.lifecycleEvents.replay({ turnId: params.turnId, afterSequence, limit: 1000 });
-      const event = replay.events.find((value) => value.type === "approval.decided" && value.approvalId === params.approvalId);
-      if (event) return event;
-      if (replay.nextSequence === null || replay.nextSequence === afterSequence) break;
-      afterSequence = replay.nextSequence;
-    }
-    throw new AppServerOperationError(503, "server_unavailable", "Canonical approval decision could not be read");
   }
   get hasActiveExecutions(): boolean { return this.active.size > 0; }
   hasExecutionOwner(turnId: TurnId): boolean { return this.active.has(turnId); }
