@@ -1,13 +1,14 @@
 import { isUtf8 } from "node:buffer";
 import { toPublicProtocolError } from "@repo/platform-protocol";
-import { formatLocalReadFile } from "./LocalReadFileOutput.js";
+import { restartFileRead } from "./LocalReadFileOutput.js";
+import { LinuxReadWindows } from "./LinuxReadWindows.js";
 import { readLocalDirectory, type LocalDirectoryCursor } from "./LocalReadOnlyDirectory.js";
 import { isReservedNativeWorkspacePath } from "./NativeFilesystemBridge.js";
 import { openLocalWorkspaceEntry } from "./LocalReadOnlyWorkspaceHandle.js";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { LocalReadOnlyWorkspaceBinding } from "./LocalReadOnlyWorkspaceBinding.js";
-import { codingToolRegistry } from "../tools/CodingToolRegistry.js";
+import { codingToolRegistry, READ_FILE_TOOL_INPUT_SCHEMA } from "../tools/CodingToolRegistry.js";
 import type { RuntimeExecutionService } from "../types.js";
 
 import { PLAN_INSPECTION_TOOLS } from "@repo/runtime-kernel/ports";
@@ -17,9 +18,12 @@ import { formatLocalDirectory } from "./LocalDirectoryOutput.js";
 export const LOCAL_READ_ONLY_TOOL_IDS = PLAN_INSPECTION_TOOLS;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
+class EntryChangedError extends Error {}
+
 /** Host-only filesystem backend. It has no shell, mutation, provider or lifecycle port. */
 export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
   private readonly search = createLocalWorkspaceSearch<LocalDirectoryCursor>();
+  private readonly windows = new LinuxReadWindows();
 
   constructor(
     private readonly options: {
@@ -42,20 +46,21 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
     try {
       return await this.executeRead(plugin, action, payload, options);
     } catch (error) {
-      if (error && typeof error === "object" && "code" in error) {
-        const code = error.code;
-        if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") {
-          await this.options.binding.assertCurrent();
-          this.options.binding.signal.throwIfAborted();
-          options?.signal?.throwIfAborted();
-          const runtimeFailure = toPublicProtocolError({
-            code: code === "ELOOP" ? "path_denied" : "file_not_found",
-          });
-          return { output: runtimeFailure.message, metadata: { success: false, runtimeFailure } };
-        }
-        if (typeof code === "string" && code.startsWith("E")) {
-          throw new Error("Workspace read could not be completed safely");
-        }
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      const changed = action === "read_file" && error instanceof EntryChangedError;
+      if (changed || code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") {
+        await this.options.binding.assertCurrent();
+        this.options.binding.signal.throwIfAborted();
+        options?.signal?.throwIfAborted();
+        if (changed || (action === "read_file" && payload.continuation && code !== "ELOOP"))
+          return restartFileRead();
+        const runtimeFailure = toPublicProtocolError({
+          code: code === "ELOOP" ? "path_denied" : "file_not_found",
+        });
+        return { output: runtimeFailure.message, metadata: { success: false, runtimeFailure } };
+      }
+      if (typeof code === "string" && code.startsWith("E")) {
+        throw new Error("Workspace read could not be completed safely");
       }
       throw error;
     }
@@ -95,22 +100,46 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
     ) {
       throw new Error("Execution scope does not match the granted workspace");
     }
-    const parsed = definition.inputSchema.parse(payload) as Record<
-      string,
-      unknown
-    >;
-    const list = async (path: string, cursor?: LocalDirectoryCursor) => {
-      const result = await this.open(
-        path, root, definition.id === "list_files" ? "list" : "search", assertActive, cursor,
-      );
-      if (Buffer.isBuffer(result)) throw new Error("Expected directory");
+    if (definition.id === "read_file") {
+      const request = READ_FILE_TOOL_INPUT_SCHEMA.parse(payload);
+      const result = await this.open(request.path, root, "file", assertActive, ({ handle }, validate, size) =>
+        this.windows.read(handle, size, request, scope, binding, validate, assertActive));
+      await binding.assertCurrent();
+      assertActive();
       return result;
-    };
-    const readBytes = async (path: string) => {
-      const result = await this.open(path, root, "file", assertActive);
-      if (!Buffer.isBuffer(result)) throw new Error("Expected file");
-      return result;
-    };
+    }
+    const parsed = definition.inputSchema.parse(payload) as Record<string, unknown>;
+    const list = (path: string, cursor?: LocalDirectoryCursor) =>
+      this.open(path, root, "directory", assertActive, (entry, validateAfterOperation) =>
+        readLocalDirectory({
+          path: relative(root, resolve(root, path)) || ".",
+          operation: definition.id === "list_files" ? "list" : "search",
+          cursor,
+          handle: entry.handle,
+          descriptorPath: entry.descriptorPath,
+          assertActive,
+          validateAfterOperation,
+        }));
+    const readBytes = (path: string) =>
+      this.open(path, root, "file", assertActive, async ({ handle }, validateAfterOperation, size) => {
+        // Fixed buffer also bounds a file growing after stat; never read an unbounded file.
+        const buffer = Buffer.alloc(size + 1);
+        let length = 0;
+        while (length < buffer.length) {
+          assertActive();
+          const read = await handle.read(
+            buffer,
+            length,
+            buffer.length - length,
+            length,
+          );
+          if (!read.bytesRead) break;
+          length += read.bytesRead;
+        }
+        if (length > size) throw new Error("File exceeded the read limit");
+        await validateAfterOperation();
+        return buffer.subarray(0, length);
+      });
     if (definition.id === "grep" || definition.id === "glob") {
       const result = await this.search(definition.id, payload, list, async (path) => {
         const bytes = await readBytes(path);
@@ -122,23 +151,21 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
     }
     const path =
       typeof parsed.path === "string" && parsed.path ? parsed.path : ".";
-    if (definition.id === "list_files")
-      return formatLocalDirectory(await list(path));
-    return formatLocalReadFile({
-      path,
-      content: (await readBytes(path)).toString("utf8"),
-      byteColumn: typeof parsed.byteColumn === "number" ? parsed.byteColumn : undefined,
-      offset: typeof parsed.offset === "number" ? parsed.offset : undefined,
-      limit: typeof parsed.limit === "number" ? parsed.limit : undefined,
-    });
+    if (definition.id !== "list_files")
+      throw new Error("Local read-only execution denies this tool route");
+    return formatLocalDirectory(await list(path));
   }
 
-  private async open(
+  private async open<T>(
     path: string,
     root: string,
-    operation: "file" | "list" | "search",
+    kind: "file" | "directory",
     assertActive: () => void,
-    cursor?: LocalDirectoryCursor,
+    operation: (
+      entry: Awaited<ReturnType<typeof openLocalWorkspaceEntry>>,
+      validate: () => Promise<void>,
+      size: number,
+    ) => Promise<T>,
   ) {
     const binding = this.options.binding;
     assertActive();
@@ -170,61 +197,34 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
       assertActive();
       await binding.assertCurrent();
       assertActive();
-      const currentRoot = binding.filesystemRoot;
+      if (binding.filesystemRoot !== root)
+        throw new Error("Workspace grant changed during execution");
       const current = await lstat(absolute);
       if (
-        currentRoot !== root ||
         (await realpath(absolute)) !== absolute ||
         current.isSymbolicLink() ||
         current.dev !== initial.dev ||
         current.ino !== initial.ino
       ) {
-        throw new Error("Workspace grant or path changed during execution");
+        throw new EntryChangedError("Workspace path changed during execution");
       }
     };
     assertActive();
     const entry = await openLocalWorkspaceEntry(
       root,
       local,
-      operation === "file" ? "file" : "directory",
+      kind,
     );
     const handle = entry.handle;
     try {
       const stat = await handle.stat();
       if (stat.dev !== initial.dev || stat.ino !== initial.ino) {
-        throw new Error("Workspace file changed during open");
+        throw new EntryChangedError("Workspace file changed during open");
       }
-      if (operation !== "file") {
-        return await readLocalDirectory({
-          path: local || ".",
-          handle,
-          operation,
-          cursor,
-          descriptorPath: entry.descriptorPath,
-          assertActive,
-          validateAfterOperation,
-        });
-      }
-      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
+      if (kind === "file" && (!stat.isFile() || stat.size > MAX_FILE_BYTES)) {
         throw new Error("Read requires a regular text file of at most 4 MiB");
       }
-      // Fixed buffer also bounds a file growing after stat; never read an unbounded file.
-      const buffer = Buffer.alloc(stat.size + 1);
-      let length = 0;
-      while (length < buffer.length) {
-        assertActive();
-        const read = await handle.read(
-          buffer,
-          length,
-          buffer.length - length,
-          length,
-        );
-        if (!read.bytesRead) break;
-        length += read.bytesRead;
-      }
-      if (length > stat.size) throw new Error("File exceeded the read limit");
-      await validateAfterOperation();
-      return buffer.subarray(0, length);
+      return await operation(entry, validateAfterOperation, stat.size);
     } finally {
       await entry.close();
     }

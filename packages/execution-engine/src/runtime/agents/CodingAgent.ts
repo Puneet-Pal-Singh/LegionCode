@@ -287,6 +287,8 @@ export class CodingAgent extends BaseAgent {
       "read_file",
       task.input,
     );
+    if (validatedInput.continuation)
+      return this.buildFailureResult(task.id, "File continuation unavailable. Restart without continuation.");
     const path = normalizeTaskPath(validatedInput.path);
     if (requiresDiscoveryBeforeRead(path)) {
       return this.executeDiscoveryForAmbiguousTarget(task.id, path);

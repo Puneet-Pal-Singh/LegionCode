@@ -247,6 +247,7 @@ function clampReadLimit(value: unknown): unknown {
 }
 
 export const READ_FILE_TOOL_INPUT_SCHEMA = createToolInputSchema({
+  continuation: z.string().uuid().optional().describe("Use the returned continuation with its exact nextOffset and any nextByteColumn. Omit for an independent read."),
   path: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
   offset: z.number().int().min(0).optional(),
   byteColumn: z.number().int().nonnegative().max(4194304).optional().describe("Use only with nextOffset when a prior read returned nextByteColumn."),
@@ -910,7 +911,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     id: "read_file",
     title: "Read File",
     description:
-      "Read a capped, line-numbered text window from a workspace file. List unfamiliar directories first. Repository skills use .agents/skills/<name>/SKILL.md. If truncated, call read_file again with the reported nextOffset and any nextByteColumn as byteColumn, or use grep/glob to narrow.",
+      "Read a capped, line-numbered text window from a workspace file. List unfamiliar directories first. Repository skills use .agents/skills/<name>/SKILL.md. If truncated, call read_file again with the reported nextOffset and any nextByteColumn as byteColumn. Include continuation when returned. If asked to restart, read afresh without it.",
     inputSchema: READ_FILE_TOOL_INPUT_SCHEMA,
     permission: WORKSPACE_READ_PERMISSION,
     sandboxClass: "read",

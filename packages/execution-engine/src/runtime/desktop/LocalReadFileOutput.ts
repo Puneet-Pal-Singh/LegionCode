@@ -1,7 +1,14 @@
 import { MAX_TOOL_READ_LINES } from "../tools/CodingToolRegistry.js";
 
-const MAX_OUTPUT_BYTES = 48 * 1024;
-const MAX_LINE_BYTES = 16384;
+export const MAX_OUTPUT_BYTES = 48 * 1024;
+export const MAX_LINE_BYTES = 16384;
+
+export function restartFileRead() {
+  return {
+    output: "File continuation unavailable or changed. Restart without continuation.",
+    metadata: { restart: true, truncated: true, returnedLines: 0 },
+  };
+}
 
 /** One canonical line-window formatter for both descriptor-backed read adapters. */
 export function formatLocalReadFile(input: {
@@ -10,9 +17,10 @@ export function formatLocalReadFile(input: {
   readonly offset?: number;
   readonly limit?: number;
   readonly byteColumn?: number;
-  /** Present when the native helper already selected the window. */
+  /** Present when the reader already selected the window. */
   readonly totalLines?: number;
   readonly partial?: boolean;
+  readonly reserveBytes?: number;
 }) {
   if (input.content.includes("\0"))
     throw new Error("Binary files are unavailable in text reads");
@@ -24,11 +32,11 @@ export function formatLocalReadFile(input: {
   const offset = input.offset ?? 0;
   const limit = input.limit ?? MAX_TOOL_READ_LINES;
   const selected: string[] = [];
-  let bytes = 0;
+  let bytes = input.reserveBytes ?? 0;
   let shortenedLine = false;
   const column = input.byteColumn ?? 0;
   const totalLines = input.totalLines ?? lines.length;
-  const window = input.totalLines !== undefined ? lines : lines.slice(offset, offset + limit);
+  const window = input.totalLines !== undefined ? lines.slice(0, limit) : lines.slice(offset, offset + limit);
   let nextByteColumn = 0;
   if (column && !window.length) throw new Error("Missing continuation line");
   for (const [i, line] of window.entries()) {

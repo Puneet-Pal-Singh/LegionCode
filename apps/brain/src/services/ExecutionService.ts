@@ -164,6 +164,9 @@ export class ExecutionService {
         "Execution workspace scope must match the server-owned run scope.",
       );
     }
+    if (plugin === "filesystem" && action === "read_file" && payload.continuation !== undefined) {
+      return { success: false, error: "File continuation unavailable. Restart without continuation." };
+    }
     const executionAction = normalizeExecutionAction(plugin, action);
     console.log(
       formatDiagnosticLogLine("execution/tool", "requested", {
