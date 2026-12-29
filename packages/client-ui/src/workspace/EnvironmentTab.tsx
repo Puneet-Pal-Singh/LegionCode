@@ -1,5 +1,5 @@
 import { useContext, useId, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Cloud, FolderGit2, Globe, KeyRound, Laptop, Lock, Settings } from "lucide-react";
+import { ChevronDown, Cloud, FolderGit2, Globe, KeyRound, Laptop, Lock, Settings, Terminal, Variable } from "lucide-react";
 import { SectionHeading, summaryIconClass, summaryRowClass, summaryActionClass } from "./SummaryRows.js";
 import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudInspectionResult } from "@repo/platform-protocol";
@@ -69,14 +69,17 @@ export function EnvironmentSummaryRow({ close, sessionId, pinned, pending, faile
     : legacy?.matches ? legacy.entry : undefined;
   const setupChat = Boolean(setup || pinned?.setupEnvironmentId);
   const access = setup?.draft.access;
-  const network = access?.unrestricted ? "Unrestricted internet" :
-    [access?.packages && "Package managers", access?.domains.length && "Additional domains"].filter(Boolean).join(" + ") || "Restricted";
+  const network = !access ? "Legacy network defaults" : access.unrestricted ? "Unrestricted internet" :
+    [access.packages && "Package managers", access.domains.length && "Allowed domains (" + access.domains.length + ")"].filter(Boolean).join(" + ") || "Restricted";
   const details = setup ? [
     { icon: Laptop, text: setup.draft.name },
     ...setup.draft.repositories.map(repo => ({ icon: FolderGit2, text: repo.owner + "/" + repo.name })),
-    { icon: KeyRound, text: access?.secrets.length ? "HTTP secrets (" + access.secrets.length + ")" : "No secrets" },
+    ...(access ? [{ icon: KeyRound, text: access.secrets.length ? "HTTP secrets (" + access.secrets.length + ")" : "No HTTP secrets" }] : []),
+    ...(access?.variables.length ? [{ icon: Variable, text: "Environment variables (" + access.variables.length + ")" }] : []),
     { icon: Globe, text: network },
-    { icon: Lock, text: "Private" },
+    ...(access?.ports.length ? [{ icon: Globe, text: "Preview ports " + access.ports.join(", ") }] : []),
+    ...(access?.ssh ? [{ icon: Terminal, text: "SSH requested" }] : []),
+    { icon: Lock, text: "Only me" },
   ] : [];
   const pinnedName = pinned?.name || setup?.draft.name || (pinned?.repositories.length ? "Saved environment" : undefined);
   const label = pinnedName || (failed ? "Environment unavailable" : hasRun || !controller ? "Default environment" : selected);
@@ -118,6 +121,7 @@ export function EnvironmentSummaryRow({ close, sessionId, pinned, pending, faile
       </div>
       {setupChat && <>
         <button type="button" className={summaryActionClass + " w-full text-left"} onClick={openSettings}>
+          {setup && <span className="text-xs text-zinc-400">Saved settings</span>}
           {setup ? details.map(({ icon: Icon, text }, index) =>
             <span key={index} className={summaryRowClass}><Icon className={summaryIconClass}/>
               <span className="truncate" title={text}>{text}</span>
