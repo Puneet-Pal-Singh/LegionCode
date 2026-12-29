@@ -9,6 +9,7 @@ export async function publishEnvironment(
   project: EnvironmentProject, config: HostedWorkspaceConfiguration,
   change: Extract<CloudEnvironmentChange, { action: "save" }>, dirty: boolean,
   progress: (step: "save" | "build" | "publish", config: HostedWorkspaceConfiguration, id: string) => void,
+  expectedRevisions?: readonly string[],
 ) {
   const { client, workspaceId } = project;
   const before = config.catalog!;
@@ -27,12 +28,17 @@ export async function publishEnvironment(
   const update = (action: "build" | "publish", base: HostedWorkspaceConfiguration) =>
     client.updateHostedWorkspaceConfiguration({
       workspaceId: target.workspaceId, expectedVersion: base.version,
-      patch: { environmentChange: { action, id: saved.id, revision: base.catalog!.revision } },
+      patch: { environmentChange: { action, id: saved.id, revision: base.catalog!.revision,
+        ...(action === "build" && expectedRevisions && { expectedRevisions: [...expectedRevisions] }) } },
     });
   progress("build", current, id);
   const built = await update("build", target.config);
   const prepared = built.catalog?.environments.find(item => item.id === id)?.prepared;
   if (!prepared || built.workspaceId !== target.workspaceId) throw new Error("Missing verified checkout");
+  if (expectedRevisions && (prepared.repositories.length !== expectedRevisions.length ||
+      prepared.repositories.some((repo, i) => repo.commit !== expectedRevisions[i]))) {
+    throw new Error("Setup revisions changed");
+  }
   progress("publish", { ...current, catalog: built.catalog }, id);
   // A lost response can follow a committed publication. Confirm by snapshot
   // identity before reporting success, without replaying any installer.

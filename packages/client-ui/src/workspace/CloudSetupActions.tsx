@@ -6,13 +6,14 @@ import { PRIMARY_BUTTON as primary, SECONDARY_BUTTON as secondary } from "../act
 
 type Entry = CloudEnvironmentCatalog["environments"][number];
 
-export function CloudSetupActions({ entry, messages, edit, disabled, publish, operation, dirty }: {
+export function CloudSetupActions({ entry, messages, edit, disabled, publish, retry, operation, dirty }: {
   entry: Entry;
   messages?: readonly SetupMessage[];
   disabled?: boolean;
   operation?: string;
   dirty?: boolean;
   publish: () => void;
+  retry?: () => void;
   edit: (draft: CloudEnvironmentDefinition) => void;
 }) {
   const [review, setReview] = useState(false);
@@ -46,7 +47,7 @@ export function CloudSetupActions({ entry, messages, edit, disabled, publish, op
         <span aria-hidden>·</span>
         {published ? <span role="status" className="inline-flex items-center gap-1 px-2"><Check size={15} className="text-emerald-400"/>Environment published</span>
           : <button type="button" disabled={disabled} className="inline-flex items-center gap-1 px-2 py-1 hover:text-white disabled:opacity-50"
-            onClick={publish}>Save and publish <ChevronRight size={14}/></button>}
+            onClick={retry ?? publish}>{retry ? "Retry setup and publish" : "Save and publish"} <ChevronRight size={14}/></button>}
       </>}
     </div>}
   </div>;

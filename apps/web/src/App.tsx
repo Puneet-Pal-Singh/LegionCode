@@ -961,7 +961,7 @@ function AppContent() {
       <WorkspaceFrame
         environmentProject={activeSession && hostedContext && providerScopeWorkspaceId ? {
           client: hostedContext.client, workspaceId: providerScopeWorkspaceId,
-          scopeKey: JSON.stringify([hostedContext.userId, activeSession.id]), sessionTitle: activeSession.name, openSetup: settingsProject?.openSetup,
+          scopeKey: JSON.stringify([hostedContext.userId, activeSession.id]), sessionTitle: activeSession.name, terminal: activeSession.lastTerminalTurn, openSetup: settingsProject?.openSetup,
         } : undefined}
         onShowRightPanel={() => setIsRightSidebarOpen(true)}
         inspector={hostedContext && activeSession?.repository && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
