@@ -1,7 +1,7 @@
 import { createProtectedProviderGateway } from "@legioncode/execution-engine/runtime/provider/ProtectedProviderGateway";
 import { parseNativeProviderBindingForAdmission } from "@repo/persistence";
 import {
-  containsTeamCredential, HarnessTeamCommandSchema, HarnessTeamRunSchema, HarnessTeamScopeSchema,
+  containsTeamCredential, HarnessLeadUsageSchema, HarnessTeamCommandSchema, HarnessTeamRunSchema, HarnessTeamScopeSchema,
   projectVisibleTranscriptText, runIdFromTurnId, TurnIdSchema, type HarnessTeamRun, type HarnessTeamScope,
 } from "@repo/platform-protocol";
 import { normalizeRuntimeModelId } from "@repo/provider-core";
@@ -54,12 +54,12 @@ function reviewMessage(run: HarnessTeamRun) {
 // The caller owns approval, evidence validation and the durable single-dispatch reservation.
 export async function synthesizeWithLead(
   env: Env, userId: string, scope: HarnessTeamScope, run: HarnessTeamRun, signal: AbortSignal,
-): Promise<string> {
+) {
   try {
     signal.throwIfAborted();
     const { workspaceId, sessionId, environmentId } = HarnessTeamScopeSchema.parse(scope);
     const group = HarnessTeamRunSchema.parse(run);
-    if (!userId.trim() || (env.APP_SERVER_ENVIRONMENT_ID && env.APP_SERVER_ENVIRONMENT_ID !== environmentId) ||
+    if (!userId.trim() || env.APP_SERVER_ENVIRONMENT_ID !== environmentId ||
         group.sourceStatus !== "ready" || !group.sourceAttempt || group.replyTo)
       throw new Error("Invalid review source.");
     const turnId = TurnIdSchema.parse(group.sourceTurnId);
@@ -114,7 +114,12 @@ export async function synthesizeWithLead(
     if (result.toolCalls?.length || (result.finishReason && !["stop", "completed", "end_turn"].includes(result.finishReason)) ||
         !text || text.length > 16_000 || unsafe(text))
       throw new Error("Invalid synthesis.");
-    return text;
+    const { measurementSource, promptTokens, completionTokens, totalTokens, cost } = result.usage;
+    const usage = HarnessLeadUsageSchema.safeParse({
+      measurementSource: measurementSource ?? "estimate", promptTokens, completionTokens, totalTokens,
+      estimatedCostUsd: cost,
+    });
+    return { output: text, usage: usage.success ? usage.data : undefined };
   } catch {
     // Provider and validation diagnostics can contain private data.
     signal.throwIfAborted();

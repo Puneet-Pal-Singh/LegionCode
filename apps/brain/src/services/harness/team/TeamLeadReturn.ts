@@ -54,9 +54,9 @@ export async function advanceLeadReturn(
       };
       timer = setTimeout(() => void observe(), 5000);
       try {
-        const output = await synthesizeWithLead(env, address.userId, address.scope, teamReceipt(claimed), signal);
+        const { output, usage } = await synthesizeWithLead(env, address.userId, address.scope, teamReceipt(claimed), signal);
         if (!signal.aborted && output.trim() && output.length <= 16_000 && !containsTeamCredential(output))
-          result = { state: "completed", output };
+          result = { state: "completed", output, usage };
       } finally {
         controller.abort();
         clearTimeout(timer);
