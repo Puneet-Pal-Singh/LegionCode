@@ -4,7 +4,7 @@ import {
   type SqlClient, type StoredHarnessInstance,
 } from "@repo/persistence";
 import type {
-  HarnessKind, HarnessOpenCodeGoQuotaRequest, HarnessOpenCodeGoQuotaResponse, HarnessSetupRequest,
+  HarnessModelsRequest, HarnessKind, HarnessOpenCodeGoQuotaRequest, HarnessOpenCodeGoQuotaResponse, HarnessSetupRequest,
 } from "@repo/platform-protocol";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../../types/ai";
@@ -12,6 +12,7 @@ import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceR
 import { getProviderEncryptionConfig } from "../providers/stores/ProviderEncryptionConfig";
 import type { AgentDraftResult } from "@repo/shared-types";
 import { acquireDraftKey, readDraftBinding, requestSecureDraft, type DraftRequest } from "./SecureAgentDraft";
+import { requestCodexInventory, type HostedCodexInventory } from "./SecureCodexInventory";
 import { readOpenCodeGoUsage } from "./OpenCodeGoUsage";
 
 export interface HostedHarnessMetadataTransaction {
@@ -25,6 +26,7 @@ export interface HostedHarnessMetadataTransaction {
 }
 export interface HostedHarnessControlPlane {
   within<T>(context: HostedHarnessOperationContext, operation: (ports: HostedHarnessMetadataTransaction) => Promise<T>): Promise<T>;
+  inventory?(context: HostedHarnessOperationContext, params: HarnessModelsRequest): Promise<HostedCodexInventory | null>;
   draft?(context: HostedHarnessOperationContext, params: DraftRequest): Promise<AgentDraftResult & { accountRevision: string }>;
   readOpenCodeGoQuota?(
     context: HostedHarnessOperationContext,
@@ -98,6 +100,22 @@ export function createPostgresHostedHarnessControlPlane(
           listOpenCodeApiKeyConnections: (provider) => PostgresCredentialStore.listOpenCodeApiKeyConnectionsWithin(tx, scope, provider),
         });
       });
+    },
+    async inventory(context, input) {
+      const params = Object.freeze({ ...input });
+      const read = () => withinAuthorizedTransaction(context, (tx, repository, scope) =>
+        readDraftBinding(tx, repository, scope, params));
+      const binding = await read();
+      if (binding.route.harness !== "codex" || binding.route.provider !== "openai") return null;
+      // Release the metadata transaction before contacting the private host.
+      const inventory = await requestCodexInventory(env, context.signal, {
+        userId: context.userId, workspaceId: context.workspaceId, environmentId: context.environmentId,
+        instanceId: params.instanceId, connectionId: binding.owner.connectionId,
+        harness: "codex", providerId: "openai", authOwnerGeneration: binding.owner.ownerGeneration,
+        accountRevision: binding.accountRevision,
+      });
+      if (!inventory || (await read()).accountRevision !== binding.accountRevision) return null;
+      return { ...inventory, tokenMaterialVersion: binding.owner.tokenMaterialVersion };
     },
     async draft(context, input) {
       const params = Object.freeze({ ...input });
