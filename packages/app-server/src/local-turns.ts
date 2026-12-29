@@ -680,7 +680,9 @@ export class LocalTurnService {
       { ...params, respondedBy: run.userId },
       { threadId: run.threadId, runAttemptId, producerId: run.workerId },
       this.options.persistence.lifecycleEvents,
-      () => this.resources.getExecutor(params.turnId)?.respondUserInput,
+      () => run.harnessSelection?.selection
+        ? this.options.harnessTurns?.questionOwner(params.turnId, runAttemptId)
+        : this.resources.getExecutor(params.turnId)?.respondUserInput,
     );
     if (!result.ok) {
       const code = result.status === 400 ? "invalid_request" : result.status === 409 ? "conflict" : "server_unavailable";
