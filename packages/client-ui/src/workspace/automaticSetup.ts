@@ -177,7 +177,15 @@ export function setupChecks(draft: CloudEnvironmentDefinition) {
   const names = Object.keys(recipes).filter(isRecipe);
   const selected = blocks.flatMap(block => names.filter(name => block.endsWith("\n" + recipes[name].join("\n") + "\n)")));
   if (selected.length !== draft.repositories.length || installation(selected, draft) !== draft.installScript) return;
-  return selected.map(name => recipes[name].flatMap<string>(line => line === "install_pnpm" ? [...pnpm] : [line])
+  // Keep the Bash block runnable from the workspace root, including tool
+  // selection and repository boundaries. Web probes belong in the results.
+  const installers = selected.map(name => name === "pnpmweb" ? "pnpm" : name);
+  const commands = installers.every(name => name === "static") ? undefined :
+    installers.length === 1 && installers[0] === "pnpm"
+      ? ["(", "set -eo pipefail", ...pnpm, ")"].join("\n")
+      : installation(installers, draft);
+  const checks = selected.map(name => recipes[name].flatMap<string>(line => line === "install_pnpm" ? [...pnpm] : [line])
     .filter(line => /^(?:node -v|pnpm |npm ci|npm ls|python3 |PYTHONPATH=|go |cargo |test -s |test -n )/.test(line))
     .concat(name === "pnpmweb" ? ["Vite page and React entry point"] : []));
+  return { commands, checks };
 }
