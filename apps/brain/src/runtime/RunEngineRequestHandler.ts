@@ -1704,6 +1704,17 @@ export class RunEngineRequestHandler {
         let bodyDrained = false;
         let artifactsSettled = false;
         let checkoutSettled = taskCheckoutLifecycle === undefined;
+        let captureAttempted = false;
+        const captureFailure = async () => {
+          if (captureAttempted || !resources.captureFailure || !providerDrained || taskCheckoutLifecycle?.isSettled) return;
+          captureAttempted = true;
+          try {
+            await resources.captureFailure(this.lifecycleStore);
+          } catch {
+            // Optional recovery cannot change the canonical outcome or lease disposition.
+            console.warn("[edit-artifacts] Failed Build recovery unavailable");
+          }
+        };
         try {
           // Commit the handoff before any title, model or tool call. Preserve
           // a concurrent Stop written while checkout preparation was pending.
@@ -1888,6 +1899,7 @@ export class RunEngineRequestHandler {
               effectivePayload.correlationId,
             );
           }
+          if (terminalLifecycleEvent.type === "turn.failed") await captureFailure();
           await taskCheckoutLifecycle?.settle(
             terminalLifecycleEvent.type === "turn.completed"
               ? { status: "settled" }
@@ -1914,6 +1926,9 @@ export class RunEngineRequestHandler {
             "X-Run-Attempt-Id": runAttemptId,
           });
         } catch (error) {
+          // A rejected execution may already have recorded turn.failed. The
+          // capture owner verifies that durable event before any Secure call.
+          await captureFailure();
           if (taskCheckoutLifecycle && !taskCheckoutLifecycle.isSettled) {
             try {
               await taskCheckoutLifecycle?.settle({
