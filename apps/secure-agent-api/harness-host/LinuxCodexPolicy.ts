@@ -51,7 +51,14 @@ export class LinuxCodexPolicy implements HarnessLaunchPolicy {
   private readonly lifetime: AbortSignal;
 
   constructor(readonly placement: CodexPlacement) {
-    this.lifetime = AbortSignal.any([placement.signal, this.cancelled.signal]);
+    const ttl = placement.expiresAt - Date.now();
+    if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 3600000)
+      throw new CloudHarnessUnavailableError();
+    this.lifetime = AbortSignal.any([
+      placement.signal,
+      this.cancelled.signal,
+      AbortSignal.timeout(ttl),
+    ]);
   }
 
   cancel() {
@@ -62,11 +69,23 @@ export class LinuxCodexPolicy implements HarnessLaunchPolicy {
     return "/run/netns/" + this.placement.leaseId;
   }
 
-  async preflight() {
-    const p = this.placement;
+  static async assertPlatform() {
     if (
       process.platform !== "linux" ||
       process.arch !== "x64" ||
+      (await statfs("/sys/fs/cgroup")).type !== 0x63677270 ||
+      (await readFile("/proc/1/comm", "utf8")).trim() !== "systemd" ||
+      !(
+        parseInt(await control("show", "--property=Version", "--value"), 10) >=
+        257
+      )
+    )
+      throw new CloudHarnessUnavailableError();
+  }
+
+  async preflight() {
+    const p = this.placement;
+    if (
       !/^lease_[a-zA-Z0-9_-]+$/.test(p.leaseId) ||
       !/^\/home\/sandbox\/checkouts\/checkout_[a-zA-Z0-9_-]+$/.test(
         p.workspaceRoot,
@@ -76,15 +95,10 @@ export class LinuxCodexPolicy implements HarnessLaunchPolicy {
       ) ||
       !/^\/opt\/legioncode\/[a-zA-Z0-9_./-]+\/codex$/.test(p.executable) ||
       !Number.isSafeInteger(p.expiresAt) ||
-      p.expiresAt <= Date.now() ||
-      (await statfs("/sys/fs/cgroup")).type !== 0x63677270 ||
-      (await readFile("/proc/1/comm", "utf8")).trim() !== "systemd" ||
-      !(
-        parseInt(await control("show", "--property=Version", "--value"), 10) >=
-        257
-      )
+      p.expiresAt <= Date.now()
     )
       throw new CloudHarnessUnavailableError();
+    await LinuxCodexPolicy.assertPlatform();
     for (const path of [
       root,
       p.workspaceRoot,
@@ -204,9 +218,17 @@ export class LinuxCodexPolicy implements HarnessLaunchPolicy {
       if (state !== "inactive") await control("stop", unit);
     };
     const cancel = () => {
-      void stop().catch(() =>
-        child.terminate({ graceMs: 0, killWaitMs: 1000 }),
-      );
+      // Close the dispatch pipe even if the transient start job is still queued.
+      child.stdin.destroy();
+      void stop()
+        .catch(async () => {
+          await child.terminate({ graceMs: 0, killWaitMs: 1000 });
+          await stop();
+        })
+        .catch(() => {
+          // RuntimeMaxSec remains enforced by PID 1. No closure receipt is issued.
+          this.cancelled.abort();
+        });
     };
     this.lifetime.addEventListener("abort", cancel, { once: true });
     try {
@@ -249,6 +271,7 @@ export class LinuxCodexPolicy implements HarnessLaunchPolicy {
       return null;
     const evidenceId = await this.placement.seal(input);
     if (!evidenceId) return null;
+    if (!input.process.stdin.writableEnded) input.process.stdin.end();
     const exit = await input.process.exited;
     if (exit.kind !== "exited" || exit.code !== 0 || exit.signal) return null;
     const unit = "legion-" + this.generation + ".service";
@@ -270,6 +293,7 @@ export class LinuxCodexPolicy implements HarnessLaunchPolicy {
       )
         return null;
     }
+    this.lifetime.throwIfAborted();
     input.signal.throwIfAborted();
     const { session, leaseId, nativeTurnId, interrupted } = input;
     return {

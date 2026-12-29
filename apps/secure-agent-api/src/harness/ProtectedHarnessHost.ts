@@ -1,3 +1,10 @@
+import {
+  policyId,
+  policyRevision,
+  evidence,
+  grant,
+} from "./ProtectedHarnessEvidence";
+
 import { z } from "zod";
 import {
   fingerprintHarnessCommand,
@@ -14,37 +21,6 @@ type Opening = Extract<HarnessServiceRequest, { operation: "open" }>;
 
 // A private service binding is the trust anchor. Never follow a redirect or
 // accept a URL, host credential or isolation assertion from a checkout.
-const policyId = "perm_cloud_codex_workspace";
-const policyRevision = "codex-linux-workspace-v1";
-const evidence = z
-  .object({
-    challenge: z.string().uuid(),
-    requestDigest: z.string().regex(/^[0-9a-f]{64}$/),
-    policyId: z.literal(policyId),
-    policyRevision: z.literal(policyRevision),
-    isolation: z
-      .object({
-        workspace: z.literal("exclusive_lease_mount"),
-        descendants: z.literal("private_pid_namespace_cgroup_v2"),
-        gitMetadata: z.literal("read_only"),
-        controlPlane: z.literal("inaccessible"),
-        network: z.literal("provider_only_private_egress"),
-        credentials: z.literal("protected_stdio"),
-        settlement: z.literal("producer_seal_and_empty_cgroup"),
-        cancellation: z.literal("lease_watchdog"),
-        opening: z.literal("durable_single_dispatch"),
-      })
-      .strict(),
-  })
-  .strict();
-const grant = evidence
-  .extend({
-    credential: z.string().regex(/^[A-Za-z0-9_-]{43,256}$/),
-    expiresAt: z.number().int().safe(),
-    cleanupCredential: z.string().regex(/^[A-Za-z0-9_-]{43,256}$/),
-  })
-  .strict();
-
 async function exchange(
   host: Fetcher,
   operation: "probe" | "reserve",

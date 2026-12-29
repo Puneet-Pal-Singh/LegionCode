@@ -8,7 +8,3 @@ export class CloudHarnessUnavailableError extends Error {
     this.name = "CloudHarnessUnavailableError";
   }
 }
-
-export function assertCloudHarnessLaunchAvailable(): void {
-  throw new CloudHarnessUnavailableError();
-}

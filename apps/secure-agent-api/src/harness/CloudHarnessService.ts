@@ -318,9 +318,10 @@ export function handleCloudHarnessBridge(
             requestId: operation.requestId,
             code: "recovery_required",
           });
-        } finally {
-          fence();
+        } catch {
+          // A closed peer cannot receive recovery advice.
         }
+        fence();
       })
       .finally(() => {
         activeRequests--;
