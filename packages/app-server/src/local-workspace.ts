@@ -26,7 +26,8 @@ import {
   type LocalWorkspaceProject,
   type WorkspaceId,
 } from "@repo/platform-protocol";
-import type { DefaultGitService } from "@repo/git-service";
+import type { DefaultGitService, GitRepositoryProbeResult } from "@repo/git-service";
+import type { DelegatedWorktree } from "./local-worktree-provenance.js";
 import type { VerifiedMacGitOptions } from "./local-mac-git-execution.js";
 import { LocalWorkspaceRootPin, type WithCommonGitDirectory } from "./local-workspace-root-pin.js";
 import { isRemountedGitIdentity, LocalWorkspaceMetadataResolver } from "./local-workspace-metadata-resolver.js";
@@ -75,6 +76,9 @@ export interface LocalWorkspaceExecutionBinding {
   readonly signal: AbortSignal;
   assertCurrent(): void;
   assertReadCurrent(): Promise<void>;
+  /** Fresh Git observation bracketed by the original retained grant and metadata. */
+  readonly inspectWorktree?: () => Promise<GitRepositoryProbeResult>;
+  readonly assertDelegationSource?: (receipt: DelegatedWorktree) => Promise<void>;
   /** Retained authority only for authorized final settlement of the same admitted scope. */
   assertSettlementCurrent(): void;
 }
@@ -436,6 +440,34 @@ export class LocalWorkspaceService {
         observeNativeExecution: pin.observeNativeExecution,
         metadataIdentity,
         inspectMetadataLayout,
+        assertDelegationSource: async (receipt: DelegatedWorktree) => {
+          // Resolve in this profile's grant store. Generation numbers are local
+          // to one process, so compare durable grant and physical identity here.
+          if (receipt.workspaceId === workspaceId) throw new Error("Delegation requires a separate grant");
+          const source = await this.bindForExecution(receipt.workspaceId);
+          try {
+            if (source.workspace.grantedAt !== receipt.grantedAt || source.metadataIdentity !== receipt.sourceMetadata ||
+                source.workspace.repositoryIdentity !== workspace.repositoryIdentity ||
+                source.workspace.branch !== receipt.sourceBranch)
+              throw new Error("Delegation source grant changed");
+            const state = await source.inspectWorktree?.();
+            if (!state || state.isDirty || state.headSha !== receipt.baseCommitSha)
+              throw new Error("Delegation source is dirty or has moved");
+            await source.assertReadCurrent();
+          } finally {
+            await source.close();
+          }
+        },
+        inspectWorktree: async () => {
+          await this.assertStoredGrantCurrent(stored, generation, signal);
+          await this.assertIdentity(pin, metadataIdentity);
+          const { repoRoot, probe } = await this.readRepository(stored.path, generation, signal, pin);
+          await this.assertIdentity(pin, metadataIdentity);
+          await this.assertStoredGrantCurrent(stored, generation, signal);
+          if (repoRoot !== stored.path || probe.repositoryIdentity !== workspace.repositoryIdentity ||
+              probe.branch !== workspace.branch) throw new Error("Worktree grant changed");
+          return probe;
+        },
         withRootAuthority: pin.withRootAuthority,
         ...(process.platform === "darwin" ? { withCommonGitDirectory } : {}),
         generation: generation.value,

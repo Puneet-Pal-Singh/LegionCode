@@ -17,10 +17,10 @@ export async function createDesktopWorktree(window: BrowserWindow, owner: string
   const project = basename(source).replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 48);
   const directory = join(root, project + "-" + digest(workspaceId).slice(0, 12));
   const operationId = randomBytes(16).toString("hex");
-  const target = join(directory, "legioncode-worktree-" + operationId);
+  const target = join(directory, (request.purpose === "delegate" ? "legioncode-delegate-" : "legioncode-worktree-") + operationId);
   check();
   const checkout = request.purpose === "delegate"
-    ? "The subagent will use a new local branch legioncode/worktree-" + operationId + ". Review the task and send it in the new chat."
+    ? "The source must be clean. The subagent will use a new local branch legioncode/worktree-" + operationId + ". Review the task and send it in the new chat."
     : "The new checkout starts with detached HEAD.";
   const answer = await dialog.showMessageBox(window, {
     message: "Create a worktree for " + basename(source) + "?",

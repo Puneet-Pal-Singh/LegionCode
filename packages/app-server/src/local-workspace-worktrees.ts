@@ -20,7 +20,7 @@ export async function readGrantedLinkedWorktrees(
   signal: AbortSignal,
   list: () => Promise<readonly GitWorktreeEntry[]>,
 ): Promise<{ result: LocalWorkspaceWorktreesResult; authorizeResult(): Promise<void> }> {
-  const original = await inspect(source, signal);
+  const original = await inspectWorktreeLayout(source, signal);
   const inventory = await list();
   const registered = new Map(inventory.filter((entry) => !entry.bare && entry.prunable === null)
     .map((entry) => [entry.path, entry]));
@@ -45,9 +45,9 @@ export async function readGrantedLinkedWorktrees(
     try {
       if (candidate.filesystemRoot !== grant.path || candidate.metadataIdentity !== grant.gitMetadataIdentity ||
           candidate.workspace.grantedAt !== grant.grant.grantedAt) throw new Error("Worktree grant changed");
-      const layout = await inspect(candidate, signal);
+      const layout = await inspectWorktreeLayout(candidate, signal);
       const branch = entry.branchRef === null ? null : entry.branchRef.slice("refs/heads/".length);
-      if (layout.kind !== "linked" || layout.commonDirectory !== original.commonDirectory ||
+      if (entry.locked !== null || layout.kind !== "linked" || layout.commonDirectory !== original.commonDirectory ||
           layout.backlinkPath !== `${grant.path}/.git` || candidate.workspace.branch !== branch) continue;
       receipts.push({ grant, signal: candidate.signal });
       worktrees.push({ workspaceId: candidate.workspace.workspaceId, displayName: candidate.workspace.displayName, branch });
@@ -55,7 +55,15 @@ export async function readGrantedLinkedWorktrees(
       await candidate.close();
     }
   }
-  const current = await inspect(source, signal);
+  const latest = await list();
+  for (const { grant } of receipts) {
+    const before = registered.get(grant.path);
+    const after = latest.find(entry => entry.path === grant.path);
+    if (!before || !after || after.bare || after.locked !== null || after.prunable !== null ||
+        after.branchRef !== before.branchRef || after.headSha !== before.headSha)
+      throw new Error("Linked worktree changed during inventory");
+  }
+  const current = await inspectWorktreeLayout(source, signal);
   if (current.commonDirectory !== original.commonDirectory || current.gitDirectory !== original.gitDirectory ||
       current.backlinkPath !== original.backlinkPath) throw new Error("Source Git metadata changed");
   return {
@@ -77,7 +85,7 @@ export async function readGrantedLinkedWorktrees(
   };
 }
 
-async function inspect(binding: LocalWorkspaceExecutionBinding, signal: AbortSignal) {
+export async function inspectWorktreeLayout(binding: LocalWorkspaceExecutionBinding, signal: AbortSignal) {
   binding.assertCurrent();
   if (!binding.observeNativeExecution) throw new Error("Pinned Git metadata inspection is unavailable");
   const layout = await binding.inspectMetadataLayout({
