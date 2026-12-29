@@ -950,7 +950,7 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
       client: cloudClient, workspaceId: cloudWorkspace, scopeKey: JSON.stringify([cloud.accountKey, cloudWorkspace]),
       openSetup: async (chat: SetupChat) => {
         await cloud.startSetup(chat);
-        navigation.open("cloud");
+        navigation.openSavedSetup();
       },
     },
   } : undefined;

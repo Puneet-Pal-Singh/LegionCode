@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect, useImperativeHandle, useState, type ReactNod
 import type { HarnessKind, LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
 import type { DesktopReviewSelection } from "./DesktopReview";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
+import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
 import { useDesktopSidebarTabs, type LocalAgentTab } from "./useDesktopSidebarTabs";
 import { LOCAL_TERMINAL_LIMIT, TerminalModelSchema } from "../../shared/desktop-terminal";
@@ -90,7 +91,8 @@ function ScopedRightPanel({
 
   const { tabs, activeId, selectTab, addTab, closeTab, openTool, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } =
     useDesktopSidebarTabs(onShow, changesRequestId !== 0 || Boolean(matchingReview?.selection));
-  const environment = useEnvironmentTab(openTool);
+  const { environmentGuard } = useProjectNavigation();
+  const environment = useEnvironmentTab(openTool, environmentGuard);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [fileQuery, setFileQuery] = useState("");
   const [filesOpen, setFilesOpen] = useState(true);

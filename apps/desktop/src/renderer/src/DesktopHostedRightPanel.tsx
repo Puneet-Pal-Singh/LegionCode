@@ -4,6 +4,7 @@ import { useCloudReviewSources, useEnvironmentTab, type ChatImageAttachmentDraft
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
+import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
 import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
 import type { TurnDiffPayload } from "@legioncode/sdk";
@@ -35,7 +36,8 @@ export function DesktopHostedRightPanel({
   checkout, review, selectedTurn, onLatestTurn, onClose, onShow, onResize, visible, browserDraft, browserImageDraft,
 }: DesktopHostedRightPanelProps) {
   const { tabs, activeId, selectTab, closeTab, addTab, openTool, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } = useDesktopSidebarTabs(onShow, Boolean(review));
-  const environment = useEnvironmentTab(openTool);
+  const { environmentGuard } = useProjectNavigation();
+  const environment = useEnvironmentTab(openTool, environmentGuard);
   const repositories = useCloudReviewSources(visible && activeId === "changes");
   const openFiles = checkout ? () => openTool({ id: "files", kind: "files", title: "Files" }) : undefined;
   const [changesOpen, setChangesOpen] = useState(true);
