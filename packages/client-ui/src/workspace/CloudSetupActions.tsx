@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronRight, LoaderCircle, Settings } from "lucide-react";
+import { Check, ChevronRight, LoaderCircle, Settings, X } from "lucide-react";
 import type { CloudEnvironmentCatalog, CloudEnvironmentDefinition } from "@repo/platform-protocol";
+import { EnvironmentScripts } from "./EnvironmentScript.js";
 import { setupSuggestion, type SetupMessage } from "./cloudEnvironmentSetup.js";
 import { PRIMARY_BUTTON as primary, SECONDARY_BUTTON as secondary } from "../actionStyles.js";
 
 type Entry = CloudEnvironmentCatalog["environments"][number];
 
-export function CloudSetupActions({ entry, messages, edit, disabled, publish, retry, operation, dirty }: {
+export function CloudSetupActions({ entry, messages, edit, disabled, publish, retry, operation, dirty, panelOpen }: {
+  panelOpen?: boolean;
   entry: Entry;
   messages?: readonly SetupMessage[];
   disabled?: boolean;
@@ -16,35 +18,31 @@ export function CloudSetupActions({ entry, messages, edit, disabled, publish, re
   retry?: () => void;
   edit: (draft: CloudEnvironmentDefinition) => void;
 }) {
-  const [review, setReview] = useState(false);
+  const [review, setReview] = useState<{ key: string; draft: CloudEnvironmentDefinition }>();
   const [skipped, setSkipped] = useState<string>();
   const suggestion = setupSuggestion(messages, entry.draft);
-  const proposed = { ...entry.draft, ...suggestion };
   const changed = suggestion && (suggestion.description || suggestion.installScript !== entry.draft.installScript ||
     suggestion.startInstructions !== entry.draft.startInstructions);
-  const key = JSON.stringify(suggestion);
+  const key = JSON.stringify([entry.draft, suggestion]);
   const attention = !operation && !dirty && changed && key !== skipped;
   const published = !dirty && entry.snapshot && JSON.stringify(entry.draft) === JSON.stringify(entry.published);
   return <div className="mb-2 flex justify-center text-sm">
-    {review && attention ? <section className="w-full max-w-xl space-y-3 ui-surface-popover p-4">
-      <h3 className="font-semibold">Configure setup instructions</h3>
-      <p className="text-zinc-400">Check the proposed commands. Finish review opens the editor with unsaved changes.</p>
-      {suggestion?.description && <p>{suggestion.description}</p>}
-      {([["Install script", proposed.installScript], ["Start skill", proposed.startInstructions]] as const).map(([label, text]) =>
-        <details key={label} className="rounded-xl bg-black/25 p-3">
-          <summary className="cursor-pointer">{label}</summary>
-          <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap break-words text-xs">{text || "Empty"}</pre>
-        </details>)}
+    {review?.key === key && attention ? <section className="ui-surface-popover min-w-0 w-full space-y-4 rounded-2xl p-4">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-base font-medium">Configure setup instructions</h3>
+        <button type="button" className="p-1 text-zinc-400 hover:text-white" aria-label="Close review" onClick={() => setReview(undefined)}><X size={16}/></button>
+      </div>
+      <EnvironmentScripts embedded draft={review.draft} change={draft => setReview({ key, draft })}/>
       <div className="flex justify-end gap-2">
-        <button type="button" className={secondary} onClick={() => { setSkipped(key); setReview(false); }}>Skip</button>
-        <button type="button" className={primary} disabled={disabled} onClick={() => { setReview(false); edit(proposed); }}>Finish review</button>
+        <button type="button" className={secondary} onClick={() => { setSkipped(key); setReview(undefined); }}>Skip</button>
+        <button type="button" className={primary} disabled={disabled} onClick={() => { edit(review.draft); setReview(undefined); }}>Finish review</button>
       </div>
     </section> : <div className="inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-[var(--lc-color-surface-elevated)] px-2 py-1 text-zinc-300">
-        <button type="button" className="inline-flex items-center gap-1 px-2 py-1 hover:text-white" onClick={() => edit(entry.draft)}>
+        {!panelOpen && <><button type="button" className="inline-flex items-center gap-1 px-2 py-1 hover:text-white" onClick={() => edit(entry.draft)}>
           <Settings size={15}/>Edit environment
         </button>
-        <span aria-hidden>·</span>
-        {attention ? <button type="button" className="px-2 py-1 hover:text-white" onClick={() => setReview(true)}>
+        <span aria-hidden>·</span></>}
+        {attention ? <button type="button" className="px-2 py-1 hover:text-white" onClick={() => setReview({ key, draft: { ...entry.draft, ...suggestion } })}>
           Needs attention <span className="text-indigo-300">1</span>
         </button> : operation ? <button type="button" disabled className="inline-flex items-center gap-1.5 px-2 py-1 text-zinc-400"
           title="Setup will publish privately after verification">

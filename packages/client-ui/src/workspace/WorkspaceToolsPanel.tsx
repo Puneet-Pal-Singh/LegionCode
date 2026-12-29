@@ -35,6 +35,12 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
 }: WorkspaceToolsPanelProps<T>) {
   const environment = useContext(EnvironmentTabContext);
   const inspector = useContext(InspectionContext);
+  const setEnvironmentVisible = environment?.setVisible;
+  const environmentVisible = visible && tabs.some(tab => tab.id === activeId && tab.kind === "environment");
+  useEffect(() => {
+    setEnvironmentVisible?.(environmentVisible);
+    return () => setEnvironmentVisible?.(false);
+  }, [setEnvironmentVisible, environmentVisible]);
   const [opening, setOpening] = useState(false);
   const [launchError, setLaunchError] = useState("");
   const [expanded, setExpanded] = useState(false);

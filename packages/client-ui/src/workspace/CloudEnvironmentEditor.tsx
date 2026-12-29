@@ -1,10 +1,11 @@
 import { EnvironmentAccess } from "./EnvironmentAccess.js";
 import type { SecretWrites } from "./EnvironmentEntries.js";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
-import { EnvironmentScript } from "./EnvironmentScript.js";
+import { SetupIcon } from "./SetupVerification.js";
+import { EnvironmentScripts } from "./EnvironmentScript.js";
 import { useState } from "react";
 import { useCloudRepositories } from "./useCloudRepositories.js";
-import { Cloud, Github, Pencil, Search, Trash2 } from "lucide-react";
+import { Github, Pencil, Search, Trash2 } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { SECONDARY_BUTTON as secondary } from "../actionStyles.js";
@@ -26,7 +27,6 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
 }) {
   const [renaming, rename] = useState(false);
   const [selection, setSelection] = useState<CloudEnvironmentDefinition>();
-  const [script, setScript] = useState<"installScript" | "startInstructions">();
   const [query, setQuery] = useState("");
   const [owner, setOwner] = useState(selecting ? "" : current.owner);
   const [selectedOnly, filter] = useState(false);
@@ -40,10 +40,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
   if (picking) return <div className="space-y-4">
     <div className={selecting ? "flex items-center gap-3" : "text-center"}>
       {selecting ? <span className="mr-auto">GitHub owner</span> : <>
-      <div className="mx-auto mb-6 grid h-16 w-20 -rotate-6 place-items-center rounded-xl border border-sky-300/50 bg-sky-600 text-sky-50 shadow-lg"
-        style={{ backgroundImage: "linear-gradient(#ffffff20 1px,transparent 1px),linear-gradient(90deg,#ffffff20 1px,transparent 1px)", backgroundSize: "10px 10px" }}>
-        <Cloud size={44} strokeWidth={1.35} aria-hidden />
-      </div>
+      <SetupIcon />
       <h2 className="text-2xl font-semibold tracking-tight">Create a cloud environment</h2>
       <p className="mx-auto mt-2 max-w-md text-zinc-400">Select repositories you trust. The agent installs dependencies and runs a supported Web build in a sandbox with network access. It publishes privately after verification.</p></>}
       <label className="my-4 inline-flex items-center gap-1.5 text-zinc-300"><Github size={16} aria-hidden />
@@ -103,8 +100,6 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
       save={() => { change(selection); setSelection(undefined); }}>
       <CloudEnvironmentEditor picking selecting current={current} draft={selection} change={setSelection} listRepositories={listRepositories} />
     </EnvironmentDialog>}
-    {script && <EnvironmentScript install={script === "installScript"} value={draft[script]} close={() => setScript(undefined)}
-      save={value => { change({ ...draft, [script]: value }); setScript(undefined); }} />}
     {embedded ? <details className="group">
       <summary className="flex cursor-pointer items-center gap-2 text-lg font-medium tracking-tight">
         Cloud environment configuration
@@ -134,21 +129,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
     </div>
     <div>
       <h3 className="mb-2 font-medium">Scripts</h3>
-      <div className="ui-surface-section divide-y divide-white/10 px-4">
-        {(["installScript", "startInstructions"] as const).map(key => {
-          const title = key === "installScript" ? "Install script" : "Start skill";
-          return <button key={key} type="button" aria-label={title} onClick={() => setScript(key)}
-            className="flex min-h-11 w-full items-center gap-3 py-3 text-left hover:text-white">
-            <span className="max-w-[65%] shrink-0">{title}
-              {!embedded && key === "installScript" && <small className="block text-xs text-zinc-400">Runs on the next environment build.</small>}
-            </span>
-            <span className={"min-w-0 flex-1 truncate text-zinc-400 " + (draft[key] ? "font-mono" : "text-right")}>
-              {draft[key] || "Not set"}
-            </span>
-            <Pencil size={15} className="shrink-0 text-zinc-400" />
-          </button>;
-        })}
-      </div>
+      <EnvironmentScripts draft={draft} change={change} embedded={embedded} />
     </div>
     <EnvironmentAccess compact={embedded} access={draft.access} writes={writes} change={(access, values) => change({ ...draft, access }, values)} />
     {!draft.access && <p className="text-xs text-zinc-400">Legacy runtime defaults still apply. Edit an access setting to enable this policy on the next build.</p>}

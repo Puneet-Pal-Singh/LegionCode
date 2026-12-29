@@ -440,6 +440,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
     </div> : composer && setup ? <>{!modal && status}
       <CloudSetupActions key={setup.id} entry={setup} messages={composer.messages}
       operation={operation ?? (automatic ? "inspect" : editingSetup ? panel?.operation : undefined)}
+      panelOpen={editingSetup && environmentTab?.visible}
       dirty={editingSetup && panel?.dirty} disabled={composer.disabled || saving}
       retry={catalog && project.openSetup && !(editingSetup && panel?.dirty) && !setup.published && canRetrySetup(setup.draft, composer.messages)
         ? () => void save({ action: "save", id: setup.id, draft: setup.draft, revision: catalog.revision }, "retry")
@@ -449,7 +450,8 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         else if (catalog) void save({ action: "save", id: setup.id, draft: setup.draft, revision: catalog.revision });
       }} edit={draft => {
         if (environmentTab && environmentTab.project.workspaceId === workspaceId && catalog) {
-          const fields = draft !== setup.draft && setupSuggestion(composer.messages, setup.draft);
+          const proposal = draft !== setup.draft && setupSuggestion(composer.messages, setup.draft);
+          const fields = proposal && { ...proposal, installScript: draft.installScript, startInstructions: draft.startInstructions };
           const sessionId = inspection?.sessionId;
           const pin = sessionId && checkout?.snapshotId ? { sessionId, snapshotId: checkout.snapshotId } : undefined;
           if (environmentTab.open({ setupChat: true, setupId: setup.id, pin, useProjectDefault: false,

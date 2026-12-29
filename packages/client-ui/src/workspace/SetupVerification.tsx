@@ -20,12 +20,16 @@ export function SetupPrompt({ content, children }: { content: string; children: 
   </details>;
 }
 
-export function SetupIntroduction() {
-  return <header className="mx-auto max-w-xl px-4 pb-4 pt-12 text-center">
-    <div aria-hidden className="mx-auto mb-6 grid h-16 w-20 -rotate-6 place-items-center rounded-xl border border-sky-300/60 bg-sky-600 text-white shadow-lg"
+export function SetupIcon() {
+  return <div aria-hidden className="mx-auto mb-6 grid h-16 w-20 -rotate-6 place-items-center rounded-xl border border-sky-300/60 bg-sky-600 text-white shadow-lg"
       style={{ backgroundImage: "linear-gradient(#ffffff20 1px,transparent 1px),linear-gradient(90deg,#ffffff20 1px,transparent 1px)", backgroundSize: "10px 10px" }}>
       <Cloud size={44} strokeWidth={1.35}/>
-    </div>
+    </div>;
+}
+
+export function SetupIntroduction() {
+  return <header className="mx-auto max-w-xl px-4 pb-4 pt-12 text-center">
+    <SetupIcon />
     <h2 className="text-lg font-medium">Cloud environment setup</h2>
     <p className="mt-2 text-zinc-300">LegionCode will prepare your project for cloud chats and ask you to review any changes that need your attention.</p>
   </header>;

@@ -9,6 +9,8 @@ type Setup = { scope: string; id: string; config: HostedWorkspaceConfiguration; 
 type Controller = {
   setup?: Setup;
   setSetup: (value?: Setup) => void;
+  visible: boolean;
+  setVisible: (visible: boolean) => void;
   panel?: Panel;
   setPanel: (panel?: Panel) => void;
   publish: { current: (() => void) | null };
@@ -22,6 +24,7 @@ export const EnvironmentTabContext = createContext<Controller | null>(null);
 
 export function useEnvironmentController(project: EnvironmentProject | undefined, show?: () => void) {
   const [setup, setSetup] = useState<Setup>();
+  const [visible, setVisible] = useState(false);
   const [panel, setPanel] = useState<Panel>();
   const publish = useRef<(() => void) | null>(null);
   const opener = useRef<Open | null>(null);
@@ -33,7 +36,7 @@ export function useEnvironmentController(project: EnvironmentProject | undefined
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   return project && show ? {
     setup: setup?.scope === project.scopeKey ? setup : undefined, setSetup,
-    project, register, revision, refresh, publish, setPanel, panel: panel?.scope === project.scopeKey ? panel : undefined,
+    project, visible, setVisible, register, revision, refresh, publish, setPanel, panel: panel?.scope === project.scopeKey ? panel : undefined,
     open: (target: Target) => {
       if (!opener.current?.(target)) return false;
       show();
