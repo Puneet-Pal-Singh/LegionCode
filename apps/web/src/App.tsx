@@ -803,6 +803,9 @@ function AppContent() {
     ],
   );
 
+  const refreshSessionPullRequests = activeSession && user?.id
+    ? () => prioritizeSession(activeSession.id, true)
+    : undefined;
   const environmentSummary = activeSession &&
     (activeSession.repository || activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity)
     ? {
@@ -822,7 +825,8 @@ function AppContent() {
           ownedWorkspaceSelection.workspaceId === activeSession.workspaceId
           ? ownedWorkspaceSelection.workspaceName.trim() || activeSession.repository
           : activeSession.repository,
-        onOpen: () => prioritizeSession(activeSession.id, true),
+        onOpen: refreshSessionPullRequests,
+        onRetryPullRequests: refreshSessionPullRequests,
         onOpenChanges: activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity
           ? () => handleOpenReviewSidebar() : undefined,
         onOpenSources:
