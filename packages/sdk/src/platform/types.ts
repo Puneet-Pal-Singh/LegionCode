@@ -155,6 +155,11 @@ export interface PlatformClientOperationOptions {
   /** Opt into bounded waits on live tails when the server supports them. */
   waitForLifecycleChange?: boolean;
   signal?: AbortSignal;
+  /** Selected hosted replay only. The observer stays local to this reader. */
+  nativeReceiptReplay?: {
+    readonly selection: NonNullable<ReplayLifecycleEventsRequest["receiptSelection"]>;
+    readonly observe: (page: ReplayLifecycleEventsResponse) => void;
+  };
   /** SDK-local replay/follow identity pin; never serialized into a request. */
   expectedLifecycleAttempt?: Readonly<Pick<LifecycleEvent, "threadId" | "runAttemptId">>;
   beforeSendHostedChatEnvelope?: (serializedEnvelope: string) => string;

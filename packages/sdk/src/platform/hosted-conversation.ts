@@ -53,7 +53,6 @@ export class HostedFirstTurnRepositoryMismatchError extends Error {
 
 export interface HostedConversationIdentity {
   readonly client: AppServerClient;
-  readonly openingReplayTurnId: HostedSession["lastTerminalTurnId"];
   readonly terminalTurnIdAtOpen: HostedSession["lastTerminalTurnId"];
   readonly key: string;
   readonly submissionKey: string;
@@ -77,7 +76,6 @@ export function hostedConversationIdentity(options: HostedNativeConversationOpti
         : null;
   return Object.freeze({
     client: options.client,
-    openingReplayTurnId: session.status === "completed" ? session.lastTerminalTurnId : null,
     terminalTurnIdAtOpen: session.lastTerminalTurnId,
     key: JSON.stringify([binding.target, binding.accountId, binding.generation,
       session.id, session.workspaceId, session.threadId, options.runId, options.enabled]),

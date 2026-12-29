@@ -531,6 +531,7 @@ export function DesktopHostedConversation({
     loadCompletedTurnFileDiff={review.loadFileDiff}
     completedTurnReview={review}
     lifecycleProjection={projection}
+    hostedReceipt={controller.hostedReceipt}
     pendingWorkflow={Boolean(!controller.restoringTerminal && !controller.recoveryRequired && controller.scope && !projection && !controller.historyError && controller.continuationStatus !== "stopped")}
   /></CloudWorkerHost.Provider>;
 }

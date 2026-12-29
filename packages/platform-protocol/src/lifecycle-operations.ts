@@ -55,9 +55,34 @@ export const ReadLifecycleEventChunkResponseSchema = z.object({
 }, "Lifecycle event chunk must preserve its exact byte range and immutable reference");
 export type ReadLifecycleEventChunkResponse = z.infer<typeof ReadLifecycleEventChunkResponseSchema>;
 
+const ReceiptSelectionSchema = z.object({
+  sessionId: z.string().uuid(),
+  threadId: ThreadIdSchema,
+  runAttemptId: RunAttemptIdSchema,
+}).strict();
+
+const TokenCount = z.number().int().safe().nonnegative();
+/** Committed provider measurements may overlap lifecycle usage. Never add them to it. */
+export const NativeReceiptSummarySchema = ReceiptSelectionSchema.extend({
+  turnId: TurnIdSchema,
+  receiptCount: z.number().int().safe().positive(),
+  promptTokens: TokenCount,
+  completionTokens: TokenCount,
+  cachedInputTokens: TokenCount.nullable(),
+  cacheWriteTokens: TokenCount.nullable(),
+  reasoningTokens: TokenCount.nullable(),
+  costUsd: z.number().finite().nonnegative().nullable(),
+}).strict();
+export type NativeReceiptSummary = z.infer<typeof NativeReceiptSummarySchema>;
+
 export const ReplayLifecycleEventsRequestSchema = z.object({
   turnId: TurnIdSchema,
   afterSequence: EventSequenceSchema.nullable().optional(),
+  /** Only settled native turns return receipts. Other authorized turns replay normally. */
+  receiptSelection: ReceiptSelectionSchema.extend({
+    /** Only an already projected terminal may wait for its original provider requests. */
+    terminalEventId: EventIdSchema.optional(),
+  }).optional(),
   /** Opt in to bounded runtime failure metadata. Never changes execution. */
   includeDiagnostics: z.literal(true).optional(),
   /** Hold only an empty live tail for a bounded server-side wait. */
@@ -97,19 +122,27 @@ const RunCacheSizeSchema = z.object({
 export const ReplayLifecycleEventsResponseSchema = z.object({
   events: z.array(LifecycleEventSchema),
   nextSequence: EventSequenceSchema.nullable(),
+  nativeReceipts: NativeReceiptSummarySchema.optional(),
+  nativeReceiptsPending: z.literal(true).optional(),
+  nativeReceiptError: z.enum(["read_failed", "limit_exceeded", "invalid_measurement"]).optional(),
   recovery: NativeExecutionRecoveryProjectionSchema.optional(),
   diagnostic: RuntimeDiagnosticSchema.optional(),
   runCache: RunCacheSizeSchema.optional(),
-}).strict();
+}).strict().refine(page =>
+  [page.nativeReceipts, page.nativeReceiptError, page.nativeReceiptsPending].filter(Boolean).length <= 1,
+  "A receipt page cannot combine pending, measured and unavailable results");
 export interface ReplayLifecycleEventsResponse {
   readonly events: readonly LifecycleEvent[];
   readonly nextSequence: EventSequence | null;
+  readonly nativeReceipts?: NativeReceiptSummary;
+  readonly nativeReceiptsPending?: true;
+  readonly nativeReceiptError?: z.infer<typeof ReplayLifecycleEventsResponseSchema>["nativeReceiptError"];
   readonly recovery?: NativeExecutionRecoveryProjection;
   readonly diagnostic?: RuntimeDiagnostic;
   readonly runCache?: z.infer<typeof RunCacheSizeSchema>;
 }
 
-export const FollowLifecycleRequestSchema = ReplayLifecycleEventsRequestSchema.omit({ limit: true, backend: true, waitForChange: true, includeDiagnostics: true })
+export const FollowLifecycleRequestSchema = ReplayLifecycleEventsRequestSchema.omit({ receiptSelection: true, limit: true, backend: true, waitForChange: true, includeDiagnostics: true })
   .extend({ replayLimit: z.number().int().min(1).max(MAX_LIFECYCLE_REPLAY_LIMIT).optional() })
   .strict();
 export type FollowLifecycleRequest = z.infer<typeof FollowLifecycleRequestSchema>;

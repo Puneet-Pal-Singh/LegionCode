@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   TurnIdSchema,
+  type ConversationScope,
+  type HostedReceiptProjection,
   createLifecycleProjection,
   followConversationLifecycleProjection,
   mergeLifecycleProjections,
@@ -25,6 +27,7 @@ export function useConversationTurnLifecycle(
   turnId: string | null | undefined,
   shouldFollow: boolean,
   lifecycleClient: ConversationLifecycleClient,
+  hostedScope?: ConversationScope | null,
 ) {
   const canonicalTurnId = useMemo(() => {
     if (!turnId) return null;
@@ -37,11 +40,18 @@ export function useConversationTurnLifecycle(
   );
   const [projectionState, setProjectionState] = useState<ProjectionState | null>(null);
   const projectionRef = useRef<ProjectionState | null>(null);
-  const currentRead = useRef({ turnId: canonicalTurnId, client: lifecycleClient, shouldFollow });
-  currentRead.current = { turnId: canonicalTurnId, client: lifecycleClient, shouldFollow };
+  const [revision, setRevision] = useState(0);
+  // Invalidate even an A -> B -> A switch without starting a separate receipt read.
+  const receiptOwner = useMemo(() => Symbol(), [
+    canonicalTurnId, lifecycleClient, shouldFollow, revision, hostedScope?.workspaceId, hostedScope?.sessionId,
+    hostedScope?.runId, hostedScope?.threadId, hostedScope?.turnId, hostedScope?.runAttemptId,
+  ]);
+  const [receipt, setReceipt] = useState<{ owner: symbol; value: HostedReceiptProjection } | null>(null);
+  const currentRead = useRef({ turnId: canonicalTurnId, client: lifecycleClient, shouldFollow, hostedScope, receiptOwner });
+  currentRead.current = { turnId: canonicalTurnId, client: lifecycleClient, shouldFollow, hostedScope, receiptOwner };
+  useEffect(() => setReceipt(null), [receiptOwner]);
   const [errorState, setErrorState] = useState<ErrorState | null>(null);
   const [statusState, setStatusState] = useState<StatusState | null>(null);
-  const [revision, setRevision] = useState(0);
   const retry = useCallback(() => setRevision((value) => value + 1), []);
   const matches = (state: ReadScope | null) =>
     state !== null && state.turnId === canonicalTurnId && state.client === lifecycleClient;
@@ -54,6 +64,7 @@ export function useConversationTurnLifecycle(
 
   useEffect(() => {
     if (!canonicalTurnId || !shouldFollow) return;
+    const { hostedScope: selected, receiptOwner: owner } = currentRead.current;
     const controller = new AbortController();
     const scope = { turnId: canonicalTurnId, client: lifecycleClient };
     // This SDK subscription orders events and pins the attempt. Reconcile
@@ -63,6 +74,14 @@ export function useConversationTurnLifecycle(
       turnId: canonicalTurnId,
       lifecycleClient,
       signal: controller.signal,
+      hostedReceipts: selected ? {
+        scope: selected,
+        publish(value) {
+          if (!controller.signal.aborted && currentRead.current.receiptOwner === owner) {
+            setReceipt({ owner, value });
+          }
+        },
+      } : undefined,
       onProjection: (projection) => {
         if (controller.signal.aborted || currentRead.current.turnId !== canonicalTurnId ||
             currentRead.current.client !== lifecycleClient || !currentRead.current.shouldFollow) return;
@@ -92,6 +111,7 @@ export function useConversationTurnLifecycle(
       },
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
+      setReceipt(null);
       setErrorState({
         ...scope,
         message: error instanceof Error ? error.message : String(error),
@@ -99,9 +119,10 @@ export function useConversationTurnLifecycle(
       setStatusState({ ...scope, status: "stopped" });
     });
     return () => controller.abort();
-  }, [canonicalTurnId, lifecycleClient, revision, shouldFollow]);
+  }, [canonicalTurnId, lifecycleClient, receiptOwner, shouldFollow]);
 
   return {
+    hostedReceipt: receipt?.owner === receiptOwner ? receipt.value : null,
     readCurrentProjection,
     projection: matches(projectionState) ? projectionState!.projection : emptyProjection,
     isReplayReady: matches(projectionState),

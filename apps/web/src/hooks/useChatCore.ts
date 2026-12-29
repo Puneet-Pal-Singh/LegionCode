@@ -438,6 +438,7 @@ export function useChatCore(
   );
 
   const activeTurnProjection = useActiveTurnProjection({
+    hostedScope: activeConversationScope,
     turnId: resolveActiveProjectionTurnId({
       activeTurnId: activeConversationScope?.turnId,
       // Never project a turn retained from the previous session/run. The

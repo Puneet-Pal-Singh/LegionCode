@@ -28,7 +28,10 @@ import {
 } from "@repo/platform-protocol";
 import { fetchRunRuntimeRoute } from "../../controllers/chat-runtime-helpers";
 import { HOSTED_TURN_DIFF_OWNER_HEADER } from "../../services/edit-artifacts/HostedTurnDiffReader";
-import { isSessionStoreUnavailableError } from "../../services/AuthService";
+import { RECEIPT_SELECTION_HEADER } from "../../runtime/NativeReceiptReplay";
+import { resolveHostedResourceProof } from "./HostedResourceScope";
+import { isDomainError } from "../../domain/errors";
+import { getAuthenticatedUserSession, isSessionStoreUnavailableError } from "../../services/AuthService";
 import { withTurnAdmissionRepository } from "../../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
 import { settleUnclaimedStartupFailure } from "../../services/thread-inputs/AdmittedTurnExecutionService";
@@ -81,6 +84,39 @@ export function composeHostedLifecycleOperations(
   };
 }
 
+async function authorizeReceiptReplay(
+  request: Request, env: Env, userId: string, turnId: ReplayLifecycleEventsRequest["turnId"],
+  selection: NonNullable<ReplayLifecycleEventsRequest["receiptSelection"]>,
+) {
+  const runId = runIdFromTurnId(turnId);
+  const admission = await withTurnAdmissionRepository(env, repository => repository.getByTurnId(turnId));
+  if (!admission ||
+      admission.userId !== userId || admission.turnId !== turnId || admission.runId !== runId ||
+      admission.sessionId !== selection.sessionId || admission.threadId !== selection.threadId ||
+      admission.runAttemptId !== selection.runAttemptId) throw notFound("Run not found");
+
+  const binding = admission.nativeProviderBinding?.scope;
+  if (binding && (binding.userId !== userId || binding.workspaceId !== admission.workspaceId || binding.runId !== runId ||
+      binding.sessionId !== selection.sessionId || binding.threadId !== selection.threadId ||
+      binding.turnId !== turnId || binding.runAttemptId !== selection.runAttemptId)) throw notFound("Run not found");
+
+  const { scope, run } = await resolveHostedResourceProof(request, env, userId, crypto.randomUUID(), runId, admission.sessionId)
+    .catch(error => {
+      if (isDomainError(error) && error.status < 500) throw notFound("Run not found");
+      throw error;
+    });
+  if (!run && admission.state !== "reserved") throw notFound("Run not found");
+  if (admission.workspaceId && scope.workspaceId !== admission.workspaceId) throw notFound("Run not found");
+  const auth = await getAuthenticatedUserSession(request, env);
+  if (!auth?.cloudAccess || auth.userId !== userId) {
+    throw new AppServerOperationError(403, "forbidden", "Cloud access required");
+  }
+  // Selection pins the replay identity even when this attempt has no receipts to read.
+  const eligible = Boolean(binding && admission.state === "admitted" && admission.executionState === "settled" &&
+    admission.admittedAt && admission.workspaceId && run?.workspaceId);
+  return { admission, run, eligible };
+}
+
 async function replay(
   request: Request,
   env: Env,
@@ -89,35 +125,64 @@ async function replay(
 ): Promise<ReplayLifecycleEventsResponse> {
   const runId = runIdFromTurnId(params.turnId);
   try {
-    const ownsRun = await verifyRunOwnership(env, runId, userId);
-    const reservedAdmission = !ownsRun && await withTurnAdmissionRepository(env, async (repository) => {
-      const admission = await repository.getByTurnId(params.turnId);
-      if (!admission || admission.userId !== userId || admission.runId !== runId) return false;
-      if (admission.state === "reserved") return true;
-      return verifyRunOwnership(env, runId, userId);
-    });
-    if (!ownsRun && !reservedAdmission) throw notFound("Run not found");
+    const selection = params.receiptSelection;
+    if (!selection) {
+      const ownsRun = await verifyRunOwnership(env, runId, userId);
+      const reservedAdmission = !ownsRun && await withTurnAdmissionRepository(env, async (repository) => {
+        const admission = await repository.getByTurnId(params.turnId);
+        if (!admission || admission.userId !== userId || admission.runId !== runId) return false;
+        if (admission.state === "reserved") return true;
+        return verifyRunOwnership(env, runId, userId);
+      });
+      if (!ownsRun && !reservedAdmission) throw notFound("Run not found");
+    }
 
     const query = new URLSearchParams({ turnId: params.turnId });
     if (params.afterSequence != null) query.set("afterSequence", String(params.afterSequence));
     if (params.limit !== undefined) query.set("limit", String(params.limit));
     if (params.includeDiagnostics && env.ENVIRONMENT === "development") query.set("diagnostics", "1");
     if (params.waitForChange) query.set("waitForChange", "1");
-    const readPage = async () => readRuntimeResponse(
-      await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {
-        method: "GET",
-        path: `/lifecycle-events?${query.toString()}`,
-        signal: request.signal,
-      }),
-      ReplayLifecycleEventsResponseSchema,
-    );
-    const replay = await readPage();
+    const readPage = async () => {
+      const before = selection && await authorizeReceiptReplay(request, env, userId, params.turnId, selection);
+      const page = await readRuntimeResponse(
+        await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {
+          method: "GET",
+          path: `/lifecycle-events?${query.toString()}`,
+          ...(before?.eligible && { headers: { [RECEIPT_SELECTION_HEADER]: JSON.stringify({ turnId: params.turnId, receiptSelection: selection }) } }),
+          signal: request.signal,
+        }),
+        ReplayLifecycleEventsResponseSchema,
+      );
+      const summary = page.nativeReceipts;
+      if (!before?.eligible && (summary || page.nativeReceiptError || page.nativeReceiptsPending)) throw notFound("Run not found");
+      const after = selection && await authorizeReceiptReplay(request, env, userId, params.turnId, selection);
+      if (selection && after) {
+        if (before?.eligible && (!after.eligible || after.admission.workspaceId !== before.admission.workspaceId ||
+            after.admission.admittedAt !== before.admission.admittedAt ||
+            after.admission.requestFingerprint !== before.admission.requestFingerprint)) throw notFound("Run not found");
+        if (page.events.some(event => event.turnId !== params.turnId || event.threadId !== selection.threadId ||
+            event.runAttemptId !== selection.runAttemptId)) throw notFound("Run not found");
+        if (summary && (summary.turnId !== params.turnId || summary.sessionId !== selection.sessionId ||
+            summary.threadId !== selection.threadId || summary.runAttemptId !== selection.runAttemptId)) {
+          throw notFound("Run not found");
+        }
+        // Settlement may have committed with this terminal after the first check.
+        // Let the reader publish it before requesting accounting for just that event.
+        const last = page.events.at(-1);
+        if (!before?.eligible && after.eligible && last &&
+            (last.type === "turn.completed" || last.type === "turn.failed" || last.type === "turn.interrupted")) {
+          return { page: { ...page, nativeReceiptsPending: true as const }, verified: after };
+        }
+      }
+      return { page, verified: after };
+    };
+    const { page: replay, verified } = await readPage();
     if (params.backend !== undefined && params.backend !== "execution-engine-v1") return replay;
     // A terminal page is already settled and never receives a recovery projection.
     if (replay.events.some(event => event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted")) return replay;
     // The cookie principal and actual PG run/admission tuple own this projection.
     // No private claim identity or physical-closure assertion crosses this DTO.
-    const admission = await withTurnAdmissionRepository(env, repository => repository.getByTurnId(params.turnId));
+    const admission = verified ? verified.admission : await withTurnAdmissionRepository(env, repository => repository.getByTurnId(params.turnId));
     if (admission?.state !== "admitted" ||
         admission.userId !== userId || admission.turnId !== params.turnId || admission.runId !== runId || !admission.workspaceId) return replay;
     if (admission.executionState === "pending") {
@@ -130,7 +195,7 @@ async function replay(
       }, env);
       if (!Number.isFinite(admittedAt) || Date.now() < admittedAt + policy.leaseTtlSeconds * 1_000) return replay;
     } else if (admission.executionState !== "recovery_required") return replay;
-    const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
+    const run = verified ? verified.run : await withRunRepository(env, repository => repository.getRun(runId, userId));
     if (!run || run.sessionId !== admission.sessionId || !run.workspaceId ||
         workspaceIdFromExternalId(run.workspaceId) !== workspaceIdFromExternalId(admission.workspaceId) ||
         replay.events.some(event => event.threadId !== admission.threadId || event.turnId !== admission.turnId || event.runAttemptId !== admission.runAttemptId)) return replay;
@@ -143,7 +208,7 @@ async function replay(
       });
       if (!settled) return replay;
       query.delete("waitForChange");
-      return await readPage();
+      return (await readPage()).page;
     }
     return { ...replay, recovery: NativeExecutionRecoveryProjectionSchema.parse({
       state: "recovery_required", reason: "execution_owner_lost",

@@ -15,7 +15,6 @@ import {
   RunIdSchema,
   submitConversationMessage,
   TurnIdSchema,
-  type AppServerClient,
   type ConversationScope,
   type SubmissionAttempt,
   type SubmissionOutcome,
@@ -63,39 +62,6 @@ interface DeliveryState {
   readonly stopping: boolean;
 }
 
-// Start the first page alongside the transcript on a cold open. This is a
-// single-use transport read, never a projection. The normal lifecycle reader
-// still validates scope, attempt and event order before publishing anything.
-function useOpeningReplay(identity: HostedConversationIdentity) {
-  const opening = useMemo(() => {
-    const client = identity.client;
-    const turnId = identity.openingReplayTurnId;
-    let pending: Promise<ReplayLifecycleEventsResponse> | undefined;
-    const replayLifecycleEvents: AppServerClient["replayLifecycleEvents"] = (request, options) => {
-      if (pending && request.turnId === turnId && (request.afterSequence ?? 0) === 0 && request.limit === 1_000) {
-        const first = pending;
-        pending = undefined;
-        return first;
-      }
-      return client.replayLifecycleEvents(request, options);
-    };
-    return {
-      replayLifecycleEvents,
-      start() {
-        if (!identity.enabled || !turnId) return;
-        const controller = new AbortController();
-        pending = client.replayLifecycleEvents({ turnId, afterSequence: null, limit: 1_000 }, { signal: controller.signal });
-        // A switched session may never consume this request. When consumed,
-        // the original rejection follows the SDK's normal retry/error path.
-        void pending.catch(() => undefined);
-        return () => { pending = undefined; controller.abort(); };
-      },
-    };
-  }, [identity]);
-  useEffect(() => opening.start(), [opening]);
-  return opening;
-}
-
 /** Shared hosted Native controller. The injected client owns transport and authentication. */
 export function useHostedNativeConversation(options: HostedNativeConversationOptions) {
   const { client, session, binding, runId, enabled } = options;
@@ -116,8 +82,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   recoveryObserver.setIdentity(identity);
   const observedTerminal = useRef<{ identity: HostedConversationIdentity; eventId: string } | null>(null);
   const [delivery, setDelivery] = useState<DeliveryState | null>(null);
-  const opening = useOpeningReplay(identity);
-  const history = useHostedConversationHistory(identity, opening);
+  // Restore the authenticated attempt before starting its single replay.
+  const history = useHostedConversationHistory(identity, client);
   const receipt = useHostedSubmissionReceipt(identity.enabled ? JSON.stringify([binding.target, binding.accountId]) : null,
     identity.sessionId, history.messages);
   const visibleDelivery = identity.enabled && delivery?.identity === identity ? delivery : null;
@@ -125,7 +91,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   // source user message is canonical, the server's current scope wins, including
   // a later turn started by another client. Older reads cannot acknowledge a
   // newer reservation because they lack its client message ID and turn identity.
-  const deliveredScope = visibleDelivery?.scope;
+  const deliveredScope = visibleDelivery?.optimisticScope;
   const deliveredDraft = visibleDelivery?.optimisticDraft;
   const deliveryAcknowledged = Boolean(deliveredScope && deliveredDraft &&
     !visibleDelivery.submitting && history.scope &&
@@ -135,8 +101,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   const observeReplay = useCallback((page: ReplayLifecycleEventsResponse) => {
     recoveryObserver.observeReplay(identity, page);
   }, [identity, recoveryObserver]);
-  const lifecycle = useMemo(() => hostedLifecycleClient(opening, scope, identity, observeReplay), [opening, scope, identity, observeReplay]);
-  const live = useConversationTurnLifecycle(scope?.turnId, identity.enabled && scope !== null, lifecycle);
+  // A terminal transcript refresh preserves observation only, never command authority.
+  const reader = scope ?? history.terminalReader ?? null;
+  const lifecycle = useMemo(() => hostedLifecycleClient(client, reader, identity, observeReplay), [client, reader, identity, observeReplay]);
+  const live = useConversationTurnLifecycle(reader?.turnId, identity.enabled && reader !== null, lifecycle, reader);
   const activeProjection = identity.enabled && live.isReplayReady ? live.projection : null;
   const commitReview = useCommitReview(client, activeProjection?.turnId, activeProjection?.pendingApproval);
   const liveTurn = activeProjection && !activeProjection.terminal ? activeProjection.turnId : null;
@@ -147,14 +115,22 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     history.refreshMessages(controller.signal);
     return () => controller.abort();
   }, [identity, liveTurn, admittedDraft, activeProjection?.inputSequence, history.historyReady]);
-  const selectedProjection = useRef(activeProjection);
-  selectedProjection.current = activeProjection;
+  const selectedProjection = useRef(live.readCurrentProjection);
+  selectedProjection.current = live.readCurrentProjection;
   const selectedContext = useRef(history.workspaceContext);
   selectedContext.current = history.workspaceContext;
   const projections = useMemo(() => mergeLifecycleProjections(history.projections, {}, activeProjection),
     [history.projections, activeProjection]);
   recoveryObserver.observeProjections(identity, history.projections, live.projection);
   const recovery = recoveryObserver.recovery;
+  const readerStopped = useRef(false);
+  readerStopped.current = Boolean(live.error || recovery);
+  // The Stop follower can observe settlement before the selected reader projects it.
+  const canRetryReader = (selected: ConversationScope) =>
+    sameConversationScope(recoveryObserver.selectedScope, selected) && !selectedProjection.current()?.terminal;
+  const resumeAfterStop = (selected: ConversationScope) => {
+    if (readerStopped.current && canRetryReader(selected)) live.retry();
+  };
   // Only the canonical history reader can confirm a durable source message.
   // Optimistic rows below may already carry reserved identity and are not receipts.
   const canonicalMessages: readonly Message[] = history.messages;
@@ -230,9 +206,11 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         activeProjection.runtimeAttempt?.threadId === history.scope.threadId &&
         activeProjection.runtimeAttempt.runAttemptId === history.scope.runAttemptId) return;
     const captured = owner.current;
-    if (active(captured)) updateDelivery(captured, { stopping: false });
+    // Settlement ends the local reservation bridge. Keep the optimistic identity
+    // for message acknowledgement, but let fresh history select the next attempt.
+    if (active(captured)) updateDelivery(captured, { stopping: false, scope: null });
     stopCommand.current = null;
-    history.reload();
+    history.reload(reader ?? undefined);
   }, [identity, activeProjection?.terminal?.eventId]);
 
   useEffect(() => { approvalCommand.current = null; }, [identity, activeProjection?.pendingApproval?.approvalId]);
@@ -298,7 +276,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         assertMutationAllowed(identity, selected);
         return client.interruptTurn(request);
       } },
-        selected, () => { if (active(captured)) live.retry(); });
+        selected, () => undefined);
     };
     let receiptAttempt: SubmissionAttempt | null = null;
     const operation = submitConversationMessage({
@@ -352,7 +330,9 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
             if (!sameConversationScope(recoveryObserver.selectedScope, reserved))
               throw new Error("The hosted task changed before command dispatch.");
           }), attempt: acquired, request,
-          onAcknowledgement: () => { if (active(captured)) live.retry(); },
+          onAcknowledgement: () => {
+            if (active(captured) && canRetryReader(reserved)) live.retry();
+          },
         });
       },
       interruptAcceptedTurn: async (_acquired, reserved) => {
@@ -380,8 +360,14 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
           ? { error: "Message accepted. Stop is unconfirmed. Check saved status or try Stop again." } : {}),
         ...(outcome.status === "unconfirmed" ? { error: outcome.message } : {}),
       });
+      if (outcome.status === "cancelled" && outcome.admission === "accepted" && !outcome.stopUnconfirmed && outcome.scope) {
+        resumeAfterStop(outcome.scope);
+        return outcome;
+      }
+      // A late submission response must not replace a reader draining receipts.
+      if (outcome.scope && !canRetryReader(outcome.scope)) return outcome;
       if (confirmed || outcome.scope) history.reload();
-      live.retry();
+      if (outcome.scope) live.retry();
       return outcome;
     }).finally(() => { if (active(captured)) command.current = null; });
     command.current = operation;
@@ -413,11 +399,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         if (!recoveryObserver.canInterrupt(identity, selected)) throw new Error("The selected task changed before Stop.");
         return client.interruptTurn(request);
       } },
-      selected, () => { if (active(captured)) live.retry(); }).then(() => {
-      if (!active(captured)) return;
+      selected, () => undefined).then(() => {
+      if (!active(captured) || recoveryObserver.selectedScope !== selected) return;
       updateDelivery(captured, { stopping: false });
-      live.retry();
-      history.reload();
+      resumeAfterStop(selected);
     }).catch((error: unknown) => {
       updateDelivery(captured, { stopping: false, error: error instanceof Error ? error.message : "Stop settlement is unconfirmed." });
       throw error;
@@ -435,7 +420,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       !approval || activeProjection?.terminal || approval.approvalId !== decision.approvalId) {
       throw new Error("Read the current hosted approval before deciding it.");
     }
-    if (selectedProjection.current?.terminal || selectedProjection.current?.pendingApproval?.approvalId !== decision.approvalId) {
+    const projected = selectedProjection.current();
+    if (projected?.terminal || projected?.pendingApproval?.approvalId !== decision.approvalId) {
       throw new Error("The hosted approval changed before this decision.");
     }
     const chosen = Object.freeze({ ...decision });
@@ -460,7 +446,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     if (chosen.decision === "approved" && approval.metadata?.toolName === "git_commit") {
       const review = CommitReviewSchema.parse(approval.metadata.commitReview);
       if (review.approvalId !== chosen.approvalId || review.expiresAt <= Date.now() || !commitReview?.acknowledgment ||
-          review.nonce !== CommitReviewSchema.parse(selectedProjection.current?.pendingApproval?.metadata?.commitReview).nonce)
+          review.nonce !== CommitReviewSchema.parse(projected.pendingApproval.metadata?.commitReview).nonce)
         throw new Error("Commit review changed or expired.");
       reason = commitReview.acknowledgment;
     }
@@ -477,13 +463,11 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         receipt.itemId !== approval.itemId || receipt.payload.grantScope !== (chosen.grantScope === "once" ? undefined : chosen.grantScope)) {
         throw new Error("Approval receipt belongs to another hosted request.");
       }
-      live.retry();
     }).catch((error: unknown) => {
-      if (active(captured)) {
-        if (approvalCommand.current === capturedCommand) approvalCommand.current = null;
-        live.retry();
-      }
+      if (active(captured) && approvalCommand.current === capturedCommand) approvalCommand.current = null;
       throw error;
+    }).finally(() => {
+      if (active(captured) && canRetryReader(selected)) live.retry();
     });
     capturedCommand = { decision: chosen, operation };
     approvalCommand.current = capturedCommand;
@@ -505,6 +489,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
 
   return {
     messages, canonicalMessages, conversationTurns, projections, activeProjection, scope, commitReview,
+    hostedReceipt: live.hostedReceipt,
     workspaceContext: history.workspaceContext,
     historyReady: history.historyReady, loading: history.loading,
     historyError: history.historyError ?? (missingRunningScope && history.historyReady ? "The saved running task has no recoverable canonical turn scope." : null),

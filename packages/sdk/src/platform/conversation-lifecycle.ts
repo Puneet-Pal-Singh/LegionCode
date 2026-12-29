@@ -1,4 +1,4 @@
-import type { LifecycleEvent, TurnId } from "@repo/platform-protocol";
+import { ReplayLifecycleEventsRequestSchema, type NativeReceiptSummary, type ReplayLifecycleEventsRequest, type ReplayLifecycleEventsResponse, type LifecycleEvent, type TurnId } from "@repo/platform-protocol";
 import {
   applyConversationLifecycleEvent,
   applyConversationLifecycleRecovery,
@@ -9,13 +9,34 @@ import {
   createLifecycleOrderingState,
   acceptLifecycleReplayPage,
 } from "./lifecycle-ordering.js";
+import { sameLifecycleAttempt } from "../workflow/lifecycle-attempt.js";
+import type { ConversationScope } from "./conversation-scope.js";
 import type { PlatformClient, PlatformClientOperationOptions } from "./types.js";
 
 export type ConversationLifecycleContinuationStatus = Parameters<
   NonNullable<PlatformClientOperationOptions["onLifecycleContinuationStatus"]>
 >[0];
 
+export function matchesNativeReceiptSelection(
+  summary: NativeReceiptSummary,
+  turnId: TurnId,
+  selection: ReplayLifecycleEventsRequest["receiptSelection"],
+): boolean {
+  return selection !== undefined && summary.turnId === turnId && summary.sessionId === selection.sessionId &&
+    sameLifecycleAttempt(summary, selection);
+}
+
+/** Informational snapshot for one authenticated read. Never cached with lifecycle history. */
+export type HostedReceiptProjection = {
+  readonly terminalEventId: string;
+  readonly scope: ConversationScope;
+} & ({ readonly summary: NativeReceiptSummary } | { readonly error: NonNullable<ReplayLifecycleEventsResponse["nativeReceiptError"]> });
+
 export interface ConversationLifecycleProjectionBindings {
+  readonly hostedReceipts?: {
+    readonly scope: ConversationScope;
+    readonly publish: (value: HostedReceiptProjection) => void;
+  };
   readonly turnId: TurnId;
   readonly lifecycleClient: Pick<
     PlatformClient,
@@ -94,12 +115,39 @@ export async function followConversationLifecycleProjection(
       if (!projection.terminal) input.onStatus(status);
     },
   };
+  let receiptPageComplete = false;
+  let last: LifecycleEvent | undefined;
+  const receipts = input.hostedReceipts;
+  if (receipts && receipts.scope.turnId === input.turnId) {
+    const { sessionId, threadId, runAttemptId } = receipts.scope;
+    const selection = ReplayLifecycleEventsRequestSchema.shape.receiptSelection.unwrap()
+      .safeParse({ sessionId, threadId, runAttemptId });
+    if (selection.success) {
+      operationOptions.nativeReceiptReplay = {
+        selection: selection.data,
+        observe(page) {
+          const terminal = page.events.at(-1);
+          if (input.signal.aborted || !terminal || terminal.turnId !== input.turnId ||
+              !sameLifecycleAttempt(terminal, selection.data) ||
+              (terminal.type !== "turn.interrupted" && terminal.type !== "turn.completed" && terminal.type !== "turn.failed")) return;
+          receiptPageComplete = !page.nativeReceiptsPending;
+          const summary = page.nativeReceipts;
+          const key = { scope: receipts.scope, terminalEventId: terminal.eventId };
+          if (page.nativeReceiptError) receipts.publish({ ...key, error: page.nativeReceiptError });
+          else if (summary && matchesNativeReceiptSelection(summary, input.turnId, selection.data)) {
+            receipts.publish({ ...key, summary });
+          }
+        },
+      };
+    }
+  }
   for await (const event of input.lifecycleClient.followTurnLifecycle(
     { turnId: input.turnId, afterSequence: null, replayLimit: 1_000 },
     operationOptions,
   )) {
     if (input.signal.aborted) return;
     if (!ordering.accept(event)) continue;
+    last = event;
     fold.accept(event, !following);
     if (following) input.onProjection(fold.snapshot());
   }
@@ -110,6 +158,35 @@ export async function followConversationLifecycleProjection(
     // Flush once at EOF so a historical approval is never shown in between.
     if (!following) input.onProjection(projection);
     input.onStatus(null);
+
+    // A live tail has no selection. A racing initial page can also defer accounting.
+    // Settlement is already visible. Never feed this one-event read back into the fold.
+    const reader = operationOptions.nativeReceiptReplay;
+    if (!reader || !receipts || receiptPageComplete || !last || input.signal.aborted ||
+        last.eventId !== projection.terminal.eventId || !sameLifecycleAttempt(last, reader.selection)) return;
+    const terminal = last;
+    let page: ReplayLifecycleEventsResponse;
+    try {
+      const signal = AbortSignal.any([input.signal, AbortSignal.timeout(5_000)]);
+      page = await input.lifecycleClient.replayLifecycleEvents({
+        turnId: input.turnId, afterSequence: terminal.sequence - 1, limit: 1,
+        receiptSelection: { ...reader.selection, terminalEventId: terminal.eventId },
+      }, { signal });
+      signal.throwIfAborted();
+      const event = page.events[0];
+      if (page.nativeReceiptsPending || page.events.length !== 1 || !event ||
+          event.eventId !== terminal.eventId || event.sequence !== terminal.sequence ||
+          event.type !== terminal.type || event.idempotencyKey !== terminal.idempotencyKey ||
+          event.turnId !== terminal.turnId || !sameLifecycleAttempt(event, terminal)) {
+        throw new Error("Receipt replay did not confirm the projected terminal");
+      }
+    } catch {
+      if (!input.signal.aborted) receipts.publish({
+        scope: receipts.scope, terminalEventId: terminal.eventId, error: "read_failed",
+      });
+      return;
+    }
+    reader.observe(page);
   }
 }
 

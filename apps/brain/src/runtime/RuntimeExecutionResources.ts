@@ -33,6 +33,7 @@ import { settleEmptyRuntimeLifecycle } from "./RuntimeLifecycleSettlement";
 import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
 import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckoutExecutionOrchestrator";
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
+import { trackProviderDrain } from "./NativeReceiptReplay";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
 import {
   resolveSecureCloudCapabilities, SecureExecutionSessionClient,
@@ -60,7 +61,7 @@ type PreparationPhase = "checkout-issue" | "checkout-claim" | "dependencies" | C
 
 /** Resource capability comes from the owned saved chat, never the mutable global repository. */
 export async function prepareRuntimeExecutionResources(
-  ctx: unknown,
+  ctx: object,
   env: Env,
   payload: ExecuteRunPayload,
   admission: Pick<TurnAdmissionRecord, "clientMessageId" | "originalPromptId">,
@@ -74,9 +75,13 @@ export async function prepareRuntimeExecutionResources(
   let exposurePossible = false;
   try {
     const reportSender = cloudReportSender(admission.clientMessageId) ?? cloudReportSender(admission.originalPromptId ?? "");
-    return await prepareOwnedRuntimeResources(ctx, env, payload, nativeCredentials, {
+    const resources = await prepareOwnedRuntimeResources(ctx, env, payload, nativeCredentials, {
       expose: () => { exposurePossible = true; }, closed: receipt => failureCleanup?.(receipt),
     }, assertCanStartCheckout, attemptSignal, onPhase, registerPlan, reportSender);
+    if (!nativeCredentials) return resources;
+    return { ...resources, drainProviderRequests: trackProviderDrain(
+      ctx, nativeCredentials.scope, resources.drainProviderRequests,
+    ) };
   } catch (error) {
     if (!exposurePossible) failureCleanup?.({ kind: "no_exposure" });
     throw error;
