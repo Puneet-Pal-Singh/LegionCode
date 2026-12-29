@@ -244,6 +244,9 @@ export function requiresFreeBuilder(text: string) {
 }
 
 function hasFreeRequirement(value: string) {
+  // A price ceiling on the entire run applies even when no model is named.
+  if (/\b(?:workflow|request|job|task|run|builder|build|implementation|everything|all steps|both steps|every step|it all|all of (?:it|this))\s+(?:(?:is|are|must (?:be|stay|remain)|should be|has to be)\s+)?(?:(?:completely|entirely|strictly|100%)\s+)?free\b(?![- ]tier)/u.test(value)
+    || /\b(?:keep|make) (?:it|this|that) (?:entirely |completely )?free\b(?![- ]tier)/u.test(value)) return true;
   if (/\b(?:no|nothing|avoid|without|never|do\s+not|don['’]t|must not)\s+(?:(?:use|using|call|run|choose|select|allow)\s+)?(?:(?:a|any|the)\s+)?(?:paid|billable|charges?|spending)\b/u.test(value)
     || /\b(?:do not|don['’]t|never) (?:pay|spend|charge)\b/u.test(value)
     || /\b(?:only\s+(?:use\s+)?free|free of cost|no fees?|free[- ](?:builders?|builds?|implementation|tasks?|jobs?|calls?|turns?))\b/u.test(value)) return true;
