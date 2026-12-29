@@ -203,7 +203,9 @@ export function resolveMention(token: string, models: readonly TeamModel[], prof
 function builderToken(value: string) {
   const before = value.match(/(?:^|[\s,])(@?[\p{L}\p{N}._:/-]+)\s+(?:to\s+)?(?:build|implement|fix|edit|write|refactor)\b/u)?.[1];
   const after = value.match(/\b(?:build|implement|fix|edit|write|refactor)\s+(?:it\s+)?(?:on|with|using)\s+(@?[\p{L}\p{N}._:/-]+)/u)?.[1];
-  return before && !ignore.has(normalize(before)) ? before : after;
+  // A preceding sentence or a price qualifier cannot name the builder.
+  const candidate = before && !before.endsWith(".") && !ignore.has(normalize(before)) ? before : after;
+  return candidate && !/^free[.:]?$/u.test(candidate) ? candidate : undefined;
 }
 
 export function requiresFreeReview(text: string): boolean {
