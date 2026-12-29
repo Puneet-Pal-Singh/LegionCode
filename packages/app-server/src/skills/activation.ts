@@ -1,6 +1,6 @@
 import { expandCommand } from "./commands.js";
 import type { SkillSummary } from "./contract.js";
-import { skillMentions } from "./mentions.js";
+import { skillMentions } from "@repo/skill-catalog";
 import type { SkillAccess } from "./service.js";
 
 const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu));

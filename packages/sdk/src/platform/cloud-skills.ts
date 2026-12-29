@@ -1,5 +1,5 @@
-import { reviewPrompt, setupPrompt } from "@legioncode/app-server/cloud-skills";
-export { cloudSkills, onboardingSkill, setupPrompt, reviewPrompt } from "@legioncode/app-server/cloud-skills";
+import { reviewPrompt, setupPrompt } from "@repo/skill-catalog/cloud";
+export { cloudSkills, onboardingSkill, setupPrompt, reviewPrompt } from "@repo/skill-catalog/cloud";
 
 // Retain recognition of saved setup conversations from before skill attachments.
 export function isSetupPrompt(input: string) {

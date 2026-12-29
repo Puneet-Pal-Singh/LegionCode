@@ -1,7 +1,7 @@
 import { commandName } from "./commands.js";
 import { homedir } from "node:os";
-import { yaml } from "./metadata.js";
-export { yaml } from "./metadata.js";
+import { yaml } from "@repo/skill-catalog";
+export { yaml } from "@repo/skill-catalog";
 import { z } from "zod";
 import type { LocalWorkspaceFileReader } from "../local-workspace-files.js";
 import { SkillName, type SkillSummary } from "./contract.js";

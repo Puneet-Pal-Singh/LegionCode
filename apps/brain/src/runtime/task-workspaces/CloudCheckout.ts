@@ -5,7 +5,7 @@ import { DomainError } from "../../domain/errors";
 import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
 import { authorizeSnapshotRepositories, repositoryAccessMessage } from "../../services/workspaces/CloudFilesystem";
 import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
-import { onboardingSkill, reviewPrompt, setupPrompt } from "@legioncode/app-server/cloud-skills";
+import { onboardingSkill, reviewPrompt, setupPrompt } from "@repo/skill-catalog/cloud";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "./TaskCheckoutIssuer";
 

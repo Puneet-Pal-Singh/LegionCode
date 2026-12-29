@@ -5,14 +5,7 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
-  "imports": {
-    "#cloud-documents": {
-      "workerd": "./src/skills/cloud/worker.ts",
-      "default": "./src/skills/cloud/vite.ts"
-    }
-  },
   "exports": {
-    "./cloud-skills": "./src/skills/cloud/index.ts",
     ".": "./src/index.ts",
     "./protocol": "./src/protocol.ts",
     "./thread-inputs": "./src/thread-inputs/ThreadInputCommandService.ts",
@@ -52,7 +45,7 @@
     "@repo/runtime-kernel": "workspace:*",
     "@repo/shared-types": "workspace:*",
     "@repo/workspace-core": "workspace:*",
-    "yaml": "2.9.0",
+    "@repo/skill-catalog": "workspace:*",
     "zod": "^3.25.0"
   },
   "devDependencies": {
