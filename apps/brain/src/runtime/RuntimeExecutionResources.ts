@@ -432,15 +432,15 @@ async function prepareOwnedRuntimeResources(
             expected.workspaceId !== workspaceIdFromExternalId(identity.workspaceId) ||
             expected.threadId !== identity.threadId || expected.turnId !== identity.turnId ||
             expected.runAttemptId !== identity.runAttemptId) throw unavailable();
+        const repositoryContext = { owner: selected.owner, repo: selected.repo, branch: selected.branch };
         const guard = {
           issuance: issuance.kind,
           async observeStatus() {
             try {
               const session = await assertActive();
-              if (reservation) throw unavailable();
               const observed = await physical.observeBuildStatus(session, issued.authorizedCommitId,
-                guard.assertCanDispatch, attemptSignal);
-              reservation = observed.proof;
+                guard.assertCanDispatch, attemptSignal, reservation);
+              reservation ??= observed.proof;
               await guard.assertActive();
               return observed.output;
             } catch {
@@ -468,7 +468,8 @@ async function prepareOwnedRuntimeResources(
             assertCanDispatch();
             if (phase !== "ready" || !reservation) throw unavailable();
             try {
-              await guard.assertActive();
+              await bootstrapper.recheckBuild(guard, repositoryContext);
+              guard.assertCanDispatch();
             } catch (error) {
               phase = "revoked";
               throw error;
@@ -487,9 +488,7 @@ async function prepareOwnedRuntimeResources(
                 request.repositoryContext.repo?.toLowerCase() !== repoName ||
                 request.repositoryContext.branch !== selected.branch) throw unavailable();
             phase = "checking";
-            const result = await bootstrapper.bootstrap({
-              ...request, repositoryContext: { owner: selected.owner, repo: selected.repo, branch: selected.branch },
-            }, guard);
+            const result = await bootstrapper.bootstrap({ ...request, repositoryContext }, guard);
             assertCanDispatch();
             if (result.status === "ready") {
               if (!reservation) throw unavailable();

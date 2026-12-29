@@ -314,9 +314,10 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
   }
 
   async observeBuildStatus(session: SecureExecutionSessionHandle, baseCommitSha: string,
-    check: () => void, signal?: AbortSignal) {
+    check: () => void, signal?: AbortSignal, reservation?: string) {
     const reference = this.reference;
-    if (!reference || this.executionDomain || session.sessionId !== reference.secureSessionId ||
+    if ((reservation !== undefined && !buildReservationPattern.test(reservation)) ||
+        !reference || this.executionDomain || session.sessionId !== reference.secureSessionId ||
         session.lease.leaseId !== reference.leaseId || session.lease.sandboxId !== reference.sandboxId ||
         session.lease.generation !== reference.generation)
       throw new Error("Build session unavailable");
@@ -333,7 +334,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         signal: cancellation as import("@cloudflare/workers-types").AbortSignal,
         headers: {
           Authorization: `Bearer ${session.token}`, "Content-Type": "application/json",
-          "X-Internal-Runtime-Secret": secret, [buildReservationHeader]: "observe",
+          "X-Internal-Runtime-Secret": secret, [buildReservationHeader]: reservation ?? "observe",
         },
         body: JSON.stringify({
           sessionId: session.sessionId, borrowedLease: { leaseId, sandboxId, generation },
@@ -342,7 +343,8 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         }),
       }, GIT_STATUS_TIMEOUT_MS);
     const proof = response.headers.get(buildReservationHeader);
-    if (response.status !== 200 || response.redirected || !proof || !buildReservationPattern.test(proof))
+    if (response.status !== 200 || response.redirected || !proof || !buildReservationPattern.test(proof) ||
+        (reservation !== undefined && proof !== reservation))
       throw new Error("Build reservation unavailable");
     const result = parseSecureExecutionOutcome(await parseJsonResponse(response));
     cancellation.throwIfAborted();

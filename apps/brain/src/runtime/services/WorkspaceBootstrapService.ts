@@ -106,6 +106,7 @@ const gitStatusOutputSchema = z.object({
   branch: z.string(),
   headSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u).nullish(),
   verifiedBaseSha: z.string().nullish(),
+  approvedBuildBase: z.string().optional(),
   files: z.array(z.unknown()),
   ahead: z.number().int().nonnegative().optional(),
   repoIdentity: z.string().min(1).nullish(),
@@ -353,7 +354,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       return this.verifyBuildStatus(build, normalized, false);
     }
     if (this.pinnedCheckout) {
-      const verified = this.verifyPinnedStatus(statusResult, normalized, false, true);
+      const verified = this.verifyPinnedStatus(statusResult, normalized, false, "ancestry");
       bootstrapResult = verified.status === "ready" ? verified
         : mapGitFailure("Could not verify the private checkout's repository, branch and base commit. Its files and branch were left unchanged.");
       this.logBootstrapTiming(request.runId, bootstrapResult, bootstrapStartedAt);
@@ -426,22 +427,34 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
   private async verifyBuildStatus(build: BuildBootstrapGuard, repository: NormalizedRepositoryContext,
     clonedDuringBootstrap: boolean): Promise<WorkspaceBootstrapResult> {
     const output = await build.observeStatus();
-    return this.verifyPinnedStatus({ success: true, output }, repository, clonedDuringBootstrap, build.issuance === "existing");
+    return this.verifyPinnedStatus({ success: true, output }, repository, clonedDuringBootstrap,
+      build.issuance === "existing" ? "approved" : "initial");
+  }
+
+  async recheckBuild(build: BuildBootstrapGuard, context: RepositoryContext): Promise<void> {
+    const repository = normalizeRepositoryContext(context);
+    if (!repository) throw new Error("Build repository unavailable");
+    const output = await build.observeStatus();
+    if (this.verifyPinnedStatus({ success: true, output }, repository, false, "approved").status !== "ready")
+      throw new Error("Build HEAD is not approved for this checkout");
   }
 
   private verifyPinnedStatus(
     result: GitPluginResult,
     repository: NormalizedRepositoryContext,
     clonedDuringBootstrap: boolean,
-    allowVerifiedBase = false,
+    proof: "exact" | "ancestry" | "initial" | "approved" = "exact",
   ): WorkspaceBootstrapResult {
     const status = result.success ? parseWorkspaceGitStatus(result.output) : null;
-    return this.pinnedCheckout && isMatchingWorkspaceRepository(status, repository) &&
-      status.gitAvailable && status.branch === this.pinnedCheckout.workingBranch &&
-      status.headSha && (status.headSha === this.pinnedCheckout.authorizedCommitId ||
-        (allowVerifiedBase && status.verifiedBaseSha === this.pinnedCheckout.authorizedCommitId))
-      ? { status: "ready", clonedDuringBootstrap }
-      : { status: "sync-failed" };
+    if (!this.pinnedCheckout || !isMatchingWorkspaceRepository(status, repository) ||
+        !status.gitAvailable || status.branch !== this.pinnedCheckout.workingBranch || !status.headSha)
+      return { status: "sync-failed" };
+    const base = this.pinnedCheckout.authorizedCommitId;
+    const exact = status.headSha === base;
+    const ready = proof === "initial" || proof === "approved"
+      ? status.approvedBuildBase === base && (proof === "approved" || exact)
+      : exact || (proof === "ancestry" && status.verifiedBaseSha === base);
+    return ready ? { status: "ready", clonedDuringBootstrap } : { status: "sync-failed" };
   }
 
   private async syncBranch(
