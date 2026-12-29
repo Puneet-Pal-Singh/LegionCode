@@ -1,3 +1,4 @@
+import { onboardingSkill } from "@legioncode/sdk/cloud-skills";
 import { LivePermissionControl, useTurnControls } from "./TurnControls.js";
 import { useSummaryComposer } from "../workspace/SummaryContent.js";
 import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
@@ -180,7 +181,7 @@ function ChatInputBarView({
   isLoadingRepoTree = false,
   repoTreeError = null,
   repoTreeNotice = null,
-  loadSkills, loadMcpTools, onAttachMcpTool, composerCommands, onOpenMcp,
+  cloudSkillsEnabled, loadSkills, loadMcpTools, onAttachMcpTool, composerCommands, onOpenMcp,
   onFileMentionQueryChange,
   retryRepoTree,
   layout = "docked",
@@ -566,11 +567,11 @@ function ChatInputBarView({
     }
   }
   const effectivePlaceholder = placeholder ?? (isPlanMode ? PLAN_PLACEHOLDER : [
-    BUILD_PLACEHOLDER, loadSkills ? "$ for skills" : loadMcpTools ? "$ for tools" : null,
+    BUILD_PLACEHOLDER, cloudSkillsEnabled || loadSkills ? "$ for skills" : loadMcpTools ? "$ for tools" : null,
     commands.length ? "/ for commands" : null,
   ].filter(Boolean).join(", "));
   const picker = useSkillPicker(
-    { loadSkills, loadMcpTools, onAttachMcpTool, composerCommands: commands },
+    { cloudSkillsEnabled, loadSkills, loadMcpTools, onAttachMcpTool, composerCommands: commands },
     surfaceRef, sessionId, input, cursorPosition, canSuggest && !shouldShowFilePicker,
     (value, position) => {
       pendingCaret.current = { value, position };
@@ -862,7 +863,7 @@ function ChatInputBarView({
                 textareaRef.current?.setSelectionRange(0, 0);
               });
             }}>
-            <span className="min-w-0 truncate">{input.split("\n", 1)[0]}</span>
+            <span className="min-w-0 truncate">{input.split("\n", 1)[0]?.replace(onboardingSkill.reference, onboardingSkill.pluginTitle + ": " + onboardingSkill.displayName)}</span>
             <span className="shrink-0 text-xs text-zinc-400 hover:text-white">Review request</span>
           </button>}
           <textarea

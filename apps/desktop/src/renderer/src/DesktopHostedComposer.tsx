@@ -183,6 +183,7 @@ export function DesktopHostedComposer({
           </>}
       </div>}
     <ChatInputBar
+      cloudSkillsEnabled
       setupRequest={setupRequest}
       composerCommands={[...(workers.command ? [workers.command] : []), ...(!locked ? [
         { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },

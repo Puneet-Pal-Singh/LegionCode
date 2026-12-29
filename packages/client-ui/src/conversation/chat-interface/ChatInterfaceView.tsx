@@ -314,7 +314,7 @@ function Transcript(props: ChatInterfaceViewProps) {
   const setup = useSetupReply();
   const first = props.chatEntries[0];
   const setupReply = setup && first?.kind === "message" && first.message.role === "user" &&
-    first.message.content === setup.prompt ? setup.format : undefined;
+    setup.matches(first.message.content) ? setup.format : undefined;
   return (
     <>
       {setupReply && <SetupIntroduction />}

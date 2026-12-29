@@ -1,3 +1,4 @@
+import { isSetupPrompt } from "@legioncode/sdk/cloud-skills";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { collectReplyDocuments, replyDocuments } from "./replyDocuments.js";
 import { DocumentCards } from "./DocumentCards.js";
@@ -91,7 +92,7 @@ export function MessageContent({
   if (!content) return null;
   return isUser ? (
     <div className="inline-block max-w-full rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 text-left leading-relaxed text-[var(--lc-color-text-primary)]">
-      {content.startsWith("Cloud environment setup · ") ?
+      {isSetupPrompt(content) ?
         <SetupPrompt content={content}><MarkdownMessageContent content={content} isUser /></SetupPrompt> :
         <MarkdownMessageContent content={content} isUser />}
     </div>

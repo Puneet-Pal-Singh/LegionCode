@@ -90,7 +90,7 @@ function DiffPreview() {
   </div>;
 }
 
-export function Shortcuts({ openChat, skills }: { openChat: () => void; skills: boolean }) {
+export function Shortcuts({ openChat, desktop }: { openChat: () => void; desktop: boolean }) {
   const preferences = useComposerPreferences();
   const { sendShortcut } = preferences;
   const { queue, steer } = followUpShortcuts(preferences);
@@ -98,10 +98,10 @@ export function Shortcuts({ openChat, skills }: { openChat: () => void; skills: 
   const rows = [
     ["Send a message", sendShortcut === "enter" ? ["Enter"] : [modifier, "Enter"]],
     ["Add a new line", ["Shift", "Enter"]],
-    ...(skills ? [
-      ["Browse commands at the start of a line", ["/"]],
-      ["Choose a skill in chat", ["$"]],
-      ["Choose a skill by slash command", ["/skill:"]],
+    ["Browse commands at the start of a line", ["/"]],
+    ["Choose a skill in chat", ["$"]],
+    ["Choose a skill by slash command", ["/skill:"]],
+    ...(desktop ? [
       ["Select MCP tools", ["/mcp"]],
       ["Preview MCP prompts", ["/prompts"]],
       ["Choose tools from an open page", ["/webmcp"]],

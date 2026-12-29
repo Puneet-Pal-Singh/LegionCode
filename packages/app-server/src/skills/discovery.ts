@@ -1,6 +1,7 @@
 import { commandName } from "./commands.js";
 import { homedir } from "node:os";
-import { parseDocument } from "yaml";
+import { yaml } from "@repo/platform-protocol/skills";
+export { yaml } from "@repo/platform-protocol/skills";
 import { z } from "zod";
 import type { LocalWorkspaceFileReader } from "../local-workspace-files.js";
 import { SkillName, type SkillSummary } from "./contract.js";
@@ -34,13 +35,6 @@ const policy = z.object({
   policy: z.object({ allow_implicit_invocation: z.boolean().optional() }).optional(),
   allow_implicit_invocation: z.boolean().optional(),
 });
-
-export function yaml(text: string) {
-  if (text.length > 8192) throw new Error("Skill metadata too large");
-  const doc = parseDocument(text, { logLevel: "silent", prettyErrors: false });
-  if (doc.errors.length || doc.warnings.length) throw new Error("Invalid skill metadata");
-  return doc.toJS({ maxAliasCount: 0 }) as unknown;
-}
 
 export function redactHome(text: string) {
   return text.replaceAll(homedir(), "~").replace(/\/(?:Users|home)\/[^/\s]+/g, "~");

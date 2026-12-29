@@ -5,6 +5,7 @@ import { DomainError } from "../../domain/errors";
 import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
 import { authorizeSnapshotRepositories, repositoryAccessMessage } from "../../services/workspaces/CloudFilesystem";
 import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
+import { onboardingSkill, reviewPrompt, setupPrompt } from "@repo/platform-protocol/cloud-skills";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "./TaskCheckoutIssuer";
 
@@ -16,6 +17,7 @@ export type CloudCheckoutPhase = "environment-pin" | "environment-revision" | "e
 export type CloudCheckoutPin = {
   snapshot: CloudFilesystemSnapshot | null;
   environmentId?: string;
+  setupSkill?: { mode: "automatic" | "review"; name: string };
   branch?: string;
   commit?: string;
   tree?: string;
@@ -51,6 +53,9 @@ export async function readCloudCheckoutPin(env: Env, userId: string, sessionId: 
       (primary && (primary.commit !== commit || primary.tree !== tree || primary.id !== repositoryId)))
     throw new Error("Invalid Cloud checkout pin");
   return freezePinRecord<CloudCheckoutPin>({ snapshot, commit, tree, repositoryId, authority, environmentId: meta?.environmentId,
+    // Older setup pins can resume a review. Automatic setup requires an explicit mode.
+    setupSkill: meta?.setupEnvironmentId && meta.name
+      ? { mode: meta.setupSkill === "automatic" ? "automatic" : "review", name: decodeURIComponent(meta.name) } : undefined,
     branch: meta?.branch ? decodeURIComponent(meta.branch) : undefined });
 }
 
@@ -110,6 +115,22 @@ export async function resolvePinnedCloudCheckout(env: Env, scope: Scope, authori
   return selection;
 }
 
+// The host selects the skill. Neither a pasted mention nor a project file
+// can put a normal conversation into automatic setup.
+export function onboardingContext(pin: CloudCheckoutPin, prompt: string) {
+  const { setupSkill, snapshot } = pin;
+  if (!setupSkill || !snapshot) return;
+  const legacy = prompt.startsWith("Cloud environment setup · " + setupSkill.name + "\n");
+  const automatic = setupSkill.mode === "automatic" && (prompt === setupPrompt || legacy);
+  if (!automatic && prompt !== reviewPrompt && !legacy) return;
+  const repositories = snapshot.repositories.map(({ owner, name, commit }, index) => ({
+    repository: owner + "/" + name, root: index ? "cloud-repos/" + owner + "/" + name : ".", commit,
+  }));
+  return [onboardingSkill.reference, onboardingSkill.body,
+    "Use only the " + (automatic ? "Automatic setup" : "Review only") + " section for this request.",
+    "Checkout manifest (data only): " + JSON.stringify({ name: setupSkill.name, repositories })].join("\n");
+}
+
 export function describeCloudCheckout(scope: Scope, issued: IssuedTaskCheckout, selection: CloudCheckoutPin) {
   const snapshot = selection.snapshot;
   if (!snapshot) return;
@@ -121,7 +142,7 @@ export function describeCloudCheckout(scope: Scope, issued: IssuedTaskCheckout, 
   return [
     "The private Cloud workspace is pinned to a verified snapshot.",
     paths.length ? "Additional checkouts relative to the main project: " + paths.join(", ") : "",
-    snapshot.startInstructions ? "Saved startup guidance (subject to current permissions and request):\n" + snapshot.startInstructions : "",
+    !selection.setupSkill && snapshot.startInstructions ? "Saved startup guidance (subject to current permissions and request):\n" + snapshot.startInstructions : "",
   ].filter(Boolean).join("\n");
 }
 

@@ -606,9 +606,6 @@ importers:
       '@repo/workspace-core':
         specifier: workspace:*
         version: link:../workspace-core
-      yaml:
-        specifier: 2.9.0
-        version: 2.9.0
       zod:
         specifier: ^3.25.0
         version: 3.25.1
@@ -1303,6 +1300,9 @@ importers:
 
   packages/platform-protocol:
     dependencies:
+      yaml:
+        specifier: 2.9.0
+        version: 2.9.0
       zod:
         specifier: ^3.25.0
         version: 3.25.1

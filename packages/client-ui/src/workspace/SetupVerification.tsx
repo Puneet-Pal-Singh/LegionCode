@@ -1,24 +1,30 @@
+import { onboardingSkill, reviewPrompt, setupPrompt } from "@legioncode/sdk/cloud-skills";
+import { CloudSkillPreview } from "../settings/CloudSkills.js";
 import { useContext, useState, type ReactNode } from "react";
 import { Box, Check, Cloud, CodeXml, Copy } from "lucide-react";
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
-import { automaticPrompt, setupChecks, setupInstallers } from "./automaticSetup.js";
+import { isPublished } from "./CloudSetupActions.js";
+import { matchesAutomaticSetup, setupChecks, setupInstallers } from "./automaticSetup.js";
 
 function useSetupEntry() {
-  const setup = useContext(EnvironmentTabContext)?.setup;
+  const controller = useContext(EnvironmentTabContext);
+  const setup = controller?.setup;
   const entry = setup?.config.catalog?.environments.find(item => item.id === setup.id);
-  return { setup, entry };
+  return { setup, entry, failed: controller?.panel?.id === setup?.id && controller?.panel?.failed };
 }
 
 export function SetupPrompt({ content, children }: { content: string; children: ReactNode }) {
   const { entry } = useSetupEntry();
-  if (!entry || content !== automaticPrompt(entry.draft)) return children;
-  return <details>
-    <summary className="cursor-pointer list-none rounded focus-visible:outline">
-      Use <span className="text-indigo-300"><Box size={15} className="inline align-text-bottom" /> Cloud Environment Onboarding: Setup</span> to set up this cloud environment
-    </summary>
-    <div className="mt-3 border-t border-white/10 pt-3">{children}</div>
-  </details>;
+  const [preview, setPreview] = useState(false);
+  const request = content === reviewPrompt ? reviewPrompt :
+    content === setupPrompt || (entry && matchesAutomaticSetup(content, entry.draft)) ? setupPrompt : undefined;
+  if (!request) return children;
+  const [before, after] = request.split(onboardingSkill.reference);
+  return <>{before}<button type="button" aria-haspopup="dialog" className="inline text-left text-indigo-300 hover:underline"
+    onClick={() => setPreview(true)}><Box size={15} className="inline align-text-bottom" /> {onboardingSkill.pluginTitle}: {onboardingSkill.displayName}</button>{after}
+    {preview && <CloudSkillPreview skill={onboardingSkill} close={() => setPreview(false)} />}
+  </>;
 }
 
 export function SetupCommands({ source, children }: { source: string; children: ReactNode }) {
@@ -67,23 +73,26 @@ export function SetupIntroduction() {
 
 // Only the original setup reply is formatted. Keep the transcript intact for replay.
 export function useSetupReply() {
-  const { setup, entry } = useSetupEntry();
+  const { setup, entry, failed } = useSetupEntry();
   if (!setup || !entry) return;
   const { draft } = entry;
   const format = (content: string) => {
     if (!setupInstallers(content, draft.repositories.length)) return content;
     const inspection = content.slice(0, content.toLowerCase().lastIndexOf("setup:")).replace(/[*`\s]+$/, "");
-    const report = setupChecks(draft);
-    const published = entry.snapshot && JSON.stringify(entry.published) === JSON.stringify(draft);
+    const published = !failed && isPublished(entry);
     const snapshot = published ? entry.snapshot : entry.prepared;
     const revisions = setup.revisions;
     const verified = revisions && snapshot && snapshot.repositories.length === revisions.length &&
       snapshot.repositories.every((repo, i) => repo.commit === revisions[i] && repo.id === draft.repositories[i]?.id);
+    // A previous installer format may have been retired. Keep its verified
+    // snapshot visible without interpreting old or user-edited shell text.
+    const report = setupChecks(draft) ?? (published && verified && draft.installScript
+      ? { commands: undefined, checks: [["Saved install script"]] } : undefined);
     const building = setup.phase === "build";
-    if (!report || revisions?.length !== draft.repositories.length || (!building && !verified)) {
+    if (failed || !report || revisions?.length !== draft.repositories.length || (!building && !verified)) {
       return inspection || "Repository inspection complete.";
     }
-    const status = building ? "Verifying setup…" : published ? "Development setup verified and published privately." : "Setup verified. Publication pending.";
+    const status = building ? "Verifying setup…" : published ? "Development setup verified and published privately." : setup.phase === "publish" ? "Setup verified. Publication pending." : "Setup verified. Draft saved.";
     const lines = ["## " + draft.repositories[0]!.name + " cloud environment", "", "**" + status + "**", "",
       "### Repository verification", "", "| Repository | Commit |", "| --- | --- |"];
     draft.repositories.forEach((repo, i) => lines.push("| `" + repo.owner + "/" + repo.name + "` | `" + revisions[i] + "` |"));
@@ -103,5 +112,5 @@ export function useSetupReply() {
     }
     return lines.join("\n");
   };
-  return { prompt: automaticPrompt(draft), format };
+  return { matches: (text: unknown) => typeof text === "string" && matchesAutomaticSetup(text, draft), format };
 }
