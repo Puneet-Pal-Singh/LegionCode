@@ -1,5 +1,5 @@
 import type { SqlClient } from "@repo/persistence";
-import type { R2Bucket } from "@cloudflare/workers-types";
+import type { R2Bucket, R2ListOptions } from "@cloudflare/workers-types";
 import { parseFailedWorkspaceCapture, type FailedWorkspaceCapture } from "../secure-execution/SecureExecutionSessionClient";
 import { MAX_RUNTIME_TURN_ARTIFACT_BYTES } from "./EditArtifactObjectStore";
 import type { TaskCheckout } from "@repo/platform-protocol";
@@ -112,16 +112,51 @@ export class FailedWorkspaceStore {
   }
 }
 
-// Keep account deletion on its existing encoded owner prefix. This daily sweep
-// also removes orphaned writes that never received a successful acknowledgement.
+const progressKey = "retention/failed-workspace-v1";
+const progressSchema = z.object({
+  owners: z.string().min(1).optional(),
+  within: z.object({ ownerHash: z.string(), cursor: z.string().min(1) }).optional(),
+}).strict();
+
+// Keep the existing account-deletion prefix. Delimit by owner so ordinary
+// review objects are never paged through. Resume only after successful deletes.
 export async function expireFailedWorkspaces(bucket: R2Bucket, now: number) {
-  let cursor: string | undefined;
-  do {
-    const page = await bucket.list({ prefix: "edit-artifacts/", cursor, limit: 1000 });
-    const keys = page.objects.filter(object =>
-      /^edit-artifacts\/[^/]+\/failed-workspace\/v1\/[a-f0-9]{64}$/.test(object.key) &&
-      object.uploaded.getTime() + lifetime <= now).map(object => object.key);
-    if (keys.length) await bucket.delete(keys);
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
+  const previous = await bucket.get(progressKey);
+  const progress = progressSchema.parse(previous ? await previous.json() : {});
+  for (let page = 0; page < 100; page++) {
+    const owners = await bucket.list({
+      prefix: "edit-artifacts/", delimiter: "/", limit: 1, cursor: progress.owners,
+    });
+    const owner = owners.delimitedPrefixes[0];
+    if (owner && /^edit-artifacts\/[^/]+\/$/.test(owner)) {
+      const prefix = owner + "failed-workspace/v1/";
+      // Account cleanup may have removed this owner between scheduled runs.
+      const ownerHash = await sha256Hex(owner);
+      const options: R2ListOptions & { include: "customMetadata"[] } = {
+        prefix, limit: 1000,
+        cursor: progress.within?.ownerHash === ownerHash ? progress.within.cursor : undefined,
+        include: ["customMetadata"],
+      };
+      const files = await bucket.list(options);
+      const keys = files.objects.filter(object => {
+        if (!object.key.startsWith(prefix) || !/^[a-f0-9]{64}$/.test(object.key.slice(prefix.length))) return false;
+        const captured = Date.parse(object.customMetadata?.capturedAt ?? "");
+        const uploaded = object.uploaded.getTime();
+        return Math.min(uploaded, Number.isFinite(captured) ? captured : uploaded) + lifetime <= now;
+      }).map(object => object.key);
+      if (keys.length) await bucket.delete(keys);
+      if (files.truncated) {
+        progress.within = { ownerHash, cursor: files.cursor };
+        continue;
+      }
+    }
+    progress.within = undefined;
+    progress.owners = owners.truncated ? owners.cursor : undefined;
+    if (!owners.truncated) break;
+  }
+  if (!previous && !progress.owners && !progress.within) return;
+  const saved = await bucket.put(progressKey, JSON.stringify(progress), {
+    onlyIf: previous ? { etagMatches: previous.etag } : { etagDoesNotMatch: "*" },
+  });
+  if (!saved) throw new Error("Failed workspace retention progress changed");
 }
