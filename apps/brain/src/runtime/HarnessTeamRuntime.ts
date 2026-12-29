@@ -8,6 +8,7 @@ import { admit, delegationSchema, jobLifetime, openTeamStore, teamReceipt } from
 
 const admission = addressSchema.extend({
   command: HarnessTeamCommandSchema, delegation: delegationSchema.optional(), reviewedBuild: z.literal(true).optional(),
+  returnToLead: z.literal(true).optional(),
 });
 const wake = addressSchema.extend({ expires: z.number() });
 
@@ -15,7 +16,7 @@ const wake = addressSchema.extend({ expires: z.number() });
 // in the same R2 history. Only the authenticated Worker can call this binding.
 export class HarnessTeamRuntime extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
-    const { userId, scope, command, delegation, reviewedBuild } = admission.parse(await request.json());
+    const { userId, scope, command, delegation, reviewedBuild, returnToLead } = admission.parse(await request.json());
     const bucket = this.env.EDIT_ARTIFACTS;
     if (!bucket || command.type === "stop") return new Response(null, { status: 400 });
     const store = await openTeamStore(bucket, userId, scope);
@@ -28,7 +29,7 @@ export class HarnessTeamRuntime extends DurableObject<Env> {
         await tx.setAlarm(Date.now());
       });
       try {
-        const entries = await store.update(items => admit(items, command, id, delegation, reviewedBuild));
+        const entries = await store.update(items => admit(items, command, id, delegation, reviewedBuild, returnToLead));
         return Response.json({ runs: entries.map(teamReceipt) });
       } catch (error) {
         if (error instanceof AppServerOperationError && error.statusCode === 409)

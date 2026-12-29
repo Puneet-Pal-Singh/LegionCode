@@ -133,7 +133,9 @@ export function createHostedTeamPort(
     const delegation = request.type === "task_delegate" ? delegationSchema.parse({
       turnId: claimed.turnId, threadId, runAttemptId: claimed.runAttemptId,
     }) : undefined;
-    const parentScope = request.type === "task_review_changes" ? { threadId, reviewedBuild: true as const } : { threadId, delegation };
+    const parentScope = request.type === "task_review_changes"
+      ? { threadId, reviewedBuild: true as const, returnToLead: request.returnToLead }
+      : { threadId, delegation };
     const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal, parentScope);
     const read = () => observeUntil(signal, () => team.read(scope));
     let runs: ReturnType<typeof ownedRuns>;
@@ -186,7 +188,7 @@ export function createHostedTeamPort(
         if (await savedReviewReadiness(env, claimed, scope.environmentId) !== "ready")
           throw new Error("Review parent unavailable");
         const command = HarnessTeamCommandSchema.parse({
-          type: "start", runId, prompt: "Review the completed saved changes and answer. Prioritize actionable findings.",
+          type: "start", runId, prompt: "Review the supplied saved patch or answer. Prioritize actionable findings and report gaps in the evidence.",
           sourceTurnId: claimed.turnId, sourceAttempt: { threadId, runAttemptId: claimed.runAttemptId },
           reviewers: request.reviewers.map(({ modelId, focus }) => ({ ...targetFor(modelId), focus })),
           ...(request.synthesisModelId ? { synthesis: targetFor(request.synthesisModelId) } : {}),
@@ -197,7 +199,8 @@ export function createHostedTeamPort(
         signal.throwIfAborted();
         const result = savedReviewReceipt(command, ownedRuns(receipt, threadId).find(item => item.id === runId));
         console.log(formatDiagnosticLogLine("team/review", "waiting", {
-          placement: "hosted", scope: "attempt", reviewerCount: command.reviewers.length, synthesis: !!command.synthesis,
+          placement: "hosted", scope: "attempt", reviewerCount: command.reviewers.length,
+          synthesis: request.returnToLead ? "lead" : command.synthesis ? "reviewer" : "none",
         }));
         return result;
       }

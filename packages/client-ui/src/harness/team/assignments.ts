@@ -203,18 +203,27 @@ export function resolveMention(token: string, models: readonly TeamModel[], prof
 function builderToken(value: string) {
   const before = value.match(/(?:^|[\s,])(@?[\p{L}\p{N}._:/-]+)\s+(?:to\s+)?(?:build|implement|fix|edit|write|refactor)\b/u)?.[1];
   const after = value.match(/\b(?:build|implement|fix|edit|write|refactor)\s+(?:it\s+)?(?:on|with|using)\s+(@?[\p{L}\p{N}._:/-]+)/u)?.[1];
-  return before && !ignore.has(normalize(before)) ? before : after;
+  // A preceding sentence or a price qualifier cannot name the builder.
+  const candidate = before && !before.endsWith(".") && !ignore.has(normalize(before)) ? before : after;
+  return candidate && !/^free[.:]?$/u.test(candidate) ? candidate : undefined;
 }
 
 export function requiresFreeReview(text: string): boolean {
   return hasFreeRequirement(instruction(text));
 }
 
-// A billable chat turn needs a named builder and an unambiguously separate
-// review price. Never infer permission from an arbitrary word before "build".
+// Only relax the price guard for a separately priced review. This does
+// not select a model or dispatch a job.
 function reviewPriceOnly(value: string, builder: string | undefined) {
-  if (!builder || (!builder.startsWith("@") && !modelAlias.test(splitMention(normalize(builder)).alias)) ||
-      /\b(?:only|every|all|both|exclusively|entirely|everything)\b/u.test(value)) return false;
+  if (/\b(?:only|every|all|both|exclusively|entirely|everything)\b/u.test(value)) return false;
+  const step = value.split(/\b(?:and then|then|and) /u).at(-1)?.trim().replace(/[.!?]$/u, "");
+  if (step && (/^(?:review|audit|verify) (?:(?:it|the (?:saved )?changes) )?(?:with|using) (?:(?:a|one|two|three|four|[1-4]) )?free (?:models?|agents?|reviewers?)$/u.test(step) ||
+      /^(?:have|ask) (?:(?:a|the|one|two|three|four|[1-4]) )?(?:eligible )?free (?:reviewers?|models?|agents?) (?:to )?(?:review|audit|verify) (?:it|the (?:saved )?changes)$/u.test(step))) {
+    const request = value.slice(0, value.lastIndexOf(step));
+    return /\b(?:build|implement|fix|edit|write|refactor)\b/u.test(request) &&
+      !/\bfree\b/u.test(request) && !hasFreeRequirement(request);
+  }
+  if (!builder || (!builder.startsWith("@") && !modelAlias.test(splitMention(normalize(builder)).alias))) return false;
   const rest = value
     .replace(/@[\w./-]{1,192}-free:opencode(?=,?\s+(?:(?:free\s+model\s+)?for\s+(?:the\s+)?(?:free\s+)?|to\s+)?review\b)/gu, " ")
     .replace(/\breview\s+(?:it\s+)?(?:with|using|by)\s+@[\w./-]{1,192}-free:opencode\b/gu, "review")
@@ -237,6 +246,13 @@ export function requiresFreeBuilder(text: string) {
 }
 
 function hasFreeRequirement(value: string) {
+  // In a standalone comparison, “free” describes the subject. A second
+  // instruction or a spending constraint still goes through the guards below.
+  if (/^(?:please |(?:can|could) you )?(?:compare|list|rank|describe) (?:the |best |top |two |three |four |\d+ ){0,3}free (?:ai |coding |code review )?(?:models|agents|providers|reviewers)(?: for (?:code review|coding|development|programming))?[.?!]?$/u.test(value.trim()))
+    return false;
+  // A price ceiling on the entire run applies even when no model is named.
+  if (/\b(?:workflow|request|job|task|run|builder|build|implementation|everything|all steps|both steps|every step|it all|all of (?:it|this))\s+(?:(?:is|are|must (?:be|stay|remain)|should be|has to be)\s+)?(?:(?:completely|entirely|strictly|100%)\s+)?free\b(?![- ]tier)/u.test(value)
+    || /\b(?:keep|make) (?:it|this|that) (?:entirely |completely )?free\b(?![- ]tier)/u.test(value)) return true;
   if (/\b(?:no|nothing|avoid|without|never|do\s+not|don['’]t|must not)\s+(?:(?:use|using|call|run|choose|select|allow)\s+)?(?:(?:a|any|the)\s+)?(?:paid|billable|charges?|spending)\b/u.test(value)
     || /\b(?:do not|don['’]t|never) (?:pay|spend|charge)\b/u.test(value)
     || /\b(?:only\s+(?:use\s+)?free|free of cost|no fees?|free[- ](?:builders?|builds?|implementation|tasks?|jobs?|calls?|turns?))\b/u.test(value)) return true;
@@ -279,6 +295,9 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
     const focus = requests.get(word.index);
     const token = normalize(raw);
     if (token === builder || token.length < 2 || ignore.has(token) || seen.has(token)) continue;
+    // Counts qualify the requested group. Explicit @mentions still name profiles.
+    if (/^(?:one|two|three|four|eligible)$/u.test(raw) &&
+        /^\s+(?:eligible\s+)?(?:free\s+)?(?:models?|agents?|reviewers?)\b/u.test(value.slice(word.index + raw.length))) continue;
     const profile = findProfile(token, profiles);
     if (freeReview && !profile && !raw.startsWith("@") && /^(?:free|models?|tier|only|version)$/u.test(token)) continue;
     reviewIntents.push(focus ? { token, focus } : { token });

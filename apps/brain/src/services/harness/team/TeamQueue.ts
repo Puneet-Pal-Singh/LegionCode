@@ -8,6 +8,7 @@ import { withTranscriptRepository } from "../../sessions/TranscriptPersistenceFa
 import { createPostgresHostedHarnessControlPlane } from "../PostgresHostedHarnessControlPlane";
 import { executeTeamPhase } from "./TeamExecution";
 import { deliverTeamResult } from "./TeamDelivery";
+import { advanceLeadReturn } from "./TeamLeadReturn";
 import { canRunDelegation, readTeamReviewSource } from "./TeamReviewSource";
 import { active, delegationSchema, type Entry, openTeamStore, stopTeam, teamReceipt, type TeamStore, unavailable } from "./TeamStore";
 
@@ -96,7 +97,20 @@ async function finishDelivery(
     if (!await authorizeWake(env, address, AbortSignal.timeout(10_000))) return 30_000;
     const latest = (await store.update()).find(item => item.delivery?.owner === owner);
     if (latest?.delivery?.state !== "pending" || latest.job || await store.parentStopped(origin)) return 0;
-    await deliverTeamResult(env, address, teamReceipt(latest));
+    // Retry approval covers the requested reviewers only. It never buys
+    // a second response from the original builder.
+    const lead = latest.attempts.length ? undefined : latest.leadReturn;
+    if (lead?.state === "waiting" || lead?.state === "dispatched") {
+      return advanceLeadReturn(env, address, store, owner, latest, async () => {
+        const source = await reviewSource(env, address, latest);
+        if (source.status !== "ready" || source.context !== latest.preparedContext ||
+            !await authorizeWake(env, address, AbortSignal.timeout(10_000)) ||
+            await store.parentStopped(origin)) return false;
+        return (await store.update()).some(item => item.delivery?.owner === owner &&
+          item.delivery.state === "pending" && item.leadReturn?.state === "dispatched");
+      });
+    }
+    await deliverTeamResult(env, address, teamReceipt(latest), lead);
     state = "delivered";
   }
   await store.update(entries => {

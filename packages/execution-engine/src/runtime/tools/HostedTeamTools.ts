@@ -26,6 +26,7 @@ export const reviewChanges = z.object({
   reviewers: z.array(reviewer).min(1).max(4).refine(items =>
     new Set(items.map(item => item.modelId)).size === items.length),
   synthesisModelId: delegate.shape.modelId.optional(),
+  returnToLead: z.literal(true).optional(),
 }).strict();
 
 export function isReviewRequest(name: string) {
@@ -33,17 +34,20 @@ export function isReviewRequest(name: string) {
 }
 
 export function reviewApproval(input: unknown) {
-  const { route, reviewers, synthesisModelId } = reviewChanges.parse(input);
+  const { route, reviewers, synthesisModelId, returnToLead } = reviewChanges.parse(input);
   const targets = reviewers.map(({ modelId, focus }) => focus ? `${modelId} (${focus})` : modelId);
-  const delivery = synthesisModelId
+  const delivery = returnToLead
+    ? "Also send the reports back to this build’s original model for one additional text response billed to your original BYOK account."
+    : synthesisModelId
     ? `Send the same material and reviewer reports to ${synthesisModelId} for synthesis.`
     : "Deliver reports automatically without a synthesis model.";
-  return `After this build completes, send its saved diff and answer to verified free OpenCode Zen reviewers ${targets.join(", ")} on workspace route ${route}? ${delivery} No conversation history.`;
+  return `After this build completes, send its saved patch or answer to verified free OpenCode Zen reviewers ${targets.join(", ")} on workspace route ${route}? ${delivery} No conversation history.`;
 }
 
 export const reviewInstructions = [
   "Only when the user requests independent review of this build, finish edits and checks first, then before ending the turn call task_models and tool_discover with tool task_review_changes.",
   "Schedule one grouped task_review_changes with 1–4 distinct verified free OpenCode Zen reviewers. Respect requested models and focuses. Add synthesisModelId only on explicit request.",
+  "Set returnToLead only when the user asks you to combine the reports yourself. This authorizes a separate billed text response after approval. Never combine it with synthesisModelId or a free-only request.",
   "Never substitute unavailable targets, use paid fallback, or request reviews for mere comparisons. Report unavailable selections.",
   "task_delegate is for public text only. Both routes share one request per attempt. After scheduling saved changes, finish the turn without polling or claiming findings. Delivery follows settlement automatically.",
 ].join(" ");
@@ -103,7 +107,7 @@ export const teamTools = [
   },
   {
     ...gated, id: "task_review_changes", title: "Schedule saved change review",
-    description: "After building, schedule one approved review of this turn’s completed saved diff and answer. Copy route and 1–4 distinct reviewer modelIds from task_models. Optional focus per reviewer. Only add a verified free synthesisModelId if explicitly requested. End the turn without polling for automatic delivery.",
+    description: "After building, schedule an approved review of the saved patch or answer. Copy route and 1–4 distinct reviewer modelIds from task_models. Optional focus per reviewer. Only if requested, choose one free synthesisModelId or returnToLead for one additional billed response. End the turn without polling.",
     inputSchema: reviewChanges,
   },
   {

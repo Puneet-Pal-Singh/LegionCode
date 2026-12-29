@@ -38,7 +38,7 @@ export async function interruptScheduledReviews(
 
 export function composeHostedHarnessTeam(
   env: Env, userId: string, expectedEnvironmentId: string | null, signal: AbortSignal,
-  parent?: { threadId: string; delegation?: Delegation; reviewedBuild?: true },
+  parent?: { threadId: string; delegation?: Delegation; reviewedBuild?: true; returnToLead?: true },
 ): NonNullable<AppServerComposition["harnessTeam"]> {
   async function apply(scope: HarnessTeamScope, command?: HarnessTeamCommand, includeExecution = false) {
     const address = { userId, scope };
@@ -52,7 +52,7 @@ export function composeHostedHarnessTeam(
       const stub = queue.get(queue.newUniqueId());
       const response = await stub.fetch("https://team.internal/admit", {
         method: "POST", body: JSON.stringify({ ...address, command, delegation: parent?.delegation,
-          reviewedBuild: parent?.reviewedBuild }),
+          reviewedBuild: parent?.reviewedBuild, returnToLead: parent?.returnToLead }),
       });
       if (response.status === 409)
         throw new AppServerOperationError(409, "conflict", await response.text(), undefined, false);

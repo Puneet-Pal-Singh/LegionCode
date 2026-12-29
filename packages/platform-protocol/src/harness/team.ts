@@ -81,11 +81,21 @@ export const HarnessTeamRequestSchema = HarnessTeamScopeSchema.extend({ command:
 export const HarnessTeamReadSchema = HarnessTeamScopeSchema.extend({
   includeExecution: z.literal(true).optional(),
 });
+// Never forward the provider response or raw accounting metadata to clients.
+export const HarnessLeadUsageSchema = z.object({
+  measurementSource: z.enum(["provider", "estimate"]),
+  promptTokens: z.number().int().nonnegative(),
+  completionTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  estimatedCostUsd: z.number().finite().nonnegative().optional(),
+}).strict();
 export const HarnessReviewExecutionSchema = z.object({
   placement: z.literal("hosted"),
   capability: z.literal("saved_change_text_review"),
   generation: z.number().int().min(0).max(64),
   delivery: z.enum(["pending", "delivered", "suppressed", "expired"]),
+  leadSynthesis: z.enum(["waiting", "dispatched", "completed", "unknown", "cancelled"]).optional(),
+  leadUsage: HarnessLeadUsageSchema.optional(),
   tasks: z.array(z.object({
     childId: reference,
     state: z.enum(["accepted", "preparing", "running", "blocked", "cancelled", "failed", "unknown", "completed"]),
