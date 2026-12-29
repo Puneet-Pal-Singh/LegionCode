@@ -1,3 +1,4 @@
+import { skillContextLimits } from "@repo/platform-protocol/skills";
 import { SkillInstaller } from "./SkillInstaller";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConnectionGroup, ConnectionSearch, ConnectionTabs, SettingsSwitch, connectionAction } from "@legioncode/client-ui";
@@ -80,7 +81,7 @@ function SkillList({ client, workspaceId, grantedAt }: Scope & { client: AppServ
       {result?.incomplete && <p role="status">Some folders were invalid, unreadable or exceeded scan limits.</p>}
       {view === "Installed" && <>
         <p className="lc-settings-note text-zinc-400">
-          Choose up to four skills with <code>$</code> or <code>/skill:</code> in chat.
+          Choose up to {skillContextLimits.instructions} skills with <code>$</code> or <code>/skill:</code> in chat.
           Start a line with <code>/</code> to run a command. Switches apply to this workspace.
         </p>
         <ConnectionSearch label="Search skills, commands or sources" value={query} onChange={setQuery} />

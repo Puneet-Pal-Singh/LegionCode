@@ -1,3 +1,4 @@
+import { cloudEnvironmentLimits } from "@repo/platform-protocol";
 import { Pencil } from "lucide-react";
 import type { CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { useRef, useState, type CSSProperties } from "react";
@@ -17,7 +18,7 @@ export function EnvironmentScript({ install, value, close, save }: {
   const [line, setLine] = useState(0);
   const highlighted = useRef<HTMLDivElement>(null);
   const gutter = useRef<HTMLDivElement>(null);
-  const limit = install ? 8192 : 4096;
+  const limit = install ? cloudEnvironmentLimits.installScript : cloudEnvironmentLimits.startInstructions;
   return <EnvironmentDialog title={title} width={960} close={close} save={() => save(code)}
     disabled={code.length > limit || code === value}>
     <div className="relative h-[min(52dvh,540px)] overflow-hidden rounded-lg border border-zinc-700 bg-[var(--lc-color-surface)] focus-within:border-zinc-500 focus-within:ring-1 focus-within:ring-zinc-400" style={text}>

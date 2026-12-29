@@ -1,26 +1,26 @@
-import { z } from "zod";
-import { desktop, runtime, setup } from "#cloud-documents";
-import { SkillBundle } from "../contract.js";
-import { yaml } from "../metadata.js";
+import { setupProfiles } from "./profiles.js";
+import { bundledSkills } from "../bundled.js";
+import { documents } from "./catalog.generated.js";
 
-const frontmatter = z.object({ name: z.string(), description: z.string() });
 const title = (name: string) => name.split("-").map(part => part[0]!.toUpperCase() + part.slice(1)).join(" ");
+const plugins = bundledSkills(documents, true);
 
-// Only bundled files enter this registry. A mention cannot provide a path or body.
-function plugin(id: string, documents: string[], userInvocable = true) {
-  const skills = documents.map(source => {
-    const parts = /^---\n([\s\S]*?)\n---\n([\s\S]+)$/.exec(source.replaceAll("\r\n", "\n"));
-    if (!parts) throw new Error("Missing Cloud skill metadata");
-    return { ...frontmatter.parse(yaml(parts[1]!)), body: parts[2]!.trim() };
+const workflows = plugins.filter(skill => skill.metadata?.workflow);
+if (workflows.length !== 1) throw new Error("Expected one Cloud onboarding workflow");
+const { metadata: workflow, assets } = workflows[0]!;
+if (!workflow?.workflow) throw new Error("Missing setup prompts");
+const { profiles, guidance } = setupProfiles(assets);
+export { profiles as onboardingProfiles };
+
+export const cloudSkills = Object.freeze(plugins.map(({ name, description, body, plugin, metadata, userInvocable }) => {
+  if (!plugin) throw new Error("Missing skill namespace");
+  return Object.freeze({
+    name, description, body: metadata === workflow ? body.replace("{{profiles}}", guidance) : body, source: "Plugin", scope: "app", plugin, pluginTitle: title(plugin),
+    displayName: metadata?.title ?? title(name),
+    reference: "$" + plugin + ":" + name, userInvocable, usage: metadata?.usage, workflow: metadata?.workflow,
   });
-  const bundle = SkillBundle.parse({ name: id, skills });
-  return bundle.skills!.map(skill => Object.freeze({
-    ...skill, source: "Plugin", scope: "app", plugin: bundle.name, pluginTitle: title(bundle.name),
-    displayName: title(skill.name), reference: "$" + bundle.name + ":" + skill.name, userInvocable,
-  }));
-}
+}));
 
-export const onboardingSkill = plugin("cloud-environment-onboarding", [setup], false)[0]!;
-export const cloudSkills = Object.freeze([...plugin("cloud-environment", [desktop, runtime]), onboardingSkill]);
-export const setupPrompt = "Use " + onboardingSkill.reference + " to set up this cloud environment";
-export const reviewPrompt = "Use " + onboardingSkill.reference + " to propose setup changes for review";
+export const onboardingSkill = cloudSkills.find(skill => skill.workflow === workflow.workflow)!;
+export const setupPrompt = workflow.automatic.replace("{skill}", onboardingSkill.reference);
+export const reviewPrompt = workflow.review.replace("{skill}", onboardingSkill.reference);

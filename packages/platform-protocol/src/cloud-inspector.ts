@@ -1,4 +1,4 @@
-import { CloudHostSchema, CloudPortSchema } from "./cloud-access.js";
+import { cloudEnvironmentLimits, CloudHostSchema, CloudPortSchema } from "./cloud-access.js";
 import { z } from "zod";
 
 const coordinate = (max: number) => z.number().int().min(0).max(max);
@@ -46,10 +46,10 @@ export const CloudInspectionResultSchema = z.discriminatedUnion("kind", [
     ssh: z.boolean().optional(),
     environmentId: z.string().uuid().optional(),
     snapshotId: z.string().uuid().optional(),
-    revisions: z.array(z.string().regex(/^[a-f0-9]{40}$/)).max(8).optional(),
+    revisions: z.array(z.string().regex(/^[a-f0-9]{40}$/)).max(cloudEnvironmentLimits.repositories).optional(),
     setupEnvironmentId: z.string().uuid().optional(),
-    name: z.string().max(80).optional(),
-    repositories: z.array(z.string().max(256)).max(8),
+    name: z.string().max(cloudEnvironmentLimits.name).optional(),
+    repositories: z.array(z.string().max(256)).max(cloudEnvironmentLimits.repositories),
   }).strict(),
   changesResult,
   z.object({

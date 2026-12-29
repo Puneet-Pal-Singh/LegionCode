@@ -1,3 +1,4 @@
+import { cloudEnvironmentLimits } from "@repo/platform-protocol";
 import { EnvironmentAccess } from "./EnvironmentAccess.js";
 import type { SecretWrites } from "./EnvironmentEntries.js";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
@@ -65,7 +66,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
         {matches.map(repo => {
           const checked = draft.repositories.some(r => r.id === repo.id);
           return <label key={repo.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-white/5">
-            <input type="checkbox" className="size-4 shrink-0 accent-white" checked={checked} disabled={!checked && draft.repositories.length >= 8}
+            <input type="checkbox" className="size-4 shrink-0 accent-white" checked={checked} disabled={!checked && draft.repositories.length >= cloudEnvironmentLimits.repositories}
               onChange={() => change({ ...draft, repositories: checked
                 ? draft.repositories.filter(r => r.id !== repo.id) : [...draft.repositories, repo] })} />
             <span className="min-w-0 [overflow-wrap:anywhere]"><span className="text-zinc-400">{repo.owner}/</span>{repo.name}</span>
@@ -85,12 +86,12 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
       className="flex max-w-full items-center gap-3 text-base font-medium" onClick={() => rename(true)}>
       <span className="truncate">{draft.name}</span><Pencil size={15} className="shrink-0 text-zinc-400"/>
     </button> : <label className="block">Environment name
-      <input className={field + " mt-1.5"} value={draft.name} maxLength={80} autoFocus
+      <input className={field + " mt-1.5"} value={draft.name} maxLength={cloudEnvironmentLimits.name} autoFocus
         onBlur={() => rename(false)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
         onChange={e => change({ ...draft, name: e.target.value })} />
     </label>}
     <label className="block">Description
-      <textarea className={field + " mt-1.5"} rows={2} maxLength={600} placeholder="Describe when to use this environment"
+      <textarea className={field + " mt-1.5"} rows={2} maxLength={cloudEnvironmentLimits.description} placeholder="Describe when to use this environment"
         value={draft.description ?? ""} onChange={e => change({ ...draft, description: e.target.value })} />
     </label>
   </>;

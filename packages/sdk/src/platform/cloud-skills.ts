@@ -5,3 +5,5 @@ export { cloudSkills, onboardingSkill, setupPrompt, reviewPrompt } from "@repo/p
 export function isSetupPrompt(input: string) {
   return input === setupPrompt || input === reviewPrompt || input.startsWith("Cloud environment setup · ");
 }
+
+export { resolveSetupPlan, setupOutput } from "./setup-plan.js";

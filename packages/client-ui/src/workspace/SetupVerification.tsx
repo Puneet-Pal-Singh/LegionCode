@@ -1,11 +1,11 @@
-import { onboardingSkill, reviewPrompt, setupPrompt } from "@legioncode/sdk/cloud-skills";
+import { resolveSetupPlan, onboardingSkill, reviewPrompt, setupPrompt } from "@legioncode/sdk/cloud-skills";
 import { CloudSkillPreview } from "../settings/CloudSkills.js";
 import { useContext, useState, type ReactNode } from "react";
 import { Box, Check, Cloud, CodeXml, Copy } from "lucide-react";
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
 import { isPublished } from "./CloudSetupActions.js";
-import { matchesAutomaticSetup, setupChecks, setupInstallers } from "./automaticSetup.js";
+import { matchesAutomaticSetup } from "./automaticSetup.js";
 
 function useSetupEntry() {
   const controller = useContext(EnvironmentTabContext);
@@ -30,7 +30,7 @@ export function SetupPrompt({ content, children }: { content: string; children: 
 export function SetupCommands({ source, children }: { source: string; children: ReactNode }) {
   const { entry } = useSetupEntry();
   const [result, setResult] = useState("");
-  const commands = entry && setupChecks(entry.draft)?.commands;
+  const commands = entry?.draft.installScript;
   if (!commands || source.trimEnd() !== commands) return <pre>{children}</pre>;
   async function copy() {
     try {
@@ -77,38 +77,32 @@ export function useSetupReply() {
   if (!setup || !entry) return;
   const { draft } = entry;
   const format = (content: string) => {
-    if (!setupInstallers(content, draft.repositories.length)) return content;
-    const inspection = content.slice(0, content.toLowerCase().lastIndexOf("setup:")).replace(/[*`\s]+$/, "");
+    const plan = resolveSetupPlan(content, draft);
+    // Preserve earlier transcripts without deriving results from their prose.
+    const legacy = !plan && /(?:^|\n)setup:\s*[a-z, ]+\.?\s*$/i.test(content);
+    if (!plan && !legacy) return content;
+    const inspection = plan?.inspection ?? content.slice(0, content.toLowerCase().lastIndexOf("setup:")).trim();
     const published = !failed && isPublished(entry);
     const snapshot = published ? entry.snapshot : entry.prepared;
     const revisions = setup.revisions;
-    const verified = revisions && snapshot && snapshot.repositories.length === revisions.length &&
-      snapshot.repositories.every((repo, i) => repo.commit === revisions[i] && repo.id === draft.repositories[i]?.id);
-    // A previous installer format may have been retired. Keep its verified
-    // snapshot visible without interpreting old or user-edited shell text.
-    const report = setupChecks(draft) ?? (published && verified && draft.installScript
-      ? { commands: undefined, checks: [["Saved install script"]] } : undefined);
     const building = setup.phase === "build";
-    if (failed || !report || revisions?.length !== draft.repositories.length || (!building && !verified)) {
-      return inspection || "Repository inspection complete.";
-    }
-    const status = building ? "Verifying setup…" : published ? "Development setup verified and published privately." : setup.phase === "publish" ? "Setup verified. Publication pending." : "Setup verified. Draft saved.";
-    const lines = ["## " + draft.repositories[0]!.name + " cloud environment", "", "**" + status + "**", "",
-      "### Repository verification", "", "| Repository | Commit |", "| --- | --- |"];
+    const exact = !!plan && plan.draft.installScript === draft.installScript;
+    const verified = snapshot && revisions && snapshot.repositories.length === revisions.length &&
+      snapshot.repositories.every((repo, i) => repo.commit === revisions[i] && repo.id === draft.repositories[i]?.id);
+    if (failed || !revisions || revisions.length !== draft.repositories.length ||
+        (building ? !exact : !verified) || !draft.installScript) return inspection || "Repository inspection complete.";
+    const status = building ? "Verifying setup…" : published ? "Development setup verified and published privately." :
+      setup.phase === "publish" ? "Setup verified. Publication pending." : "Setup verified. Draft saved.";
+    const lines = ["## " + draft.name.replace(/[\\`*_{}[\]()<>#!|~]/g, "\\$&") + " cloud environment", "", "**" + status + "**", "",
+      inspection, "", "### Repository verification", "", "| Repository | Commit |", "| --- | --- |"];
     draft.repositories.forEach((repo, i) => lines.push("| `" + repo.owner + "/" + repo.name + "` | `" + revisions[i] + "` |"));
-    const { commands, checks } = report;
-    if (commands) lines.push("", "### Installation commands", "", "```bash", commands, "```");
-    lines.push("", "### Verification results");
-    const result = building ? "Pending" : "✅ Passed";
-    checks.forEach((commands, i) => {
-      if (checks.length > 1) lines.push("", "#### " + draft.repositories[i]!.name);
-      lines.push("", "| Command or check | Result |", "| --- | --- |");
-      for (const command of commands) lines.push("| `" + command + "` | " + result + " |");
-    });
-    lines.push("| Fresh sandbox restore | " + result + " |");
-    if (!building) {
-      lines.push("", "### Environment settings", "", "- ✅ Install script saved and verified.");
-      if (draft.startInstructions && draft.startInstructions === snapshot?.startInstructions) lines.push("- ✅ Start skill saved.");
+    // Only show the exact trusted script. A snapshot confirms the whole
+    // installer, not the individual lines or branches that may have run.
+    if (exact) lines.push("", "### Installation commands", "", "```bash", draft.installScript, "```");
+    if (!building && snapshot) {
+      lines.push("", "### Verification results", "", "Verified snapshot prepared at " + snapshot.preparedAt + ".",
+        "", "- Install script completed and the sandbox was restored.");
+      if (draft.startInstructions && draft.startInstructions === snapshot.startInstructions) lines.push("- Start skill saved.");
     }
     return lines.join("\n");
   };

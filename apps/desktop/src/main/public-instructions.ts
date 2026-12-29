@@ -1,3 +1,4 @@
+import { localSkillLimits } from "@repo/platform-protocol/skills";
 import { z } from "zod";
 
 // Fetch one public definition for review. No repository checkout, auth or redirects.
@@ -23,7 +24,7 @@ export async function publicInstructions(input: unknown) {
         const { value, done } = await reader.read();
         if (done) break;
         length += value.byteLength;
-        if (length > 98304) throw new Error();
+        if (length > localSkillLimits.importBytes) throw new Error();
         chunks.push(value);
       }
       return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
