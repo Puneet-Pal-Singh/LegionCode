@@ -60,7 +60,7 @@
     padding-block: 1rem;
     font-size: 1.125rem;
   }
-  .cloud-copy p {
+  .cloud-options .cloud-copy p {
     max-width: none;
     padding-bottom: 1rem;
     font-size: 0.9375rem;
@@ -82,7 +82,7 @@
     padding-block: 0.875rem;
     font-size: 1rem;
   }
-  .cloud-copy p {
+  .cloud-options .cloud-copy p {
     padding-left: 1.6875rem;
     font-size: 0.875rem;
   }
