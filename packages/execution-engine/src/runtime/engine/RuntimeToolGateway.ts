@@ -1,6 +1,7 @@
 import { CommitReviewSchema, type ReviewedGitPort } from "@repo/shared-types";
 import { isPullRequestTool, parsePullRequestCommand, type PullRequestPort } from "../tools/PullRequestTools.js";
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
+import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import type { WorkerToolApproval, WorkerToolResult } from "@repo/runtime-kernel";
 import { createGrantMatcherKey } from "../contracts/RegistryToolAuthorization.js";
 import type { HostedBuildTools } from "../tools/HostedBuildTools.js";
@@ -263,7 +264,15 @@ export class RuntimeToolGateway {
         result: {
           taskId: input.taskId,
           status: "DONE",
-          output: { content: result.output, metadata: result.metadata },
+          output: {
+            content: result.output,
+            // Workers forward metadata only. Keep the dispatched path and either truncation signal.
+            metadata: isPlanInspectionTool(definition.id) ? {
+              ...result.metadata,
+              path: toolInput.path || ".",
+              truncated: result.truncated || result.metadata.truncated === true,
+            } : result.metadata,
+          },
           completedAt: new Date(),
         },
       };
