@@ -1,3 +1,4 @@
+import { decideHarnessTransition } from "@repo/harness-core/client";
 import { randomUUID } from "node:crypto";
 import {
   ChatRequestBodySchema, HarnessSelectionSchema, RunSchema, TurnSchema, ThreadItemSchema, RunIdSchema, ItemIdSchema,
@@ -111,7 +112,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       const winner = await this.previousAdmission(thread, params, captured);
       if (winner) return winner;
       if (captured && (captured.environmentId !== this.options.persistence.environmentId ||
-          captured.selectionRevision !== saved.revision || JSON.stringify(captured.selection) !== JSON.stringify(saved.selection))) {
+          captured.selectionRevision !== saved.revision || decideHarnessTransition(saved.selection, captured.selection, "local") !== "reuse")) {
         throw new AppServerOperationError(409, "conflict", "Local harness selection changed before admission", "local_harness_selection_changed", false);
       }
       if (!saved.selection) throw new AppServerOperationError(503, "server_unavailable", "Select a configured local harness before starting a delegated turn");

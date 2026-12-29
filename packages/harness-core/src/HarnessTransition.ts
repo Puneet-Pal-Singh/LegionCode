@@ -24,6 +24,7 @@ export function compareHarnessBinding(current: HarnessNextSelection, next: Harne
 
 type Writer = {
   harnessSelection?: HarnessAdmissionSelection | null;
+  account?: { connectionId: string; ownerGeneration: number } | null;
   providerId?: string | null;
   modelId?: string | null;
 };
@@ -41,7 +42,9 @@ export function planHarnessTransition(
   let decision = decideHarnessTransition(prior?.selection ?? null, capture?.selection ?? null, placement);
   if (prior && capture && prior.environmentId !== capture.environmentId) return "reject";
   if (!prior?.selection && !capture?.selection) {
-    if ((current.providerId ?? null) !== (next.providerId ?? null)) decision = "handoff";
+    if ((current.providerId ?? null) !== (next.providerId ?? null) ||
+        current.account?.connectionId !== next.account?.connectionId ||
+        current.account?.ownerGeneration !== next.account?.ownerGeneration) decision = "handoff";
     else if ((current.modelId ?? null) !== (next.modelId ?? null)) decision = "restart";
   }
   if (purpose !== "prompt" && (decision !== "reuse" ||
