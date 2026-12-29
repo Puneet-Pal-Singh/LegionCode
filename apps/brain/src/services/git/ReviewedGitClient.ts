@@ -1,5 +1,5 @@
 import { userIdFromExternalId } from "@repo/platform-protocol";
-import { CommitDetailSchema, CommitIntentSchema, ReviewedGitRequestSchema, ReviewedGitReceiptSchema, ReviewedGitRefusalSchema, REVIEW_PAGE_SIZE,
+import { CommitDetailSchema, CommitIntentSchema, ReviewedGitRequestSchema, ReviewedGitLookupResultSchema, ReviewedGitReceiptSchema, ReviewedGitRefusalSchema, REVIEW_PAGE_SIZE,
   displayCommitReview, acknowledgeCommitReview, type ReviewedGitPort, type CommitReview } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "../../runtime/task-workspaces/TaskCheckoutIssuer";
@@ -44,7 +44,7 @@ export async function postReviewedGit(env: Env, session: string, token: string,
 export function reviewedGitClient(env: Env, owner: string, session: string, issued: IssuedTaskCheckout,
   active: () => Promise<IssuedTaskCheckout["checkout"]>,
   resolveAuthor: () => Promise<{ authorName: string; authorEmail: string } | null>,
-  attempt?: AbortSignal): ReviewedGitPort {
+  attempt?: AbortSignal, buildGuard?: { assertActive(): Promise<void> }): ReviewedGitPort {
   const { checkout, workspaceScope: scope } = issued;
   const actor = userIdFromExternalId(owner);
   const pending = new Map<string, { review: CommitReview; text: string | null; acknowledgment: string;
@@ -145,8 +145,10 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
             !(original.lease.expiresAt > now)) throw new Error("Review unavailable");
         return ReviewedGitRefusalSchema.parse({ kind: "not_dispatched", acknowledgment });
       }
+      let received = false;
       try {
         const result = await send();
+        received = true;
         const refusal = ReviewedGitRefusalSchema.safeParse(result);
         if (refusal.success && refusal.data.acknowledgment === acknowledgment &&
             !signal?.aborted && !attempt?.aborted) return refusal.data;
@@ -154,7 +156,15 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
       } catch {
         // A lost response can only trigger a read of the original receipt.
         const lookup = await bind("receipt");
-        return ReviewedGitReceiptSchema.parse(await lookup.send());
+        const result = ReviewedGitLookupResultSchema.parse(await lookup.send());
+        if (!("kind" in result)) return result;
+        if (received || !buildGuard || result.acknowledgment !== acknowledgment ||
+            lookup.original.token !== original.token || lookup.original.expiresAt !== original.expiresAt)
+          throw new Error("Commit unconfirmed");
+        lookup.stop.throwIfAborted();
+        await buildGuard.assertActive();
+        lookup.stop.throwIfAborted();
+        return result;
       }
     },
   };

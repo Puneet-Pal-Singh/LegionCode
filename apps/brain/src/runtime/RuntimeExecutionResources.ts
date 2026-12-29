@@ -718,7 +718,7 @@ async function prepareOwnedRuntimeResources(
         ...dependencies.runEngineDeps,
         reviewedGit: native ? undefined : reviewedGitClient(env, userId, sessionId, claimedCheckout,
           resolveActiveCheckout,
-          () => resolveCommitIdentityForStoredOAuthSession(env, userId), attemptSignal),
+          () => resolveCommitIdentityForStoredOAuthSession(env, userId), attemptSignal, buildGuard),
         workspaceBootstrapper: !native ? workspaceBootstrapper : {
           async bootstrap({ runId: requestedRunId, repositoryContext }) {
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||

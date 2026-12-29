@@ -96,6 +96,8 @@ export const ReviewedGitRefusalSchema = z.object({
   acknowledgment: z.string().regex(/^git_commit:[a-f0-9]{64}$/),
 }).strict();
 
+export const ReviewedGitLookupResultSchema = z.union([ReviewedGitReceiptSchema, ReviewedGitRefusalSchema]);
+
 // Lookup carries no intent or approval and cannot be converted into a publication.
 export const HostedReceiptLookupSchema = ReviewedGitRequestSchema.omit({ intent: true, action: true }).extend({
   hostedOperationId: z.string().uuid(),
