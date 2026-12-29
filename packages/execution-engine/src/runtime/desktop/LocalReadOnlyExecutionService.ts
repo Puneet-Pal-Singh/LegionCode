@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { toPublicProtocolError } from "@repo/platform-protocol";
 import { formatLocalReadFile } from "./LocalReadFileOutput.js";
-import { readLocalDirectory } from "./LocalReadOnlyDirectory.js";
+import { readLocalDirectory, type LocalDirectoryCursor } from "./LocalReadOnlyDirectory.js";
 import { isReservedNativeWorkspacePath } from "./NativeFilesystemBridge.js";
 import { openLocalWorkspaceEntry } from "./LocalReadOnlyWorkspaceHandle.js";
 import { lstat, realpath } from "node:fs/promises";
@@ -19,7 +19,7 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 /** Host-only filesystem backend. It has no shell, mutation, provider or lifecycle port. */
 export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
-  private readonly search = createLocalWorkspaceSearch();
+  private readonly search = createLocalWorkspaceSearch<LocalDirectoryCursor>();
 
   constructor(
     private readonly options: {
@@ -99,13 +99,15 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
       string,
       unknown
     >;
-    const list = async (path: string) => {
-      const result = await this.open(path, root, true, assertActive);
+    const list = async (path: string, cursor?: LocalDirectoryCursor) => {
+      const result = await this.open(
+        path, root, definition.id === "list_files" ? "list" : "search", assertActive, cursor,
+      );
       if (Buffer.isBuffer(result)) throw new Error("Expected directory");
       return result;
     };
     const readBytes = async (path: string) => {
-      const result = await this.open(path, root, false, assertActive);
+      const result = await this.open(path, root, "file", assertActive);
       if (!Buffer.isBuffer(result)) throw new Error("Expected file");
       return result;
     };
@@ -134,8 +136,9 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
   private async open(
     path: string,
     root: string,
-    directory: boolean,
+    operation: "file" | "list" | "search",
     assertActive: () => void,
+    cursor?: LocalDirectoryCursor,
   ) {
     const binding = this.options.binding;
     assertActive();
@@ -183,7 +186,7 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
     const entry = await openLocalWorkspaceEntry(
       root,
       local,
-      directory ? "directory" : "file",
+      operation === "file" ? "file" : "directory",
     );
     const handle = entry.handle;
     try {
@@ -191,10 +194,12 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
       if (stat.dev !== initial.dev || stat.ino !== initial.ino) {
         throw new Error("Workspace file changed during open");
       }
-      if (directory) {
+      if (operation !== "file") {
         return await readLocalDirectory({
           path: local || ".",
           handle,
+          operation,
+          cursor,
           descriptorPath: entry.descriptorPath,
           assertActive,
           validateAfterOperation,
