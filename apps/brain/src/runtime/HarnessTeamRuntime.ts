@@ -24,7 +24,7 @@ export class HarnessTeamRuntime extends DurableObject<Env> {
       // Arm first so a crash immediately after the R2 CAS cannot strand work.
       // The alarm cannot observe the gap while admission is in progress.
       await this.ctx.storage.transaction(async tx => {
-        await tx.put("wake", { userId, scope, expires: Date.now() + jobLifetime + 5 * 60_000 });
+        await tx.put("wake", { userId, scope, expires: Date.now() + jobLifetime + 6 * 60_000 });
         await tx.setAlarm(Date.now());
       });
       try {

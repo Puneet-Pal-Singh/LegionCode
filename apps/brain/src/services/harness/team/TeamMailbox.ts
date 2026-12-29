@@ -32,7 +32,10 @@ export async function readTeamNotice(
 
     const receipts = new Map(previous?.receipts.map(item => [item.childId, item]));
     const counts = new Map<string, number>();
-    for (const { run, attempts } of entries) {
+    for (const { run, attempts, delivery } of entries) {
+      // Prompt reviews have their own durable result in the transcript.
+      // A second notice could prompt the lead to fetch the same report again.
+      if (delivery) continue;
       for (const child of run.children) {
         if (active(child)) continue;
         const attempt = attempts.filter(item => item.childId === child.id).length;
