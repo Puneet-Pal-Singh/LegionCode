@@ -37,7 +37,7 @@ type Composer = { messages?: readonly SetupMessage[]; input: string; onChange: (
 export type EnvironmentControls = { project: EnvironmentProject; composer?: Composer };
 export type EnvironmentGuard = { current: ((proceed: () => void) => void) | null };
 export type EnvironmentTabOptions = {
-  initial?: { pin?: { sessionId: string; snapshotId: string }; setupId?: string; setupChat?: boolean; name?: string; useProjectDefault: boolean;
+  initial?: { create?: boolean; pin?: { sessionId: string; snapshotId: string }; setupId?: string; setupChat?: boolean; name?: string; useProjectDefault: boolean;
     proposal?: { revision: string | null; fields: NonNullable<ReturnType<typeof setupSuggestion>> } };
   leaveGuard: EnvironmentGuard;
 };
@@ -84,7 +84,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   const { client, workspaceId } = project;
   const inSettings = !tab && !menu && !composer;
   const settingsEditor = Boolean(inSettings && editor && !picking);
-  const modal = Boolean(picking && editor) || (!tab && !settingsEditor && Boolean(editor || manage));
+  const modal = !tab && !settingsEditor && Boolean(editor || manage);
   const initial = useRef(tab?.initial);
   const [pin, setPin] = useState(tab?.initial?.pin);
   useLayoutEffect(() => {
@@ -103,6 +103,10 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         const target = initial.current;
         if (!target) return;
         initial.current = undefined;
+        if (target.create) {
+          create();
+          return;
+        }
         const repoId = result.repository.providerRepoId;
         const id = target.setupId ?? (target.useProjectDefault ? result.catalog.defaults?.[repoId] : undefined);
         const matches = result.catalog.environments.filter(item => id ? item.id === id :
@@ -149,7 +153,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
     setUpdated(false); setError(""); setNotice(""); setPicking(!id); setEditor({ initial: draft, draft, id });
   };
   const supports = (definition: CloudEnvironmentDefinition) => definition.repositories[0]?.id === current?.id;
-  const sidebar = Boolean(editor && !picking);
+  const sidebar = Boolean(editor && (tab || !picking));
   const inspection = useContext(InspectionContext);
   const description = useDescription(composer && !menu ? inspection?.inspect : undefined);
   const checkout = description?.data;
@@ -245,8 +249,15 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
       labelRef.current?.(name ?? "Environment unavailable", name ? config : undefined);
     } else if (error) labelRef.current?.("Environment unavailable");
   }, [error, config]);
-  const create = () => current && openEditor({ name: "", repositories: [], installScript: "", startInstructions: "",
+  const create = () => openEditor({ name: "", repositories: [], installScript: "", startInstructions: "",
     access: defaultEnvironmentAccess });
+  const openFromMenu = (target: NonNullable<EnvironmentTabOptions["initial"]>, fallback: () => void) => {
+    if (menu && environmentTab?.project.workspaceId === workspaceId && environmentTab.open(target)) {
+      menu("");
+      return;
+    }
+    fallback();
+  };
   const select = (id: string | null) => {
     if (!catalog) return;
     // Entering Cloud with the existing default is navigation, so it needs no write.
@@ -383,7 +394,8 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
           const usable = item.snapshot && supports(def);
           if (choicesOnly && (!usable || !item.published)) return null;
           return <button type="button" key={item.id} role="menuitemradio" aria-checked={selected === item.id} className={menuItem} disabled={saving}
-            onClick={() => usable ? select(item.id) : openEditor(item.draft, item.id)}>
+            onClick={() => usable ? select(item.id) :
+              openFromMenu({ setupId: item.id, useProjectDefault: false }, () => openEditor(item.draft, item.id))}>
             <Cloud size={16} className="shrink-0" /><span className="truncate">{def.name}</span>
             {!choicesOnly && <span className="truncate text-zinc-400">{def.repositories[0]?.name} {def.repositories.length > 1 && "+" + (def.repositories.length - 1)}{!item.snapshot && " · Draft"}</span>}
             {selected === item.id && <Check size={15} className="ml-auto" />}
@@ -391,8 +403,8 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         })}
         {!choicesOnly && <>
         <div role="separator" className="my-1 border-t border-white/10" />
-        <button type="button" role="menuitem" disabled={saving} className={menuItem} onClick={create}><Plus size={16} />Create environment</button>
-        <button type="button" role="menuitem" disabled={saving} className={menuItem} onClick={() => setManage(true)}><Settings size={16} />Manage environments</button>
+        <button type="button" role="menuitem" disabled={saving} className={menuItem} onClick={() => openFromMenu({ create: true, useProjectDefault: false }, create)}><Plus size={16} />Create environment</button>
+        <button type="button" role="menuitem" disabled={saving} className={menuItem} onClick={() => openFromMenu({ useProjectDefault: false }, () => setManage(true))}><Settings size={16} />Manage environments</button>
         </>}
       </>}
     </div> : composer && setup ? <>{!modal && status}

@@ -9,12 +9,13 @@ import { CloudEnvironments, type EnvironmentGuard } from "./CloudEnvironments.js
 
 export const environmentTab = { id: "environment", kind: "environment", title: "Cloud environment" } as const;
 /** Both clients own their tab lists. Keep the editor mounted across tab switches. */
-export function useEnvironmentTab(openTool: (tab: typeof environmentTab) => void) {
+export function useEnvironmentTab(openTool: (tab: typeof environmentTab) => void, navigationGuard?: EnvironmentGuard) {
   const controller = useContext(EnvironmentTabContext);
   const register = controller?.register;
   const [request, setRequest] = useState<{ target: Target; scope: string; serial: number }>();
   const scope = controller?.project.scopeKey;
-  const leaveGuard: EnvironmentGuard = useRef(null);
+  const tabGuard: EnvironmentGuard = useRef(null);
+  const leaveGuard = navigationGuard ?? tabGuard;
   useLayoutEffect(() => register?.(target => {
     if (!scope) return false;
     const open = () => {
@@ -24,7 +25,7 @@ export function useEnvironmentTab(openTool: (tab: typeof environmentTab) => void
     if (leaveGuard.current) leaveGuard.current(open);
     else open();
     return true;
-  }), [register, openTool, scope]);
+  }), [register, openTool, scope, leaveGuard]);
   return {
     close: (id: string, closeTab: (id: string) => void) => {
       const close = () => {

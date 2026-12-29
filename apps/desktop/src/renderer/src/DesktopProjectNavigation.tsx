@@ -21,13 +21,20 @@ export function useDesktopProjectNavigationShell(
   ]);
   const pending = useRef<Pending | null>(null);
   const [, requestNavigation] = useReducer((revision: number) => revision + 1, 0);
-  const open = (next: Location, destination?: Destination) => {
+  const environmentGuard = useRef<((proceed: () => void) => void) | null>(null);
+  const navigate = (next: Location, destination?: Destination) => {
     pending.current = destination ? { location: next, destination, owner: cloud.accountKey } : null;
     // Opening a worker from Cloud leaves placement unchanged. Wake the
     // destination sidebar so it consumes this request on the next commit.
     if (destination && next === location) requestNavigation();
     change(next);
   };
+  const open = (next: Location, destination?: Destination) => {
+    if (next !== location && environmentGuard.current) environmentGuard.current(() => navigate(next, destination));
+    else navigate(next, destination);
+  };
+  // The setup editor has already saved and pinned this chat before navigation.
+  const openSavedSetup = () => navigate("cloud");
   const link = useCloudThreadLink(cloud, id => open("cloud", { kind: "thread", id }));
   const switchLocation = (next: Location) => {
     if (next === location) return;
@@ -40,7 +47,7 @@ export function useDesktopProjectNavigationShell(
       open(next, { kind: "picker" });
     } else open(next);
   };
-  return { cloud, lists, link, setLocal, localActions, location, pending, open, switchLocation };
+  return { cloud, lists, link, setLocal, localActions, location, pending, open, switchLocation, environmentGuard, openSavedSetup };
 }
 
 export const DesktopNavigation = createContext<ReturnType<typeof useDesktopProjectNavigationShell> | null>(null);

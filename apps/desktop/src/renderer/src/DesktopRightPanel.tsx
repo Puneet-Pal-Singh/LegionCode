@@ -1,9 +1,10 @@
-import { readDevicePreferences, harnessLabels, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
+import { useEnvironmentTab, readDevicePreferences, harnessLabels, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding, ReviewDraftBinding } from "./DesktopBrowserDraft";
 import { lazy, Suspense, useEffect, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import type { HarnessKind, LocalWorkspaceGrant, ThreadId } from "@repo/platform-protocol";
 import type { DesktopReviewSelection } from "./DesktopReview";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
+import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { DesktopSidebarFrame } from "./DesktopSidebarFrame";
 import { useDesktopSidebarTabs, type LocalAgentTab } from "./useDesktopSidebarTabs";
 import { LOCAL_TERMINAL_LIMIT, TerminalModelSchema } from "../../shared/desktop-terminal";
@@ -90,6 +91,8 @@ function ScopedRightPanel({
 
   const { tabs, activeId, selectTab, addTab, closeTab, openTool, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } =
     useDesktopSidebarTabs(onShow, changesRequestId !== 0 || Boolean(matchingReview?.selection));
+  const { environmentGuard } = useProjectNavigation();
+  const environment = useEnvironmentTab(openTool, environmentGuard);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [fileQuery, setFileQuery] = useState("");
   const [filesOpen, setFilesOpen] = useState(true);
@@ -155,7 +158,7 @@ function ScopedRightPanel({
       setSelectedPath(null);
       setFileQuery("");
     }
-    closeTab(id);
+    environment.close(id, closeTab);
   };
   const openTerminal = canOpenTerminal ? () => {
     openTool({ id: crypto.randomUUID(), kind: "terminal", title: "Terminal" });
@@ -204,6 +207,7 @@ function ScopedRightPanel({
       actions={{ browser: openBrowser, terminal: openTerminal, files: openFiles, changes: openChanges }}
     >
       {(tab, active) => {
+        if (tab.kind === "environment") return environment.content;
         if (tab.kind === "browser") return <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl}
           active={active && visible} floating={floatingId === tab.id}
           onFloat={() => { floatBrowser(tab.id); onClose(); }}
