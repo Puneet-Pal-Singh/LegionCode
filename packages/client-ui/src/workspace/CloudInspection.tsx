@@ -21,6 +21,7 @@ export type CheckoutInspector = {
   workspaceId?: string | null;
   turnId?: string | null;
   account: string;
+  recoveryUserId?: string | null;
   sessionId: string;
   runId?: string;
   reviewRunId?: string | null;
@@ -47,10 +48,11 @@ export function useCloudInspection(target?: CheckoutInspector) {
   // Bind panels and cached results to the exact authenticated client and checkout.
   const scope = inspect;
   const [draft, setDraft] = useState<CloudDraftTarget>();
-  const { workspaceId, turnId, reviewRunId: expectedRunId = runId } = target ?? {};
+  const { workspaceId, recoveryUserId, turnId, reviewRunId: expectedRunId = runId } = target ?? {};
   // Recovery follows the selected reply, independently of the live checkout.
-  const recoveryTarget = useMemo(() => client && account && sessionId && workspaceId && repository
-    ? { client, sessionId, workspaceId } : undefined, [client, account, sessionId, workspaceId, repository]);
+  const recoveryTarget = useMemo(() => client && account && recoveryUserId && sessionId && workspaceId && repository
+    ? { client, sessionId, workspaceId, userId: recoveryUserId } : undefined,
+    [client, account, recoveryUserId, sessionId, workspaceId, repository]);
   const reviewRunId = useMemo(() => {
     if (!turnId || !expectedRunId) return null;
     try {

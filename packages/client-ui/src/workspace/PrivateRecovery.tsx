@@ -1,43 +1,30 @@
 import { useContext, useLayoutEffect, useState } from "react";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
 import { InspectionContext } from "./useCloudDescription.js";
-import { failedReview, readPrivateRecovery, type FailedReview } from "./privateRecoveryReader.js";
+import { readPrivateRecovery, recoveryRunId, type FailedReply, type RecoveryTarget } from "./privateRecoveryReader.js";
 
 const labels = { head: "Committed", index: "Staged", worktree: "Working tree" };
 type Capture = Awaited<ReturnType<typeof readPrivateRecovery>>;
 
-export function PrivateRecovery({ turnId }: { turnId: string }) {
+export function PrivateRecovery({ sessionId, turnId, attempt }: FailedReply & { sessionId: string }) {
   const target = useContext(InspectionContext)?.recoveryTarget;
-  const [selection, select] = useState<{ target: typeof target; turnId: string; review: FailedReview | null }>();
-  const [open, show] = useState<FailedReview>();
-  useLayoutEffect(() => {
-    select(undefined);
-    show(undefined);
-    if (!target) return;
-    const request = new AbortController();
-    void failedReview(target, turnId, request.signal).then(review => {
-      if (review && !request.signal.aborted) select({ target, turnId, review });
-    }).catch(() => {
-      if (!request.signal.aborted) select({ target, turnId, review: null });
-    });
-    return () => request.abort();
-  }, [target, turnId]);
-  if (!selection || selection.target !== target || selection.turnId !== turnId) return null;
-  const { review } = selection;
-  if (!review) return <p role="status" className="px-3 py-2 text-xs">Private recovery unavailable for this reply.</p>;
+  const [open, show] = useState<RecoveryTarget>();
+  useLayoutEffect(() => show(undefined), [target, sessionId, turnId, attempt.threadId, attempt.runAttemptId]);
+  if (!target || target.sessionId !== sessionId || !recoveryRunId(turnId)) return null;
   return <>
-    <button type="button" className="mx-3 my-2 self-start rounded border border-white/15 px-3 py-2 text-sm"
-      aria-haspopup="dialog" onClick={() => show(review)}>View private recovery</button>
-    {open === review && <RecoveryDialog review={review} close={() => show(undefined)} />}
+    <button type="button" className="my-2 rounded border border-white/15 px-3 py-2 text-sm"
+      aria-haspopup="dialog" onClick={() => show(target)}>View private recovery</button>
+    {open === target && <RecoveryDialog target={target} turnId={turnId} attempt={attempt} close={() => show(undefined)} />}
   </>;
 }
 
-function RecoveryDialog({ review, close }: { review: FailedReview; close: () => void }) {
+function RecoveryDialog({ target, turnId, attempt, close }: FailedReply & { target: RecoveryTarget; close: () => void }) {
+  const { threadId, runAttemptId } = attempt;
   const [capture, setCapture] = useState<Capture | null>();
   useLayoutEffect(() => {
     const request = new AbortController();
     let expiry: ReturnType<typeof setTimeout>;
-    void readPrivateRecovery(review, request.signal).then(result => {
+    void readPrivateRecovery(target, { turnId, attempt: { threadId, runAttemptId } }, request.signal).then(result => {
       if (request.signal.aborted) return;
       setCapture(result);
       const checkExpiry = () => {
@@ -51,7 +38,7 @@ function RecoveryDialog({ review, close }: { review: FailedReview; close: () => 
       request.abort();
       clearTimeout(expiry);
     };
-  }, [review]);
+  }, [target, turnId, threadId, runAttemptId]);
   return <EnvironmentDialog title="Private recovery" width={840} close={close}>
     <p className="mb-4 text-sm">Read-only patches from this failed reply. Nothing is restored or published.
       Copying puts the selected patch on your clipboard.</p>

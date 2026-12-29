@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { createPortal } from "react-dom";
 import { GitCommitDialog } from "../../git/GitCommitDialog";
-import { PrivateRecovery, useCloudReviewSources } from "@legioncode/client-ui";
+import { useCloudReviewSources } from "@legioncode/client-ui";
 import { DesktopReviewPresentation } from "@legioncode/client-ui/review";
 import { useGitReview } from "../../git/useGitReview";
 
@@ -30,7 +30,6 @@ export function SidebarChanges({ open, toggle }: { open: boolean; toggle: () => 
   };
 
   return <div className="flex h-full min-h-0 flex-col">
-    {source.kind === "turn_diff" && <PrivateRecovery turnId={source.turnId} />}
     {live && (review.pendingReceipt || (eligible && files.length > 0)) && (
       <button type="button" className="mx-3 my-2 rounded border border-zinc-700 px-3 py-2 text-sm hover:bg-zinc-800 disabled:opacity-50"
         disabled={!review.pendingReceipt && (loading || !!error)} onClick={() => setCommitOpen(true)}>

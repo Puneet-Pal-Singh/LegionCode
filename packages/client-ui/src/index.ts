@@ -248,7 +248,6 @@ export { ControlledReasoningEffortPicker } from "./provider/ControlledReasoningE
 
 export { Welcome, CloudPending, BrowserSignIn } from "./account/Welcome.js";
 export { useCloudReviewSources } from "./workspace/CloudInspection.js";
-export { PrivateRecovery } from "./workspace/PrivateRecovery.js";
 export { launcherPageAddress } from "./workspace/WorkspaceLauncher.js";
 export { WorkspaceToolsPanel, type WorkspaceToolsPanelProps, type WorkspaceToolTab } from "./workspace/WorkspaceToolsPanel.js";
 export { createLauncherTab, changesTab, openWorkspaceTool, closeWorkspaceTool } from "./workspace/toolTabs.js";
