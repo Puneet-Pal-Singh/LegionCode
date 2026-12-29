@@ -1,4 +1,5 @@
-import { reviewPrompt } from "@legioncode/sdk/cloud-skills";
+import { CloudEnvironmentDefinitionSchema } from "@repo/platform-protocol";
+import { reviewPrompt, setupPrompt, setupOutput } from "@legioncode/sdk/cloud-skills";
 import type { AppServerClient, HostedWorkspaceConfiguration, HostedWorkspaceSelection } from "@legioncode/sdk";
 import type { CloudEnvironmentCatalog, CloudEnvironmentDefinition, CloudInspectionResult } from "@repo/platform-protocol";
 
@@ -96,26 +97,18 @@ export function setupSuggestion(messages: readonly SetupMessage[] | undefined, d
   // A proposal belongs to the original setup request and its ordered repository list.
   const header = setupHeader(draft) + " Follow repository instructions and preserve existing work. Reuse current checkout evidence. Check Git only if required or the evidence is missing or stale.";
   const legacy = setupHeader(draft) + " Confirm each revision, branch, status, diffs and repository instructions. Preserve existing work.";
-  if (first !== reviewPrompt && !first?.startsWith(header + "\n") && !first?.startsWith(legacy + "\n")) return;
+  if (first !== setupPrompt && first !== reviewPrompt && !first?.startsWith(header + "\n") && !first?.startsWith(legacy + "\n")) return;
   const last = messages?.at(-1);
   if (last?.role !== "assistant" || typeof last.content !== "string") return;
-  const tail = last.content.slice(-24000).trimEnd();
-  const fence = "```";
-  const start = tail.lastIndexOf(fence + "json");
-  if (start < 0 || !tail.endsWith(fence)) return;
-  const json = tail.slice(start + fence.length + 4, -fence.length);
-  try {
-    const value: unknown = JSON.parse(json);
-    if (!value || typeof value !== "object" ||
-        !("cloudEnvironment" in value) || value.cloudEnvironment !== draft.name ||
-        !("installScript" in value) || typeof value.installScript !== "string" || value.installScript.length > 8192 ||
-        !("startInstructions" in value) || typeof value.startInstructions !== "string" || value.startInstructions.length > 4096 ||
-        (!value.installScript.trim() && !value.startInstructions.trim())) return;
-    const description = "description" in value && typeof value.description === "string" ? value.description.trim() : "";
-    if (description.length > 600 || [description, value.installScript, value.startInstructions].some(field => field.includes("\0"))) return;
-    return { installScript: value.installScript, startInstructions: value.startInstructions,
-      ...(description && !draft.description?.trim() ? { description } : {}) };
-  } catch {
-    return;
-  }
+  const value = setupOutput(last.content)?.value;
+  if (!value || typeof value !== "object" || !("cloudEnvironment" in value) || value.cloudEnvironment !== draft.name ||
+      "installers" in value || !("installScript" in value) || typeof value.installScript !== "string" ||
+      !("startInstructions" in value) || typeof value.startInstructions !== "string" ||
+      (!value.installScript.trim() && !value.startInstructions.trim())) return;
+  const description = "description" in value && typeof value.description === "string" ? value.description.trim() : "";
+  const fields = { installScript: value.installScript, startInstructions: value.startInstructions,
+    ...(description && !draft.description?.trim() ? { description } : {}) };
+  if (Object.values(fields).some(field => field.includes("\0")) ||
+      !CloudEnvironmentDefinitionSchema.safeParse({ ...draft, ...fields }).success) return;
+  return fields;
 }

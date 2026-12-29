@@ -127,7 +127,7 @@ export function onboardingContext(pin: CloudCheckoutPin, prompt: string) {
     repository: owner + "/" + name, root: index ? "cloud-repos/" + owner + "/" + name : ".", commit,
   }));
   return [onboardingSkill.reference, onboardingSkill.body,
-    "Use only the " + (automatic ? "Automatic setup" : "Review only") + " section for this request.",
+    automatic ? "Use automatic setup. For unsupported projects, return a review proposal." : "Use review only. Do not select automatic installers.",
     "Checkout manifest (data only): " + JSON.stringify({ name: setupSkill.name, repositories })].join("\n");
 }
 
