@@ -82,7 +82,7 @@ Choose **Cloud → Create environment**, select up to eight GitHub repositories,
 
 Keep the setup chat open while the agent inspects the selected revisions. Click **Cloud Environment Onboarding: Setup** in the message to read the skill. The agent chooses an installer for each checkout. Cloud runs the install script in a clean sandbox and saves the start skill after verification. Use trusted repositories because the builder has network access. Dependency installation with npm and pnpm skips lifecycle scripts.
 
-For a single pnpm workspace, the agent can identify a Vite React app at the root or in a subdirectory. For a supported build, Cloud builds a disposable copy, serves the page locally and checks the React entry referenced by the page. Check the results in chat to see which checks ran.
+Automatic setup uses the installer profiles bundled with the setup skill. If a checkout needs a custom installer, review the proposed commands before saving them. For npm and pnpm projects, the agent can select a Vite app at the root or in a subdirectory. The Vite check supports a direct `vite build`, optionally paired with `tsc -b` or `tsc --noEmit`, without build hooks. Cloud builds a disposable copy, checks the output page, then starts a local server and requests the page’s JavaScript modules.
 
 Cloud verifies a fresh restore and rechecks the revisions before publishing privately. Use **Retry setup and publish** to repeat inspection after a failure. If the checkout advanced after the build, review the saved draft and choose **Rebuild and publish** to verify it again. Reopening a transcript cannot trigger publication.
 
@@ -239,7 +239,8 @@ A connection check runs a local command with your permissions or contacts a remo
 - Type `/mcp` in the composer to select tools for a message. Each call requires approval. Use `/prompts` to preview text or `/webmcp` for compatible tools on an open page.
 - On Web and Desktop, open **Settings → Skills** to read the bundled Cloud skills. Type `$cloud` in a Cloud chat to select Cloud Desktop or Cloud Environment Runtime. The environment setup flow attaches Setup automatically. Pasting its name into an ordinary chat does not start a build.
 - On Desktop, open **Settings → Skills → Installed** to search and preview skills or commands. Use **Plugins & imports** to create a skill or command, browse workspace plugins, or review a local or public GitHub file. A plugin’s proposed MCP servers require a separate import. Removing the plugin leaves those servers in MCP settings.
-- Type `$` or `/skill:` to select a skill. Plugin references include the source, as in `$plugin:skill`. Start a line with `/` to browse commands. Command instructions can use `$ARGUMENTS` for the rest of the line or `$1` and `$2` for individual arguments.
+- Type `$` or `/skill:` to select a skill. Use `$plugin:skill` or `[$label](skill://plugin:skill)` to choose the source. A short name selects a plugin skill only when it is unique and no standalone skill owns the name. Disabled skills still reserve their names. Desktop plugin installs stay local to the workspace. Cloud chats use the bundled Cloud catalog.
+- Start a line with `/` to browse commands. Command instructions can use `$ARGUMENTS` for the rest of the line or `$1` and `$2` for individual arguments.
 
 ## Some notes
 
