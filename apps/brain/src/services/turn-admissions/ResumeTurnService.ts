@@ -64,7 +64,7 @@ export class ResumeTurnService {
   constructor(private readonly env: Env) {}
 
   private async checkFreshResume(mode: RuntimeRunMode, input: ResumeTurnInput, ref: ResumeWorkspaceSnapshotRef,
-    repository: AuthorizedWorkspaceRepositoryContext) {
+    repository: AuthorizedWorkspaceRepositoryContext, branch: string | null) {
     const unavailable = () => new ResumeTurnError(mode === "plan"
       ? "This checkout cannot restore the saved Plan tree."
       : "This checkout cannot restore the saved Build workspace.", "resume_snapshot_unavailable");
@@ -74,7 +74,7 @@ export class ResumeTurnService {
         !matchesResumeRepository(base, repository.repositoryOwner, repository.repositoryName)) throw unavailable();
 
     const ready = await verifyResumeEnvironment(this.env, mode, input.userId, input.sessionId, {
-      owner: repository.repositoryOwner, repo: repository.repositoryName,
+      owner: repository.repositoryOwner, repo: repository.repositoryName, branch: branch ?? repository.repositoryBranch,
     }, base, ref).catch(() => false);
     if (!ready) throw unavailable();
   }
@@ -168,7 +168,7 @@ export class ResumeTurnService {
       // A new continuation consumes the interrupted target. An existing command
       // must still reconcile its original receipt under the admission fingerprint.
       const existing = await withTurnAdmissionRepository(this.env, repo => repo.getByTurnId(input.turnId));
-      if (!existing) await this.checkFreshResume(mode, input, resumeSnapshot, repository);
+      if (!existing) await this.checkFreshResume(mode, input, resumeSnapshot, repository, target.run.branch);
     }
     const fingerprint = await buildResumeFingerprint({
       sourceTurnId: target.admission.turnId,

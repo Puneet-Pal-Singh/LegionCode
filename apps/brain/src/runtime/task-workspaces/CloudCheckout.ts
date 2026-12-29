@@ -110,16 +110,19 @@ export async function verifyResumeEnvironment(env: Env, mode: RuntimeRunMode, us
   base: WorkspaceSnapshot, ref: ResumeWorkspaceSnapshotRef) {
   // A stored null snapshot explicitly selects the ordinary checkout.
   const pinned = await readCloudCheckoutPin(env, userId, sessionId);
-  // Only the workspace runner can apply saved Build progress. Leave environment
-  // selection and the actual restore to its existing checkout owner.
-  if (mode === "build")
-    return pinned?.authority !== "signed" && await resolveSecureCloudAuthority(env) === "workspace";
-  const selection = pinned ?? await defaultEnvironment(env, userId, project);
-  const prepared = selection?.snapshot;
   const authority = await resolveSecureCloudAuthority(env);
   if (pinned?.authority && pinned.authority !== authority) return false;
   const signed = authority === "signed";
-  if ((signed || prepared) && !matchesFreshPlanBase(base, ref, signed, prepared)) return false;
+  if (mode === "build" && (signed || (pinned?.branch && project.branch && pinned.branch !== project.branch) ||
+      (ref.byteLength === 0) !== (ref.terminalTreeSha === base.authorizedTreeId))) return false;
+  const selection = pinned ?? await defaultEnvironment(env, userId, project);
+  const prepared = selection?.snapshot;
+  if (mode === "build") {
+    // Build restores the patch on the authorized base before attaching the environment.
+    const primary = prepared?.repositories[0];
+    if (prepared && (!primary || primary.commit !== base.authorizedCommitId ||
+        primary.tree !== base.authorizedTreeId || !matchesResumeRepository(base, primary.owner, primary.name))) return false;
+  } else if ((signed || prepared) && !matchesFreshPlanBase(base, ref, signed, prepared)) return false;
   if (prepared) {
     await authorizeSnapshotRepositories(env, userId, prepared.repositories);
     await verifyCloudSecretReferences(env, userId, pinned?.environmentId ?? ("id" in selection ? selection.id : undefined), prepared.access);
