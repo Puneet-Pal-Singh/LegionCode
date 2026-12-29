@@ -2,7 +2,8 @@ import type { R2Bucket } from "@cloudflare/workers-types";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
   canSynthesizeTeam, containsTeamCredential, HarnessTeamCommandSchema, HarnessTeamRunSchema, MAX_HARNESS_TEAM_RUNS,
-  RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema, type HarnessTeamChild, type HarnessTeamCommand, type HarnessTeamScope,
+  RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema, type HarnessReviewExecution, type HarnessTeamChild,
+  type HarnessTeamCommand, type HarnessTeamScope,
 } from "@repo/platform-protocol";
 import { z } from "zod";
 import { sha256Hex } from "../../edit-artifacts/EditArtifactStorageBackend";
@@ -51,6 +52,30 @@ export function visibleParentTasks(entries: Entry[], threadId: string) {
 // evidence, internal job identifiers and execution leases stay on the server.
 export function teamReceipt({ run, sourceAttempt, attempts }: Entry) {
   return { ...run, sourceAttempt, retryReceipts: attempts.length ? attempts : undefined };
+}
+
+export function executionReceipt(entry: Entry) {
+  const receipt = teamReceipt(entry);
+  if (!entry.delivery) return receipt;
+  const execution: HarnessReviewExecution = {
+    placement: "hosted", capability: "saved_change_text_review",
+    generation: entry.attempts.length, delivery: entry.delivery.state,
+    tasks: entry.run.children.map(child => {
+      const childId = child.id;
+      switch (child.state) {
+        case "queued":
+          return { childId, state: entry.run.sourceStatus === "waiting" || child.role === "synthesis"
+            ? "blocked" : "accepted" };
+        case "running":
+          return { childId, state: entry.lease?.batch?.dispatched.includes(childId) ? "running" : "preparing" };
+        case "interrupted": return { childId, state: "unknown" };
+        case "stopped": return { childId, state: "cancelled" };
+        case "failed":
+        case "completed": return { childId, state: child.state };
+      }
+    }),
+  };
+  return { ...receipt, execution };
 }
 
 export const active = (child: HarnessTeamChild) => child.state === "running" || child.state === "queued";
