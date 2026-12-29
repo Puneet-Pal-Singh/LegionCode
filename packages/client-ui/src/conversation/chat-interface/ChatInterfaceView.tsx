@@ -554,14 +554,14 @@ function TurnWorkflowEntry({
 function ProviderReceipts({ receipt, interrupted }: { receipt: HostedReceiptProjection; interrupted: boolean }) {
   if ("error" in receipt) {
     return <p role="status" className="mt-2 text-xs text-amber-600 dark:text-amber-400">
-      Provider measurements unavailable. {receipt.error === "limit_exceeded"
+      Separate provider receipts are unavailable. {receipt.error === "limit_exceeded"
         ? "This run exceeds the receipt limit."
-        : receipt.error === "invalid_measurement" ? "A measurement was invalid." : "The receipts could not be read. Reopen the chat to check again."}
+        : receipt.error === "invalid_measurement" ? "A receipt contained an invalid measurement." : "The receipts could not be read. Reopen the chat to check again."}
     </p>;
   }
   if (receipt.summary === null) {
     return <p role="status" className="mt-2 text-xs text-zinc-600 dark:text-zinc-400">
-      No provider measurements are available for this interrupted turn. Usage and cost are unknown.
+      No separate provider receipts are available. Any additional usage or cost is unknown.
     </p>;
   }
   const { receiptCount, promptTokens, completionTokens, cachedInputTokens, cacheWriteTokens, reasoningTokens, costUsd } = receipt.summary;
@@ -571,7 +571,7 @@ function ProviderReceipts({ receipt, interrupted }: { receipt: HostedReceiptProj
     <summary className="cursor-pointer">
       Measured provider receipts ({receiptCount}) · {tokens(promptTokens)} input · {tokens(completionTokens)} output
       {interrupted && <span className="block">
-        These receipts may cover only part of this interrupted turn. Unreported usage and cost are unknown.
+        These receipts may cover only part of this interrupted turn. Any additional usage or cost is unknown.
       </span>}
     </summary>
     <p>Cache read: {tokens(cachedInputTokens)} · Cache write: {tokens(cacheWriteTokens)} · Reasoning: {tokens(reasoningTokens)}</p>
