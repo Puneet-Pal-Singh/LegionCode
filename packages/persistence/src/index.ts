@@ -66,6 +66,7 @@ export { MemoryWorkspaceRepository } from "./workspaces/MemoryWorkspaceRepositor
 export { PostgresWorkspaceRepository } from "./workspaces/PostgresWorkspaceRepository.js";
 export { InvalidTranscriptSnapshotError } from "./sessions/types.js";
 export { MemoryTranscriptRepository } from "./sessions/MemoryTranscriptRepository.js";
+export { appendCompletedTurnReview } from "./sessions/appendCompletedTurnReview.js";
 export { PostgresTranscriptRepository } from "./sessions/PostgresTranscriptRepository.js";
 export type {
   LegacyHistoryImportInput,
