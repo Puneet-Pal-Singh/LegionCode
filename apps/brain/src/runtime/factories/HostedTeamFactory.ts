@@ -4,6 +4,8 @@ import {
   HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessTeamCommandSchema, type HarnessTeamScope,
   AppServerEnvironmentIdSchema, containsTeamCredential, HarnessTeamResponseSchema, HarnessTeamScopeSchema,
 } from "@repo/platform-protocol";
+import { savedReviewReadiness, savedReviewReceipt } from "./HostedSavedReview";
+import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
 import { z } from "zod";
 import { createHostedHarnessConnectionService } from "../../services/harness/HostedHarnessConnectionService";
 import { createPostgresHostedHarnessControlPlane } from "../../services/harness/PostgresHostedHarnessControlPlane";
@@ -111,11 +113,12 @@ export function createHostedTeamPort(
   // Existing team status and cancellation stay available during a reviewed build.
   const enabled = !reviewAfterBuild && Boolean(env.HARNESS_TEAM_RUNTIME && env.SECURE_API);
   let discovered: Awaited<ReturnType<typeof zenCatalog>>;
+  let savedReady = false;
   let lookups = 0;
   let waits = 0;
   let submitted = false;
-  const allowsReview = (route: string, modelId: string) =>
-    !submitted && discovered?.route === route && discovered.models.some(id => id === modelId);
+  const allowsReview = (route: string, modelId: string, savedChanges: boolean) =>
+    (!savedChanges || savedReady) && !submitted && discovered?.route === route && discovered.models.some(id => id === modelId);
 
   const execute: Port = async (request, cancellation) => {
     const parent = attemptSignal ? AbortSignal.any([attemptSignal, cancellation]) : cancellation;
@@ -130,7 +133,8 @@ export function createHostedTeamPort(
     const delegation = request.type === "task_delegate" ? delegationSchema.parse({
       turnId: claimed.turnId, threadId, runAttemptId: claimed.runAttemptId,
     }) : undefined;
-    const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal, { threadId, delegation });
+    const parentScope = request.type === "task_review_changes" ? { threadId, reviewedBuild: true as const } : { threadId, delegation };
+    const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal, parentScope);
     const read = () => observeUntil(signal, () => team.read(scope));
     let runs: ReturnType<typeof ownedRuns>;
     try {
@@ -142,27 +146,63 @@ export function createHostedTeamPort(
       return JSON.stringify({ timedOut: true, snapshotAvailable: false });
     }
     signal.throwIfAborted();
+    if (runs.some(run => run.sourceTurnId === claimed.turnId &&
+        run.sourceAttempt?.runAttemptId === claimed.runAttemptId)) submitted = true;
     if (request.type === "task_models") {
       if (!enabled || ++lookups > 2) throw new Error("Review discovery unavailable");
-      discovered = await zenCatalog(env, scope, claimed, signal);
+      discovered = undefined;
+      savedReady = false;
+      const catalog = submitted ? undefined : await zenCatalog(env, scope, claimed, signal);
+      const readiness = submitted ? "already_requested" : !catalog ? "no_unique_verified_free_route"
+        : await savedReviewReadiness(env, claimed, scope.environmentId).catch(() => "attempt_unavailable");
       signal.throwIfAborted();
-      return JSON.stringify(discovered ? { route: discovered.route, models: discovered.models } : { models: [] });
+      discovered = catalog;
+      savedReady = readiness === "ready";
+      console.log(formatDiagnosticLogLine("team/review", "discovery", {
+        placement: "hosted", scope: "attempt", readiness, modelCount: catalog?.models.length ?? 0,
+      }));
+      return JSON.stringify({ route: catalog?.route, models: catalog?.models ?? [], savedChanges: readiness });
     }
-    if (request.type === "task_delegate") {
-      const { route, modelId, prompt, toolCallId } = request;
-      if (!enabled || !allowsReview(route, modelId) || unsafeReport(prompt))
+    if (request.type === "task_delegate" || request.type === "task_review_changes") {
+      const { route, toolCallId } = request;
+      const saved = request.type === "task_review_changes";
+      const models = saved ? request.reviewers.map(item => item.modelId) : [request.modelId];
+      if (saved && request.synthesisModelId) models.push(request.synthesisModelId);
+      if (!enabled || !models.every(model => allowsReview(route, model, saved)) ||
+          (saved ? !request.reviewers.length : unsafeReport(request.prompt)))
         throw new Error("Review selection unavailable");
       submitted = true;
       const fresh = await zenCatalog(env, scope, claimed, signal);
-      if (!fresh || fresh.route !== route || !fresh.models.includes(modelId))
+      if (!fresh || fresh.route !== route || !models.every(model => fresh.models.includes(model)))
         throw new Error("Review route changed");
       const { instanceId, connectionId } = fresh.params;
-      const target = { harness: "opencode", instanceId, connectionId, modelId, publicFree: true,
-        accountRevision: fresh.accountRevision, label: "Public free · OpenCode Zen" } as const;
+      const targetFor = (modelId: string) => ({ harness: "opencode", instanceId, connectionId, modelId, publicFree: true,
+        accountRevision: fresh.accountRevision, label: "Public free · OpenCode Zen" } as const);
       // UUIDv8 from the claimed attempt and kernel-approved call, never provider arguments.
       const key = await fingerprint(["team-call/v1", userId, scope, threadId, claimed.runId,
         claimed.turnId, claimed.runAttemptId, toolCallId]);
       const runId = `${key.slice(0, 8)}-${key.slice(8, 12)}-8${key.slice(13, 16)}-a${key.slice(17, 20)}-${key.slice(20, 32)}`;
+      if (saved) {
+        if (await savedReviewReadiness(env, claimed, scope.environmentId) !== "ready")
+          throw new Error("Review parent unavailable");
+        const command = HarnessTeamCommandSchema.parse({
+          type: "start", runId, prompt: "Review the completed saved changes and answer. Prioritize actionable findings.",
+          sourceTurnId: claimed.turnId, sourceAttempt: { threadId, runAttemptId: claimed.runAttemptId },
+          reviewers: request.reviewers.map(({ modelId, focus }) => ({ ...targetFor(modelId), focus })),
+          ...(request.synthesisModelId ? { synthesis: targetFor(request.synthesisModelId) } : {}),
+        });
+        if (command.type !== "start") throw new Error("Invalid review command");
+        signal.throwIfAborted();
+        const receipt = await team.command({ ...scope, command });
+        signal.throwIfAborted();
+        const result = savedReviewReceipt(command, ownedRuns(receipt, threadId).find(item => item.id === runId));
+        console.log(formatDiagnosticLogLine("team/review", "waiting", {
+          placement: "hosted", scope: "attempt", reviewerCount: command.reviewers.length, synthesis: !!command.synthesis,
+        }));
+        return result;
+      }
+      const { prompt, modelId } = request;
+      const target = targetFor(modelId);
       const command = HarnessTeamCommandSchema.parse({ type: "start", runId, prompt, reviewers: [target] });
       signal.throwIfAborted();
       const receipt = await team.command({ ...scope, command });
@@ -223,5 +263,7 @@ export function createHostedTeamPort(
       throw new Error("Team stop unconfirmed");
     return JSON.stringify({ ...selection, state: "stopped" });
   };
-  return enabled ? Object.assign(execute, { allowsReview }) : execute;
+  const savedReviewStatus: Port["savedReviewStatus"] = reviewAfterBuild ? "already_scheduled"
+    : enabled ? "available" : "runtime_unavailable";
+  return Object.assign(execute, { savedReviewStatus, ...(enabled ? { allowsReview } : {}) });
 }

@@ -1,4 +1,4 @@
-import { isTeamRead, isTeamTool } from "../tools/HostedTeamTools.js";
+import { isReviewRequest, isTeamRead, isTeamTool, reviewApproval, reviewChanges, type HostedTeamPort } from "../tools/HostedTeamTools.js";
 import { isPullRequestTool } from "../tools/PullRequestTools.js";
 import {
   evaluatePermission,
@@ -67,7 +67,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     private readonly grants?: ApprovalGrantReader,
     private readonly authenticatedOwnerUserId?: string,
     private readonly availableToolIds: ReadonlySet<string> = new Set(),
-    private readonly allowsReview?: (route: string, modelId: string) => boolean,
+    private readonly allowsReview?: HostedTeamPort["allowsReview"],
   ) {}
 
   async authorize(
@@ -122,10 +122,11 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (decision.effect === "deny") {
       return reject("tool_policy_denied", decision.reason);
     }
-    if (internalApproval && decision.effect !== "ask") {
+    const review = isReviewRequest(resolved.definition.id);
+    if (internalApproval && !review && decision.effect !== "ask") {
       return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
     }
-    if (decision.effect === "allow") {
+    if (decision.effect === "allow" && !review) {
       return { status: "authorized", toolCall: resolved.toolCall };
     }
     if (decision.matchedRule?.reviewer === "workspace_edit" && !singleUse &&
@@ -134,10 +135,14 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
         isRoutineWorkspaceEdit(resolved.definition.id, resolved.toolCall.input)) {
       return { status: "authorized", toolCall: resolved.toolCall };
     }
-    if (resolved.definition.id === "task_delegate") {
+    if (review) {
       const { route, modelId } = resolved.toolCall.input;
-      if (this.reviewRequested || !this.allowsReview?.(String(route), String(modelId)))
-        return reject("tool_policy_denied", "One review request per turn. Select a verified route from task_models.");
+      const changes = resolved.definition.id === "task_review_changes"
+        ? reviewChanges.parse(resolved.toolCall.input) : undefined;
+      const targets = changes ? changes.reviewers.map(item => item.modelId) : [String(modelId)];
+      if (changes?.synthesisModelId) targets.push(changes.synthesisModelId);
+      if (this.reviewRequested || !targets.every(id => this.allowsReview?.(String(route), id, !!changes)))
+        return reject("tool_policy_denied", "One review request per attempt. Select verified targets from task_models.");
       this.reviewRequested = true;
     }
     const matcherKey = await createGrantMatcherKey(
@@ -290,7 +295,7 @@ function buildSafeInputSummary(
 }
 
 function mapAskDecision(
-  decision: Extract<PolicyDecisionResult, { effect: "ask" }>,
+  decision: Exclude<PolicyDecisionResult, { effect: "deny" }>,
   resolved: RegisteredToolCall,
   input: AuthorizationInput,
   matcherKey: string,
@@ -318,7 +323,7 @@ function mapAskDecision(
       itemId: createApprovalItemId(toolCall.toolCallId),
       question: grant?.missingPaths.length
         ? `Allow this edit? Additional access needed for ${grant.missingPaths.join(", ")}.`
-        : approvalQuestion(definition, toolCall.input, decision.approval.prompt),
+        : approvalQuestion(definition, toolCall.input, decision.effect === "ask" ? decision.approval.prompt : definition.title),
       options: [
         {
           id: "approve",
@@ -355,6 +360,7 @@ function mapAskDecision(
 }
 
 function approvalQuestion(definition: ToolDefinition, input: Record<string, unknown>, prompt: string) {
+  if (definition.id === "task_review_changes") return reviewApproval(input);
   if (definition.id === "task_delegate") {
     return `Send one background text review to public free OpenCode Zen model ${input.modelId} on workspace route ${input.route}? Only standard review instructions and the following request will be sent. No files or conversation history.\n\n${input.prompt}`;
   }

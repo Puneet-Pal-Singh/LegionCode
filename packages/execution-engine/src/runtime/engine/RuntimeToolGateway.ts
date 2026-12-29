@@ -1,4 +1,4 @@
-import { isTeamRead, isTeamTool, parseTeamRequest, type HostedTeamPort } from "../tools/HostedTeamTools.js";
+import { isReviewRequest, isTeamRead, isTeamTool, parseTeamRequest, type HostedTeamPort } from "../tools/HostedTeamTools.js";
 import { isPullRequestTool, parsePullRequestCommand, type PullRequestPort } from "../tools/PullRequestTools.js";
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
 import type { WorkerToolApproval, WorkerToolResult } from "@repo/runtime-kernel";
@@ -176,7 +176,7 @@ export class RuntimeToolGateway {
               return { metadata: { success: false, runtimeFailure: toPublicProtocolError({ code: "policy_denied" }) } };
             // Live catalog checks can include cold container startup. The
             // parent deadline and cancellation signal remain authoritative.
-            const timeout = action === "task_models" || action === "task_delegate" ? 270_000 : 30_000;
+            const timeout = action === "task_models" || isReviewRequest(action) ? 270_000 : 30_000;
             const signal = AbortSignal.any([AbortSignal.timeout(timeout), ...(input.signal ? [input.signal] : [])]);
             signal.throwIfAborted();
             try {
