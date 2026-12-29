@@ -154,7 +154,7 @@ export async function submitConversationMessage<TConfig>(
       }
     };
     const alreadyAccepted = attempt.hadPriorDispatch &&
-      (await reconcileRetainedSubmission(input.lifecycleClient, requestScope) ||
+      (await reconcileRetainedSubmission(input.lifecycleClient, requestScope, attempt) ||
         await hasSavedAdmission());
     if (!alreadyAccepted && !input.isInvocationActive()) {
       const outcome: SubmissionOutcome = { status: "inactive", scope: requestScope };

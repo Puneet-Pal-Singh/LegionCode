@@ -1,6 +1,7 @@
 import { RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema, type LifecycleEvent, type TurnId } from "@repo/platform-protocol";
 import { sameConversationScope, type ConversationScope } from "./conversation-scope.js";
 import { acceptLifecycleReplayPage, createLifecycleOrderingState } from "./lifecycle-ordering.js";
+import { retainSubmissionReplaySequence, type SubmissionAttempt } from "./submission-attempt-registry.js";
 import type { PlatformClient } from "./types.js";
 
 const DEFAULT_CANONICAL_EVIDENCE_TIMEOUT_MS = 2_000;
@@ -10,6 +11,7 @@ const DEFAULT_CANONICAL_EVIDENCE_TIMEOUT_MS = 2_000;
 export async function reconcileRetainedSubmission(
   lifecycleClient: Pick<PlatformClient, "replayLifecycleEvents">,
   scope: ConversationScope,
+  attempt: SubmissionAttempt,
 ): Promise<boolean> {
   try {
     const turnId = TurnIdSchema.parse(scope.turnId);
@@ -17,14 +19,30 @@ export async function reconcileRetainedSubmission(
       threadId: ThreadIdSchema.parse(scope.threadId),
       runAttemptId: RunAttemptIdSchema.parse(scope.runAttemptId),
     });
-    const page = acceptLifecycleReplayPage(await lifecycleClient.replayLifecycleEvents(
-      { turnId, afterSequence: 0, limit: 1 },
-      { signal: AbortSignal.timeout(DEFAULT_CANONICAL_EVIDENCE_TIMEOUT_MS) },
-    ), ordering);
-    if (page.recovery && !sameConversationScope(page.recovery, scope)) {
-      throw new Error("Recovery belongs to a different submission.");
+    // A valid prefix cannot settle a retained send while a later page is unknown.
+    const signal = AbortSignal.timeout(DEFAULT_CANONICAL_EVIDENCE_TIMEOUT_MS);
+    let recovered = false;
+    for (;;) {
+      const replay = await lifecycleClient.replayLifecycleEvents(
+        { turnId, afterSequence: ordering.lastSequence, limit: 1_000 },
+        { signal },
+      );
+      signal.throwIfAborted();
+      if (replay.recovery && !sameConversationScope(replay.recovery, scope)) {
+        throw new Error("Recovery belongs to a different submission.");
+      }
+      let highWater: number;
+      try {
+        acceptLifecycleReplayPage(replay, ordering);
+      } finally {
+        // A later event or cursor can fail after a contiguous prefix was verified.
+        highWater = retainSubmissionReplaySequence(attempt, ordering.lastSequence);
+      }
+      if (replay.recovery) recovered = true;
+      if (replay.nextSequence !== null) continue;
+      if (ordering.lastSequence < highWater) throw new Error("Replay ended before previously verified history.");
+      return ordering.lastSequence > 0 || recovered;
     }
-    return page.events.length > 0 || Boolean(page.recovery);
   } catch {
     throw new Error("Could not verify the previous delivery. Your message was kept. Reload the conversation before retrying.");
   }

@@ -42,6 +42,7 @@ interface SubmissionRecord {
   attempt: SubmissionAttempt | null;
   outcome: SubmissionOutcome | null;
   retireWhenInactive: boolean;
+  replayHighWater: number;
 }
 
 const records = new Map<string, SubmissionRecord>();
@@ -136,6 +137,7 @@ export function acquireSubmissionAttempt(input: {
       attempt: null,
       outcome: null,
       retireWhenInactive: false,
+      replayHighWater: 0,
     };
     records.set(record.key, record);
     clientMessageOwners.set(record.clientMessageId, input.sessionId);
@@ -176,6 +178,14 @@ export function retainSubmissionReservation(
   if (!record) return;
   record.scope ??= scope;
   record.attempt!.scope = record.scope;
+}
+
+/** A failed continuation must not let a shorter replay authorize another send. */
+export function retainSubmissionReplaySequence(attempt: SubmissionAttempt, sequence: number): number {
+  const record = findRecord(attempt);
+  if (!record) throw new Error("The submission is no longer active.");
+  record.replayHighWater = Math.max(record.replayHighWater, sequence);
+  return record.replayHighWater;
 }
 
 export function freezeSubmissionWireBody(
