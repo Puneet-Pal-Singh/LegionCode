@@ -43,7 +43,8 @@ export function SetupCommands({ source, children }: { source: string; children: 
       </button>
     </div>
     <SyntaxHighlighter language="bash" style={vscDarkPlus} wrapLongLines
-      customStyle={{ background: "transparent", margin: 0, fontSize: "0.86em", padding: "0.75rem 1rem 1rem" }}>
+      codeTagProps={{ className: "language-bash", style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }}
+      customStyle={{ whiteSpace: "pre-wrap", background: "transparent", margin: 0, fontSize: "0.86em", padding: "0.75rem 1rem 1rem" }}>
       {commands}
     </SyntaxHighlighter>
   </div>;
