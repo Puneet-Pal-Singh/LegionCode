@@ -1,5 +1,5 @@
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
-import { cloudReviewDigest, CloudFilesystemSnapshotSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
+import { cloudReviewDigest, CloudFilesystemSnapshotSchema, CloudInspectionResultSchema, CloudRuntimeInspectionSchema } from "@repo/platform-protocol";
 import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
 import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
@@ -9,12 +9,13 @@ import { resolveOwnedCheckoutExecution } from "./OwnedCheckoutExecution";
 
 export function composeCloudInspection(request: Request, env: Env, owner: string):
   NonNullable<AppServerComposition["inspectCheckout"]> {
-  return async ({ sessionId, runId, operation }) => {
+  return async ({ sessionId, runId, operation: inspection }) => {
     const session = await withTranscriptRepository(env, store => store.findSessionScope(owner, { sessionId }));
     if (!session || session.id !== sessionId || session.userId !== owner)
       throw new AppServerOperationError(404, "not_found", "Chat unavailable.");
     if (!env.EDIT_ARTIFACTS) throw new AppServerOperationError(503, "server_unavailable", "Cloud storage unavailable.");
-    if (operation.kind === "review") {
+    if (inspection.kind === "review") {
+      const operation = inspection;
       if (!runId) throw new AppServerOperationError(409, "conflict", "Start a Cloud task before drafting a PR.");
       const key = chatSnapshotKey(owner, sessionId) + ".review-" + encodeURIComponent(runId) + "-" + operation.index;
       if (!operation.create) {
@@ -33,6 +34,10 @@ export function composeCloudInspection(request: Request, env: Env, owner: string
       if (!written) throw new AppServerOperationError(409, "conflict", "A draft already exists. Reopen Changes to view it.");
       return { kind: "review", draft };
     }
+    // Hosted-only reads must never reach checkout resolution or a preview sandbox.
+    const parsed = CloudRuntimeInspectionSchema.safeParse(inspection);
+    if (!parsed.success) throw new AppServerOperationError(404, "not_found", "Inspection unavailable.");
+    const operation = parsed.data;
     const pinned = await env.EDIT_ARTIFACTS.get(chatSnapshotKey(owner, sessionId));
     const snapshot = pinned ? CloudFilesystemSnapshotSchema.nullable().parse(await pinned.json()) : null;
     if (operation.kind === "describe") {
