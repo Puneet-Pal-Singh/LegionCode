@@ -246,6 +246,10 @@ export function requiresFreeBuilder(text: string) {
 }
 
 function hasFreeRequirement(value: string) {
+  // In a standalone comparison, “free” describes the subject. A second
+  // instruction or a spending constraint still goes through the guards below.
+  if (/^(?:please |(?:can|could) you )?(?:compare|list|rank|describe) (?:the |best |top |two |three |four |\d+ ){0,3}free (?:ai |coding |code review )?(?:models|agents|providers|reviewers)(?: for (?:code review|coding|development|programming))?[.?!]?$/u.test(value.trim()))
+    return false;
   // A price ceiling on the entire run applies even when no model is named.
   if (/\b(?:workflow|request|job|task|run|builder|build|implementation|everything|all steps|both steps|every step|it all|all of (?:it|this))\s+(?:(?:is|are|must (?:be|stay|remain)|should be|has to be)\s+)?(?:(?:completely|entirely|strictly|100%)\s+)?free\b(?![- ]tier)/u.test(value)
     || /\b(?:keep|make) (?:it|this|that) (?:entirely |completely )?free\b(?![- ]tier)/u.test(value)) return true;
