@@ -59,6 +59,8 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
     stageAll,
     submitCommit,
     pendingReceipt,
+    confirmationState,
+    stopConfirmation,
     commitMessage,
     setCommitMessage,
     stageError,
@@ -152,7 +154,8 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
   const validSelection = includeUnstaged
     ? unstagedCount > 0
     : stagedCount > 0 && !mixed && validAuthor && (!reviewed || (current && evidence && reviewed.acknowledged));
-  const canContinue = !submittingFlow &&
+  const confirming = confirmationState === "confirming" || confirmationState === "checking";
+  const canContinue = !submittingFlow && !confirming &&
     (pendingReceipt ? reviewSource.kind === "live_git" : ready && diffReview.ready && validSelection);
 
   const handleContinue = async () => {
@@ -205,11 +208,23 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
       deletions={deletions}
       includeUnstaged={includeUnstaged}
       setIncludeUnstaged={setIncludeUnstaged}
-      primaryActionLabel={pendingReceipt ? "Check original receipt" : includeUnstaged ? "Stage for review" :
+      primaryActionLabel={confirmationState === "committed" ? "Done" :
+        pendingReceipt ? "Check original receipt" : includeUnstaged ? "Stage for review" :
         evidence ? "Confirm commit" : "Review staged changes"}
       selectionControl={
         <div className="space-y-2 text-sm">
-          {pendingReceipt && <p role="status">Check the original receipt. This cancels an unused confirmation and cannot commit again.</p>}
+          {pendingReceipt && <div className="flex flex-wrap items-center gap-3">
+            <p role="status" className="min-w-0 flex-1">
+              {confirmationState === "committed" ? "Commit confirmed." :
+                confirmationState === "checking" ? "Stop requested. Checking the original receipt…" :
+                confirming ? "Confirming commit. Stop cannot undo a commit already in progress." :
+                "Check the original receipt. This cancels an unused confirmation and cannot commit again."}
+            </p>
+            {confirming && <button type="button" className="rounded border px-3 py-2"
+              disabled={confirmationState === "checking"} onClick={stopConfirmation}>
+              Stop confirmation
+            </button>}
+          </div>}
           {!pendingReceipt && !reviewed && (unstagedCount > 0 || includeUnstaged) && (
             <GitCommitSelectionControl
               included={includeUnstaged}

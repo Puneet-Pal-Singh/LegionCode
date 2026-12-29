@@ -5,17 +5,36 @@ import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "../../runtime/task-workspaces/TaskCheckoutIssuer";
 import type { HostedReceiptLookup, ReviewedGitRequest } from "@repo/shared-types";
 
-export function postReviewedGit(env: Env, session: string, token: string,
-  payload: ReviewedGitRequest | HostedReceiptLookup) {
+export async function postReviewedGit(env: Env, session: string, token: string,
+  body: ReviewedGitRequest | HostedReceiptLookup, stop: AbortSignal): Promise<unknown> {
   const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
   if (!secret || env.NATIVE_CHECKOUT_MODE !== undefined) throw new Error("Review unavailable");
-  return env.SECURE_API.fetch(
+  const post = async (payload: ReviewedGitRequest | HostedReceiptLookup) => env.SECURE_API.fetch(
     "http://internal/api/v1/session/reviewed-git?session=" + encodeURIComponent(session), {
       method: "POST", redirect: "manual",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + token,
         "X-Internal-Runtime-Secret": secret },
       body: JSON.stringify(payload),
     });
+  const decision = body.action;
+  if (decision.kind !== "receipt") stop.throwIfAborted();
+  // Only Secure can decide whether cancellation beat the claim. Keep the
+  // original response live even if the cancellation acknowledgement is lost.
+  let cancellation: Promise<unknown> | undefined;
+  const cancel = () => {
+    if (!("intent" in body) || decision.kind !== "publish") return;
+    cancellation = post({ ...body, action: { ...decision, kind: "cancel" } })
+      .then(response => response.body?.cancel()).catch(() => undefined);
+  };
+  if (decision.kind === "publish") stop.addEventListener("abort", cancel, { once: true });
+  try {
+    const response = await post(body);
+    if (response.status !== 200 || response.redirected) throw new Error("Commit review unconfirmed");
+    return await response.json();
+  } finally {
+    stop.removeEventListener("abort", cancel);
+    await cancellation;
+  }
 }
 
 export function reviewedGitClient(env: Env, owner: string, session: string, issued: IssuedTaskCheckout,
@@ -52,27 +71,8 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
       throw new Error("Original checkout changed");
     const body = ReviewedGitRequestSchema.parse({ sessionId: original.sessionId, leaseId, sandboxId,
       generation, checkoutId: checkout.checkoutId, owner, actor, scope, approvalId, toolCallId, intent, action });
-    const post = (payload: typeof body) => postReviewedGit(env, session, original.token, payload);
-    const decision = body.action;
-    // A Stop competes with the durable claim on the original session. It
-    // cannot abort receipt delivery or retract a transaction that already won.
     const stop = AbortSignal.any([...(attempt ? [attempt] : []), ...(signal ? [signal] : [])]);
-    if (decision.kind !== "receipt") stop.throwIfAborted();
-    let cancellation: Promise<unknown> | undefined;
-    const cancel = () => {
-      if (decision.kind !== "publish") return;
-      cancellation = post({ ...body, action: { ...decision, kind: "cancel" } })
-        .then(response => response.body?.cancel()).catch(() => undefined);
-    };
-    if (decision.kind === "publish") stop.addEventListener("abort", cancel, { once: true });
-    try {
-      const response = await post(body);
-      if (response.status !== 200 || response.redirected) throw new Error("Commit review unconfirmed");
-      return await response.json();
-    } finally {
-      stop.removeEventListener("abort", cancel);
-      await cancellation;
-    }
+    return postReviewedGit(env, session, original.token, body, stop);
   }
 
   return {

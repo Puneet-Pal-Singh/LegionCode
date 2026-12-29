@@ -1597,8 +1597,19 @@ export class AgentRuntime extends DurableObject<Env> {
     const runtime = await this.ensureWorkspaceRuntime(lease, false, binding?.access.accessId);
     if (!sameSandboxExecutionLease(runtime.lease, lease)) throw new Error("Original checkout unavailable");
     const execute = (signal?: AbortSignal) => binding ? onBuild(binding, signal) :
-      reviewedCommit(this.ctx.storage, new SandboxGitCommandExecutor(runtime.sandbox,
-        { runId: scope.runId, callId: request.toolCallId, borrowedLease: true }, "git.commit"), request, verify, signal);
+      reviewedCommit(this.ctx.storage, startDispatch => {
+        const deny = async () => { throw new Error("Reviewed Git only"); };
+        const sandbox: Sandbox = startDispatch ? {
+          exec: deny, readFile: deny, writeFile: deny, destroy: deny,
+          execIfRunning: async (argv, options) => {
+            await this.ctx.storage.transaction(verify);
+            startDispatch();
+            return runtime.sandbox.execIfRunning(argv, options);
+          },
+        } : runtime.sandbox;
+        return new SandboxGitCommandExecutor(sandbox,
+          { runId: scope.runId, callId: request.toolCallId, borrowedLease: true }, "git.commit");
+      }, request, verify, signal);
     if (request.action.kind === "receipt" || request.action.kind === "cancel") return execute();
     let originalOperation: ReturnType<typeof execute> | undefined;
     const outcome = await runtime.composed.executionPort.executeTask(lease.leaseId, {
