@@ -52,7 +52,7 @@ function paths(output) {
 }
 function safePath(file) {
   requireSafe(file.length <= 512 && file.split("/").every(part => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(part)) &&
-    !/(secret|password|credential|token|private|auth|\.env|\.pem|\.key|id_rsa|^env\b)/i.test(file) &&
+    !/(secret|password|credential|token|private|auth|passwd|keychain|(^|\/)(?:local|internal|global|plans?|architecture|research)\/|\.env|\.pem|\.key|id_rsa|^env\b)/i.test(file) &&
     /\.(?:[cm]?[jt]sx?|py|rs|go|java|css|html|md|txt|json|c|cpp|h)$/.test(file));
 }
 function edition(treeSha) {
@@ -62,7 +62,7 @@ function edition(treeSha) {
   if (names) requireSafe(!git(["check-ignore", "--no-index", "-z", "--stdin"], scratch, names, true));
   const patch = git(["diff", "--no-ext-diff", "--no-textconv", "--full-index", "--no-renames", base, treeSha]);
   requireSafe(!/^(Binary files |GIT binary patch|.* 1[26]0000\b)/m.test(patch));
-  requireSafe(!/PRIVATE KEY|bearer\s+\S+|(?:password|secret|token|api[_-]?key|authorization)\s*["']?\s*[:=]|[a-z0-9+/_=-]{32,}/im.test(
+  requireSafe(!/PRIVATE KEY|bearer\s+\S+|:\/\/[^\s/]+:[^\s/]+@|(?:password|passwd|secret|token|api[_-]?key|authorization|credential|access[_-]?key|cookie)\s*["']?\s*[:=]|[a-z0-9+/_=-]{32,}/im.test(
     patch.split("\n").filter(line => /^[ +\-]/.test(line)).join("\n")));
   git(["read-tree", base]);
   if (patch) git(["apply", "--cached", "--whitespace=nowarn", "-"], scratch, patch);
@@ -72,7 +72,7 @@ function edition(treeSha) {
 try {
   for (const dir of [".git", ".git/objects", ".git/objects/info", ".git/objects/pack", ".git/info"])
     requireSafe(fs.lstatSync(dir).isDirectory());
-  for (const name of ["commondir", "gitdir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts", "info/attributes"])
+  for (const name of ["commondir", "gitdir", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "objects/info/alternates", "objects/info/http-alternates", "info/grafts", "info/attributes"])
     requireSafe(!fs.existsSync(path.join(real, name)));
   regular(".git/config");
   regular(".git/HEAD");
@@ -89,6 +89,9 @@ try {
   fs.writeFileSync(index, original);
   requireSafe(git(["rev-parse", "--verify", base + "^{tree}"]) === baseTree + "\n");
   const head = git(["rev-parse", "--verify", observedHeadSha + "^{tree}"]).trim();
+  if (observedHeadSha !== base) git(["merge-base", "--is-ancestor", base, observedHeadSha]);
+  for (const tree of new Set([baseTree, head]))
+    requireSafe(paths(git(["ls-tree", "-r", "-z", tree])).every(entry => /^100(644|755) blob /.test(entry)));
   requireSafe(!git(["ls-files", "--unmerged"]) &&
     paths(git(["ls-files", "-v", "-z"])).every(entry => entry.startsWith("H ")) &&
     paths(git(["ls-files", "--stage", "-z"])).every(entry => /^100(644|755) /.test(entry)));
@@ -105,15 +108,18 @@ try {
     for (const part of file.split("/")) {
       current = path.join(current, part);
       let stat;
-      try { stat = fs.lstatSync(current); } catch (err) { if (err.code === "ENOENT") {
+      try { stat = fs.lstatSync(current); }
+      catch (err) {
+        if (err.code !== "ENOENT") throw err;
         changes.push("0 " + "0".repeat(40) + "\t" + file);
         break;
-      } throw err; }
+      }
       if (current !== path.join(cwd, file)) {
         requireSafe(stat.isDirectory());
         continue;
       }
       const data = regular(current);
+      requireSafe(!decode(data).includes("\0"));
       bytes += data.length;
       requireSafe(bytes <= 5000000);
       const blob = git(["hash-object", "-w", "--no-filters", "--stdin"], scratch, data).trim();
