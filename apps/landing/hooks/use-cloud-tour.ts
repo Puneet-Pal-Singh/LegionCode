@@ -53,7 +53,12 @@ export function useCloudTour(count: number) {
       const stacked = window.matchMedia("(width < 48rem)").matches;
       const intro =
         showcase && (stacked || height + 24 > space) ? showcase.offsetTop : 0;
-      container.toggleAttribute("data-unpinned", height - intro > space);
+      // Allow a wrapped line in the next panel without unpinning mid-scroll.
+      const reserve = stacked && showcase ? 32 : 0;
+      container.toggleAttribute(
+        "data-unpinned",
+        height - intro + reserve > space,
+      );
       travel = container.offsetHeight - height;
       if (travel <= 0) {
         travel = 0;

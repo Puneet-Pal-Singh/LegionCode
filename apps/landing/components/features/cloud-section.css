@@ -1,9 +1,7 @@
 /* Reserve the sticky tour's travel in the initial layout so links below it
    stay put during hydration. Short screens keep the manual controls. */
 @media (prefers-reduced-motion: no-preference) {
-  @media (width >= 48rem) and (height >= 40rem),
-    (width < 40rem) and (height >= 51rem),
-    (40rem <= width < 48rem) and (height >= 60rem) {
+  @media (height >= 40rem) {
     .cloud-tour:not([data-unpinned])::after {
       content: "";
       display: block;
