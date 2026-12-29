@@ -231,8 +231,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString() ||
         !/^\/home\/sandbox\/checkouts\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(root) ||
         !/^check-[a-f0-9-]{36}$/.test(target)) throw new Error("Invalid check source");
+    // Stream compressed dependencies directly to the disposable runner. A
+    // restored monorepo can exceed a gigabyte before the command even starts.
     const archive = await this.readyContainer.exec(["/bin/sh", "-ec",
-      'test "$(realpath -e "$1")" = "$1"; exec /usr/bin/tar -C "$1" --exclude=.git -cf - .', "export", root],
+      'test "$(realpath -e "$1")" = "$1"; exec /usr/bin/tar -C "$1" --exclude=.git -I "/usr/bin/gzip -1" -cf - .', "export", root],
       { stdout: "pipe", stderr: "ignore", signal: checkDeadline(deadline) });
     if (!archive.stdout) throw new Error("Missing workspace stream");
     const [status] = await Promise.all([archive.exitCode,

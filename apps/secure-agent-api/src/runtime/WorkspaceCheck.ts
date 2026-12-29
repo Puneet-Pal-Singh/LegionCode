@@ -18,7 +18,7 @@ const user = ["/usr/bin/setpriv", "--no-new-privs", "--reuid", "65532", "--regid
 export async function stageCheck(container: Container, archive: ReadableStream, signal: AbortSignal) {
   const mkdir = await container.exec([...user, "/usr/bin/mkdir", work], { signal });
   if ((await mkdir.output()).exitCode !== 0) throw new Error("Check directory unavailable");
-  const unpack = await container.exec([...user, "/usr/bin/tar", "--no-same-owner", "--no-same-permissions", "-xf", "-"],
+  const unpack = await container.exec([...user, "/usr/bin/tar", "--no-same-owner", "--no-same-permissions", "-xzf", "-"],
     { cwd: work, stdin: archive, signal, stdout: "ignore", stderr: "ignore" });
   if (await unpack.exitCode !== 0) throw new Error("Incomplete check workspace");
 }
