@@ -1,4 +1,6 @@
 import type { CloudEnvironmentDefinition, CloudInspectionResult } from "@repo/platform-protocol";
+import type { EnvironmentProject } from "./CloudEnvironments.js";
+import { readRepositoryText } from "./readRepositoryText.js";
 import { setupHeading, type SetupMessage } from "./cloudEnvironmentSetup.js";
 
 // The model chooses a recipe per repository. Neither its text nor repository
@@ -111,6 +113,32 @@ export function takeSetup(sessionId: string, workspaceId: string, revision: stri
   const selected = /(?:^|[.!?\n]\s*)setup:\s*([a-z, ]+)\.?$/i.exec(answer)?.[1]?.toLowerCase().split(",").map(s => s.trim());
   if (!selected || selected.length !== draft.repositories.length || !selected.every(isRecipe) ||
       (selected.includes("pnpmweb") && selected.length !== 1)) return;
+  if (selected[0] === "pnpmweb") return recipeDraft(draft, ["pnpm"]);
+  return recipeDraft(draft, selected);
+}
+
+// The agent identifies the package manager. Decide Web support from the exact
+// inspected commit, even when the model returns only the package manager.
+export async function verifyWebRecipe(client: EnvironmentProject["client"], draft: CloudEnvironmentDefinition, ref: string) {
+  if (draft.repositories.length !== 1 || draft.installScript !== installation(["pnpm"], draft)) return draft;
+  if (!client.getRepositoryTree || !client.getRepositoryContents) throw new Error("Missing repository reader");
+  const { owner, name: repo } = draft.repositories[0]!;
+  const result = await client.getRepositoryTree({ owner, repo, sha: ref });
+  if (result.requestedRefUnavailable) throw new Error("Setup revision unavailable");
+  const paths = ["apps/web/package.json", "apps/web/index.html", "apps/web/src/main.tsx"] as const;
+  if (!paths.every(path => result.tree.some(item => item.path === path && item.type === "blob"))) return draft;
+  const read = client.getRepositoryContents;
+  const contents = (path: string) => readRepositoryText(read, { owner, repo, ref }, path);
+  const [manifest, page, entry] = await Promise.all([contents(paths[0]), contents(paths[1]), contents(paths[2])]);
+  const scripts = JSON.parse(manifest.text)?.scripts;
+  if (scripts?.build !== "tsc -b && vite build" || scripts.prebuild || scripts.postbuild ||
+      !page.text.includes("<title>") || !entry.text.includes("createRoot")) return draft;
+  const web = recipeDraft(draft, ["pnpmweb"]);
+  if (!web) throw new Error("Web installer exceeds the environment limit");
+  return web;
+}
+
+function recipeDraft(draft: CloudEnvironmentDefinition, selected: Recipe[]) {
   const installScript = installation(selected, draft);
   if (installScript.length > 8192) return;
   return {

@@ -1,6 +1,7 @@
 import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudEnvironmentChange } from "@repo/platform-protocol";
 import type { EnvironmentProject } from "./CloudEnvironments.js";
+import { verifyWebRecipe } from "./automaticSetup.js";
 import { resolveSetupTarget } from "./cloudEnvironmentSetup.js";
 
 // Every step consumes the revision returned by the previous one. A concurrent
@@ -12,6 +13,7 @@ export async function publishEnvironment(
   expectedRevisions?: readonly string[],
 ) {
   const { client, workspaceId } = project;
+  if (expectedRevisions?.[0]) change = { ...change, draft: await verifyWebRecipe(client, change.draft, expectedRevisions[0]) };
   const before = config.catalog!;
   let current = config;
   let id = change.id;

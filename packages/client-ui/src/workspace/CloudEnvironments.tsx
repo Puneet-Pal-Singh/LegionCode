@@ -28,7 +28,7 @@ export function publishedEnvironmentName(config: HostedWorkspaceConfiguration) {
 
 export type EnvironmentProject = {
   client: Pick<AppServerClient, "readHostedWorkspaceConfiguration" | "updateHostedWorkspaceConfiguration"> &
-    Partial<Pick<AppServerClient, "inspectCheckout" | "listRepositories" | "listHostedWorkspaces" | "selectHostedWorkspace">>;
+    Partial<Pick<AppServerClient, "getRepositoryTree" | "getRepositoryContents" | "inspectCheckout" | "listRepositories" | "listHostedWorkspaces" | "selectHostedWorkspace">>;
   workspaceId: string;
   scopeKey: string;
   sessionTitle?: string | null;
@@ -269,7 +269,8 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
       const server = reason instanceof AppServerClientError ? reason.serverError : undefined;
       setError(server && (server.code === "conflict" || server.code === "forbidden" ||
           ("operationCode" in server && server.operationCode?.startsWith("GITHUB_"))) ? server.message :
-        step === "build" ? "Draft saved. Couldn’t verify the checkout. Check repository access and the install script, then update again." :
+        step === "build" ? "Draft saved. Installation or verification failed. Review the install script and retry setup." :
+        mode === "automatic" && step === "save" ? "Couldn’t confirm the setup plan for this revision. Reload and retry setup." :
         step === "publish" ? "Couldn’t confirm publication. Reload to check the saved version." :
         reason instanceof AppServerClientError && reason.code === "transport" && change.action === "save" && change.draft.access
           ? "Couldn’t confirm access settings. Check your connection and Desktop version, then reload to verify before retrying."
