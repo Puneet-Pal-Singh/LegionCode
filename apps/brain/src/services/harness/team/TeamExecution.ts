@@ -1,3 +1,4 @@
+import { createLogger } from "@repo/observability";
 import {
   canSynthesizeTeam, containsTeamCredential, HarnessGenerateRequestSchema, HarnessModelsRequestSchema,
   type HarnessTeamChild,
@@ -5,7 +6,7 @@ import {
 import type { HostedHarnessOperationContext } from "../../../integration/app-server/HostedHarnessOperations";
 import { createHostedHarnessConnectionService } from "../HostedHarnessConnectionService";
 import type { HostedHarnessControlPlane } from "../PostgresHostedHarnessControlPlane";
-import { type Entry, type TeamStore } from "./TeamStore";
+import { type Entry, jobLifetime, type TeamStore } from "./TeamStore";
 
 const specialties: Record<NonNullable<HarnessTeamChild["target"]["focus"]>, string> = {
   architecture: "Review component boundaries, dependency direction, data ownership and failure isolation. Identify concrete design risks in the supplied changes.",
@@ -53,14 +54,36 @@ function instructions(entry: Entry, child: HarnessTeamChild) {
 
 type Outcome = Pick<HarnessTeamChild, "state" | "output" | "error">;
 
+// Only join callers already ready before the storage operation starts.
+// A later cancellation check must never inherit an in-flight snapshot.
+function sameTurn<T>(operation: () => Promise<T>) {
+  let pending: Promise<T> | undefined;
+  return () => {
+    pending ??= Promise.resolve().then(() => {
+      pending = undefined;
+      return operation();
+    });
+    return pending;
+  };
+}
+
 export async function executeTeamPhase(
   entry: Entry,
   store: TeamStore, owner: string, plane: HostedHarnessControlPlane, context: HostedHarnessOperationContext,
   reauthorize: (operation: "models" | "generate", childId: string, signal: AbortSignal) => Promise<boolean>,
 ) {
+  const started = Date.now();
+  const calls = { polls: 0, selectionReads: 0, settlements: 0, catalogs: 0, generations: 0 };
   const service = createHostedHarnessConnectionService(plane);
   const { workspaceId, environmentId, userId } = context;
   const controllers = new Map<string, AbortController>();
+
+  // Only the lease read is shared. Each child independently checks access,
+  // refreshes its catalog and reserves its own dispatch.
+  const readSelection = sameTurn(() => {
+    calls.selectionReads++;
+    return store.owned(owner);
+  });
 
   // A stop may be served by another Worker. Observe the durable decision
   // while a sandbox is in flight and cancel its actual service-binding fetch.
@@ -75,6 +98,7 @@ export async function executeTeamPhase(
   }
   async function observe() {
     try {
+      calls.polls++;
       const entry = await store.observe(owner);
       if (entry === null) {
         if (!finished) schedule();
@@ -112,10 +136,11 @@ export async function executeTeamPhase(
       if (instance?.harness !== harness || instance.connectionId !== connectionId)
         return { state: "failed", error: "Configured harness does not match the selected account." };
       if (!await reauthorize("models", child.id, signal)) return { state: "interrupted" };
-      const selected = await store.owned(owner);
+      const selected = await readSelection();
       if (!selected?.run.children.some(item => item.id === child.id && item.state === "running"))
         return { state: "stopped" };
       signal.throwIfAborted();
+      calls.catalogs++;
       const catalog = await service.models(placement, params);
       if (catalog.availability === "available" && catalog.accountRevision !== accountRevision)
         return { state: "failed", error: "Account changed. Start a new review and confirm the account." };
@@ -129,6 +154,7 @@ export async function executeTeamPhase(
       if (!await store.reserve(owner, child.id)) return { state: "interrupted" };
       signal.throwIfAborted();
       dispatched = true;
+      calls.generations++;
       const { output } = await service.generate(placement, input);
       signal.throwIfAborted();
       if (output.length > 16_000) return { state: "failed", error: "Response exceeded 16000 characters." };
@@ -144,6 +170,21 @@ export async function executeTeamPhase(
   if (!deadline || entry.lease?.owner !== owner) throw new Error("Missing team execution lease.");
   const budget = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
   const children = entry.run.children.filter(child => child.state === "running");
+
+  // Combine outcomes ready in the same turn without waiting for a slower
+  // sibling. Each CAS retries against the current owner and durable stops.
+  const outcomes = new Map<string, Outcome>();
+  function applyOutcomes(current: Entry) {
+    for (const child of current.run.children) {
+      const outcome = outcomes.get(child.id);
+      if (outcome && child.state === "running") Object.assign(child, outcome);
+    }
+  }
+  const settle = sameTurn(() => {
+    calls.settlements++;
+    return store.owned(owner, applyOutcomes);
+  });
+
   schedule();
   try {
     const results = await Promise.allSettled(children.map(async child => {
@@ -159,19 +200,38 @@ export async function executeTeamPhase(
           else signal.addEventListener("abort", interrupt, { once: true });
         });
         const result = await Promise.race([generate(entry, child, signal), cancelled]);
-        await store.owned(owner, item => {
-          const current = item.run.children.find(candidate => candidate.id === child.id);
-          if (current?.state === "running") Object.assign(current, result);
-        });
+        outcomes.set(child.id, result);
+        await settle();
       } finally {
         controllers.delete(child.id);
       }
     }));
     for (const result of results) if (result.status === "rejected") throw result.reason;
+  } catch (error) {
+    // Successful settlement already releases the last running child's lease
+    // in TeamStore.reconcile. On failure preserve known results on release.
+    await store.owned(owner, current => {
+      applyOutcomes(current);
+      delete current.lease;
+    });
+    throw error;
   } finally {
     finished = true;
     clearTimeout(timer!);
     await polling;
-    await store.owned(owner, entry => { delete entry.lease; });
+    // One aggregate per claimed batch. Counts are logical calls, excluding
+    // internal CAS retries. Outcomes precede any concurrent durable stop.
+    const results = Array.from(outcomes.values());
+    createLogger({ service: "brain" }).info("hosted_review.batch", {
+      ...calls,
+      role: children[0]?.role,
+      batchSize: children.length,
+      queued: entry.run.children.filter(child => child.state === "queued").length,
+      admissionAgeMs: entry.job && Math.max(0, started - (entry.job.deadline - jobLifetime)),
+      durationMs: Math.max(0, Date.now() - started),
+      completedResults: results.filter(result => result.state === "completed").length,
+      interruptedResults: results.filter(result => result.state === "interrupted").length,
+      failedResults: results.filter(result => result.state === "failed").length,
+    });
   }
 }

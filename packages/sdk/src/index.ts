@@ -482,6 +482,9 @@ export {
   type HarnessActivityMeasurement, type HarnessAccountQuota, type HarnessBillingRoute,
 } from "@repo/platform-protocol";
 export type { HarnessTeamTarget, HarnessTeamCommand, HarnessTeamChild, HarnessTeamRun, HarnessTeamScope, HarnessTeamRequest, HarnessTeamResponse } from "@repo/platform-protocol";
-export type { HarnessTeamRead, HarnessReviewExecution } from "@repo/platform-protocol";
+export type {
+  HarnessTeamRead, HarnessReviewExecution, HarnessTeamSnapshotRequest, HarnessTeamSnapshot,
+  HarnessTeamDetailRequest, HarnessTeamDetail,
+} from "@repo/platform-protocol";
 
 export { launchHostedWriter, stopHostedWriter, HostedWriterError } from "./platform/hosted-writer.js";

@@ -3,6 +3,7 @@ import type { TurnAdmissionRecord } from "@repo/persistence";
 import { runIdFromTurnId, type InterruptTurnIdentity, type InterruptTurnResponse } from "@repo/platform-protocol";
 import { AppServerEnvironmentIdSchema, HarnessTeamResponseSchema, type TurnScopeBootstrap, type HarnessTeamCommand, type HarnessTeamScope } from "@repo/platform-protocol";
 import type { Env } from "../../../types/ai";
+import { teamViews } from "./TeamSnapshot";
 import { readTeamNotice } from "./TeamMailbox";
 import { addressSchema, authorizeTeam } from "./TeamQueue";
 import { executionReceipt, stopTeam, teamReceipt, visibleParentTasks, type Delegation } from "./TeamStore";
@@ -64,18 +65,22 @@ export function composeHostedHarnessTeam(
     const visible = parent ? visibleParentTasks(entries, parent.threadId) : entries;
     return { runs: visible.map(includeExecution ? executionReceipt : teamReceipt) };
   }
-  async function handle(scope: HarnessTeamScope, command?: HarnessTeamCommand, includeExecution = false) {
+  async function handle<T>(operation: () => Promise<T>) {
     try {
-      return await apply(scope, command, includeExecution);
+      return await operation();
     } catch (error) {
       if (error instanceof AppServerOperationError) throw error;
       throw new AppServerOperationError(503, "server_unavailable",
         "Team state unavailable. Read the conversation before submitting more work.", undefined, false);
     }
   }
+  const views = teamViews(async scope =>
+    (await authorizeTeam(env, { userId, scope }, signal, expectedEnvironmentId)).store, userId, parent?.threadId);
   return {
-    read: ({ includeExecution, ...scope }) => handle(scope, undefined, includeExecution),
-    command: ({ command, ...scope }) => handle(scope, command),
+    snapshot: input => handle(() => views.snapshot(input)),
+    detail: input => handle(() => views.detail(input)),
+    read: ({ includeExecution, ...scope }) => handle(() => apply(scope, undefined, includeExecution)),
+    command: ({ command, ...scope }) => handle(() => apply(scope, command)),
   };
 }
 

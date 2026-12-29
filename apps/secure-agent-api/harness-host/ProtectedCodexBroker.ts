@@ -13,13 +13,14 @@ import {
   fingerprintHarnessCommand,
   type HarnessSession,
 } from "@repo/worker-protocol";
-import { CodexDriver, codexRuntime } from "@repo/harness-codex/server";
 import { createCloudHarnessAuthenticator } from "./authentication";
 import {
   CloudHarnessComposition,
+  createCodexLauncher,
+  matchesCodexRuntime,
   type CloudCodexInstanceOptions,
 } from "./composition";
-import { LinuxCodexPolicy, type CodexPlacement } from "./LinuxCodexPolicy";
+import { LinuxCodexLauncher, type CodexPlacement } from "./LinuxCodexLauncher";
 import { evidence, grant, inventoryEvidence } from "../src/harness/ProtectedHarnessEvidence";
 import { CloudHarnessUnavailableError } from "../src/harness/CloudHarnessAvailability";
 
@@ -67,10 +68,7 @@ export interface ProtectedCodexOwner {
 
 function qualifiedInventory(value: CodexInventory) {
   const inventory = CodexInventorySchema.parse(value);
-  if (
-    inventory.runtimeVersion !== codexRuntime.version ||
-    inventory.protocolVersion !== codexRuntime.schemaSha256
-  ) throw new CloudHarnessUnavailableError();
+  if (!matchesCodexRuntime(inventory)) throw new CloudHarnessUnavailableError();
   return inventory;
 }
 
@@ -104,7 +102,7 @@ export class ProtectedCodexBroker {
     const requestDigest = createHash("sha256").update(body).digest("hex");
     if (request.url === "/inventory" && !this.claimed) {
       const input = CodexInventoryRequestSchema.parse(payload);
-      await LinuxCodexPolicy.assertPlatform();
+      await LinuxCodexLauncher.assertPlatform();
       const observed = await this.owner.inventory(input.scope);
       const result = {
         challenge: input.challenge,
@@ -126,7 +124,7 @@ export class ProtectedCodexBroker {
         input.productMode !== "ask_always"
       )
         throw new CloudHarnessUnavailableError();
-      await LinuxCodexPolicy.assertPlatform();
+      await LinuxCodexLauncher.assertPlatform();
       return evidence.parse({
         ...(await this.owner.probe(input)),
         challenge,
@@ -147,7 +145,6 @@ export class ProtectedCodexBroker {
     const inventory = qualifiedInventory(bound.inventory);
     const { scope } = inventory;
     const { placement, options, authority } = bound;
-    const launchPolicy = new LinuxCodexPolicy(placement);
     if (
       (await fingerprintHarnessCommand(command)) !== input.commandFingerprint ||
       scope.userId !== input.connection.scope.userId ||
@@ -175,12 +172,7 @@ export class ProtectedCodexBroker {
       JSON.stringify(command.startSnapshot) !==
         JSON.stringify(input.startSnapshot) ||
       command.filesystemRoot !== input.filesystemRoot ||
-      placement.expiresAt > input.expiresAt ||
-      !CodexDriver.supportsBinding(
-        command.selection,
-        placement.executable,
-        options,
-      )
+      placement.expiresAt > input.expiresAt
     )
       throw new CloudHarnessUnavailableError();
     let attached: HarnessSession | undefined;
@@ -190,7 +182,7 @@ export class ProtectedCodexBroker {
       configureHost: (command) => authority.configureHost(command),
       resolveObservationIntegrity: (input) =>
         authority.resolveObservationIntegrity(input),
-      launchPolicy,
+      launchPolicy: await createCodexLauncher(command.selection, placement, options),
       openingAuthority: {
         reserve: async (args) => {
           const opening = await authority.openingAuthority.reserve(args);

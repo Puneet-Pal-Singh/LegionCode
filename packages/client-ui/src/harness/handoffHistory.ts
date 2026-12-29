@@ -27,8 +27,8 @@ export function readHandoffHistory(entries: readonly ChatInterfaceEntry[]): Hand
       continue;
     }
     const { terminal, turnId, assistantText, turnDiff } = entry.projection;
-    if (!terminal) continue;
-    const text = terminal.state === "completed" ? assistantText || terminal.content :
+    if (!terminal || turnId !== entry.turnId) continue;
+    const text = terminal.state === "completed" ? terminal.content || assistantText :
       terminal.state === "interrupted" ? assistantText : "";
     if (text.trim()) messages.push({ id: "answer/" + turnId, role: "assistant", text });
     const files = turnDiff?.turnId === turnId ? turnDiff.files.filter(file => file.status !== "unchanged") : [];

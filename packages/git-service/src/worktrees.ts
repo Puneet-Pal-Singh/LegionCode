@@ -74,6 +74,8 @@ export async function createGitWorktree(
     baseCommitSha: commit(input.baseCommitSha),
     branchName: branch(input.branchName),
     detached: input.detached === true,
+    delegatedSourceBranch: input.delegatedSourceBranch == null
+      ? input.delegatedSourceBranch : branch(input.delegatedSourceBranch),
   });
   disjoint(operation.workspaceRoot, operation.destinationRoot);
   return withOwner(owner, operation, async (session) => {
@@ -110,6 +112,18 @@ export async function createGitWorktree(
       if (absent.exitCode !== 1 || absent.stdout !== "")
         throw invalid("The new worktree branch already exists");
     }
+    const verifyParent = async (entries: readonly GitWorktreeEntry[]) => {
+      if (operation.delegatedSourceBranch === undefined) return;
+      const parent = entries.find(entry => entry.path === operation.workspaceRoot);
+      const expected = operation.delegatedSourceBranch === null
+        ? null : `refs/heads/${operation.delegatedSourceBranch}`;
+      if (operation.detached || !parent || parent.headSha !== operation.baseCommitSha ||
+          parent.branchRef !== expected || parent.prunable !== null || parent.locked !== null)
+        throw invalid("Delegated worktree source changed");
+      // Ignored build products stay in the parent. Never copy, stash or reset.
+      await cleanTarget(session, operation.workspaceRoot, false);
+    };
+    await verifyParent(before);
     // The owner has already pinned an absent managed destination and common
     // metadata authority. No raw executor or readOnlyProbe write exists here.
     await session.mutate(operation.workspaceRoot, [
@@ -145,6 +159,7 @@ export async function createGitWorktree(
     )
       throw unknown("Created worktree metadata association changed");
     await cleanTarget(session, operation.destinationRoot);
+    if (operation.delegatedSourceBranch !== undefined) await verifyParent(after);
     return created;
   });
 }
@@ -429,6 +444,7 @@ async function supportedCheckout(
 async function cleanTarget(
   session: WorktreeSession,
   cwd: string,
+  includeIgnored = true,
 ): Promise<void> {
   const status = await session.run(cwd, [
     "status",
@@ -437,14 +453,14 @@ async function cleanTarget(
     "--untracked-files=all",
     "--ignore-submodules=none",
   ]);
-  const ignored = await session.run(cwd, [
+  const ignored = includeIgnored && await session.run(cwd, [
     "ls-files",
     "--others",
     "--ignored",
     "--exclude-standard",
     "-z",
   ]);
-  if (status.stdout !== "" || ignored.stdout !== "")
+  if (status.stdout !== "" || (ignored && ignored.stdout !== ""))
     throw invalid(
       "Managed worktree contains retained changes or ignored/untracked files",
     );

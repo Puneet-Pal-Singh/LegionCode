@@ -55,7 +55,10 @@ export class LocalHarnessOperations implements HarnessOperations {
       connections: [], availability: "unavailable",
       reason, observedAt: new Date().toISOString(),
     });
-    if (captured.harness !== "codex" || !this.options.connectionInventory) return unavailable();
+    if (!this.options.connectionInventory || captured.providerId !== undefined ||
+        (captured.harness !== "codex" && captured.harness !== "claude" && captured.harness !== "opencode"))
+      return unavailable();
+    const provider = captured.harness === "claude" ? "anthropic" : "openai";
     const workspaceId = WorkspaceIdSchema.safeParse(captured.workspaceId);
     if (!workspaceId.success) throw new AppServerOperationError(403, "unauthorized", "Invalid local workspace");
     const binding = await this.options.workspaceService.bindForFilesystem(workspaceId.data);
@@ -64,7 +67,7 @@ export class LocalHarnessOperations implements HarnessOperations {
       const result = HarnessConnectionsListResponseSchema.parse(await this.options.connectionInventory.listConnections(captured));
       binding.assertCurrent();
       if (result.environmentId !== captured.environmentId || result.workspaceId !== captured.workspaceId ||
-          result.harness !== captured.harness || result.connections.some((entry) => entry.providerId !== "openai")) return unavailable();
+          result.harness !== captured.harness || result.connections.some((entry) => entry.providerId !== provider)) return unavailable();
       return result;
     } catch {
       return unavailable();

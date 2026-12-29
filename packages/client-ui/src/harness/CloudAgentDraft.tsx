@@ -1,3 +1,4 @@
+import { containsTeamCredential } from "@repo/platform-protocol";
 import { useEffect, useRef, useState } from "react";
 import { quoteAgentReply, type HandoffMessage } from "@legioncode/sdk";
 import { handoffStyles, HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
@@ -43,7 +44,8 @@ export function CloudAgentDraft({ dialog = false, target, generate, repositoryCl
   const [history, setHistory] = useState(initialHistory);
   const [notice, setNotice] = useState("");
   const preview = useHandoffPreview(history, prompt.trim(), "cloud", options?.fresh ? "none" : undefined);
-  const requireReview = useDevicePreference("reviewCloudDraft") || options?.review;
+  const sensitive = containsTeamCredential(preview.prepared.text);
+  const requireReview = useDevicePreference("reviewCloudDraft") || options?.review || preview.prepared.included > 0;
   const showFiles = useDevicePreference("cloudFilePicker");
   const [reviewing, setReviewing] = useState(false);
   const pending = useRef<AbortController | null>(null);
@@ -51,7 +53,7 @@ export function CloudAgentDraft({ dialog = false, target, generate, repositoryCl
   const busy = draft.state === "pending";
   const locked = busy || draft.state === "complete";
   const priceBlocked = requiresFreeReview(prompt) && !model?.publicFree;
-  const valid = model && !priceBlocked && prompt.trim() && prompt.length <= 32_000;
+  const valid = model && !priceBlocked && prompt.trim() && !preview.prepared.overLimit && !sensitive;
 
   useEffect(() => () => {
     pending.current?.abort();
@@ -130,7 +132,8 @@ export function CloudAgentDraft({ dialog = false, target, generate, repositoryCl
           className={styles.control + " min-w-0 resize-y"}
           onChange={(event) => setPrompt(event.target.value)} />
       </label>
-      {prompt.length > 32_000 && <p role="alert">Shorten your draft to 32,000 characters before sending.</p>}
+      {sensitive && <p role="alert">Remove possible credentials or reduce the shared history.</p>}
+      {preview.prepared.overLimit && <p role="alert">Shorten your draft to 32,000 UTF-8 bytes before sending.</p>}
       {priceBlocked && <p role="alert">Select a public free model for this request.</p>}
       {!locked && !reviewing && showFiles && listRepositories && getRepositoryContents && (
         <DraftRepositoryFile dialog={dialog} workspaceId={target.scope.workspaceId}
