@@ -8,8 +8,7 @@ import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { ComposerSuggestions } from "./ComposerSuggestions.js";
 import { useSkillPicker } from "./SkillPicker.js";
 import { useContext, useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
-import { isModelFileCollision, requiresFreeReview, suggestAssignments, suggestsTeam } from "../harness/team/assignments.js";
-import { RequestedModels } from "../harness/team/RequestedModels.js";
+import { isModelFileCollision, requiresFreeBuilder, requiresFreeReview, suggestAssignments } from "../harness/team/assignments.js";
 import { useTeamProfiles } from "../harness/team/TeamProfiles.js";
 import { TeamHost, type ReviewSource } from "../harness/team/TeamSession.js";
 import { TeamPlanner, type ChatBuilder, type ChatLead, type ReviewedBuilder } from "../harness/team/TeamPlanner.js";
@@ -224,10 +223,12 @@ function ChatInputBarView({
   const [composing, setComposing] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
+  const directRequest = useRef<symbol | null>(null);
   const followUpRequest = useRef<symbol | null>(null);
   const [unconfirmedFollowUp, setUnconfirmedFollowUp] = useState(false);
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   useLayoutEffect(() => {
+    directRequest.current = null;
     followUpRequest.current = null;
     setUnconfirmedFollowUp(false);
     setSendingFollowUp(false);
@@ -282,29 +283,26 @@ function ChatInputBarView({
   const canSendMessage = canSubmit && !isComposerActiveRun;
   const team = useContext(TeamHost);
   const [teamSetup, showTeam] = useState<typeof team>(null);
-  const [declined, decline] = useState<string>();
-  // A dismissal applies only while this exact draft is still being edited.
-  if (declined !== undefined && declined !== input) decline(undefined);
   const textOnly = !isHidden && viewActive && !inputReadOnly && !setupRequest &&
     !isComposerActiveRun && !hasImageAttachments && !hasReviewComments && !imageDraft.isReading && !hasDraftContent;
   const teamEligible = !!team && textOnly && !reviewing && !sendingContinuation;
   const profiles = useTeamProfiles();
-  const agentRequest = useMemo(() => suggestsTeam(input, profiles), [input, profiles]);
   const freeReview = useMemo(() => requiresFreeReview(input), [input]);
+  // Only a separate review can be free on a normally billed Native turn.
+  const priceBlocked = freeReview && (!textOnly || permissionEnvironment !== "hosted" ||
+    mode !== "build" || !teamLead || teamLead.hostedAgent || requiresFreeBuilder(input));
   const canContinue = !freeReview && textOnly && layout === "docked" && teamSetup === null && !!continuation &&
     input.trim() !== "/compact" && !sendingFollowUp;
   useLayoutEffect(() => {
     if (!canContinue || !reviewing) review(undefined);
   }, [canContinue, reviewing]);
   const planning = teamEligible && teamSetup === team;
-  const suggested = teamEligible && (freeReview || (agentRequest && declined !== input));
   const currentDraft = useRef({ input, team, sessionId, change: onChange });
   useLayoutEffect(() => {
     currentDraft.current = { input, team, sessionId, change: onChange };
   }, [input, team, sessionId, onChange]);
   useLayoutEffect(() => {
     showTeam(null);
-    decline(undefined);
     return () => { currentDraft.current = { ...currentDraft.current, team: null }; };
   }, [team, sessionId]);
   const modifierShortcutLabel =
@@ -504,14 +502,9 @@ function ChatInputBarView({
   };
 
   const submitComposer = async (delivery?: ComposerDelivery) => {
-    if (reviewing || sendingContinuation) return;
-    if (freeReview && (delivery || !teamEligible)) return;
-    if (!delivery && (suggested || planning)) {
-      showTeam(team);
-      return;
-    }
+    if (reviewing || sendingContinuation || planning || priceBlocked || (freeReview && delivery)) return;
     if (!submissionAvailable || !imageDraft.canDetach()) return;
-    if (followUpRequest.current || (delivery && !onFollowUpSubmit)) return;
+    if (followUpRequest.current || (delivery ? !onFollowUpSubmit : directRequest.current)) return;
     if (hasImageAttachments && hasReviewComments) {
       imageDraft.reportError(
         "Remove image attachments before sending selected review comments.",
@@ -521,10 +514,12 @@ function ChatInputBarView({
     // Hold the send slot through acknowledgement, including image-only
     // submissions where detaching the preview immediately empties the draft.
     setUnconfirmedFollowUp(false);
-    const request = delivery ? Symbol() : null;
-    if (request) {
+    const request = Symbol();
+    if (delivery) {
       followUpRequest.current = request;
       setSendingFollowUp(true);
+    } else {
+      directRequest.current = request;
     }
     const detachedImages = hasImageAttachments
       ? imageDraft.detachForSubmit()
@@ -537,7 +532,7 @@ function ChatInputBarView({
       const submitted = delivery
         ? await onFollowUpSubmit?.(attachments, delivery)
         : await onSubmit(attachments);
-      if (request && followUpRequest.current === request && submitted === false) {
+      if (followUpRequest.current === request && submitted === false) {
         setUnconfirmedFollowUp(true);
       }
       if (detachedImages.length > 0) {
@@ -551,7 +546,8 @@ function ChatInputBarView({
         error instanceof Error ? error.message : "Message could not be sent.",
       );
     } finally {
-      if (request && followUpRequest.current === request) {
+      if (directRequest.current === request) directRequest.current = null;
+      if (followUpRequest.current === request) {
         followUpRequest.current = null;
         setSendingFollowUp(false);
       }
@@ -950,7 +946,6 @@ function ChatInputBarView({
               sendChat={async builder => onSubmit(undefined, undefined, builder)}
               close={() => {
                 showTeam(null);
-                decline(input);
                 textareaRef.current?.focus();
               }}
               accepted={() => {
@@ -960,9 +955,7 @@ function ChatInputBarView({
                 showTeam(null);
               }} />
           </div>}
-          {suggested && !planning && <RequestedModels input={input} profiles={profiles} focused={isFocused}
-            open={() => showTeam(team)} />}
-          {freeReview && !teamEligible && !isHidden && <p role="status" className="mb-2 text-xs text-amber-300">
+          {priceBlocked && !planning && !isHidden && <p role="status" className="mb-2 text-xs text-amber-300">
             This chat can’t verify a zero-cost review. No request was sent.
           </p>}
           {draftContext}
@@ -1096,7 +1089,6 @@ function ChatInputBarView({
               {teamEligible && <button type="button" title="Work with agents" aria-label="Work with agents"
                 aria-expanded={planning} onClick={() => {
                   showTeam(planning ? null : team);
-                  if (planning) decline(input);
                 }}
                 className="inline-flex size-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white aria-expanded:bg-blue-500/10 aria-expanded:text-blue-300">
                 <Users size={16} aria-hidden="true" />
@@ -1148,9 +1140,9 @@ function ChatInputBarView({
                   isActive={isComposerActiveRun}
                   canResume={submissionAvailable && canResume && !canSubmit}
                   onResume={onResume}
-                  canSubmit={canSubmit && (!freeReview || teamEligible)}
+                  canSubmit={canSubmit && !priceBlocked && !planning}
                   sendingFollowUp={sendingFollowUp}
-                  canSendMessage={canSendMessage && (!freeReview || teamEligible)}
+                  canSendMessage={canSendMessage && !priceBlocked && !planning}
                   unavailableReason={hasInput && !showSubmissionUnavailableNotice ? unavailableReason : undefined}
                   canStop={shouldShowStop}
                   followUpAvailable={
