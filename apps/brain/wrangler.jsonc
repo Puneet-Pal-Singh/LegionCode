@@ -2,7 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "legioncode-brain",
   "main": "src/index.ts",
-  "rules": [{ "type": "Text", "globs": ["**/SKILL.md"], "fallthrough": true }],
+  "build": { "command": "node ../../packages/platform-protocol/bundle-skills.mjs" },
   "compatibility_date": "2025-05-06",
   "compatibility_flags": ["nodejs_compat", "durable_object_io_tasks_prevent_eviction"],
   "limits": {

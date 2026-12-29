@@ -5,13 +5,8 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
-  "imports": {
-    "#cloud-documents": {
-      "workerd": "./src/skills/cloud/worker.ts",
-      "default": "./src/skills/cloud/vite.ts"
-    }
-  },
   "exports": {
+    "./bundle-skills": "./bundle-skills.mjs",
     "./app-skills": "./src/skills/app/index.ts",
     "./skills": "./src/skills/index.ts",
     "./cloud-skills": "./src/skills/cloud/index.ts",

@@ -1,3 +1,4 @@
+import "@repo/platform-protocol/bundle-skills";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
