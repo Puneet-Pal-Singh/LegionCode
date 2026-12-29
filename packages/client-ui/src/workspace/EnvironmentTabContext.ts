@@ -1,10 +1,14 @@
-import { createContext, useCallback, useRef, useState } from "react";
+import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { EnvironmentProject, EnvironmentTabOptions } from "./CloudEnvironments.js";
 
 export type Target = NonNullable<EnvironmentTabOptions["initial"]>;
 type Open = (target: Target) => boolean;
 type Panel = { scope: string; id: string; dirty: boolean; operation?: string };
+type Setup = { scope: string; id: string; config: HostedWorkspaceConfiguration; phase?: string };
 type Controller = {
+  setup?: Setup;
+  setSetup: (value?: Setup) => void;
   panel?: Panel;
   setPanel: (panel?: Panel) => void;
   publish: { current: (() => void) | null };
@@ -17,6 +21,7 @@ type Controller = {
 export const EnvironmentTabContext = createContext<Controller | null>(null);
 
 export function useEnvironmentController(project: EnvironmentProject | undefined, show?: () => void) {
+  const [setup, setSetup] = useState<Setup>();
   const [panel, setPanel] = useState<Panel>();
   const publish = useRef<(() => void) | null>(null);
   const opener = useRef<Open | null>(null);
@@ -27,6 +32,7 @@ export function useEnvironmentController(project: EnvironmentProject | undefined
   }, []);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   return project && show ? {
+    setup: setup?.scope === project.scopeKey ? setup : undefined, setSetup,
     project, register, revision, refresh, publish, setPanel, panel: panel?.scope === project.scopeKey ? panel : undefined,
     open: (target: Target) => {
       if (!opener.current?.(target)) return false;
@@ -34,4 +40,27 @@ export function useEnvironmentController(project: EnvironmentProject | undefined
       return true;
     },
   } : null;
+}
+
+export function useLiveSetup(environmentTab: Controller | null, project: EnvironmentProject,
+  sessionId: string | undefined, setupId: string | undefined, config: HostedWorkspaceConfiguration | undefined,
+  operation: string | undefined, snapshotId: string | null | undefined, automatic?: { id: string; workspaceId: string }) {
+  // Follow only the setup initiated here. A historical chat must never take
+  // focus, and closing the tab during a build should keep it closed.
+  const opened = useRef<string | undefined>(undefined);
+  const panel = environmentTab?.panel;
+  const setSetup = environmentTab?.setSetup;
+  const phase = operation ?? (automatic ? "inspect" : undefined);
+  useLayoutEffect(() => {
+    if (!setSetup || !config || !setupId || !sessionId) return;
+    setSetup({ scope: project.scopeKey, id: setupId, config, phase });
+    return () => setSetup(undefined);
+  }, [setSetup, config, setupId, sessionId, project.scopeKey, phase]);
+  useEffect(() => {
+    if (!automatic || !environmentTab || !sessionId || opened.current === sessionId ||
+        automatic.workspaceId !== project.workspaceId || automatic.id !== setupId || panel?.dirty ||
+        panel?.operation || !snapshotId || window.matchMedia("(max-width: 1023px)").matches) return;
+    if (environmentTab.open({ setupId, setupChat: true, useProjectDefault: false,
+      pin: { sessionId, snapshotId } })) opened.current = sessionId;
+  });
 }

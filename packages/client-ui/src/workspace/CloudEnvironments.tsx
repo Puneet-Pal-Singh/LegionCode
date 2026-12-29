@@ -5,7 +5,7 @@ import { beginAutomaticSetup, pendingSetup, takeSetup, canRetrySetup } from "./a
 import { publishEnvironment } from "./publishEnvironment.js";
 import { defaultEnvironmentAccess } from "./EnvironmentAccess.js";
 import { createPortal } from "react-dom";
-import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
+import { EnvironmentTabContext, useLiveSetup } from "./EnvironmentTabContext.js";
 import { useContext, useLayoutEffect, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, Cloud, Maximize2, Minimize2, Plus, Settings, X } from "lucide-react";
 import { AppServerClientError, type AppServerClient, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
@@ -88,6 +88,9 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   const settingsEditor = Boolean(inSettings && editor && !picking);
   const modal = !tab && !settingsEditor && Boolean(editor || manage);
   const initial = useRef(tab?.initial);
+  const live = tab?.initial?.setupChat && tab.initial.setupId === environmentTab?.setup?.id
+    ? environmentTab?.setup : undefined;
+  const liveConfig = live?.config;
   const [pin, setPin] = useState(tab?.initial?.pin);
   useLayoutEffect(() => {
     if (!modal || dialog.current?.open) return;
@@ -97,10 +100,17 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   useEffect(() => {
     let active = true;
     setError("");
-    void client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true }).then(result => {
+    const source = liveConfig ? Promise.resolve(liveConfig)
+      : client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true });
+    void source.then(result => {
       if (!active) return;
       if (result.workspaceId !== workspaceId || !result.catalog || !result.repository.providerRepoId) setError("Cloud environments are unavailable for this project.");
       else {
+        if (liveConfig && !initial.current) {
+          const saved = result.catalog.environments.find(item => item.id === tab?.initial?.setupId);
+          if (!saved || dirty || saving || editor?.id !== saved.id) return;
+          setEditor({ id: saved.id, initial: saved.draft, draft: saved.draft });
+        }
         setConfig(result);
         const target = initial.current;
         if (!target) return;
@@ -126,7 +136,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
       }
     }, () => { if (active) setError("Couldn’t load environments. Check your Cloud connection."); });
     return () => { active = false; };
-  }, [client, workspaceId, attempt, setupRevision]);
+  }, [client, workspaceId, attempt, setupRevision, liveConfig]);
   const catalog = config?.catalog;
   const current = config?.repository.providerRepoId ? {
     id: config.repository.providerRepoId, name: config.repository.name, owner: config.repository.owner,
@@ -164,10 +174,12 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   const setup = match?.matches ? match.entry : undefined;
   const panel = environmentTab?.panel;
   const editingSetup = Boolean(setup && panel?.id === setup.id && environmentTab?.project.workspaceId === workspaceId);
-  const canSave = Boolean(editor?.draft.name.trim() && editor.draft.repositories.length && !saving);
+  const canSave = Boolean(editor?.draft.name.trim() && editor.draft.repositories.length && !saving && !live?.phase);
   const sessionId = composer && !menu ? inspection?.sessionId : undefined;
   const automatic = pendingSetup(sessionId);
   const terminal = environmentTab?.project.terminal;
+  useLiveSetup(environmentTab, project, sessionId, setup?.id, config,
+    operation, checkout?.snapshotId, automatic);
   useEffect(() => {
     const messages = composer?.messages;
     if (!automatic || !sessionId || !setup || !catalog || !checkout || !messages ||
@@ -332,7 +344,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
       {saving && !editor && <SetupProgress operation={operation} />}
       {catalog && current && (editor ? <>
         <div className={sidebar && !settingsEditor ? "min-h-0 flex-1 overflow-auto p-5" : undefined}>
-        <fieldset disabled={saving} className="min-w-0 space-y-4">
+        <fieldset disabled={saving || !!live?.phase} className="min-w-0 space-y-4">
           {!picking && suggestion && <button type="button" className={secondary} onClick={() => {
             setEditor({ ...editor, draft: { ...editor.draft, ...suggestion } });
             setNotice("Review the proposed script and instructions before saving.");
@@ -350,7 +362,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
           sidebar ? "max-h-[40%] shrink-0 overflow-y-auto border-t border-white/10 p-3" : "mt-5"}>
         {sidebar && status}
         <div className="flex flex-wrap items-center justify-end gap-2">
-          {saving && <SetupProgress key={operation} operation={operation} />}
+          {(saving || live?.phase) && <SetupProgress operation={operation ?? live?.phase} />}
           {picking ? <>
             <span className="mr-auto text-zinc-400">{editor.draft.repositories.length || "None"} selected</span>
             <button type="button" className={secondary} disabled={saving} onClick={dismiss}>Cancel</button>
@@ -365,7 +377,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
             <button type="button" className={primary} disabled={!canSave || Boolean(entry && !dirty)}
               onClick={() => saveEditor("draft")}>Save</button>
           </> : <>
-            <span className="mr-auto min-w-0 flex-1 truncate text-zinc-400">{setupPanel ? (dirty ? "Unsaved changes" : "All changes saved") : updated && !dirty ? "No pending edits" :
+            <span className="mr-auto min-w-0 flex-1 truncate text-zinc-400">{setupPanel ? (dirty ? "Unsaved changes" : live?.phase ? "" : entry?.snapshot && JSON.stringify(entry.draft) === JSON.stringify(entry.published) ? "Environment published" : "All changes saved") : updated && !dirty ? "No pending edits" :
               entry ? "Started from " + editor.initial.name : "Private"}</span>
             {!setupPanel && (!updated || dirty) && <button type="button" className={secondary} disabled={!canSave}
               title="Build, verify and publish for future chats"
@@ -373,7 +385,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
               {entry ? "Update environment" : "Publish environment"}
             </button>}
             {tab && entry && <button type="button" className={primary}
-              disabled={Boolean(!pin || saving || dirty || !entry.snapshot || !entry.published || !supports(entry.published) || pin.snapshotId === entry.snapshot.id ||
+              disabled={Boolean(!pin || saving || live?.phase || dirty || !entry.snapshot || !entry.published || !supports(entry.published) || pin.snapshotId === entry.snapshot.id ||
                 JSON.stringify(entry.published) !== JSON.stringify(entry.draft))}
               onClick={() => setApplying(true)}>Apply to this chat</button>}
             {applying && entry && pin && <EnvironmentDialog title="Apply to this chat?" action="Apply" width={420}
@@ -430,7 +442,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
       </p> : <CloudSetupActions key={setup.id} entry={setup} messages={composer.messages}
       operation={operation ?? (editingSetup ? panel?.operation : undefined)}
       dirty={editingSetup && panel?.dirty} disabled={composer.disabled || saving}
-      retry={catalog && project.openSetup && !editingSetup && !setup.published && canRetrySetup(setup.draft, composer.messages)
+      retry={catalog && project.openSetup && !(editingSetup && panel?.dirty) && !setup.published && canRetrySetup(setup.draft, composer.messages)
         ? () => void save({ action: "save", id: setup.id, draft: setup.draft, revision: catalog.revision }, "retry")
         : undefined}
       publish={() => {
