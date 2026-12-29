@@ -4,7 +4,7 @@ export interface NativeExecutionOperation {
   original: Promise<unknown>;
   readonly transports: Set<Promise<unknown>>;
   dispatched: boolean;
-  receivedResult?: boolean;
+  ordinaryResultReceived?: boolean;
   cancelled?: boolean;
   closure: NativeCommandClosure | null;
 }
@@ -53,7 +53,7 @@ export class NativeExecutionLifetime {
     operation: NativeExecutionOperation,
     closure: NativeCommandClosure | null | undefined,
   ): void {
-    if (closure?.state === "settled") operation.closure = closure;
+    if (closure?.state === "settled") operation.closure ??= closure;
   }
 
   async awaitQuiescence(timeoutMs: number): Promise<boolean> {
@@ -71,7 +71,7 @@ export class NativeExecutionLifetime {
     }
     return [...this.operations].every(operation =>
       !operation.dispatched || operation.closure?.state === "settled" ||
-      (!operation.cancelled && operation.receivedResult === true));
+      (!operation.cancelled && operation.ordinaryResultReceived === true));
   }
 }
 
