@@ -5,7 +5,14 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
+  "imports": {
+    "#cloud-documents": {
+      "workerd": "./src/skills/cloud/worker.ts",
+      "default": "./src/skills/cloud/vite.ts"
+    }
+  },
   "exports": {
+    "./cloud-skills": "./src/skills/cloud/index.ts",
     ".": "./src/index.ts",
     "./protocol": "./src/protocol.ts",
     "./thread-inputs": "./src/thread-inputs/ThreadInputCommandService.ts",
