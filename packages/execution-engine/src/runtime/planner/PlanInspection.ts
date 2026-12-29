@@ -238,6 +238,8 @@ function selectPlanEvidence(
   const query = input.context.instructions.toLowerCase();
   const terms = [...new Set(query.match(/[\p{L}\p{N}_-]{4,}/gu))].slice(0, 64);
   const distinct = new Map<string, PlanObservation>();
+  const lastKey = new Map<string, string>();
+  let strongest: PlanObservation | undefined;
   for (const [index, result] of input.toolResults.entries()) {
     const call = calls.get(result.toolCallId);
     // Questions and child reports never count as checkout evidence.
@@ -247,30 +249,34 @@ function selectPlanEvidence(
     const source = observationSource(call, result, content);
     const path = "path" in source ? source.path : source.requestedPath;
     const key = JSON.stringify([source, content]);
-    if (distinct.has(key)) continue;
+    // Collapse unchanged retries, but keep a return to a previous outcome.
+    if (lastKey.get(path) === key) continue;
+    lastKey.set(path, key);
     const excerpt = content.slice(0, Math.max(160, 1460 - JSON.stringify(source).length - result.toolCallId.length));
     const lower = (path + "\n" + excerpt).toLowerCase();
     const named = path.length > 1 && query.includes(path.toLowerCase());
     const score = (named ? 100 : 0) + terms.filter(term => lower.includes(term)).length;
-    distinct.set(key, {
+    const observation = {
       index, score, path, status: source.status,
       text: JSON.stringify({ toolCallId: result.toolCallId, ...source, excerpt, excerptClipped: content.length > excerpt.length }),
-    });
+    };
+    if (!strongest || score > strongest.score) strongest = observation;
+    distinct.set(key, observation);
   }
-  const ranked = [...distinct.values()].sort((a, b) => b.score - a.score || a.index - b.index);
-  // Keep the best match and the latest distinct outcomes for that file.
-  // A changed read, a partial window and a failed retry can all matter.
-  const strongest = ranked[0];
   if (!strongest) return [];
+  // Keep the original best call and the last two distinct states, even
+  // when a file changes back and both reads have the same status.
+  const recent = [...distinct.values()].sort((a, b) => b.index - a.index);
+  const related = recent.filter(item => item.path === strongest.path);
   const latest = new Map<string, PlanObservation>();
-  if (strongest.path !== ".") {
-    for (const item of distinct.values()) {
-      if (item.path === strongest.path) latest.set(item.status, item);
-    }
+  for (const item of related) {
+    if (!latest.has(item.status)) latest.set(item.status, item);
   }
-  const selected = [...new Set([strongest, ...latest.values(), ...ranked])].slice(0, 6);
+  const ranked = recent.sort((a, b) => b.score - a.score || a.index - b.index);
+  const candidates = new Set([strongest, ...related.slice(0, 2), ...latest.values(), ...ranked]);
+  const selected = [...candidates].slice(0, 6);
   const evidence = selected.sort((a, b) => a.index - b.index).map(item => item.text);
-  if (distinct.size > selected.length)
-    evidence.push(`[${distinct.size - selected.length} additional observations omitted]`);
+  if (candidates.size > selected.length)
+    evidence.push(`[${candidates.size - selected.length} additional observations omitted]`);
   return evidence;
 }
