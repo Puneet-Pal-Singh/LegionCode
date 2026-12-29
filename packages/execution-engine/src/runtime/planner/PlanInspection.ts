@@ -14,6 +14,7 @@ import {
 } from "./PlanClarifications.js";
 import type { PlanRequestOptions } from "./PlannerService.js";
 import type { KernelAgenticProvider } from "../engine/KernelAgenticProvider.js";
+import { RuntimeWorkspaceScope } from "../engine/RuntimeWorkspaceScope.js";
 import { getCodingCoreToolRegistry } from "../tools/CodingToolRegistry.js";
 
 export function planTools(): Record<string, CoreTool> {
@@ -192,11 +193,18 @@ function readWindow(content: string, path: string, offset: number) {
   };
 }
 
-function observationSource(call: ToolCallItemContent, result: ToolResult, content: string) {
+function observationSource(
+  call: ToolCallItemContent, result: ToolResult, content: string, scope: RuntimeWorkspaceScope | null,
+) {
   const raw = result.output.metadata;
   const metadata = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  const path = typeof metadata.path === "string" ? metadata.path :
-    typeof call.input.path === "string" ? call.input.path : ".";
+  const requested = typeof call.input.path === "string" ? call.input.path : ".";
+  // Successful dispatch already reports its scoped path. Missing files passed
+  // the same scope check, but their failure receipts carry no tool metadata.
+  const dispatched = !result.failure && typeof metadata.path === "string" ? metadata.path : undefined;
+  const path = dispatched ?? (scope && (!result.failure || result.failure.code === "file_not_found")
+    ? scope.normalizeToolInput({ path: requested }).path : requested);
+  if (typeof path !== "string") throw new Error("Invalid Plan inspection path");
   const read = call.toolName === "read_file" && !result.failure;
   const offset = typeof call.input.offset === "number" ? call.input.offset : 0;
   const byteColumn = typeof call.input.byteColumn === "number" ? call.input.byteColumn : 0;
@@ -241,6 +249,11 @@ function selectPlanEvidence(
   calls: ReadonlyMap<string, ToolCallItemContent>,
 ): string[] {
   const query = input.context.instructions.toLowerCase();
+  const scope = input.workspace && new RuntimeWorkspaceScope({
+    runId: input.workspace.runId, workspaceId: input.workspace.workspaceId,
+    threadId: input.turn.threadId, turnId: input.turn.id, runAttemptId: input.runAttemptId,
+    root: input.workspace.filesystemRoot,
+  });
   const terms = [...new Set(query.match(/[\p{L}\p{N}_-]{4,}/gu))].slice(0, 64);
   const transitions: PlanObservation[] = [];
   const paths = new Map<string, {
@@ -255,7 +268,7 @@ function selectPlanEvidence(
     if (!call || !isPlanInspectionTool(call.toolName)) continue;
     const content = result.failure?.message ?? result.output.content;
     if (typeof content !== "string") continue;
-    const source = observationSource(call, result, content);
+    const source = observationSource(call, result, content, scope);
     const path = "path" in source ? source.path : source.requestedPath;
     const key = JSON.stringify([source, content]);
     // Collapse unchanged retries, but keep a return to a previous outcome.
@@ -265,9 +278,14 @@ function selectPlanEvidence(
     const lower = (path + "\n" + excerpt).toLowerCase();
     const named = path.length > 1 && query.includes(path.toLowerCase());
     const score = (named ? 100 : 0) + terms.filter(term => lower.includes(term)).length;
+    const requestedPath = result.failure && typeof call.input.path === "string" ? call.input.path : undefined;
     const observation = {
       index, score, path, named,
-      text: JSON.stringify({ toolCallId: result.toolCallId, ...source, excerpt, excerptClipped: content.length > excerpt.length }),
+      text: JSON.stringify({
+        toolCallId: result.toolCallId, ...source,
+        ...(requestedPath && requestedPath !== path && { requestedPath, workspaceRelativePath: path }),
+        excerpt, excerptClipped: content.length > excerpt.length,
+      }),
     };
     transitions.push(observation);
     paths.set(path, {
