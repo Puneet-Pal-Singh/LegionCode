@@ -165,7 +165,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     return () => document.removeEventListener("focusin", onFocus);
   }, [isOpen, isBranchOpen, dismissBranch, close]);
   const wasVisible = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (visible && !wasVisible.current) props.onOpen?.();
     wasVisible.current = visible;
   }, [visible, props.onOpen]);
@@ -365,15 +365,15 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
   const local = location.kind === "local";
   const inspector = useContext(InspectionContext);
   if (!local && inspector) {
-    const published = inspector.turnId && pullRequestResult?.status === "available" &&
+    const unpublished = inspector.turnId && pullRequestResult?.status === "available" &&
       pullRequestResult.sessionId === inspector.sessionId &&
-      pullRequestResult.pullRequests.some(pr => pr.publishedTurnId === inspector.turnId);
+      !pullRequestResult.pullRequests.some(pr => pr.publishedTurnId === inspector.turnId);
     return <InspectionMenu trigger={props.inspectionTrigger} close={props.onClose} branch={branch}>
       {openReview && <SummaryButton icon={<FileDiff size={16} />} label="Review changes" onClick={openReview}
         detail={showTotals ? <ChangeStats {...totals} /> : undefined} />}
       {repo && branchEnabled && <BranchAction repo={repo} branch={branch} onToggle={onOpenBranch}
         enabled expanded={props.isBranchOpen} readOnly={props.readOnlyBranch} triggerRef={props.branchTriggerRef} />}
-      {files.length > 0 && !published && <SummaryGitActions commit={onOpenCommit}
+      {files.length > 0 && unpublished && <SummaryGitActions commit={onOpenCommit}
         draft={inspector.reviewDraft && (() => { props.onClose(); inspector.reviewDraft?.(); })} />}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
