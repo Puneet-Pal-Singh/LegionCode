@@ -1,19 +1,21 @@
 import type { Thread } from "@repo/platform-protocol";
 
+export class WorktreeBlocked extends Error {}
+
 export type WorktreeOrigin = Pick<Thread, "workspaceId" | "id">;
 
 export function isWorktreeCommand(input: string) {
   return /^\s*\/worktree(?:\s|$)/i.test(input);
 }
 
-const sensitive = /(?:password|passwd|secret|token|api[ _-]?key|authorization|cookie|credentials?|private[ _-]?key|access[ _-]?key|bearer\s+|\.env\b|\.ssh\b|-----BEGIN|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|AIza|eyJ)[\w-]{8,}|:\/\/[^/\s]+@|[\w+/=-]{48,})/i;
+const sensitive = /(?:password|passwd|secret|token|api[ _-]?key|authorization|cookie|credentials?|private[ _-]?key|access[ _-]?key|session[ _-]?id|bearer\s+|\.env\b|\.ssh\b|-----BEGIN|(?:sk-|gh[pousr]_|github_pat_|glpat-|npm_|xox[baprs]-|AKIA|AIza|eyJ)[\w-]{8,}|:\/\/[^/\s]+@|[\w+/=-]{48,})/i;
 
 export function worktreeTask(input: string) {
   const task = /^\/worktree\s+([\s\S]+)$/.exec(input.trim())?.[1]?.trim();
   if (!task || task.length > 24000)
-    throw new Error("Use /worktree followed by a task of up to 24,000 characters.");
+    throw new WorktreeBlocked("Use /worktree followed by a task of up to 24,000 characters.");
   if (sensitive.test(task.normalize("NFKC")) || /[\p{Cf}]/u.test(task))
-    throw new Error("Remove sensitive or hidden text before creating a worktree task.");
+    throw new WorktreeBlocked("Remove sensitive or hidden text before creating a worktree task.");
   return task;
 }
 
@@ -60,7 +62,7 @@ async function transact(key: string, target?: string, action: "check" | "prepare
         }
       };
       tx.onabort = () => reject(tx.error);
-      tx.oncomplete = () => reason ? reject(new Error(reason)) : resolve();
+      tx.oncomplete = () => reason ? reject(new WorktreeBlocked(reason)) : resolve();
     });
   } finally {
     db.close();
