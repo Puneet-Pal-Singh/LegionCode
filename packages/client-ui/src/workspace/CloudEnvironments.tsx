@@ -29,7 +29,7 @@ export function publishedEnvironmentName(config: HostedWorkspaceConfiguration) {
 
 export type EnvironmentProject = {
   client: Pick<AppServerClient, "readHostedWorkspaceConfiguration" | "updateHostedWorkspaceConfiguration"> &
-    Partial<Pick<AppServerClient, "getRepositoryTree" | "getRepositoryContents" | "inspectCheckout" | "listRepositories" | "listHostedWorkspaces" | "selectHostedWorkspace">>;
+    Partial<Pick<AppServerClient, "inspectCheckout" | "listRepositories" | "listHostedWorkspaces" | "selectHostedWorkspace">>;
   workspaceId: string;
   scopeKey: string;
   sessionTitle?: string | null;

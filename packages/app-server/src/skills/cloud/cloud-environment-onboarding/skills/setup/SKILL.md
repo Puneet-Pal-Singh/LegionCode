@@ -13,7 +13,7 @@ Use read-only file tools. Inspect the project instructions, manifests, lockfiles
 
 Identify a reproducible installer for every root. Use pnpm for pnpm-lock.yaml, npm for package-lock.json, python for requirements.txt with wheels, go for go.mod, cargo for Cargo.lock, or static for a dependency-free checkout. Resolve conflicting lockfiles with the declared package manager and CI. If the evidence is ambiguous or unsupported, explain what is missing and omit the installer directive.
 
-Report the selection and evidence briefly. For a single pnpm workspace with a Vite React application, identify its relative project directory from its manifest, HTML and source. Include one plain line `Web: <directory>` only if it has a build script and a browser entry. Use a dot for the root. End with one plain line such as `Setup: pnpm, npm` listing only installer names in manifest order.
+Report the selection and evidence briefly. For a single pnpm workspace with a Vite React application, identify its relative project directory from its manifest, HTML and source. For a direct Vite build (optionally preceded by TypeScript), a single local module entry using createRoot and no prebuild or postbuild hooks, include a plain line `Web: <directory>`. Use a dot for the root or a path relative to the checkout without a leading slash. If the Web build is unsupported, say what remains unverified and omit that line. End with one plain line such as `Setup: pnpm, npm` listing only installer names in manifest order.
 
 LegionCode validates this selection, builds in isolation, checks fresh restore and rechecks all revisions before private publication. Leave installation and publication to the builder. Never report a passed check without a result.
 
