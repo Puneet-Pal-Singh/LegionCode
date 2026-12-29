@@ -162,6 +162,7 @@ export async function createManagedWorktree(binding: LocalWorkspaceExecutionBind
         });
         try {
           await git.createWorktree({ workspaceRoot: source, destinationRoot: target, baseCommitSha: operation.baseCommitSha,
+            ...(request.purpose === "delegate" ? { delegatedSourceBranch: binding.workspace.branch } : {}),
             branchName: "legioncode/worktree-" + operationId, detached: request.purpose !== "delegate" });
           await assertCurrent();
           await rename(pending, join(parent, "." + operationId + ".json"));

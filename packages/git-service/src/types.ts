@@ -93,6 +93,8 @@ export interface GitWorktreeListInput {
 export interface GitWorktreeCreateInput extends GitWorktreeListInput {
   readonly destinationRoot: string;
   readonly detached?: boolean;
+  /** Delegation requires a clean parent pinned to this branch (null for detached). */
+  readonly delegatedSourceBranch?: string | null;
   /** Full existing commit object ID, never a ref or commit-ish expression. */
   readonly baseCommitSha: string;
   readonly branchName: string;
