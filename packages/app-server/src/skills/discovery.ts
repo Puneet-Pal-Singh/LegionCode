@@ -46,6 +46,22 @@ export type SkillReaders = Record<"project" | "personal", LocalWorkspaceFileRead
 
 type Page = Awaited<ReturnType<LocalWorkspaceFileReader["listDirectory"]>>;
 
+// A native page can end before the last skill or its policy file. Finish
+// reading the directory before deciding whether to descend into it.
+async function skillDirectory(reader: LocalWorkspaceFileReader, path: string, signal: AbortSignal): Promise<Page> {
+  let page = await reader.listDirectory({ path, signal });
+  const entries = [...page.entries];
+  while (page.truncated && page.nextCursor && entries.length < localSkillLimits.discovered * 2) {
+    signal.throwIfAborted();
+    const next = await reader.listDirectory({ path, signal, cursor: page.nextCursor });
+    if (page.path !== path || next.path !== path || !next.entries.length || next.nextCursor === page.nextCursor)
+      throw new Error("Invalid skill directory page");
+    entries.push(...next.entries);
+    page = next;
+  }
+  return { ...page, entries };
+}
+
 export async function readSkill(readers: SkillReaders, location: SkillLocation, signal: AbortSignal, listed?: Page) {
   const { directory, file, scope, source } = location;
   if (scope === "app") return;
@@ -56,7 +72,7 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
       throw new Error("Invalid skill file");
     return new TextDecoder("utf-8", { fatal: true }).decode(file.content);
   };
-  const page = listed ?? await reader.listDirectory({ path: directory, signal });
+  const page = listed ?? await skillDirectory(reader, directory, signal);
   const md = page.entries.find(e => e.name === file);
   if (page.truncated || md?.kind !== "file" || md.bytes > 65536) return;
   const content = (await read(directory + "/" + file, 65536)).replaceAll("\r\n", "\n");
@@ -73,7 +89,7 @@ export async function readSkill(readers: SkillReaders, location: SkillLocation, 
   const agents = page.entries.find(e => e.name === "agents");
   if (file === "SKILL.md" && agents) {
     if (agents.kind !== "directory") return;
-    const files = await reader.listDirectory({ path: directory + "/agents", signal });
+    const files = await skillDirectory(reader, directory + "/agents", signal);
     const config = files.entries.find(e => e.name === "openai.yaml");
     if (files.truncated) return;
     if (config) {
@@ -98,7 +114,7 @@ export async function discoverSkills(readers: SkillReaders, signal: AbortSignal)
   const locations: { location: SkillLocation; page: Page }[] = [];
   let incomplete = false;
   for (const scope of ["project", "personal"] as const) {
-    let budget = 160;
+    let budget = localSkillLimits.discovered * 2;
     for (const [root, source] of roots) {
       if (scope === "project" && (source === "OpenCode config" || source === "System")) continue;
       const queue: Array<{ directory: string; depth: number }> = [{ directory: root, depth: 0 }];
@@ -107,7 +123,7 @@ export async function discoverSkills(readers: SkillReaders, signal: AbortSignal)
         if (--budget < 0 || locations.length >= localSkillLimits.discovered) { incomplete = true; break; }
         const { directory, depth } = queue.shift()!;
         try {
-          const page = await readers[scope].listDirectory({ path: directory, signal });
+          const page = await skillDirectory(readers[scope], directory, signal);
           incomplete ||= page.truncated;
           if (page.truncated || page.path !== directory) continue;
           if (page.entries.some(item => item.name === "SKILL.md")) {

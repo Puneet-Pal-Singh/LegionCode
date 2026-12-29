@@ -1,10 +1,8 @@
 import { appSkills } from "@repo/platform-protocol/app-skills";
 import { LocalWorkspaceGrantSchema } from "@repo/platform-protocol";
 import { z } from "zod";
-import { SkillBundle, SkillName } from "@repo/platform-protocol/skills";
-export { SkillBundle, SkillName };
-
-export const localSkillLimits = Object.freeze({ discovered: 128, installed: 64 });
+import { SkillBundle, SkillName, localSkillLimits } from "@repo/platform-protocol/skills";
+export { SkillBundle, SkillName, localSkillLimits };
 
 const EntryName = z.union([
   z.string().regex(/^\/?[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64),
@@ -15,7 +13,7 @@ const EntryName = z.union([
 ]);
 const scope = LocalWorkspaceGrantSchema.pick({ workspaceId: true, grantedAt: true });
 export const LocalSkillsParamsSchema = z.discriminatedUnion("action", [
-  scope.extend({ action: z.literal("inspect"), text: z.string().max(98304) }).strict(),
+  scope.extend({ action: z.literal("inspect"), text: z.string().max(localSkillLimits.importBytes).refine(text => new TextEncoder().encode(text).length <= localSkillLimits.importBytes) }).strict(),
   scope.extend({ action: z.literal("install"), bundle: SkillBundle }).strict(),
   scope.extend({ action: z.literal("remove"), id: SkillName }).strict(),
   scope.extend({ action: z.literal("list"), refresh: z.boolean().optional() }).strict(),
@@ -39,7 +37,7 @@ export const LocalSkillsResultSchema = z.object({
     enabled: z.boolean(),
   }).strict()).max(localSkillLimits.discovered + localSkillLimits.installed + appSkills.length),
   proposal: SkillBundle.optional(),
-  installed: z.array(z.object({ id: SkillName, names: z.array(EntryName).max(48) })).max(24).optional(),
+  installed: z.array(z.object({ id: SkillName, names: z.array(EntryName).max(localSkillLimits.installed) })).max(localSkillLimits.installed).optional(),
   incomplete: z.boolean(),
   preview: z.string().max(8192).optional(),
 }).strict();
