@@ -92,7 +92,7 @@ export const ReviewedGitRequestSchema = z.object({
 export type ReviewedGitRequest = z.infer<typeof ReviewedGitRequestSchema>;
 export const ReviewedGitReceiptSchema = z.object({ commitSha: oid, branchName: field }).strict();
 export const ReviewedGitRefusalSchema = z.object({
-  kind: z.literal("not_dispatched"),
+  kind: z.enum(["not_dispatched", "parent_changed"]),
   acknowledgment: z.string().regex(/^git_commit:[a-f0-9]{64}$/),
 }).strict();
 
