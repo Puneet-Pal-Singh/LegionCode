@@ -2,20 +2,25 @@ import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { z } from "zod";
 import {
+  CodexInventoryRequestSchema,
+  CodexInventorySchema,
+  matchesCodexInventory,
+  type CodexInventory,
+  type CodexInventoryRequest,
   HarnessServiceConnectSchema,
   HarnessServiceCapabilityRequestSchema,
   HarnessStartCommandSchema,
   fingerprintHarnessCommand,
   type HarnessSession,
 } from "@repo/worker-protocol";
-import { CodexDriver } from "@repo/harness-codex/server";
+import { CodexDriver, codexRuntime } from "@repo/harness-codex/server";
 import { createCloudHarnessAuthenticator } from "./authentication";
 import {
   CloudHarnessComposition,
   type CloudCodexInstanceOptions,
 } from "./composition";
 import { LinuxCodexPolicy, type CodexPlacement } from "./LinuxCodexPolicy";
-import { evidence, grant } from "../src/harness/ProtectedHarnessEvidence";
+import { evidence, grant, inventoryEvidence } from "../src/harness/ProtectedHarnessEvidence";
 import { CloudHarnessUnavailableError } from "../src/harness/CloudHarnessAvailability";
 
 const reservation = z
@@ -40,16 +45,33 @@ type Measurement = Omit<
  * selected key custody, exclusive checkout and native producer sealing.
  * Never build these authorities from request data or sandbox environment. */
 export interface ProtectedCodexOwner {
+  /** Independently resolve the authorized account revision and measure the
+   * installed runtime and supported models. Never echo caller assertions. */
+  inventory(scope: CodexInventoryRequest["scope"]): Promise<{
+    measurement: Measurement;
+    inventory: CodexInventory;
+  }>;
   probe(
     input: z.infer<typeof HarnessServiceCapabilityRequestSchema>,
   ): Promise<Measurement>;
   reserve(input: z.infer<typeof reservation>): Promise<{
     measurement: Measurement;
+    // Re-measured against the durable admission and selected key at reservation.
+    inventory: CodexInventory;
     placement: CodexPlacement;
     authority: Omit<Authority, "launchPolicy">;
     command: unknown;
     options: CloudCodexInstanceOptions;
   }>;
+}
+
+function qualifiedInventory(value: CodexInventory) {
+  const inventory = CodexInventorySchema.parse(value);
+  if (
+    inventory.runtimeVersion !== codexRuntime.version ||
+    inventory.protocolVersion !== codexRuntime.schemaSha256
+  ) throw new CloudHarnessUnavailableError();
+  return inventory;
 }
 
 /** One private host per lease. Only the authenticated service-binding ingress
@@ -80,6 +102,23 @@ export class ProtectedCodexBroker {
       .strict()
       .parse(JSON.parse(body.toString("utf8")));
     const requestDigest = createHash("sha256").update(body).digest("hex");
+    if (request.url === "/inventory" && !this.claimed) {
+      const input = CodexInventoryRequestSchema.parse(payload);
+      await LinuxCodexPolicy.assertPlatform();
+      const observed = await this.owner.inventory(input.scope);
+      const result = {
+        challenge: input.challenge,
+        inventory: qualifiedInventory(observed.inventory),
+      };
+      if (!matchesCodexInventory(input, result) || this.claimed)
+        throw new CloudHarnessUnavailableError();
+      return inventoryEvidence.parse({
+        ...observed.measurement,
+        challenge,
+        requestDigest,
+        result,
+      });
+    }
     if (request.url === "/probe") {
       const input = HarnessServiceCapabilityRequestSchema.parse(payload);
       if (
@@ -105,10 +144,21 @@ export class ProtectedCodexBroker {
       requestDigest,
     });
     const command = HarnessStartCommandSchema.parse(bound.command);
+    const inventory = qualifiedInventory(bound.inventory);
+    const { scope } = inventory;
     const { placement, options, authority } = bound;
     const launchPolicy = new LinuxCodexPolicy(placement);
     if (
       (await fingerprintHarnessCommand(command)) !== input.commandFingerprint ||
+      scope.userId !== input.connection.scope.userId ||
+      scope.workspaceId !== input.connection.scope.workspaceId ||
+      scope.environmentId !== command.selection.environmentId ||
+      scope.instanceId !== command.selection.instanceId ||
+      scope.connectionId !== command.selection.connectionId ||
+      scope.authOwnerGeneration !== command.selection.authOwnerGeneration ||
+      inventory.runtimeVersion !== command.selection.runtimeVersion ||
+      inventory.protocolVersion !== command.selection.protocolVersion ||
+      !inventory.modelIds.includes(command.selection.modelId) ||
       command.selection.harness !== "codex" ||
       command.mode !== "start" ||
       command.resumeSession ||

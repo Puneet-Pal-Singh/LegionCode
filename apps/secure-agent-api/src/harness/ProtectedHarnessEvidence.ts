@@ -1,3 +1,4 @@
+import { CodexInventoryResponseSchema } from "@repo/worker-protocol";
 import { z } from "zod";
 
 export const policyId = "perm_cloud_codex_workspace";
@@ -23,6 +24,10 @@ export const evidence = z
       .strict(),
   })
   .strict();
+export const inventoryEvidence = evidence.extend({
+  result: CodexInventoryResponseSchema,
+}).strict();
+
 export const grant = evidence
   .extend({
     credential: z.string().regex(/^[A-Za-z0-9_-]{43,256}$/),
