@@ -122,6 +122,11 @@ export class ProviderConfigService {
     return model ? this.projectReasoningOptions(model) : null;
   }
 
+  async writerAdmission(providerId: ProviderId): Promise<string | undefined> {
+    await this.ensureStorageReady();
+    return this.connectionService.admissionFor(providerId);
+  }
+
   async getConnections(): Promise<ProviderConnectionsResponse> {
     await this.ensureStorageReady();
     const connections = await this.connectionService.getConnections();

@@ -34,6 +34,13 @@ export class ProviderConnectionService {
     return this.resolveConnections({ includeCapabilities: true });
   }
 
+  // A writer discovery request concerns one provider. It must not enumerate
+  // other workspace accounts or return their configuration to the runtime.
+  async admissionFor(providerId: ProviderId): Promise<string | undefined> {
+    const connection = await this.resolveProviderConnection(providerId, { includeCapabilities: true });
+    return connection.status === "connected" ? connection.admissionId : undefined;
+  }
+
   private async resolveConnections(input: {
     includeCapabilities: boolean;
   }): Promise<ProviderConnection[]> {
