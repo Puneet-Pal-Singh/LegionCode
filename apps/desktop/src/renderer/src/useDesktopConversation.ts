@@ -398,7 +398,7 @@ export function useDesktopConversation(
       setMessagesContinuation(null);
       setLatestPage(true);
       setAfterCursor(null);
-      setNavigation((value) => ({ key: value.key + 1, intent: "latest" }));
+      // The outgoing prompt already scrolled to the end. Admission only refreshes history.
       setReload((value) => value + 1);
       pendingRequest.current = null;
       return true;
