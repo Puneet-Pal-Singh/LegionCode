@@ -79,5 +79,5 @@ export function useHostedSubmissionReceipt(owner: string | null, sessionId: stri
     : marker.state !== "stopped"
       ? "Delivery is still unconfirmed. Refresh saved history before sending another message."
       : "The previous message stopped before sending. No work was started for that message.";
-  return { slot, notice };
+  return { slot, notice, noticeDraftId: notice && marker?.state === "confirming" ? marker.clientMessageId : null };
 }
