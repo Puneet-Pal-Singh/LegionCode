@@ -10,6 +10,7 @@ import {
   CodingAgent,
   ReviewAgent,
   type LLMGateway,
+  type RuntimeExecutionService,
   type IAgent,
   type AgentType,
 } from "@legioncode/execution-engine/runtime";
@@ -46,14 +47,11 @@ export function resolveAgent(
     executionService ??
     new ExecutionService(env, sessionId, runId, userId, workspaceScope);
 
-  const runtimeExecutionService = {
-    execute: (
-      plugin: string,
-      action: string,
-      payloadData: Record<string, unknown>,
-      options?: Parameters<ExecutionService["execute"]>[3],
-    ) => resolvedExecutionService.execute(plugin, action, payloadData, options),
-  };
+  const runtimeExecutionService = Object.freeze({
+    execute: resolvedExecutionService.execute.bind(resolvedExecutionService),
+    awaitQuiescence: resolvedExecutionService.awaitQuiescence.bind(resolvedExecutionService),
+    ...(resolvedExecutionService.openWorker ? { openWorker: resolvedExecutionService.openWorker } : {}),
+  });
 
   const registry = buildAgentRegistry(llmGateway, runtimeExecutionService);
 
@@ -76,14 +74,7 @@ export function resolveAgent(
  */
 function buildAgentRegistry(
   llmGateway: LLMGateway,
-  runtimeExecutionService: {
-    execute: (
-      plugin: string,
-      action: string,
-      payloadData: Record<string, unknown>,
-      options?: Parameters<ExecutionService["execute"]>[3],
-    ) => Promise<unknown>;
-  },
+  runtimeExecutionService: RuntimeExecutionService,
 ): AgentRegistry {
   const registry = new AgentRegistry();
   registry.register(new CodingAgent(llmGateway, runtimeExecutionService));

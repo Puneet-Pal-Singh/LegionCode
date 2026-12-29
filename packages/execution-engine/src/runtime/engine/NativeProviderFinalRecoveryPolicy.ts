@@ -19,3 +19,9 @@ export function shouldRetryNativeFinalOnlyResponse(input: {
     !projectVisibleTranscriptText(input.responseParts).trim()
   );
 }
+
+// A provider can resolve with an error, even with visible partial content.
+export function invalidChildFinish(reason: string | undefined, toolCount: number) {
+  return reason === "error" || reason === "content-filter" ||
+    (!toolCount && (reason === "tool-calls" || reason === "tool_use"));
+}

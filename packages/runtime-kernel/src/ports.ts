@@ -53,7 +53,18 @@ export interface ContextAssemblyPort {
   }): Promise<RuntimeContext>;
 }
 
+const agentTools = new Set([
+  "review_worker_edit", "spawn_agents", "spawn_agent", "list_agents", "send_message", "followup_task",
+  "wait_agent", "interrupt_agent", "close_agent",
+]);
+
+export function isAgentTool(name: string) {
+  return agentTools.has(name);
+}
+
 export interface ProviderPort {
+  /** Fence background child operations before the parent leaves its execution loop. */
+  stopAgents?(): Promise<void>;
   generateNext(input: ProviderCallInput): Promise<ProviderStep>;
   /** Provider-only inference. Never dispatch this call to a workspace worker. */
   spawnAgents?(
@@ -121,6 +132,10 @@ export interface WorkerProtocolPort {
     toolCall: ToolCallItemContent;
     approval: WorkerToolApproval | null;
     signal?: AbortSignal;
+    /** Only the kernel sets this. Verification needs the actual command exit. */
+    awaitCommandExit?: boolean;
+    /** Host-only routing identity. Never sourced from model arguments. */
+    workerCheckout?: ObservedDelegation["delegationId"];
     /** Data only; runtime binds the active tool/attempt. UTF-8 admission is
      * limited to 16 KiB per delta and 64 KiB per tool; resolves after persistence. */
     onOutput?: (delta: string) => Promise<void>;

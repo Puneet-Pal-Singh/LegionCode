@@ -1,3 +1,4 @@
+export { WorkerShellCommandSchema, LOCAL_SUBAGENT_ROLES, isSubagentSource, LocalSubagentAssignmentSchema, type LocalSubagentAssignment, type LocalSubagentRole } from "./local-subagents.js";
 export * from "./cloud-inspector.js";
 export {
   MAX_WEB_SEARCH_RESULTS,
@@ -465,6 +466,11 @@ export {
   ContextCompactionPhaseSchema,
   CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
   ContextCompactionPayloadSchema,
+  InterruptSubagentParamsSchema,
+  SUBAGENT_MESSAGE_MAX_CHARS,
+  MessageSubagentParamsSchema,
+  InterruptSubagentResultSchema,
+  MessageSubagentResultSchema,
   TurnPermissionsParamsSchema,
   CompactTurnRequestSchema,
   TurnPermissionsResultSchema,
@@ -493,6 +499,10 @@ export {
   type UsageCostSnapshot,
   type ContextCompactionPhase,
   type ContextCompactionPayload,
+  type InterruptSubagentParams,
+  type MessageSubagentParams,
+  type InterruptSubagentResult,
+  type MessageSubagentResult,
   type TurnPermissionsParams,
   type CompactTurnRequest,
   type TurnPermissionsResult,

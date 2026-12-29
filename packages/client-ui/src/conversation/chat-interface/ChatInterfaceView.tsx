@@ -141,6 +141,7 @@ export interface ChatInterfaceViewProps {
   loadCompletedTurnFileDiff: (file: FileStatus) => Promise<DiffContent>;
   completedTurnReview: CompletedTurnReview;
   lifecycleProjection: LifecycleProjection | null;
+  renderSubagents?: (projection: LifecycleProjection, showActivity: boolean) => ReactNode;
   onUserMessageEdit?: (turnId: string, content: string) => Promise<boolean>;
   onCompact?: () => void;
   pendingWorkflow: boolean;
@@ -335,6 +336,7 @@ function Transcript(props: ChatInterfaceViewProps) {
                 projection={entry.projection}
                 turnDisclosure={disclosure(entry.projection, Boolean(entry.firstActivitySlice))}
                 precedingActivity={entry.precedingActivity}
+                showSubagents={entry.showSubagents}
                 live={false}
                 onArtifactOpen={props.onArtifactOpen}
               />
@@ -427,6 +429,9 @@ function TurnWorkflowEntry({
     : null;
   const isCurrentTurn = props.lifecycleProjection?.turnId === turnId;
   const terminal = entry.projection.terminal;
+  const subagents = entry.projection.nativeSubagentSpawnWorkerId
+    ? props.renderSubagents?.(entry.projection, entry.showSubagents !== false)
+    : null;
   // Web can already expose the current interruption next to its resume control.
   const snapshotNotice = isCurrentTurn && props.composerShowsResumeNotice && terminal?.state === "interrupted"
     ? null : workspaceSnapshotNotice(entry.projection);
@@ -490,6 +495,7 @@ function TurnWorkflowEntry({
         live={(isCurrentTurn || props.outgoingMessage?.stream === entry.projection) &&
           !props.lifecycleProjection?.recovery && props.continuation?.status !== "stopped"}
         activityStart={entry.activityStart}
+        showSubagents={entry.showSubagents}
         turnDisclosure={turnDisclosure}
         imageActivity={entry.processedAttachmentInput && (
           <WorkflowImageRow
@@ -499,6 +505,7 @@ function TurnWorkflowEntry({
         )}
         projection={entry.projection}
         onArtifactOpen={props.onArtifactOpen}
+        subagents={subagents}
       />
       {terminal?.state !== "completed" &&
       entry.projection.assistantText.trim() ? (

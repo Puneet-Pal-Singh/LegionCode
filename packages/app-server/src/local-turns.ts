@@ -70,6 +70,7 @@ import {
 export type LocalTurnExecutor = {
   turnPermissions?(change: TurnPermissionsParams["change"]): Promise<TurnPermissionsResult | null>;
   execute(admission: TurnAdmission): Promise<unknown>;
+  child?(turnId: TurnId): Pick<LocalTurnExecutor, "interrupt" | "resolveApproval" | "acceptThreadInputAttempt" | "supportsImageInput"> | undefined;
   /** Frozen admitted model capability; never rediscovered during Steer. */
   readonly supportsImageInput?: boolean;
   /** True only after physical quiescence and canonical terminal/capture settlement. */
@@ -144,7 +145,7 @@ export class LocalTurnService {
       lifecycleEvents: options.persistence.lifecycleEvents,
       threads: options.threads,
       resolveApproval: (turnId, approvalId, resolution) =>
-        this.requireExecutor(turnId).resolveApproval(
+        this.requireControl(turnId).resolveApproval(
           turnId,
           approvalId,
           resolution,
@@ -155,7 +156,7 @@ export class LocalTurnService {
       lifecycleEvents: options.persistence.lifecycleEvents,
       executor: {
         interrupt: (turnId, reason) =>
-          this.requireExecutor(turnId).interrupt(turnId, reason),
+          this.requireControl(turnId).interrupt(turnId, reason),
       },
     });
     this.resources = new LocalTurnResources({
@@ -264,7 +265,10 @@ export class LocalTurnService {
     if (admission.run.userId !== input.scope.userId || admission.run.workspaceId !== input.scope.workspaceId ||
         admission.run.threadId !== input.scope.threadId || admission.runAttemptId !== input.item.targetRunAttemptId)
       throw new AppServerOperationError(409, "conflict", "Steer target has changed");
-    const executor = this.requireExecutor(admission.turn.id);
+    // The durable inbox has already admitted this exact turn and attempt.
+    // A supervised child is owned by the parent resource lease.
+    const executor = this.resources.getExecutor(admission.turn.id) ?? this.resources.getChildExecutor(admission.turn.id);
+    if (!executor) throw new LocalInterruptionAttemptNotActiveError();
     if (input.item.mediaRefs.length && executor.supportsImageInput !== true)
       throw new AppServerOperationError(409, "conflict", "The admitted model does not support image input", "local_image_model_unsupported", false);
     if (!executor.acceptThreadInputAttempt) throw new AppServerOperationError(503, "server_unavailable", "The Native runtime does not accept input");
@@ -725,6 +729,12 @@ export class LocalTurnService {
 
   private requireExecutor(turnId: TurnId): LocalTurnExecutor {
     const executor = this.resources.getExecutor(turnId);
+    if (!executor) throw new LocalInterruptionAttemptNotActiveError();
+    return executor;
+  }
+
+  private requireControl(turnId: TurnId): Pick<LocalTurnExecutor, "interrupt" | "resolveApproval"> {
+    const executor = this.resources.getExecutor(turnId) ?? this.resources.getChildExecutor(turnId);
     if (!executor) throw new LocalInterruptionAttemptNotActiveError();
     return executor;
   }

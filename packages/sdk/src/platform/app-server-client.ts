@@ -1,3 +1,7 @@
+import { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema,
+  type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "@legioncode/app-server/protocol";
+import type { ReadLifecycleEventChunkRequest, ReadLifecycleEventChunkResponse } from "@repo/platform-protocol";
+import { LocalSubagentGraphParamsSchema, LocalSubagentRequestsParamsSchema, type LocalSubagentGraphParams, type LocalSubagentGraphResult, type LocalSubagentRequestsParams, type LocalSubagentRequestsResult } from "@legioncode/app-server/protocol";
 import type { LocalWorkspaceGitComparisonRefsResult } from "@legioncode/app-server/protocol";
 import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
@@ -108,6 +112,10 @@ import {
   type ReadTurnArtifactCommitResponse,
   type SubmitLifecycleApprovalRequest,
   type SubmitUserInputResponseRequest,
+  type InterruptSubagentParams,
+  type InterruptSubagentResult,
+  type MessageSubagentParams,
+  type MessageSubagentResult,
   type TurnPermissionsParams,
   type CompactTurnRequest,
   type TurnPermissionsResult,
@@ -280,10 +288,16 @@ export type AppServerClient = {
   removeThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.remove" }>): Promise<ThreadInputReceipt>;
   steerQueuedThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.steer" }>): Promise<ThreadInputReceipt>;
   startQueuedThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.start" }>): Promise<ThreadInputReceipt>;
+  readLocalSubagentGraph(params: LocalSubagentGraphParams): Promise<LocalSubagentGraphResult>;
+  readLocalSubagentRequests(params: LocalSubagentRequestsParams): Promise<LocalSubagentRequestsResult>;
+  replayLocalSubagentLifecycleEvents(params: LocalSubagentLifecycleEventsParams, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
+  readLocalSubagentLifecycleEventChunk(params: LocalSubagentLifecycleEventChunkParams, options?: { readonly signal?: AbortSignal }): Promise<ReadLifecycleEventChunkResponse>;
   replayLifecycleEvents(params: ReplayLifecycleEventsRequest, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+  messageSubagent(params: MessageSubagentParams): Promise<MessageSubagentResult>;
+  interruptSubagent(params: InterruptSubagentParams): Promise<InterruptSubagentResult>;
   turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
   compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
   getLatestEditArtifactReviewSource(params: { runId: string; sessionId?: string; identity: EditArtifactIdentity }): Promise<ArtifactReviewLookupResult>;
@@ -612,43 +626,49 @@ export function createAppServerClient(
     startQueuedThreadInput: (params) => request(options, {
       method: "thread/input/start", params,
     }, AppServerResultSchemas["thread/input/start"]),
+    readLocalSubagentGraph: (params) => request(options, {
+      method: "thread/subagentGraph", params: LocalSubagentGraphParamsSchema.parse(params),
+    }, AppServerResultSchemas["thread/subagentGraph"]),
+    readLocalSubagentRequests: (params) => request(options, {
+      method: "thread/subagentRequests", params: LocalSubagentRequestsParamsSchema.parse(params),
+    }, AppServerResultSchemas["thread/subagentRequests"]),
+    replayLocalSubagentLifecycleEvents: async (params, operationOptions) => {
+      const signal = operationOptions?.signal;
+      signal?.throwIfAborted();
+      const verified = LocalSubagentLifecycleEventsParamsSchema.parse(params);
+      const { workspaceId, threadId, runId, turnId, runAttemptId, child, afterSequence } = verified;
+      const scope = { workspaceId, threadId, runId, turnId, runAttemptId, child };
+      const method = "turn/subagentLifecycleEvents";
+      const result = await replayWithEventBytes(method, { turnId: scope.child.turnId, afterSequence },
+        () => request(options, { method, params: verified }, AppServerResultSchemas[method], signal),
+        ({ eventId, sha256, sequence, offset, limit }) => request(options, {
+          method: "turn/subagentLifecycleEventChunk", params: { ...scope, eventId, sha256, sequence, offset, limit },
+        }, AppServerResultSchemas["turn/subagentLifecycleEventChunk"], signal), signal);
+      if (result.events.some((event) => event.turnId !== scope.child.turnId ||
+          event.threadId !== scope.child.threadId || event.runAttemptId !== scope.child.runAttemptId))
+        throw invalidResponse(method, "Child lifecycle event did not match the requested scope");
+      return result;
+    },
+    readLocalSubagentLifecycleEventChunk: async (params, operationOptions) => {
+      const signal = operationOptions?.signal;
+      signal?.throwIfAborted();
+      const verified = LocalSubagentLifecycleEventChunkParamsSchema.parse(params);
+      const method = "turn/subagentLifecycleEventChunk";
+      const result = await request(options, { method, params: verified }, AppServerResultSchemas[method]);
+      signal?.throwIfAborted();
+      if (result.reference.turnId !== verified.child.turnId || result.reference.eventId !== verified.eventId ||
+          result.reference.sha256 !== verified.sha256 || result.reference.sequence !== verified.sequence ||
+          result.offset !== verified.offset || (verified.limit !== undefined && result.byteLength > verified.limit))
+        throw invalidResponse(method, "Child lifecycle chunk did not match the requested reference and range");
+      return result;
+    },
     replayLifecycleEvents: async (params, operationOptions) => {
       const signal = operationOptions?.signal;
       signal?.throwIfAborted();
       const verified = ReplayLifecycleEventsRequestSchema.parse(params);
-      try {
-        const result = await request(options, {
-          method: "turn/lifecycleEvents", params: verified,
-        }, AppServerResultSchemas["turn/lifecycleEvents"], signal);
-        signal?.throwIfAborted();
-        return result;
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (!(error instanceof AppServerClientError) || error.code !== "server_error" ||
-            error.method !== "turn/lifecycleEvents" || error.serverError?.statusCode !== 413 ||
-            !("operationCode" in error.serverError) ||
-            error.serverError.operationCode !== LIFECYCLE_EVENT_BYTE_READ_REQUIRED) throw error;
-        const metadata = LifecycleEventBytesRequiredMetadataSchema.safeParse(
-          "metadata" in error.serverError ? error.serverError.metadata : undefined,
-        );
-        if (!metadata.success || metadata.data.reference.turnId !== verified.turnId ||
-            metadata.data.reference.sequence !== (verified.afterSequence ?? 0) + 1) {
-          throw invalidResponse("turn/lifecycleEvents", "Canonical lifecycle byte reference did not match the replay cursor");
-        }
-        try {
-          const event = await readLifecycleEventBytes(metadata.data.reference, (chunk) => request(options, {
-            method: "turn/lifecycleEventChunk", params: chunk,
-          }, AppServerResultSchemas["turn/lifecycleEventChunk"], signal), { signal, backend: verified.backend });
-          signal?.throwIfAborted();
-          return { events: [event], nextSequence: event.sequence };
-        } catch (readError) {
-          signal?.throwIfAborted();
-          if (readError instanceof LifecycleEventBytesError) {
-            throw invalidResponse("turn/lifecycleEvents", readError.message);
-          }
-          throw readError;
-        }
-      }
+      return replayWithEventBytes("turn/lifecycleEvents", verified,
+        () => request(options, { method: "turn/lifecycleEvents", params: verified }, AppServerResultSchemas["turn/lifecycleEvents"], signal),
+        (chunk) => request(options, { method: "turn/lifecycleEventChunk", params: chunk }, AppServerResultSchemas["turn/lifecycleEventChunk"], signal), signal);
     },
     getTurnDiff: async (params) => request(options, {
       method: "turn/diff", params,
@@ -659,6 +679,21 @@ export function createAppServerClient(
     submitLifecycleApproval: async (params) => request(options, {
       method: "turn/approval", params,
     }, AppServerResultSchemas["turn/approval"]),
+    async messageSubagent(params) {
+      const method = "turn/messageSubagent";
+      const { workspaceId, sessionId, threadId, runId, turnId, runAttemptId, delegationId, messageId } = params;
+      const receipt = await request(options, { method, params }, AppServerResultSchemas[method]);
+      if (receipt.workspaceId !== workspaceId || receipt.sessionId !== sessionId ||
+          receipt.threadId !== threadId || receipt.runId !== runId || receipt.turnId !== turnId ||
+          receipt.runAttemptId !== runAttemptId || receipt.delegationId !== delegationId ||
+          receipt.childTurnId !== params.childTurnId || receipt.messageId !== messageId) {
+        throw invalidResponse(method, "Subagent message receipt does not match the request");
+      }
+      return receipt;
+    },
+    interruptSubagent: (params) => request(options, {
+      method: "turn/interruptSubagent", params,
+    }, AppServerResultSchemas["turn/interruptSubagent"]),
     turnPermissions: async (params) => request(options, {
       method: "turn/permissions", params,
     }, AppServerResultSchemas["turn/permissions"]),
@@ -986,6 +1021,41 @@ async function requestGitMutation<Schema extends z.ZodTypeAny>(
       code.data,
       metadata.success ? metadata.data : undefined,
     );
+  }
+}
+
+async function replayWithEventBytes(
+  method: "turn/lifecycleEvents" | "turn/subagentLifecycleEvents",
+  cursor: ReplayLifecycleEventsRequest,
+  readPage: () => Promise<ReplayLifecycleEventsResponse>,
+  readChunk: (params: ReadLifecycleEventChunkRequest) => Promise<ReadLifecycleEventChunkResponse>,
+  signal?: AbortSignal,
+): Promise<ReplayLifecycleEventsResponse> {
+  try {
+    const result = await readPage();
+    signal?.throwIfAborted();
+    return result;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!(error instanceof AppServerClientError) || error.code !== "server_error" ||
+        error.method !== method || error.serverError?.statusCode !== 413 ||
+        !("operationCode" in error.serverError) ||
+        error.serverError.operationCode !== LIFECYCLE_EVENT_BYTE_READ_REQUIRED) throw error;
+    const metadata = LifecycleEventBytesRequiredMetadataSchema.safeParse(
+      "metadata" in error.serverError ? error.serverError.metadata : undefined,
+    );
+    if (!metadata.success || metadata.data.reference.turnId !== cursor.turnId ||
+        metadata.data.reference.sequence !== (cursor.afterSequence ?? 0) + 1)
+      throw invalidResponse(method, "Canonical lifecycle byte reference did not match the replay cursor");
+    try {
+      const event = await readLifecycleEventBytes(metadata.data.reference, readChunk, { signal, backend: cursor.backend });
+      signal?.throwIfAborted();
+      return { events: [event], nextSequence: event.sequence };
+    } catch (readError) {
+      signal?.throwIfAborted();
+      if (readError instanceof LifecycleEventBytesError) throw invalidResponse(method, readError.message);
+      throw readError;
+    }
   }
 }
 

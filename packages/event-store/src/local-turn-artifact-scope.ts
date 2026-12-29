@@ -9,3 +9,4 @@ export const LocalTurnArtifactScopeSchema = z.object({
   turnId: TurnIdSchema,
   runAttemptId: RunAttemptIdSchema,
 }).strict();
+export type LocalTurnArtifactScope = z.infer<typeof LocalTurnArtifactScopeSchema>;

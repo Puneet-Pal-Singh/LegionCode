@@ -21,6 +21,7 @@ export class TaskCheckoutRunLifecycle {
     private readonly checkoutId: TaskCheckout["checkoutId"],
     private readonly settlement: TaskCheckoutSettlementPort,
     private readonly executionSession: SecureExecutionSessionPort,
+    private readonly workers?: { drain(): Promise<void> },
   ) {}
 
   get retainedForReview(): boolean {
@@ -35,6 +36,9 @@ export class TaskCheckoutRunLifecycle {
     if (this.settled) {
       throw new Error("Task checkout has already settled");
     }
+    // Close even an uncollected worker before the parent can be retained.
+    // A rejected drain cannot attest successful parent resource settlement.
+    const [drain] = await Promise.allSettled([this.workers?.drain()]);
     const checkout = await this.settlement.settleExecution(
       this.checkoutId,
       outcome,
@@ -42,11 +46,15 @@ export class TaskCheckoutRunLifecycle {
     this.settled = true;
     this.retainedUntilLeaseExpiry =
       outcome.status === "settled" && checkout.status === "settled";
+    if (drain?.status === "rejected") throw drain.reason;
     return checkout;
   }
 
   async release(): Promise<void> {
-    if (this.settled && this.retainedUntilLeaseExpiry) return;
-    await this.executionSession.release();
+    try {
+      await this.workers?.drain();
+    } finally {
+      if (!this.retainedUntilLeaseExpiry) await this.executionSession.release();
+    }
   }
 }

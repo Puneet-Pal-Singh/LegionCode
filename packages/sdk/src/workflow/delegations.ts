@@ -1,51 +1,154 @@
 import type { LifecycleEvent, ObservedDelegation } from "@repo/platform-protocol";
 
-export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply">> {
+interface WorkerActivity {
+  readonly kind: "started" | "followup" | "message" | "completed" | "failed" | "interrupted";
+  readonly at: string;
+  readonly sequence?: number;
+  readonly count?: number;
+}
+
+export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply" | "inspection" | "messagesApplied" | "workerAction">> {
   readonly runAttemptId: LifecycleEvent["runAttemptId"];
+  readonly firstSequence?: number;
   readonly firstObservedAt: string;
   readonly lastObservedAt: string;
   readonly lastSequence: number;
-  readonly replies: readonly NonNullable<ObservedDelegation["reportedReply"]>[];
-  readonly omittedReplyCount: number;
-  readonly recentReplyIds: readonly string[];
+  readonly replies: readonly (NonNullable<ObservedDelegation["reportedReply"]> & {
+    readonly createdAt?: string;
+    readonly startedAt?: string;
+    readonly settledAt?: string;
+    readonly inspections?: WorkflowDelegation["inspections"];
+    readonly childTurnId?: string;
+    readonly cloudTask?: string;
+  })[];
+  readonly inspections?: readonly NonNullable<ObservedDelegation["inspection" | "workerAction"]>[];
+  readonly unsuccessfulTasks?: readonly {
+    readonly childTurnId: string;
+    readonly task: string;
+    readonly status: "failed" | "interrupted";
+    readonly inspections: WorkflowDelegation["inspections"];
+  }[];
+  readonly retiredChildTurnIds?: readonly string[];
+  readonly attemptEnded?: boolean;
   readonly parentEnded?: boolean;
+  readonly recentReplyIds?: readonly string[];
+  readonly omittedReplies?: number;
+  readonly activity?: readonly WorkerActivity[];
+  readonly activityTruncated?: boolean;
 }
 
 const replyLimit = 16;
-// Keep replay protection beyond the visible window without retaining reply text.
-const replyIdLimit = 256;
+const activityLimit = 64;
+
+function appendActivity(previous: WorkflowDelegation | undefined, event: LifecycleEvent,
+  kind: WorkerActivity["kind"], count?: number) {
+  const activity = previous?.activity ?? [];
+  return {
+    activity: [...activity, { kind, at: event.createdAt, sequence: event.sequence, count }].slice(-activityLimit),
+    activityTruncated: previous?.activityTruncated || activity.length >= activityLimit,
+  };
+}
 
 function unfinished(status: WorkflowDelegation["status"]) {
   return status === "working" || status === "unknown";
+}
+
+function closeInspections(history: WorkflowDelegation["inspections"]) {
+  return history?.map(item => item.state === "running"
+    ? { ...item, state: "interrupted" as const } : item);
 }
 
 export function observeDelegation(
   reports: readonly WorkflowDelegation[] = [],
   event: Extract<LifecycleEvent, { type: "delegation.observed" }>,
 ): readonly WorkflowDelegation[] {
-  const { reportedReply, ...data } = event.payload;
+  const { reportedReply, inspection: read, workerAction, messagesApplied, ...data } = event.payload;
+  const inspection = workerAction ?? read;
   const previous = reports.find(report => report.runAttemptId === event.runAttemptId &&
     report.delegationId === data.delegationId);
   if (previous && previous.lastSequence >= event.sequence) return reports;
 
+  if (previous?.attemptEnded || previous?.parentEnded) return reports;
+  if (previous && (previous.provider !== data.provider || previous.parentDelegationId !== data.parentDelegationId ||
+      previous.providerChildId !== data.providerChildId)) return reports;
+
+  // Retain retired identities in the projection so a delayed start cannot
+  // resurrect an earlier turn after replay or a reconnect.
+  const { childTurnId, childTurnStarted } = data;
+  const retired = previous?.retiredChildTurnIds ?? [];
+  if (childTurnStarted) {
+    if (!childTurnId || data.status !== "working" ||
+        childTurnId === previous?.childTurnId || retired.includes(childTurnId)) return reports;
+  } else if (previous) {
+    // The first scoped observation can arrive before a start notification.
+    // It may identify an unfinished worker, never replace a known turn.
+    if (previous.childTurnId !== childTurnId &&
+        (previous.childTurnId !== undefined || !unfinished(previous.status))) return reports;
+    if (!unfinished(previous.status) && previous.status !== data.status) return reports;
+  }
+
   const replies = previous?.replies ?? [];
-  const recentReplyIds = previous?.recentReplyIds ?? [];
-  const reply = reportedReply && !recentReplyIds.includes(reportedReply.id) ? reportedReply : undefined;
+  // Providers can reuse an item ID across turns (native uses the worker ID).
+  // Scope only the projected key, keeping the canonical payload intact.
+  const observedAt = previous && !childTurnStarted && !unfinished(previous.status)
+    ? previous.lastObservedAt : event.createdAt;
+  const reply = reportedReply && childTurnId
+    ? { ...reportedReply, createdAt: event.createdAt, childTurnId, cloudTask: data.cloudTask ?? previous?.cloudTask,
+        settledAt: !unfinished(data.status) ? observedAt : undefined,
+        startedAt: previous?.childTurnId === childTurnId ? previous.firstObservedAt : undefined,
+        inspections: data.provider === "native" ? closeInspections(previous?.inspections) : undefined,
+        id: JSON.stringify([childTurnId, reportedReply.id]) }
+    : reportedReply && { ...reportedReply, createdAt: event.createdAt };
+  const recent = previous?.recentReplyIds ?? replies.map(item => item.id);
+  const appendReply = reply && !recent.includes(reply.id);
+  const history = childTurnStarted ? [] : previous?.inspections ?? [];
+  const inspections = !inspection ? history : history.some(item => item.id === inspection.id)
+    ? history.map(item => item.id === inspection.id && item.state === "running" ? inspection : item)
+    : [...history, inspection].slice(-16);
+  const status = previous && data.status === "unknown"
+    ? previous.status : data.status;
+  // Record accepted transitions only. Previews, inspection updates and
+  // duplicate provider snapshots must never create another start or finish.
+  let historyUpdate = { activity: previous?.activity, activityTruncated: previous?.activityTruncated };
+  if (messagesApplied) {
+    historyUpdate = appendActivity(previous, event, "message", messagesApplied);
+  } else if (childTurnStarted && (previous?.childTurnId || (previous && !unfinished(previous.status)))) {
+    historyUpdate = appendActivity(previous, event, "followup");
+  } else if (status !== "unknown" && status !== previous?.status) {
+    historyUpdate = appendActivity(previous, event, status === "working" ? "started" : status);
+  }
+  let unsuccessfulTasks = previous?.unsuccessfulTasks;
+  if (childTurnStarted && previous?.childTurnId && previous.cloudTask &&
+      (previous.status === "failed" || previous.status === "interrupted")) {
+    unsuccessfulTasks = [...(unsuccessfulTasks ?? []), {
+      childTurnId: previous.childTurnId, task: previous.cloudTask, status: previous.status,
+      inspections: closeInspections(previous.inspections),
+    } as const].slice(-replyLimit);
+  }
   const report: WorkflowDelegation = {
+    unsuccessfulTasks,
+    ...historyUpdate,
     ...data,
     runAttemptId: event.runAttemptId,
-    firstObservedAt: previous?.firstObservedAt ?? event.createdAt,
-    lastObservedAt: event.createdAt,
+    firstSequence: previous?.firstSequence ?? event.sequence,
+    firstObservedAt: childTurnStarted ? event.createdAt : previous?.firstObservedAt ?? event.createdAt,
+    // A repeated terminal snapshot can carry a late reply, but cannot extend
+    // the time spent working on an already settled assignment.
+    lastObservedAt: observedAt,
     lastSequence: event.sequence,
-    status: previous && (!unfinished(previous.status) || data.status === "unknown")
-      ? previous.status : data.status,
+    status,
+    retiredChildTurnIds: childTurnStarted && previous?.childTurnId
+      ? [...retired, previous.childTurnId] : retired,
+    cloudTask: childTurnStarted ? data.cloudTask : previous?.cloudTask ?? data.cloudTask,
+    reportedAgentNickname: data.reportedAgentNickname ?? previous?.reportedAgentNickname,
+    reportedAgentRole: data.reportedAgentRole ?? previous?.reportedAgentRole,
+    inspections: unfinished(status) ? inspections : closeInspections(inspections),
     reportedModel: data.reportedModel ?? previous?.reportedModel ?? null,
     reportedAgentPath: data.reportedAgentPath ?? previous?.reportedAgentPath,
     reportedReasoningEffort: data.reportedReasoningEffort ?? previous?.reportedReasoningEffort,
-    replies: reply ? [...replies, reply].slice(-replyLimit) : replies,
-    recentReplyIds: reply ? [...recentReplyIds, reply.id].slice(-replyIdLimit) : recentReplyIds,
-    omittedReplyCount: (previous?.omittedReplyCount ?? 0) + (reply && replies.length === replyLimit ? 1 : 0),
-    ...(previous?.parentEnded && { parentEnded: true }),
+    recentReplyIds: appendReply ? [...recent, reply.id].slice(-256) : recent,
+    omittedReplies: (previous?.omittedReplies ?? 0) + (appendReply && replies.length === replyLimit ? 1 : 0),
+    replies: appendReply ? [...replies, reply].slice(-replyLimit) : replies,
   };
   return previous ? reports.map(item => item === previous ? report : item) : [...reports, report];
 }
@@ -55,9 +158,11 @@ export function endDelegations(
   event: LifecycleEvent,
   attemptOnly = false,
 ): readonly WorkflowDelegation[] | undefined {
-  return reports?.map(report =>
-    unfinished(report.status) && (!attemptOnly || report.runAttemptId === event.runAttemptId)
-      ? { ...report, status: "interrupted", parentEnded: true,
-          lastObservedAt: event.createdAt, lastSequence: event.sequence }
-      : report);
+  return reports?.map(report => {
+    if (report.attemptEnded || (attemptOnly && report.runAttemptId !== event.runAttemptId)) return report;
+    if (!unfinished(report.status)) return { ...report, attemptEnded: true };
+    return { ...report, ...appendActivity(report, event, "interrupted"), cloudPreview: undefined, status: "interrupted", parentEnded: true, attemptEnded: true,
+      inspections: closeInspections(report.inspections),
+      lastObservedAt: event.createdAt, lastSequence: event.sequence };
+  });
 }

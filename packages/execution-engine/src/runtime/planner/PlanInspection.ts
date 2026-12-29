@@ -3,6 +3,7 @@ import type { CoreMessage, CoreTool } from "ai";
 import {
   PLAN_INSPECTION_TOOLS,
   isPlanInspectionTool,
+  isAgentTool,
 } from "@repo/runtime-kernel/ports";
 import { RuntimeKernelError, type ProviderPort } from "@repo/runtime-kernel";
 import { parseNativeQuestions } from "../tools/NativeQuestionTool.js";
@@ -71,6 +72,7 @@ export function structuredPlanProvider(
   const questions: PlanQuestion[] = [];
   const calls = new Map<string, ToolCallItemContent>();
   return {
+    stopAgents: () => inspector.stopAgents(),
     spawnAgents: inspector.spawnAgents.bind(inspector),
     enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
     hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),
@@ -96,7 +98,7 @@ export function structuredPlanProvider(
           throw new RuntimeKernelError("invalid_tool_input", "Unexpected Plan question form.");
         } else if (isPlanInspectionTool(toolName)) {
           calls.set(step.content.toolCallId, step.content);
-        } else if (toolName !== "spawn_agents") {
+        } else if (!isAgentTool(toolName)) {
           throw new RuntimeKernelError("tool_policy_denied", "Tool unavailable in Plan.");
         }
         // Child reports inform the inspector but are never checkout evidence.

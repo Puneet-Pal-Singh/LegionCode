@@ -6,11 +6,14 @@ import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
+  toPublicProtocolError,
   TurnAdmissionSchema,
   LocalTurnConfigurationSchema,
   TurnWorkspaceSnapshotSchema,
   type TurnAdmission,
 } from "@repo/platform-protocol";
+import { assertLocalToolAuthorized } from "@legioncode/execution-engine/runtime/desktop/LocalToolApproval";
+import { BASH_TOOL_INPUT_SCHEMA, EDIT_FILE_TOOL_INPUT_SCHEMA } from "@legioncode/execution-engine/runtime/tools/CodingToolRegistry";
 import { LocalGuardedFileWorker } from "@legioncode/execution-engine/runtime/desktop/LocalGuardedFileWorker";
 import { LocalHostCommandWorker } from "@legioncode/execution-engine/runtime/desktop/LocalHostCommandWorker";
 import type { MacHostBrokerClient } from "@legioncode/execution-engine/runtime/desktop/MacHostBrokerClient";
@@ -25,6 +28,7 @@ import { getCodingCoreToolRegistry } from "@legioncode/execution-engine/runtime/
 import type { LocalTurnAttemptIdentity } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import { LocalTurnPreparationFailure } from "@legioncode/execution-engine/runtime/desktop/LocalTurnPreparationFailure";
 import type {
+  LocalCapturedDelegation,
   LocalTurnExecutionCapability,
   LocalQuiescentWorker,
 } from "@legioncode/execution-engine/runtime/desktop/LocalTurnExecutionCapability";
@@ -114,6 +118,7 @@ export function createLocalCapturedExecutionCapability(
       binding: LocalWorkspaceExecutionBinding,
       signal: AbortSignal,
       toolAuthorization: ToolAuthorizationPort,
+      delegation?: LocalCapturedDelegation,
     ) {
       if (!toolAuthorization?.authorize) {
         throw new Error("Captured file execution requires the canonical tool authorizer");
@@ -270,6 +275,10 @@ export function createLocalCapturedExecutionCapability(
           signal: activeSignal,
           assertCurrent: assertActive,
         };
+        delegation?.prepare({ attempt, binding: workerBinding, reader: {
+          readFile: filesystem.readFile.bind(filesystem),
+          listDirectory: filesystem.listDirectory.bind(filesystem),
+        } });
         const reader = new LocalReadOnlyToolWorker(
           createNativeReadExecutionService({
             attempt,
@@ -278,7 +287,7 @@ export function createLocalCapturedExecutionCapability(
             readWindow: filesystem.readWindow.bind(filesystem),
             listDirectory: filesystem.listDirectory.bind(filesystem),
           }),
-          attempt.threadId,
+          attempt.threadId, undefined, undefined, delegation?.execute,
         );
         const files = new LocalGuardedFileWorker({
           admission,
@@ -347,9 +356,28 @@ export function createLocalCapturedExecutionCapability(
           ) {
             const blocked = sessions.guard(tool.toolCall.toolName);
             if (blocked) return Promise.resolve(blocked);
+            if (tool.workerCheckout !== undefined) {
+              const shell = Boolean(hostBroker) && tool.toolCall.toolName === "bash";
+              if (!delegation || (!shell && tool.toolCall.toolName !== "edit_file"))
+                throw new Error("Unsupported private worker operation");
+              return assertLocalToolAuthorized({
+                admission, toolAuthorization, input: tool, schema: shell ? BASH_TOOL_INPUT_SCHEMA : EDIT_FILE_TOOL_INPUT_SCHEMA,
+                lifecycleEvents: options.persistence.lifecycleEvents,
+              }).then(async () => {
+                await assertMutationReady(attempt);
+                return delegation.execute(tool);
+              }).catch(() => {
+                if (activeSignal.aborted || tool.signal?.aborted)
+                  return { kind: "cancelled" as const, reason: "Private action cancelled" };
+                return { kind: "failed" as const, disposition: "recoverable" as const,
+                  failure: toPublicProtocolError({ code: "policy_denied" }) };
+              });
+            }
             switch (tool.toolCall.toolName) {
               case "shell_session":
                 return sessions.control(tool);
+              case "subagent_spawn":
+              case "subagent_wait":
               case "read_file":
               case "list_files":
               case "grep":
@@ -422,6 +450,7 @@ export function createLocalCapturedExecutionCapability(
         );
         return {
           worker,
+          supportsDelegation: Boolean(delegation),
           async proveStartCapture(identity) {
             const request = { turnId: attempt.turnId, timeoutMs: 500 };
             const closed = await Promise.all(

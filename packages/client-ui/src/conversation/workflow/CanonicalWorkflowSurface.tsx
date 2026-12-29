@@ -10,11 +10,14 @@ import {
 import { useDevicePreference } from "../../settings/devicePreferences.js";
 import { settledEdits, WorkflowEdits } from "./workflowEdits.js";
 import { AttachedPullRequest } from "./ToolCallInspector.js";
+import { type LifecycleProjection } from "@legioncode/sdk";
+import { useSubagentWorkspace } from "./SubagentWorkspace.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
 import {
   formatTurnDuration,
   resolveWorkflowTitle,
+  withoutSubagentTools,
 } from "./workflowPresentation.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
@@ -27,38 +30,67 @@ export interface TurnDisclosure {
 interface CanonicalWorkflowSurfaceProps {
   turnDisclosure?: TurnDisclosure;
   precedingActivity?: TurnWorkflowProjection["items"];
-  projection: TurnWorkflowProjection;
+  projection: TurnWorkflowProjection & Partial<Pick<LifecycleProjection, "runtimeAttempt">>;
+  subagents?: ReactNode;
+  showSubagents?: boolean;
   activityStart?: number;
   live: boolean;
   imageActivity?: ReactNode;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
+// Only Native turns subscribe to their inspector's accepted graph. The graph
+// stays mounted when collapsed so the count follows the same attempt as the tab.
+function NativeWorkflowTitle({ projection, duration, attemptId }: {
+  projection: TurnWorkflowProjection;
+  duration: string;
+  attemptId: string;
+}) {
+  const count = useSubagentWorkspace()?.agents.filter(agent => agent.attemptId === attemptId).length;
+  return resolveWorkflowTitle(projection, duration, count);
+}
+
+// Keep the local graph, commands and drafts mounted under the stable workflow
+// key. Only the inline activity moves into its pre-steer segment.
+function EarlierLocalActivity({ attempt }: { attempt: string }) {
+  const agents = useSubagentWorkspace()?.agents.filter(agent => agent.attemptId === attempt && agent.detail);
+  return agents?.length ? <SubagentActivity agents={agents} /> : null;
+}
+
 export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   projection,
+  subagents,
   activityStart = 0,
   turnDisclosure,
   precedingActivity,
+  showSubagents = !precedingActivity,
   live,
   imageActivity,
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
-  const agents = useSubagents(projection.turnId, precedingActivity ? undefined : projection.delegations);
+  const agents = useSubagents(projection.turnId, showSubagents ? projection.delegations : undefined);
+  const local = precedingActivity && showSubagents && projection.nativeSubagentSpawnWorkerId && projection.runtimeAttempt
+    ? <EarlierLocalActivity attempt={projection.runtimeAttempt.runAttemptId} /> : subagents;
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [override, setOverride] = useState<boolean>();
   const expanded = turnDisclosure?.expanded ?? override ?? expandWorkflow;
+  const hideControls = Boolean(projection.nativeSubagentSpawnWorkerId && (subagents || precedingActivity));
   const items = precedingActivity ?? projection.items;
   const edits = useMemo(() => settledEdits(projection), [projection]);
   const activity = useMemo(() => {
-    if (!edits?.size) return groupToolActivity(items, activityStart);
-    return groupToolActivity(items.slice(activityStart).filter(item => {
+    if (!edits?.size && !hideControls) return groupToolActivity(items, activityStart);
+    const slice = items.slice(activityStart);
+    const visible = hideControls ? withoutSubagentTools(slice) : slice;
+    if (!edits?.size) return groupToolActivity(visible);
+    return groupToolActivity(visible.filter(item => {
       const edit = edits.get(item.itemId);
       return !edit || edit.operations[0]?.itemId === item.itemId;
     }));
-  }, [items, activityStart, edits]);
+  }, [items, activityStart, edits, hideControls]);
   const hasTools = Boolean(terminal) && projection.items.some(isCollapsibleOperation);
-  const collapsible = Boolean(terminal && (hasTools || terminal.state !== "completed"));
+  const hasAgents = Boolean(subagents || projection.nativeSubagentSpawnWorkerId || projection.delegations?.length);
+  const collapsible = Boolean(terminal && (hasTools || hasAgents || terminal.state !== "completed"));
   const showSummary = collapsible && (!turnDisclosure || turnDisclosure.first);
   // Preserve the discussion when work is folded, including the assistant
   // update that led to each steer. Leave the final answer to its own surface.
@@ -69,6 +101,16 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         (item.kind === "user_input_request" && item.request?.state === "answered"))));
   }, [activity, precedingActivity]);
   const segments = !collapsible || expanded ? activity : visible;
+  // Keep the group where delegation began as later parent commentary and
+  // operations arrive. Only the trailing disclosure owns live thinking.
+  const anchor = agents?.[0]?.report.firstSequence ?? (local
+    ? items.find(item => item.toolName === "subagent_spawn")?.sequence : undefined);
+  const [before, after] = useMemo(() => {
+    if (anchor === undefined) return [[], segments] as const;
+    const index = segments.findIndex(segment =>
+      (segment.children[0]?.sequence ?? segment.reasoning?.sequence ?? 0) > anchor);
+    return index < 0 ? [segments, []] as const : [segments.slice(0, index), segments.slice(index)] as const;
+  }, [segments, anchor]);
   const attachments = useMemo(() => {
     const links = new Map<string, { label: string; url: string }>();
     if (showSummary) for (const item of projection.items) {
@@ -84,10 +126,12 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     projection.settledAt,
     Date.now(),
   );
-  const title = resolveWorkflowTitle(projection, duration);
+  const title = subagents && projection.runtimeAttempt
+    ? <NativeWorkflowTitle projection={projection} duration={duration} attemptId={projection.runtimeAttempt.runAttemptId} />
+    : resolveWorkflowTitle(projection, duration);
 
-  const canExpand = hasTools || activity.length > visible.length;
-  if (!showLive && !showSummary && !imageActivity && !segments.length && !agents?.length) return null;
+  const canExpand = hasTools || hasAgents || activity.length > visible.length;
+  if (!showLive && !showSummary && !imageActivity && !segments.length && !local && !agents?.length) return null;
 
   return (
     <section
@@ -96,6 +140,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
       data-phase={projection.phase}
       data-terminal-state={terminal?.state ?? undefined}
       className="max-w-full"
+      onFocusCapture={terminal ? undefined : () => setOverride(true)}
     >
       {showSummary ? <WorkflowSummaryButton
         expanded={expanded}
@@ -106,17 +151,25 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
       /> : null}
       {attachments.map(attachment => <AttachedPullRequest key={attachment.url} attachment={attachment} />)}
       {imageActivity}
-      {showLive || segments.length > 0 ? (
-        <WorkflowEdits.Provider value={edits}>
+      <WorkflowEdits.Provider value={edits}>
+        {before.length > 0 ? (
+          <WorkflowDisclosure showThinkingState={false} segments={before} onArtifactOpen={onArtifactOpen} />
+        ) : null}
+        {local || agents?.length ? (
+          <div hidden={collapsible && !expanded}>
+            {local}
+            {agents?.length ? <SubagentActivity agents={agents} /> : null}
+          </div>
+        ) : null}
+        {showLive || after.length > 0 ? (
           <WorkflowDisclosure
             showThinkingState={showLive}
             streamingAnswer={Boolean(projection.assistantText.trim())}
-            segments={segments}
+            segments={after}
             onArtifactOpen={onArtifactOpen}
           />
-        </WorkflowEdits.Provider>
-      ) : null}
-      {agents?.length ? <SubagentActivity agents={agents} /> : null}
+        ) : null}
+      </WorkflowEdits.Provider>
     </section>
   );
 });

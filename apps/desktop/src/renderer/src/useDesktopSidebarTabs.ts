@@ -48,7 +48,7 @@ export function useDesktopSidebarTabs(showPanel: () => void, showChanges = false
       floatingId: tool.kind === "browser" ? null : current.floatingId,
     }));
   }, []);
-  useSubagentTab(openTool);
+  useSubagentTab(openTool, closeTab);
   useSourcesTab(() => {
     openTool({ id: "sources", kind: "sources", title: "Sources" });
     showPanel();
