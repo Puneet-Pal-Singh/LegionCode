@@ -23,10 +23,10 @@ export function CloudSetupActions({ entry, messages, edit, disabled, publish, re
   const changed = suggestion && (suggestion.description || suggestion.installScript !== entry.draft.installScript ||
     suggestion.startInstructions !== entry.draft.startInstructions);
   const key = JSON.stringify(suggestion);
-  const attention = !dirty && changed && key !== skipped;
+  const attention = !operation && !dirty && changed && key !== skipped;
   const published = !dirty && entry.snapshot && JSON.stringify(entry.draft) === JSON.stringify(entry.published);
   return <div className="mb-2 flex justify-center text-sm">
-    {operation ? <SetupProgress operation={operation}/> : review && attention ? <section className="w-full max-w-xl space-y-3 ui-surface-popover p-4">
+    {review && attention ? <section className="w-full max-w-xl space-y-3 ui-surface-popover p-4">
       <h3 className="font-semibold">Configure setup instructions</h3>
       <p className="text-zinc-400">Check the proposed commands. Finish review opens the editor with unsaved changes.</p>
       {suggestion?.description && <p>{suggestion.description}</p>}
@@ -45,12 +45,24 @@ export function CloudSetupActions({ entry, messages, edit, disabled, publish, re
           <Settings size={15}/>Edit environment
         </button>
         <span aria-hidden>·</span>
-        {published ? <span role="status" className="inline-flex items-center gap-1 px-2"><Check size={15} className="text-emerald-400"/>Environment published</span>
+        {operation ? <button type="button" disabled className="inline-flex items-center gap-1.5 px-2 py-1 text-zinc-400"
+          title="Setup will publish privately after verification">
+          <LoaderCircle aria-hidden size={14} className="animate-spin"/>
+          <span role="status">{operation === "publish" ? "Publishing…" : "Save and publish"}
+            <span className="sr-only"> · {phaseLabel(operation)}</span>
+          </span>
+        </button> : published ? <span role="status" className="inline-flex items-center gap-1 px-2"><Check size={15} className="text-emerald-400"/>Environment published</span>
           : <button type="button" disabled={disabled} className="inline-flex items-center gap-1 px-2 py-1 hover:text-white disabled:opacity-50"
             onClick={retry ?? publish}>{retry ? "Retry setup and publish" : "Save and publish"} <ChevronRight size={14}/></button>}
       </>}
     </div>}
   </div>;
+}
+
+function phaseLabel(operation?: string) {
+  return operation === "inspect" ? "Inspecting repositories…" : operation === "setup" ? "Creating setup chat…" :
+    operation === "build" ? "Building and verifying in a fresh sandbox…" :
+    operation === "publish" ? "Checking revisions and publishing…" : "Saving…";
 }
 
 export function SetupProgress({ operation }: { operation?: string }) {
@@ -63,7 +75,7 @@ export function SetupProgress({ operation }: { operation?: string }) {
   const time = [Math.floor(elapsed / 60), elapsed % 60].map(n => String(n).padStart(2, "0")).join(":");
   return <div className="flex w-full items-center gap-2 text-zinc-300">
     <LoaderCircle size={16} className="animate-spin" />
-    <span role="status">{operation === "inspect" ? "Inspecting repositories…" : operation === "setup" ? "Creating setup chat…" : operation === "build" ? "Building and verifying in a fresh sandbox…" : operation === "publish" ? "Checking revisions and publishing…" : "Saving…"}</span>
+    <span role="status">{phaseLabel(operation)}</span>
     <span className="ml-auto tabular-nums">{time}</span>
   </div>;
 }

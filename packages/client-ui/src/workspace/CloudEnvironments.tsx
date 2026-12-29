@@ -438,10 +438,8 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         </>}
       </>}
     </div> : composer && setup ? <>{!modal && status}
-      {automatic && !operation ? <p role="status" className="mb-2 text-center text-sm text-zinc-400">
-        Checking repositories for {setup.draft.name}… Setup will publish privately after verification.
-      </p> : <CloudSetupActions key={setup.id} entry={setup} messages={composer.messages}
-      operation={operation ?? (editingSetup ? panel?.operation : undefined)}
+      <CloudSetupActions key={setup.id} entry={setup} messages={composer.messages}
+      operation={operation ?? (automatic ? "inspect" : editingSetup ? panel?.operation : undefined)}
       dirty={editingSetup && panel?.dirty} disabled={composer.disabled || saving}
       retry={catalog && project.openSetup && !(editingSetup && panel?.dirty) && !setup.published && canRetrySetup(setup.draft, composer.messages)
         ? () => void save({ action: "save", id: setup.id, draft: setup.draft, revision: catalog.revision }, "retry")
@@ -458,9 +456,13 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
             ...(fields && { proposal: { revision: catalog.revision, fields } }) })) return;
           if (editingSetup) return;
         }
+        if (automatic || operation) {
+          setError("The environment sidebar is unavailable. Setup is still running.");
+          return;
+        }
         setPicking(false); setNotice(""); setError("");
         setEditor({ id: setup.id, initial: setup.draft, draft });
-      }} />}</> : composer ? <>
+      }} /></> : composer ? <>
         {status}
         {description?.failed && <p role="alert" className="text-sm text-rose-300">Couldn’t verify the setup checkout. Open Environment settings to retry.</p>}
         {match && !match.matches && <p role="alert">The repositories changed. Continue setup from Environments.</p>}
