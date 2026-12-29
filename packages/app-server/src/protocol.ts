@@ -1,5 +1,5 @@
 import { CommitPageRequestSchema, CommitPageSchema, HostedCommitPayloadSchema, HostedCommitResultSchema } from "@repo/shared-types";
-import { CloudInspectionSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
+import { CloudInspectionSchema, HostedInspectionResultSchema, runIdFromTurnId } from "@repo/platform-protocol";
 import { LocalSkillsParamsSchema, LocalSkillsResultSchema } from "./skills/contract.js";
 export { LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult } from "./skills/contract.js";
 import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessGenerateRequestSchema, HarnessGenerateResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
@@ -574,7 +574,14 @@ export const InspectionParamsSchema = z.object({
   sessionId: z.string().min(1).max(256),
   runId: RunIdSchema.optional(),
   operation: CloudInspectionSchema,
-}).strict();
+}).strict().refine(({ operation, runId }) => {
+  if (operation.kind !== "recovery") return true;
+  try {
+    return runIdFromTurnId(operation.turnId) === runId;
+  } catch {
+    return false;
+  }
+}, "Recovery requires the selected turn's run");
 export const CheckoutListFilesParamsSchema = CheckoutReadParamsSchema.extend({
   offset: z.number().int().min(0).optional(),
 });
@@ -1095,7 +1102,7 @@ export const AppServerResultSchemas = {
   "artifact/reviewLatest": ArtifactReviewLookupResultSchema,
   "artifact/reviewByMessage": ArtifactReviewLookupResultSchema,
   "artifact/diff": EditArtifactDiffResponseSchema,
-  "checkout/inspect": CloudInspectionResultSchema,
+  "checkout/inspect": HostedInspectionResultSchema,
   "checkout/listFiles": CheckoutListFilesResultSchema,
   "checkout/readFile": CheckoutReadFileResultSchema,
   "git/status": GitStatusResponseSchema,
