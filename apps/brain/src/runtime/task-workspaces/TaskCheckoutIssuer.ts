@@ -725,7 +725,8 @@ export class TaskCheckoutIssuer {
       );
       if (checkout.startTreeId !== baseSnapshot.authorizedTreeId || ref.baseCommitSha !== baseSnapshot.authorizedCommitId)
         throw new Error("Workspace checkout did not match its saved base");
-      if (!verifyOnly && build) {
+      if (!verifyOnly) {
+        if (!build) throw new Error("Build restore authority unavailable");
         await git.restoreWorkspaceBuild(checkout, ref, patch, build);
         guard();
         return;

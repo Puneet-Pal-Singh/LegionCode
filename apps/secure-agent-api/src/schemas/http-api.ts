@@ -132,7 +132,16 @@ async function matchesPatch(restoration: OriginalRestore, patch: string) {
   return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") === restoration.snapshot.patchSha256;
 }
 
+export const PreparedEnvironmentSchema = z.object({
+  id: z.string().uuid(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  network: z.enum(["open", "restricted"]).nullable(),
+}).strict();
+export type PreparedEnvironment = z.infer<typeof PreparedEnvironmentSchema>;
+
 export const WorkspaceRestoreSchema = z.object({
+  prepared: PreparedEnvironmentSchema.optional(),
+  inspectOnly: z.literal(true).optional(),
   action: z.literal("workspace_restore"),
   workspaceScope: WorkspaceScopeSchema,
   restoration: PlanRestoreSchema,

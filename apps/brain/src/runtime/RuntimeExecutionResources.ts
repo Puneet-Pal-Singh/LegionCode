@@ -330,10 +330,14 @@ async function prepareOwnedRuntimeResources(
     // Only a fresh pinned environment can wait for the first tool.
     const deferCheckout = env.ENVIRONMENT === "development" && !native && issued.fresh &&
       !!selection.snapshot && payload.input.mode === "build" && !payload.resumeSnapshotRef && !issued.restoreWorkspaceProgress;
+    const restorePreparedBuild = !native && !!selection.snapshot && payload.input.mode === "build" && !!issued.restoreWorkspaceProgress;
+    if (restorePreparedBuild && !attemptSignal)
+      throw new DomainError("BUILD_CHECKOUT_UNAVAILABLE", "Build restore requires a live attempt.", 409, false, payload.correlationId);
     const prepare = (signal?: AbortSignal) => prepareCloudCheckout(env, scope, claimedCheckout,
       dependencies.runEngineDeps.workspaceBootstrapper, native, selection, {
         issuedCheckout: issued.checkout, resolveActiveCheckout,
         assertCanDispatch: () => { signal?.throwIfAborted(); assertCanDispatch(); },
+        restoreBuildSignal: restorePreparedBuild ? attemptSignal : undefined,
         verifyResumedPlan: savedPlan && !native ? verifyResumedPlan : undefined,
       }, onPhase);
     const prepared = deferCheckout ? undefined : await prepare();
@@ -737,8 +741,15 @@ async function prepareOwnedRuntimeResources(
               if (issued.restoreWorkspaceProgress) {
                 if (ordinaryBuild && (!reservation || !attemptSignal))
                   throw new Error("Build restore authority unavailable");
+                // Prepared progress was applied before merging the environment.
+                // Verify the resulting tree without authorizing another apply.
+                if (restorePreparedBuild) {
+                  if (!prepared?.verifyReady || !prepared.inspectRestoredBuild)
+                    throw new Error("Prepared restore authority unavailable");
+                  await prepared.verifyReady();
+                }
                 await issued.restoreWorkspaceProgress(buildGuard?.assertCanDispatch ?? assertCanDispatch,
-                  ordinaryBuild && reservation && attemptSignal ? { proof: reservation, signal: attemptSignal } : undefined);
+                  ordinaryBuild && reservation && attemptSignal ? { proof: reservation, signal: attemptSignal } : prepared?.inspectRestoredBuild);
                 assertCanDispatch();
                 if (buildGuard) await buildGuard.assertActive();
               }

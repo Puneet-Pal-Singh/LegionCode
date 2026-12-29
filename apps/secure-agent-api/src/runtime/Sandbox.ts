@@ -3,7 +3,7 @@ import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecu
 import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";
 import { SavedBuildIntentSchema, savedBuildRequestId, savedPlanLeaseId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { OriginalSearchSchema, type OriginalSearch } from "../schemas/filesystem";
-import { SavedBuildAccessSchema, type SavedBuildAccess, SavedBuildRequestSchema, validateSavedBuild, type SavedBuildRequest } from "../schemas/http-api";
+import { type PreparedEnvironment, SavedBuildAccessSchema, type SavedBuildAccess, SavedBuildRequestSchema, validateSavedBuild, type SavedBuildRequest } from "../schemas/http-api";
 import { createSandboxId, MAX_SANDBOX_LEASE_TTL_MS, sameWorkspaceScope } from "../ports/SandboxExecutionLease";
 import { restoreWorkspaceBuild } from "../plugins/git/WorkspaceRestore";
 import type { OriginalRestore } from "../schemas/original-restore";
@@ -178,17 +178,17 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return this.env.SANDBOX_CAPACITY.getByName("instances");
   }
 
-  /** Observe only a completed ordinary workspace. Never start or repair it. */
-  observeBuildReservation(sandboxId: string): string {
+  /** Observe the running workspace with its expected bootstrap network policy. Never start or repair it. */
+  observeBuildReservation(sandboxId: string, prepared?: PreparedEnvironment): string {
     const generation = this.reservation?.generation;
     if (this.originalOnly || !/^sb-[a-f0-9]{60}$/.test(sandboxId) ||
         this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString() ||
         this.ctx.storage.kv.get("checkout:ordinary") !== true ||
-        this.ctx.storage.kv.get("network:mode") !== undefined ||
+        this.ctx.storage.kv.get("network:mode") !== (prepared?.network ?? undefined) ||
         typeof generation !== "string" ||
         !physicalGeneration.test(generation) ||
         !this.readyContainer.running)
-      throw new Error("Ordinary Build reservation unavailable");
+      throw new Error("Build reservation unavailable");
     return generation;
   }
 
@@ -209,7 +209,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   // A pending record survives actor loss. Only the original producer can use
   // the container until both Git and the session owner confirm completion.
   async restoreWorkspace(secret: string, sandboxId: string, generation: string, proof: string,
-    runId: string, evidence: OriginalRestore, patch: string, deadline: number, confirm: () => Promise<void>) {
+    runId: string, evidence: OriginalRestore, patch: string, deadline: number, confirm: () => Promise<void>,
+    prepared?: PreparedEnvironment, inspectOnly?: true) {
     if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim())
       throw new Error("Workspace restore denied");
     const binding = JSON.stringify([generation, proof, runId, evidence]);
@@ -218,7 +219,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     let index: string | undefined;
     await this.withLifecycleLock(async () => {
       const previous = this.#workspaceRestore;
-      if (this.#workspaceUsers || storage.kv.get("workspace:stop:" + proof) || this.observeBuildReservation(sandboxId) !== generation ||
+      if (this.#workspaceUsers || (inspectOnly && !previous) || storage.kv.get("workspace:stop:" + proof) ||
+          this.observeBuildReservation(sandboxId, prepared) !== generation ||
           (previous && (previous.binding !== binding || previous.state !== "verified" || !previous.index)))
         throw new Error("Workspace restore unavailable");
       if (previous) {
@@ -1220,10 +1222,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   async restoreEnvironment(owner: string, record: Pick<DirectoryBackupRecord, "id" | "size" | "sha256">) {
-    await this.environmentStorage(owner).restore({
+    await this.#useWorkspace(() => this.environmentStorage(owner).restore({
       id: record.id, sha256: record.sha256, size: record.size,
       dir: "/opt/legioncode/prepared", format: "tar+zstd/1",
-    }, { signal: AbortSignal.timeout(180_000) });
+    }, { signal: AbortSignal.timeout(180_000) }));
   }
 
   async closePlan(access: PlanAccess) {

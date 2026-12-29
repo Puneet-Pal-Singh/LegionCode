@@ -5,10 +5,13 @@ import type { ResumeWorkspaceSnapshotRef } from "../../runtime/task-workspaces/R
 import type { Env } from "../../types/ai";
 import type { SecureExecutionSessionPort } from "../secure-execution/SecureExecutionSessionClient";
 
-export interface BuildRestoreAuthority {
-  readonly proof: string;
+export interface PreparedRestoreAuthority {
   readonly signal: AbortSignal;
+  readonly prepared: { id: string; sha256: string; network: "open" | "restricted" | null };
+  readonly inspectOnly?: true;
 }
+
+export type BuildRestoreAuthority = PreparedRestoreAuthority | { readonly proof: string; readonly signal: AbortSignal };
 
 interface PluginSuccessPayload {
   success: true;
@@ -189,17 +192,18 @@ export class SecureGitArtifactClient {
   async restoreWorkspaceBuild(
     checkout: TaskCheckout, snapshot: ResumeWorkspaceSnapshotRef, patch: string, authority: BuildRestoreAuthority,
   ): Promise<void> {
-    const { proof, signal } = authority;
+    const { signal } = authority;
+    const prepared = "prepared" in authority ? authority.prepared : undefined;
     const secret = this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
     const session = await this.executionSession.acquire();
     const { leaseId, sandboxId, generation } = checkout;
-    if (!secret || !/^[a-f0-9]{64}$/.test(proof) || session.nativeSandboxBinding || session.lease.executionDomainDigest ||
+    if (!secret || session.nativeSandboxBinding || session.lease.executionDomainDigest ||
         session.sessionId !== checkout.secureSessionId || session.lease.leaseId !== leaseId ||
         session.lease.sandboxId !== sandboxId || session.lease.generation !== generation ||
         !(session.expiresAt > Date.now())) throw new Error("Original Build session unavailable");
     const taskId = crypto.randomUUID();
     const workspaceScope = this.workspaceScope;
-    const post = (params: Record<string, unknown>, timeout: AbortSignal) => this.env.SECURE_API.fetch(
+    const post = (proof: string, params: Record<string, unknown>, timeout: AbortSignal) => this.env.SECURE_API.fetch(
       buildSecureApiUrl(this.brainSessionId, "/api/v1/execute"), {
         method: "POST", redirect: "manual",
         signal: timeout as import("@cloudflare/workers-types").AbortSignal,
@@ -211,16 +215,29 @@ export class SecureGitArtifactClient {
     this.assertCanDispatch?.();
     signal.throwIfAborted();
     const cancellation = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
+    let proof: string;
+    if ("proof" in authority) {
+      proof = authority.proof;
+    } else {
+      const response = await post("observe", { action: "workspace_restore_prepare", workspaceScope, prepared }, cancellation);
+      if (response.status !== 200 || response.redirected) throw new Error("Prepared checkout unavailable");
+      z.object({ taskId: z.literal(taskId), leaseId: z.literal(leaseId) }).strict().parse(await response.json());
+      proof = response.headers.get("X-Build-Reservation") ?? "";
+      this.assertCanDispatch?.();
+      cancellation.throwIfAborted();
+    }
+    if (!/^[a-f0-9]{64}$/.test(proof)) throw new Error("Invalid Build restore proof");
     let stopped: Promise<boolean> | undefined;
     const stop = () => {
-      stopped ??= post({ action: "workspace_restore_stop", workspaceScope }, AbortSignal.timeout(10_000))
+      stopped ??= post(proof, { action: "workspace_restore_stop", workspaceScope }, AbortSignal.timeout(10_000))
         .then(response => response.status === 204 && !response.redirected, () => false);
     };
     cancellation.addEventListener("abort", stop, { once: true });
     try {
-      const response = await post({ action: "workspace_restore", workspaceScope, patch, restoration: {
-        snapshot, baseTreeSha: checkout.startTreeId, checkoutId: checkout.checkoutId, runAttemptId: checkout.runAttemptId,
-      } }, cancellation);
+      const response = await post(proof, { action: "workspace_restore", prepared,
+        inspectOnly: "prepared" in authority ? authority.inspectOnly : undefined, workspaceScope, patch, restoration: {
+          snapshot, baseTreeSha: checkout.startTreeId, checkoutId: checkout.checkoutId, runAttemptId: checkout.runAttemptId,
+        } }, cancellation);
       if (response.status !== 200 || response.redirected || response.headers.get("X-Build-Reservation") !== proof)
         throw new Error("Build restore unconfirmed");
       z.object({ taskId: z.literal(taskId), leaseId: z.literal(leaseId), treeSha: z.literal(snapshot.terminalTreeSha) })

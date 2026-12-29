@@ -1,5 +1,5 @@
 import { savedPlanLeaseId, SavedPlanReceiptSchema, type SavedPlanReceipt } from "@repo/worker-protocol/private/native-checkout-bootstrap";
-import { WorkspaceRestoreSchema, SavedPlanRequestSchema, validateSavedPlan, type SavedPlanRequest } from "../schemas/http-api";
+import { type PreparedEnvironment, WorkspaceRestoreSchema, SavedPlanRequestSchema, validateSavedPlan, type SavedPlanRequest } from "../schemas/http-api";
 import { prepareSavedPlan, publishedSandbox, restoreOperation } from "../plugins/git/SavedPlan";
 import { BuildReviewBindingSchema, type BuildReviewBinding, type PlanAccess } from "../runtime/Sandbox";
 import { isEmergencyModeActive } from "../services/LaunchSafetyService";
@@ -1630,8 +1630,8 @@ export class AgentRuntime extends DurableObject<Env> {
 
   /** No runtime composition, lease acquisition or commands on this read path. */
   async observeBuildReservation(sessionId: string, lease: SandboxExecutionLease,
-    token: string, expiresAt: number): Promise<string> {
-    return (await this.#buildReservation(sessionId, lease, token, expiresAt)).proof;
+    token: string, expiresAt: number, prepared?: PreparedEnvironment): Promise<string> {
+    return (await this.#buildReservation(sessionId, lease, token, expiresAt, prepared)).proof;
   }
 
   async restoreWorkspace(sessionId: string, lease: SandboxExecutionLease, token: string,
@@ -1640,13 +1640,13 @@ export class AgentRuntime extends DurableObject<Env> {
     const secret = this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
     if (!secret || isEmergencyModeActive(this.env)) throw new Error("Workspace restore unavailable");
     const input = await WorkspaceRestoreSchema.parseAsync(params);
-    const { proof, generation, assertOwner } = await this.#buildReservation(sessionId, lease, token, expiresAt);
+    const { proof, generation, assertOwner } = await this.#buildReservation(sessionId, lease, token, expiresAt, input.prepared);
     if (proof !== expected || !sameWorkspaceScope(input.workspaceScope, lease.workspaceScope))
       throw new Error("Workspace restore binding changed");
     await assertOwner();
     await this.env.Sandbox.getByName(lease.sandboxId).restoreWorkspace(secret, lease.sandboxId,
       generation, proof, lease.workspaceScope.runId, input.restoration, input.patch,
-      Math.min(lease.expiresAt, expiresAt), assertOwner);
+      Math.min(lease.expiresAt, expiresAt), assertOwner, input.prepared, input.inspectOnly);
     await assertOwner();
     return input.restoration.snapshot.terminalTreeSha;
   }
@@ -1663,7 +1663,8 @@ export class AgentRuntime extends DurableObject<Env> {
     await this.env.Sandbox.getByName(lease.sandboxId).stopWorkspaceRestore(secret, proof);
   }
 
-  async #buildReservation(sessionId: string, lease: SandboxExecutionLease, token: string, expiresAt: number) {
+  async #buildReservation(sessionId: string, lease: SandboxExecutionLease, token: string, expiresAt: number,
+    prepared?: PreparedEnvironment) {
     this.assertProductPlane();
     const scope = lease.workspaceScope;
     const unavailable = () => new Error("Build reservation unavailable");
@@ -1686,14 +1687,14 @@ export class AgentRuntime extends DurableObject<Env> {
       throw unavailable();
     await assertOwner();
     const box = this.env.Sandbox.getByName(lease.sandboxId);
-    const generation = await box.observeBuildReservation(lease.sandboxId);
+    const generation = await box.observeBuildReservation(lease.sandboxId, prepared);
     if (!generation) throw unavailable();
     // Keep the physical nonce private and prevent transfer across credentials or attempts.
-    const bytes = new TextEncoder().encode(JSON.stringify(["build-v1", generation, sessionId, token, expiresAt,
+    const bytes = new TextEncoder().encode(JSON.stringify([prepared ? ["prepared-build-v1", prepared] : "build-v1", generation, sessionId, token, expiresAt,
       lease.leaseId, lease.sandboxId, lease.generation, lease.correlationId, lease.expiresAt,
       scope.runId, scope.workspaceId, scope.threadId, scope.turnId, scope.runAttemptId, scope.root]));
     const digest = await crypto.subtle.digest("SHA-256", bytes);
-    if (generation !== await box.observeBuildReservation(lease.sandboxId)) throw unavailable();
+    if (generation !== await box.observeBuildReservation(lease.sandboxId, prepared)) throw unavailable();
     await assertOwner();
     const proof = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
     return { proof, generation, assertOwner };
