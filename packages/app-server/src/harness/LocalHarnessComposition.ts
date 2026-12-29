@@ -83,8 +83,7 @@ export class LocalHarnessComposition {
           releaseAfterCanonicalSettlement: (session) => this.harnessExecution.releaseAfterCanonicalSettlement(session),
         });
         await this.leases.releaseWriter(admission);
-        // The exclusive workspace owner is still held here. Never reuse a prior
-        // attempt's host, policy or credential callbacks on the next admission.
+        // Never reuse a prior attempt’s host, policy or credential callbacks.
         if (this.registrations.get(selection.instanceId) === selection) {
           this.registry.unregister(selection.instanceId);
           this.registrations.delete(selection.instanceId);
@@ -303,11 +302,14 @@ export class LocalHarnessComposition {
 
   private async assertLocalExecution(input: Parameters<DelegatedExecutionDependencies["assertActive"]>[0]) {
     const selection = input.selection;
+    const registered = this.registrations.get(selection.instanceId);
+    if (!registered || JSON.stringify(registered) !== JSON.stringify(HarnessSelectionSchema.parse(selection)))
+      throw new Error("Local harness registration belongs to a different attempt or account");
     const admission = await this.persistence.turnAdmissions.getByTurn(selection.turnId);
     if (!admission || admission.run.id !== selection.runId ||
         admission.run.threadId !== selection.threadId || admission.run.userId !== selection.userId ||
         admission.run.workspaceId !== selection.workspaceId || admission.run.modelId !== selection.modelId ||
-        admission.run.permissionProfileId !== selection.policyId || admission.run.executionCapability === "conversation" ||
+        admission.run.permissionProfileId !== selection.policyId || admission.run.executionCapability !== "repository" ||
         admission.runAttemptId !== selection.runAttemptId || admission.turn.id !== selection.turnId) {
       throw new Error("Harness execution does not match a canonical local Turn admission");
     }

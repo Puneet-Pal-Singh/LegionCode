@@ -72,6 +72,8 @@ interface ActiveExecution {
 /** Local admission and task composition; the kernel is the sole lifecycle/approval/artifact owner. */
 export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = LocalHarnessRuntimeBinding> {
   private readonly active = new Map<TurnId, ActiveExecution>();
+  private stopping = false;
+  private readonly admissions = new Set<Promise<TurnAdmission>>();
   private readonly approvals: LocalApprovalService;
   private startup: Promise<void> | undefined;
   constructor(private readonly options: {
@@ -106,6 +108,19 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
   }
 
   async startTurn(params: LocalTurnStartParams, captured?: NonNullable<ChatRequestBody["harnessSelection"]>): Promise<TurnAdmission> {
+    this.assertAccepting();
+    const pending = this.admit(params, captured);
+    this.admissions.add(pending);
+    try { return await pending; }
+    finally { this.admissions.delete(pending); }
+  }
+
+  private assertAccepting(): void {
+    if (this.stopping) throw new AppServerOperationError(503, "server_unavailable",
+      "Local runtime is shutting down", "local_runtime_stopping", false);
+  }
+
+  private async admit(params: LocalTurnStartParams, captured: ChatRequestBody["harnessSelection"]): Promise<TurnAdmission> {
     await this.initialize();
     params = LocalTurnStartParamsSchema.parse(params);
     captured ??= params.harnessSelection;
@@ -146,10 +161,12 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
         policyId: binding.permissionProfileId, policyRevision: binding.policyRevision, billingSource: binding.billingSource });
       // Revalidate after protected metadata resolution; writer independently validates Thread ownership.
       await this.authorizeThread(thread.id, thread.workspaceId);
+      this.assertAccepting();
       const stored = await this.options.leases.admit(admission);
       if (!stored.newlyAdmitted) return stored.admission;
       const execution: ActiveExecution = { admission: stored.admission, controller: new AbortController() };
       this.active.set(admission.turn.id, execution); // Immediate Stop owns this before preparation yields.
+      if (this.stopping) execution.controller.abort();
       execution.task = this.run(execution, binding, selection, grant);
       void execution.task.catch(() => undefined); // Failures are canonical events/recovery, never raw secret-bearing logs.
       return stored.admission;
@@ -234,11 +251,17 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       ...params, decidedBy: params.decidedBy ?? admission.run.userId,
     });
   }
-  get hasActiveExecutions(): boolean { return this.active.size > 0; }
+  get hasActiveExecutions(): boolean { return this.admissions.size > 0 || this.active.size > 0; }
   hasExecutionOwner(turnId: TurnId): boolean { return this.active.has(turnId); }
   async shutdown(): Promise<void> {
+    this.stopping = true;
     for (const execution of this.active.values()) execution.controller.abort();
-    await Promise.all([...this.active.values()].map((execution) => execution.task));
+    // An admission already inside the SQLite writer must publish and settle as
+    // interrupted. Joining preparation first prevents losing its execution.
+    await Promise.allSettled(this.admissions);
+    await Promise.allSettled([...this.active.values()].map((execution) => execution.task));
+    if (this.active.size) throw new AppServerOperationError(503, "server_unavailable",
+      "Local harness cleanup remains unconfirmed", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
   }
 
   private async run(execution: ActiveExecution, binding: Binding,
