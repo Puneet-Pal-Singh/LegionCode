@@ -65,7 +65,7 @@ export function scheduleHostedChatResponseDrain(
 /** Runs the existing authorized chat submission through its canonical admission and runtime owners. */
 export async function submitHostedChat(
   req: Request,
-  chatRequest: AuthenticatedChatRequest,
+  chatRequest: AuthenticatedChatRequest & { writerBaseCommit?: string },
   env: Env,
   backgroundTaskOwner?: BackgroundTaskOwner,
   executionContext?: ExecutionContext,
@@ -160,6 +160,7 @@ export async function submitHostedChat(
         expectedCredentialId: body.expectedCredentialId,
         handoffContext: body.handoffContext,
         reviewAfterBuild: body.reviewAfterBuild,
+        writerBaseCommit: chatRequest.writerBaseCommit,
         harnessId: body.harnessId,
         harnessSelection: body.harnessSelection,
         orchestratorBackend: body.orchestratorBackend,

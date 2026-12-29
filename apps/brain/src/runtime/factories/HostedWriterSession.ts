@@ -21,13 +21,17 @@ export class UnconfirmedWriter extends Error {
   }
 }
 
+export function writerIdentity(sessionId: string) {
+  const runId = RunIdSchema.parse("run_" + sessionId.replaceAll("-", ""));
+  const clientMessageId = "writer_" + sessionId;
+  return { runId, clientMessageId, turnId: turnIdFromRunId(runId, clientMessageId) };
+}
+
 export function writerSession(env: Env, request: Request, parent: NativeProviderBindingScope,
   input: WriterDispatch, route: ReturnType<typeof writerTarget>) {
   const { workspaceId, userId } = parent;
   const { childSessionId: sessionId, repository, branch, environmentId } = input;
-  const runId = RunIdSchema.parse("run_" + sessionId.replaceAll("-", ""));
-  const clientMessageId = "writer_" + sessionId;
-  const turnId = turnIdFromRunId(runId, clientMessageId);
+  const { runId, clientMessageId, turnId } = writerIdentity(sessionId);
   const { signal } = request;
   if (runId === parent.runId || sessionId === parent.sessionId.toLowerCase()) throw new Error("Invalid child");
 
@@ -51,10 +55,15 @@ export function writerSession(env: Env, request: Request, parent: NativeProvider
         (entry.workspace.lastSelectedBranch || entry.workspace.defaultBranch || entry.repository.defaultBranch) !== branch)
       throw new Error("Project changed");
 
-    const { sessions, archived } = await withTranscriptRepository(env, async repo => ({
-      sessions: (await repo.listSessions(userId)).sessions, archived: await repo.listArchivedSessions(userId),
-    }));
-    const lead = sessions.find(row => row.id === parent.sessionId);
+    // The session transaction serializes siblings, caps writers (including
+    // archived ones) and rejects existing task IDs. Never scan the sidebar.
+    const { lead, child } = await withTranscriptRepository(env, async repo => {
+      if (!threadId && await repo.findSessionScope(userId, { sessionId, includeArchived: true }))
+        throw new UnconfirmedWriter();
+      const lead = (await repo.listSessions(userId, parent.sessionId)).sessions.find(row => row.id === parent.sessionId);
+      const child = threadId ? (await repo.listSessions(userId, sessionId)).sessions.find(row => row.id === sessionId) : undefined;
+      return { lead, child };
+    });
     if (!lead || lead.writer || lead.archivedAt || lead.userId !== userId || lead.workspaceId !== workspaceId ||
         lead.threadId !== parent.threadId || lead.repository !== repository ||
         lead.activeRunId !== parent.runId || lead.latestRunId !== parent.runId) throw new Error("Parent changed");
@@ -62,18 +71,12 @@ export function writerSession(env: Env, request: Request, parent: NativeProvider
     if (!run || run.id !== parent.runId || run.sessionId !== lead.id || run.taskId !== lead.taskId ||
         run.userId !== userId || run.workspaceId !== workspaceId || run.branch !== branch) throw new Error("Run changed");
 
-    const all = [...sessions, ...archived];
-    const child = sessions.find(row => row.id === sessionId);
     if (threadId) {
       checkChild(child, threadId);
       const states = await withSessionReadReceiptRepository(env, repo =>
         repo.listReadStates(userId, [sessionId], { includeActivity: true }));
       if (states.some(state => state.lastTerminalTurnId || state.lastTerminalTurn)) throw new UnconfirmedWriter();
-    } else if (all.filter(row => row.writer?.parentSessionId === lead.id).length >= 8) {
-      throw new Error("Writer limit reached");
     }
-    if (all.some(row => (!threadId || row !== child) && (row.id.toLowerCase() === sessionId ||
-        row.taskId.toLowerCase() === sessionId || (threadId && row.threadId === threadId)))) throw new UnconfirmedWriter();
     signal.throwIfAborted();
     return { repository: entry.repository, taskId: lead.taskId };
   }

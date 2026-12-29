@@ -72,6 +72,7 @@ export interface HandleChatRequestInput {
   expectedCredentialId?: string;
   handoffContext?: "approved_only";
   reviewAfterBuild?: true;
+  writerBaseCommit?: string;
   harnessId?: RuntimeHarnessId;
   harnessSelection?: HarnessAdmissionSelection;
   orchestratorBackend?: RuntimeOrchestratorBackend;
@@ -342,6 +343,7 @@ export class HandleChatRequest {
           authMode: runtimeSelections.authMode,
           metadata: {
             ...(input.reviewAfterBuild ? { reviewAfterBuild: true as const } : {}),
+            ...(input.writerBaseCommit !== undefined ? { writerBaseCommit: input.writerBaseCommit } : {}),
             ...(contextWindowTokens ? { contextWindowTokens } : {}),
             ...(!delegated && input.pricing ? { pricing: input.pricing } : {}),
             ...(!delegated && input.modelCapabilities ? { modelCapabilities: input.modelCapabilities } : {}),
