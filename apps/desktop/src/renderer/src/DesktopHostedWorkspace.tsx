@@ -167,6 +167,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const [review, setReview] = useState<{ view: object; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const environmentScope = JSON.stringify([accountKey, workspaceId, session?.id]);
   const viewKey = JSON.stringify([accountKey, workspaceId, session?.id, session?.threadId, runId]);
   const welcomeNavigation = useRef(0);
   const renderedWelcomeNavigation = welcomeNavigation.current;
@@ -251,7 +252,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     closeSettings();
   };
   const renderEnvironment = (locked = false, messages?: readonly { role: string; content: string }[]) => active && workspaceClient && workspaceId &&
-    <CloudEnvironments project={{ client: workspaceClient, workspaceId, scopeKey: viewKey, openSetup }}
+    <CloudEnvironments project={{ client: workspaceClient, workspaceId, scopeKey: environmentScope, openSetup }}
       composer={{ input: draft.input, messages, onChange: input => changeDraft({ input }),
         disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) }} />;
   const [destination, setDestination] = useState<HostedWorkspaceConfiguration>();
@@ -366,7 +367,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
       <SubagentWorkspace scope={JSON.stringify([active, accountKey, workspaceId, session?.id, session?.threadId])} show={() => setRightOpen(true)}>
       <WorkspaceFrame
         environmentProject={active && workspaceClient && workspaceId ? {
-          client: workspaceClient, workspaceId, scopeKey: JSON.stringify([accountKey, workspaceId, session?.id]), sessionTitle: session?.title, terminal: session?.lastTerminalTurn, openSetup,
+          client: workspaceClient, workspaceId, scopeKey: environmentScope, sessionTitle: session?.title, terminal: session?.lastTerminalTurn, openSetup,
         } : undefined}
         onShowRightPanel={() => setRightOpen(true)}
         inspector={active && accountKey && workspaceClient && session?.repository ? {
