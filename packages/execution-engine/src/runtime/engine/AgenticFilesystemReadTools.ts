@@ -26,6 +26,9 @@ export async function executeReadFileTool(
   const validatedInput = validateCodingToolInput("read_file", taskInput);
   const path = normalizeAndValidateReadPath(validatedInput.path);
   const payload: Record<string, unknown> = { path };
+  if (validatedInput.continuation !== undefined) {
+    payload.continuation = validatedInput.continuation;
+  }
   if (validatedInput.offset !== undefined) {
     payload.offset = validatedInput.offset;
   }

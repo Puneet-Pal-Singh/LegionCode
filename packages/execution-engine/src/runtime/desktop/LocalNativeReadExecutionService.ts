@@ -8,7 +8,7 @@ import {
 } from "../tools/CodingToolRegistry.js";
 import type { LocalReadOnlyWorkspaceBinding } from "./LocalReadOnlyWorkspaceBinding.js";
 import type { LocalTurnAttemptIdentity } from "./LocalReadOnlyTurnExecutor.js";
-import { formatLocalReadFile } from "./LocalReadFileOutput.js";
+import { formatLocalReadFile, restartFileRead } from "./LocalReadFileOutput.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 import {
   formatLocalDirectory,
@@ -133,6 +133,7 @@ export function createNativeReadExecutionService(options: {
           );
         const input = READ_FILE_TOOL_INPUT_SCHEMA.parse(payload);
         await check(input.path);
+        if (input.continuation) return restartFileRead();
         const window = await options.readWindow({
           path: input.path,
           signal,
