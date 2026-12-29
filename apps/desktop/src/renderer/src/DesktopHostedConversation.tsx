@@ -153,6 +153,7 @@ export interface DesktopHostedConversationProps {
   readonly enabled?: boolean;
   readonly canFinishSubmission?: (sessionId: string, draftId: string) => boolean;
   readonly submissionLocked: boolean;
+  readonly awaitingMessageId: string | null;
   readonly active: boolean;
   readonly projectName?: string;
   readonly cloudSetup?: boolean;
@@ -170,7 +171,7 @@ export interface DesktopHostedConversationProps {
 
 /** Hosted transport/controller bindings only; shared components own the presentation. */
 export function DesktopHostedConversation({
-  client, binding, session, runId, enabled = true, active, projectName, cloudSetup, canFinishSubmission, submissionLocked,
+  client, binding, session, runId, enabled = true, active, projectName, cloudSetup, canFinishSubmission, submissionLocked, awaitingMessageId,
   renderComposer, onReviewTurn, onLatestSavedReview, onControllerReady, onAcceptedDraft, onSessionRefresh, onPullRequestPublished, inputQueueCustody, savedReviewCustody,
 }: DesktopHostedConversationProps) {
   const controller = useHostedNativeConversation({ client, binding, session, runId, enabled, canFinishSubmission });
@@ -429,6 +430,10 @@ export function DesktopHostedConversation({
     placeholderVisible: !active || (controller.loading && !controller.historyReady && entries.length === 0),
     scopeKey, scrollRef });
   const showHeroComposer = controller.historyReady && !controller.loading && entries.length === 0;
+  const awaitingMessage = awaitingMessageId !== null && !controller.isSubmitting &&
+    (!controller.pendingDraft || controller.pendingDraft.id === awaitingMessageId);
+  const deliveryError = awaitingMessage && controller.deliveryErrorDraftId === awaitingMessageId
+    ? null : controller.deliveryError;
   const reader = useDesktopSavedRead();
   const unavailableArtifact = async (): Promise<never> => {
     throw new Error("Open this reply's captured canonical changes to review its files.");
@@ -466,9 +471,12 @@ export function DesktopHostedConversation({
         message="The Cloud worker disconnected. This task was not restarted."
         remediation="Use Stop to cancel this attempt. Refresh checks its status without repeating work."
         actionLabel="Refresh saved status" onOpen={controller.reload} /> : null}
-      {controller.deliveryError ? <ChatErrorNotice message={controller.deliveryError}
-        remediation="Your unchanged draft is retained. Read saved status before retrying."
-        actionLabel="Reload saved history" onOpen={controller.reload} /> : null}
+      {awaitingMessage ? <ChatErrorNotice
+        message="The turn started. Your draft is kept until its message appears in saved history."
+        actionLabel="Reload saved history" onOpen={controller.historyError || controller.recoveryRequired ? undefined : controller.reload} /> : null}
+      {deliveryError ? <ChatErrorNotice message={deliveryError}
+        remediation={awaitingMessage ? undefined : "Read saved history to check the current status."}
+        actionLabel="Reload saved history" onOpen={awaitingMessage ? undefined : controller.reload} /> : null}
       {controller.historyError && showHeroComposer ? <ChatErrorNotice message={controller.historyError}
         remediation="Your draft is retained. Read saved history before continuing."
         actionLabel="Reload saved history" onOpen={controller.reload} /> : null}

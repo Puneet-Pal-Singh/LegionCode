@@ -57,7 +57,7 @@ interface DeliveryState {
   readonly optimisticDraft: HostedNativeDraft | null;
   readonly optimisticScope: ConversationScope | null;
   readonly fingerprint: string | null;
-  readonly error: string | null;
+  readonly error: { readonly message: string; readonly draftId?: string } | null;
   readonly submitting: boolean;
   readonly stopping: boolean;
 }
@@ -190,7 +190,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     if (!deliveryAcknowledged || !visibleDelivery) return;
     setDelivery((previous) => previous === visibleDelivery
       ? { ...previous, scope: null, optimisticDraft: null, optimisticScope: null, pendingDraft: null,
-          fingerprint: null, error: previous.pendingDraft ? null : previous.error } : previous);
+          fingerprint: null, error: previous.error?.draftId === previous.optimisticDraft?.id ? null : previous.error } : previous);
   }, [deliveryAcknowledged, visibleDelivery]);
 
   useEffect(() => {
@@ -338,7 +338,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       interruptAcceptedTurn: async (_acquired, reserved) => {
         try { await stopExact(reserved); }
         catch (error) {
-          updateDelivery(captured, { error: error instanceof Error ? error.message : "Stop settlement is unconfirmed.", stopping: false });
+          updateDelivery(captured, { error: { message: error instanceof Error ? error.message : "Stop settlement is unconfirmed." }, stopping: false });
           throw error;
         }
       },
@@ -357,8 +357,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         ...(confirmed ? { pendingDraft: null, fingerprint: null, error: null, stopping: false } : {}),
         ...(outcome.status === "cancelled" && outcome.admission === "not-dispatched" ? { optimisticDraft: null } : {}),
         ...(outcome.status === "cancelled" && outcome.stopUnconfirmed
-          ? { error: "Message accepted. Stop is unconfirmed. Check saved status or try Stop again." } : {}),
-        ...(outcome.status === "unconfirmed" ? { error: outcome.message } : {}),
+          ? { error: { message: "Message accepted. Stop is unconfirmed. Check saved status or try Stop again." } } : {}),
+        ...(outcome.status === "unconfirmed" ? { error: { message: outcome.message, draftId: frozenDraft.id } } : {}),
       });
       if (outcome.status === "cancelled" && outcome.admission === "accepted" && !outcome.stopUnconfirmed && outcome.scope) {
         resumeAfterStop(outcome.scope);
@@ -404,7 +404,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       updateDelivery(captured, { stopping: false });
       resumeAfterStop(selected);
     }).catch((error: unknown) => {
-      updateDelivery(captured, { stopping: false, error: error instanceof Error ? error.message : "Stop settlement is unconfirmed." });
+      updateDelivery(captured, { stopping: false, error: { message: error instanceof Error ? error.message : "Stop settlement is unconfirmed." } });
       throw error;
     }).finally(() => { if (active(captured)) stopCommand.current = null; });
     stopCommand.current = operation;
@@ -495,7 +495,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     historyError: history.historyError ?? (missingRunningScope && history.historyReady ? "The saved running task has no recoverable canonical turn scope." : null),
     scopeRecoveryError: history.scopeRecoveryError,
     historicalReplayError: history.replayError,
-    deliveryError: visibleDelivery?.error ?? (!visibleDelivery && history.historyReady ? receipt.notice : null),
+    deliveryError: visibleDelivery?.error?.message ?? (!visibleDelivery && history.historyReady ? receipt.notice : null),
+    deliveryErrorDraftId: visibleDelivery ? visibleDelivery.error?.draftId ?? null : history.historyReady ? receipt.noticeDraftId : null,
     continuationError: identity.enabled ? recovery
       ? "This task needs recovery review. Work was not restarted." : live.error : null,
     continuationStatus: identity.enabled && !recovery ? live.continuationStatus : null,

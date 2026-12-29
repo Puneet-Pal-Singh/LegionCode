@@ -442,6 +442,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
               key={JSON.stringify([accountKey, session.id, workspaceId, runId])}
               canFinishSubmission={handoff.canFinishSubmission}
               submissionLocked={Boolean(captured?.locked)}
+              awaitingMessageId={captured?.awaitingMessage && captured.runId === runId && captured.session?.userId === session.userId ? captured.draft.id : null}
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
               savedReviewCustody={savedReviewCustody}
@@ -459,7 +460,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                 {!controller.isSubmitting && captured?.retryable ? <ChatErrorNotice message={captured.phase === "waiting"
                   ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
                   remediation="Retry only the unchanged message, or reload its saved status."
-                  actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
+                  actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session, captured.draft.id)} /> : null}
                 {layout === "hero" && !composerHidden && !controller.canonicalMessages.length && !draft.input && workspaceId &&
                   session.title?.startsWith("Set up ") && <ResumeCloudSetup title={session.title} sessionId={session.id}
                     project={{ client: workspaceClient, workspaceId, scopeKey: viewKey }}
