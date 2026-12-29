@@ -1,3 +1,5 @@
+import { redactStructuredCommandOutput } from "@repo/shared-types/runtime-events";
+import { sanitizeLogText } from "../core/security/LogSanitizer";
 import type { Sandbox } from "../ports/Sandbox";
 import { z } from "zod";
 import { BashTool } from "../schemas/bash";
@@ -281,10 +283,11 @@ function emitCommandLogs(
     return;
   }
 
-  for (let index = 0; index < value.length; index += LOG_CHUNK_SIZE) {
-    onLog({
-      message: value.slice(index, index + LOG_CHUNK_SIZE),
-      source,
-    });
+  const sanitized = sanitizeLogText(redactStructuredCommandOutput(value));
+  for (let index = 0; index < sanitized.length;) {
+    let end = Math.min(index + LOG_CHUNK_SIZE, sanitized.length);
+    if (end < sanitized.length && /[\uD800-\uDBFF]/u.test(sanitized[end - 1]!)) end--;
+    onLog({ message: sanitized.slice(index, end), source });
+    index = end;
   }
 }

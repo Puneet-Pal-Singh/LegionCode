@@ -1,3 +1,4 @@
+import { redactStructuredCommandOutput } from "@repo/shared-types/runtime-events";
 import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
 import type { CaptureGap, LocalProcessOutput } from "./NativeProcessOutput.js";
 
@@ -62,9 +63,10 @@ function stripControlSequences(value: string): string {
 }
 
 export function redactCommandText(value: string): string {
-  return sanitizeRuntimeEventText(stripControlSequences(value)
+  const text = stripControlSequences(value)
     .replace(/(https?:\/\/)[^\s/@]+@/giu, "$1[REDACTED]@")
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu, "[REDACTED]"));
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu, "[REDACTED]");
+  return sanitizeRuntimeEventText(redactStructuredCommandOutput(text));
 }
 
 function withoutHome(text: string): string {
@@ -97,7 +99,7 @@ export class CommandProgress {
     const lines = stripControlSequences(this.pending.slice(0, end));
     this.pending = this.pending.slice(end);
     // Defer possible multi-line secrets to whole-output redaction at exit.
-    if (/-----BEGIN|(?:authorization|cookie|password|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\s*[:=]|\b(?:Bearer|Basic)\s/iu.test(lines)) {
+    if (/-----BEGIN|"(?:password|cookie|set-cookie)"|(?:authorization|cookie|password|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\s*[:=]|\b(?:Bearer|Basic)\s/iu.test(lines)) {
       this.sealed = true;
       return "";
     }
