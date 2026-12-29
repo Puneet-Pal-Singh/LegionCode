@@ -4,7 +4,7 @@ import {
   createTurnId, createRunAttemptId,
   type ChatRequestBody, type HostedChatSubmissionResult, type HarnessNextSelection,
   type HarnessSelection, type Thread, type TurnId, type Run, type LeaseId,
-  type SubmitLifecycleApprovalRequest, type LifecycleEvent, type InterruptTurnResponse,
+  type SubmitLifecycleApprovalRequest, type SubmitUserInputResponseRequest, type LifecycleEvent, type InterruptTurnResponse,
   type GetTurnDiffRequest, type GetTurnDiffResponse, type TurnDiffPayload,
 } from "@repo/platform-protocol";
 import { TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
@@ -199,6 +199,18 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
     }
     return { runId: params.runId, accepted: true, status: "interrupt_requested" };
   }
+  questionOwner(turnId: TurnId, runAttemptId: TurnAdmission["runAttemptId"]) {
+    const execution = this.active.get(turnId);
+    const runtime = execution?.runtime;
+    if (!execution || !runtime || execution.admission.runAttemptId !== runAttemptId) return undefined;
+    return async (input: SubmitUserInputResponseRequest) => {
+      if (input.turnId !== turnId || input.respondedBy !== execution.admission.run.userId ||
+          this.active.get(turnId) !== execution || execution.controller.signal.aborted)
+        throw new AppServerOperationError(409, "conflict", "Local question owner changed");
+      await runtime.respondUserInput(input);
+    };
+  }
+
   async submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent> {
     if (params.backend && params.backend !== "execution-engine-v1") throw new AppServerOperationError(400, "invalid_request", "Hosted execution backends are unavailable locally");
     const admission = await this.getTurn(params.turnId);
