@@ -17,6 +17,7 @@ export interface GitCommandExecutionInput {
   readonly indexTransaction?: {
     readonly paths: readonly string[];
     readonly expectedSelection?: GitStagedSelection;
+    readonly parentCheckId?: string;
     readonly expectedTerminalTreeId?: string;
     readonly expectedBaselineTreeId?: string;
     readonly expectedHeadSha?: string;
@@ -31,6 +32,8 @@ export interface GitCommandExecutionResult {
   readonly indexPublication?: "indeterminate";
   /** Direct commit hook rejection with quiescence and unchanged HEAD and branch. */
   readonly commitRefusal?: "hook";
+  /** Echoed only after the locked parent check, before invoking commit. */
+  readonly lockedParentMismatch?: string;
   readonly artifactConflict?: true;
   readonly commitSha?: string;
   readonly branchName?: string;

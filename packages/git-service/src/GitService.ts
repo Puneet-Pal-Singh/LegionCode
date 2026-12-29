@@ -406,12 +406,14 @@ export class DefaultGitService {
       ...(direct ? ["-m", message] : ["--only", "-m", message, "--", ...paths]),
     ];
 
+    const parentCheckId = direct && input.confirmParentMismatch ? crypto.randomUUID() : undefined;
     const result = await this.executor.execute({
       runId,
       cwd: workspaceRoot,
       args,
       indexTransaction: {
         paths,
+        ...(parentCheckId ? { parentCheckId } : {}),
         ...(expectedSelection ? { expectedSelection } : {}),
         ...(input.expectedTerminalTreeId !== undefined ? { expectedTerminalTreeId: validateGitObjectId(input.expectedTerminalTreeId) } : {}),
         ...(input.expectedBaselineTreeId !== undefined ? { expectedBaselineTreeId: validateGitObjectId(input.expectedBaselineTreeId) } : {}),
@@ -428,6 +430,12 @@ export class DefaultGitService {
     }
     if (result.exitCode === 126) {
       throw new GitServiceError("git_process_containment_unavailable", result.stderr);
+    }
+    if (result.lockedParentMismatch !== undefined) {
+      if (parentCheckId && result.lockedParentMismatch === parentCheckId && result.exitCode === 1 &&
+          !result.artifactConflict && !result.commitRefusal && !result.commitSha && !result.branchName)
+        throw new GitServiceError("git_commit_parent_changed", "The reviewed parent changed before commit.");
+      throw new GitServiceError("git_commit_indeterminate", "Git parent check could not be confirmed.");
     }
     if (result.artifactConflict) {
       if (direct) throw selectionConflict();
