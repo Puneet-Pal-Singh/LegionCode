@@ -159,56 +159,6 @@ function HarnessBoard({
   );
 }
 
-function BuildAndReview({ builder }: { builder: Harness }) {
-  const reviewers = harnesses
-    .filter((item) => item !== builder && item.name !== "LegionCode")
-    .slice(0, 2);
-  return (
-    <figure
-      aria-label="Example build and review workflow"
-      aria-live="polite"
-      className="mx-2 mt-5 grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-white/10 py-4 text-[13px] text-white sm:text-sm lg:mx-8 lg:mt-0 lg:gap-6 lg:py-6"
-    >
-      <div className="justify-self-center">
-        <p className="mb-2 text-xs text-zinc-400">Build</p>
-        <p className="flex items-center gap-2 font-medium">
-          <HarnessIcon name={builder.name} />
-          {builder.name}
-        </p>
-      </div>
-      <svg
-        viewBox="0 0 72 40"
-        fill="none"
-        aria-hidden="true"
-        className="w-8 text-blue-300 sm:w-16"
-      >
-        <path
-          d="M4 20H22C38 20 34 5 50 5H68M22 20C38 20 34 35 50 35H68"
-          stroke="currentColor"
-          strokeWidth="1.5"
-        />
-        <circle cx="4" cy="20" r="3" fill="currentColor" />
-        <circle cx="68" cy="5" r="3" fill="currentColor" />
-        <circle cx="68" cy="35" r="3" fill="currentColor" />
-      </svg>
-      <div className="justify-self-center">
-        <p className="mb-2 text-xs text-zinc-400">Review in parallel</p>
-        <div className="flex flex-col gap-2 sm:flex-row sm:gap-4">
-          {reviewers.map(({ name }) => (
-            <span
-              key={name}
-              className="flex items-center gap-2 font-medium whitespace-nowrap"
-            >
-              <HarnessIcon name={name} />
-              {name}
-            </span>
-          ))}
-        </div>
-      </div>
-    </figure>
-  );
-}
-
 export default function Harnesses() {
   const [active, choose] = useState(harnesses[0]);
   return (
@@ -226,7 +176,7 @@ export default function Harnesses() {
         </p>
       </div>
       <div className="contents lg:grid lg:grid-cols-[2fr_3fr] lg:overflow-clip lg:rounded-2xl lg:border lg:border-white/15 lg:bg-[#0c0d10]">
-        <div className="grid grid-cols-5 content-center gap-1 border-white/10 max-lg:rounded-2xl max-lg:border bg-[#09090a] p-3 sm:p-4 lg:row-span-2 lg:grid-cols-1 lg:border-r lg:p-7">
+        <div className="grid grid-cols-5 content-center gap-1 border-white/10 max-lg:rounded-2xl max-lg:border bg-[#09090a] p-3 sm:p-4 lg:grid-cols-1 lg:border-r lg:p-7">
           {harnesses.map((item) => (
             <button
               key={item.name}
@@ -257,7 +207,6 @@ export default function Harnesses() {
         <div className="flex flex-col justify-center max-lg:order-first max-lg:mb-7 sm:max-lg:mb-10 max-lg:-mx-5 max-lg:items-center sm:max-lg:-mx-8">
           <HarnessBoard active={active} choose={choose} />
         </div>
-        <BuildAndReview builder={active} />
       </div>
       <a
         href="/docs/providers/#connect-a-coding-agent"
