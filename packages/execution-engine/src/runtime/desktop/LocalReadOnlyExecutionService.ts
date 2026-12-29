@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { toPublicProtocolError } from "@repo/platform-protocol";
 import { formatLocalReadFile } from "./LocalReadFileOutput.js";
 import { readLocalDirectory } from "./LocalReadOnlyDirectory.js";
@@ -100,16 +101,19 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
     >;
     const list = async (path: string) => {
       const result = await this.open(path, root, true, assertActive);
-      if (typeof result === "string") throw new Error("Expected directory");
+      if (Buffer.isBuffer(result)) throw new Error("Expected directory");
       return result;
     };
-    const read = async (path: string) => {
+    const readBytes = async (path: string) => {
       const result = await this.open(path, root, false, assertActive);
-      if (typeof result !== "string") throw new Error("Expected file");
+      if (!Buffer.isBuffer(result)) throw new Error("Expected file");
       return result;
     };
     if (definition.id === "grep" || definition.id === "glob") {
-      const result = await this.search(definition.id, payload, list, read);
+      const result = await this.search(definition.id, payload, list, async (path) => {
+        const bytes = await readBytes(path);
+        return isUtf8(bytes) ? bytes.toString("utf8") : { skippedBytes: bytes.length };
+      });
       await binding.assertCurrent();
       assertActive();
       return result;
@@ -120,7 +124,7 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
       return formatLocalDirectory(await list(path));
     return formatLocalReadFile({
       path,
-      content: await read(path),
+      content: (await readBytes(path)).toString("utf8"),
       byteColumn: typeof parsed.byteColumn === "number" ? parsed.byteColumn : undefined,
       offset: typeof parsed.offset === "number" ? parsed.offset : undefined,
       limit: typeof parsed.limit === "number" ? parsed.limit : undefined,
@@ -214,9 +218,8 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
         length += read.bytesRead;
       }
       if (length > stat.size) throw new Error("File exceeded the read limit");
-      const text = buffer.subarray(0, length).toString("utf8");
       await validateAfterOperation();
-      return text;
+      return buffer.subarray(0, length);
     } finally {
       await entry.close();
     }

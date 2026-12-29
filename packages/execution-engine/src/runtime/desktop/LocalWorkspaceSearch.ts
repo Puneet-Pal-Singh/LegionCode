@@ -63,6 +63,7 @@ function wildcard(pattern: string, name: string): boolean {
   return i === pattern.length;
 }
 
+type SearchRead = string | { readonly skippedBytes: number };
 type DirectoryPage = { path: string; cursor?: string };
 type Progress = {
   query: string;
@@ -97,7 +98,7 @@ async function scan(
   action: "glob" | "grep",
   payload: Record<string, unknown>,
   list: (path: string, cursor?: string) => Promise<Directory & { nextCursor?: string | null }>,
-  read: (path: string) => Promise<string>,
+  read: (path: string) => Promise<SearchRead>,
 ) {
   const grep =
     action === "grep" ? GREP_TOOL_INPUT_SCHEMA.parse(payload) : undefined;
@@ -164,7 +165,7 @@ async function scan(
       }
       if (bytes + entry.bytes > 16 * 1024 * 1024) break scan;
       files++;
-      let content: string;
+      let content: SearchRead;
       try {
         content = await read(entry.path);
       } catch (error) {
@@ -173,16 +174,17 @@ async function scan(
         state.skipped++;
         continue;
       }
-      if (state.fileDigest && state.fileDigest !== digest(content)) return stale();
       // A growing file can invalidate both the directory receipt and the
       // remaining scan budget between listing and opening the descriptor.
-      const actual = Buffer.byteLength(content);
+      const actual = typeof content === "string" ? Buffer.byteLength(content) : content.skippedBytes;
       if (actual !== entry.bytes) return stale();
       bytes += actual;
-      if (content.includes("\0")) {
+      if (typeof content !== "string" || content.includes("\0")) {
+        if (state.fileDigest) return stale();
         state.skipped++;
         continue;
       }
+      if (state.fileDigest && state.fileDigest !== digest(content)) return stale();
       const lines = content.split("\n");
       for (; state.line < lines.length; state.line++) {
         const text = lines[state.line]!;
