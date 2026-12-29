@@ -41,7 +41,9 @@ export async function readWriterStatus(env: Env, claim: NativeProviderBindingSco
       run.taskId !== child.taskId || run.workspaceId !== workspaceId) return unavailable;
   const terminal = run.status === "completed" || run.status === "failed" || run.status === "cancelled";
   if (terminal !== (admission.executionState === "settled")) return unavailable;
+  const active = !terminal && child.activeRunId === runId;
   const state = admission.executionState === "recovery_required" ? "recovery_required"
-    : !terminal && child.activeRunId === runId && child.status === "waiting_for_approval" ? child.status : run.status;
+    : active && child.waitingForInputTurnId === admission.turnId ? "waiting_for_user_input"
+    : active && child.status === "waiting_for_approval" ? child.status : run.status;
   return { childSessionId, runId, state, instruction: "Review changes and resolve any pending input in the child chat." };
 }
