@@ -317,7 +317,8 @@ async function prepareOwnedRuntimeResources(
       runEngineDeps: {
         ...dependencies.runEngineDeps,
         hostedTeam: session.workspaceId === claimedExecutionScope.workspaceId && session.threadId === claimedExecutionScope.threadId
-          ? createHostedTeamPort(env, claimedExecutionScope, attemptSignal, payload.input.metadata?.reviewAfterBuild) : undefined,
+          ? createHostedTeamPort(env, claimedExecutionScope, attemptSignal, payload.input.metadata?.reviewAfterBuild,
+            selected.branch ? { repository: session.repository, branch: selected.branch } : undefined) : undefined,
         workspaceBootstrapper: !native ? prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper : {
           async bootstrap({ runId: requestedRunId, repositoryContext }) {
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||
