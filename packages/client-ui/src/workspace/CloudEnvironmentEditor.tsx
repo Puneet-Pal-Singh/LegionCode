@@ -64,14 +64,14 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
         <input type="search" className="ui-input w-full py-2 pl-9 pr-4" placeholder="Search" aria-label="Search repositories"
           value={query} onChange={e => setQuery(e.target.value)} />
       </label>
-      <div className="mt-2 max-h-52 overflow-auto">
+      <div className="mt-2">
         {matches.map(repo => {
           const checked = draft.repositories.some(r => r.id === repo.id);
           return <label key={repo.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-white/5">
-            <input type="checkbox" className="size-4 accent-white" checked={checked} disabled={!checked && draft.repositories.length >= 8}
+            <input type="checkbox" className="size-4 shrink-0 accent-white" checked={checked} disabled={!checked && draft.repositories.length >= 8}
               onChange={() => change({ ...draft, repositories: checked
                 ? draft.repositories.filter(r => r.id !== repo.id) : [...draft.repositories, repo] })} />
-            <span className="truncate"><span className="text-zinc-400">{repo.owner}/</span>{repo.name}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]"><span className="text-zinc-400">{repo.owner}/</span>{repo.name}</span>
             {(draft.repositories[0]?.id === repo.id || repo.id === current.id) && <small className="ml-auto shrink-0 text-zinc-400">
               {draft.repositories[0]?.id === repo.id ? "Primary" : "Current project"}</small>}
           </label>;
