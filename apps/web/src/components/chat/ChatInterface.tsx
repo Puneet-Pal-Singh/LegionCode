@@ -675,6 +675,7 @@ export function ChatInterface({
   const latestMessage = messages.at(-1);
   useChatAutoScroll({
     activeRun: activeRunLoading,
+    followOnMessageChange: latestMessage?.id === optimisticUserMessageId,
     latestMessageKey: latestMessage
       ? `${latestMessage.id}:${latestMessage.role}`
       : null,

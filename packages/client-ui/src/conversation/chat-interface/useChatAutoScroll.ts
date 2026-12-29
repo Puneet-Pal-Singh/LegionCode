@@ -20,6 +20,8 @@ export function isChatNearBottom(
 interface UseChatAutoScrollOptions {
   activeRun: boolean;
   latestMessageKey: string | null;
+  /** History can extend the transcript without a new local prompt. */
+  followOnMessageChange?: boolean;
   lifecycleSequence: number;
   placeholderVisible: boolean;
   scopeKey: string;
@@ -34,6 +36,7 @@ interface UseChatAutoScrollOptions {
 export function useChatAutoScroll({
   activeRun,
   latestMessageKey,
+  followOnMessageChange = true,
   lifecycleSequence,
   placeholderVisible,
   scopeKey,
@@ -114,7 +117,7 @@ export function useChatAutoScroll({
       return;
     }
 
-    if (scopeChanged || loaderRevealed || messageChanged) {
+    if (scopeChanged || loaderRevealed || (messageChanged && followOnMessageChange)) {
       // A new prompt must supersede any queued follow of the previous row.
       cancelScroll();
       followBottomRef.current = true;
@@ -122,12 +125,14 @@ export function useChatAutoScroll({
       return;
     }
 
+    // Leave the browser anchored to the visible row while reading older history.
     if (followBottomRef.current) {
       scheduleScroll();
     }
   }, [
     activeRun,
     latestMessageKey,
+    followOnMessageChange,
     lifecycleSequence,
     placeholderVisible,
     scopeKey,
