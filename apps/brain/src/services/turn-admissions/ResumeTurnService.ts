@@ -1,3 +1,4 @@
+import { planHarnessTransition } from "@repo/harness-core/client";
 import { verifyHostedHarnessAdmission } from "../../integration/app-server/HostedHarnessAdmission";
 import { requireAdmittedHarnessSelection } from "../chat/ChatExecutionStrategy";
 import {
@@ -95,6 +96,12 @@ export class ResumeTurnService {
       throw new ResumeTurnError("The interrupted turn is no longer the current resumable turn", "resume_target_conflict");
     }
     const requested = explicitConfiguration.harnessSelection ?? target.admission.harnessSelection;
+    const previous = { harnessSelection: target.admission.harnessSelection,
+      providerId: target.run.providerId, modelId: target.run.modelId };
+    if (planHarnessTransition(previous, { ...previous, ...explicitConfiguration, harnessSelection: requested },
+        "hosted", "resume") !== "reuse" || (requested?.selection && explicitConfiguration.providerId)) {
+      throw new ResumeTurnError("Continue with a reviewed message to change the interrupted turn’s agent.", "resume_configuration_invalid");
+    }
     const capture = requested ? await verifyHostedHarnessAdmission({
       request: input.request, env: this.env, userId: input.userId, sessionId: input.sessionId,
       workspaceId: input.workspaceId, runId: input.runId, correlationId: input.correlationId,
