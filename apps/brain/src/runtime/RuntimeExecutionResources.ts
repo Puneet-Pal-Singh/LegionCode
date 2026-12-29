@@ -353,6 +353,7 @@ async function prepareOwnedRuntimeResources(
     const repoOwner = selected.owner.toLowerCase();
     const repoName = selected.repo.toLowerCase();
     const ordinaryBuild = !native && !deferCheckout && !prepared && payload.input.mode === "build";
+    let reservation: string | undefined;
     let buildGuard: { assertActive(): Promise<void>; assertCanDispatch(): void } | undefined;
     let workspaceBootstrapper = prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper;
     if (!native && !deferCheckout && !prepared) {
@@ -385,7 +386,6 @@ async function prepareOwnedRuntimeResources(
         }) : undefined;
       // Only the initial status may establish a reservation. Later borrows
       // must prove continuity even if the logical lease has not changed.
-      let reservation: string | undefined;
       let validUntil = 0;
       const assertActive = async (live?: SecureExecutionSessionHandle) => {
         assertCanDispatch();
@@ -730,7 +730,10 @@ async function prepareOwnedRuntimeResources(
             try {
               if (buildGuard) await buildGuard.assertActive();
               if (issued.restoreWorkspaceProgress) {
-                await issued.restoreWorkspaceProgress(buildGuard?.assertCanDispatch ?? assertCanDispatch);
+                if (ordinaryBuild && (!reservation || !attemptSignal))
+                  throw new Error("Build restore authority unavailable");
+                await issued.restoreWorkspaceProgress(buildGuard?.assertCanDispatch ?? assertCanDispatch,
+                  ordinaryBuild && reservation && attemptSignal ? { proof: reservation, signal: attemptSignal } : undefined);
                 assertCanDispatch();
                 if (buildGuard) await buildGuard.assertActive();
               }

@@ -1,8 +1,14 @@
 import type { TaskCheckout } from "@repo/platform-protocol";
 import { z } from "zod";
 import type { SecureExecutionWorkspaceScope } from "../../runtime/RuntimeWorkspaceScope";
+import type { ResumeWorkspaceSnapshotRef } from "../../runtime/task-workspaces/ResumeWorkspaceSnapshotStore";
 import type { Env } from "../../types/ai";
 import type { SecureExecutionSessionPort } from "../secure-execution/SecureExecutionSessionClient";
+
+export interface BuildRestoreAuthority {
+  readonly proof: string;
+  readonly signal: AbortSignal;
+}
 
 interface PluginSuccessPayload {
   success: true;
@@ -180,12 +186,51 @@ export class SecureGitArtifactClient {
     });
   }
 
-  async restoreWorktreeSnapshot(
-    patch: string,
-    base: WorktreeSnapshot,
-  ): Promise<WorktreeSnapshot> {
-    if (patch.length > 0) await this.applyCheckedPatch(patch, base);
-    return this.captureWorktreeSnapshot();
+  async restoreWorkspaceBuild(
+    checkout: TaskCheckout, snapshot: ResumeWorkspaceSnapshotRef, patch: string, authority: BuildRestoreAuthority,
+  ): Promise<void> {
+    const { proof, signal } = authority;
+    const secret = this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
+    const session = await this.executionSession.acquire();
+    const { leaseId, sandboxId, generation } = checkout;
+    if (!secret || !/^[a-f0-9]{64}$/.test(proof) || session.nativeSandboxBinding || session.lease.executionDomainDigest ||
+        session.sessionId !== checkout.secureSessionId || session.lease.leaseId !== leaseId ||
+        session.lease.sandboxId !== sandboxId || session.lease.generation !== generation ||
+        !(session.expiresAt > Date.now())) throw new Error("Original Build session unavailable");
+    const taskId = crypto.randomUUID();
+    const workspaceScope = this.workspaceScope;
+    const post = (params: Record<string, unknown>, timeout: AbortSignal) => this.env.SECURE_API.fetch(
+      buildSecureApiUrl(this.brainSessionId, "/api/v1/execute"), {
+        method: "POST", redirect: "manual",
+        signal: timeout as import("@cloudflare/workers-types").AbortSignal,
+        headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json",
+          "X-Internal-Runtime-Secret": secret, "X-Build-Reservation": proof },
+        body: JSON.stringify({ sessionId: session.sessionId, taskId, action: "git.execute",
+          borrowedLease: { leaseId, sandboxId, generation }, params }),
+      });
+    this.assertCanDispatch?.();
+    signal.throwIfAborted();
+    const cancellation = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
+    let stopped: Promise<boolean> | undefined;
+    const stop = () => {
+      stopped ??= post({ action: "workspace_restore_stop", workspaceScope }, AbortSignal.timeout(10_000))
+        .then(response => response.status === 204 && !response.redirected, () => false);
+    };
+    cancellation.addEventListener("abort", stop, { once: true });
+    try {
+      const response = await post({ action: "workspace_restore", workspaceScope, patch, restoration: {
+        snapshot, baseTreeSha: checkout.startTreeId, checkoutId: checkout.checkoutId, runAttemptId: checkout.runAttemptId,
+      } }, cancellation);
+      if (response.status !== 200 || response.redirected || response.headers.get("X-Build-Reservation") !== proof)
+        throw new Error("Build restore unconfirmed");
+      z.object({ taskId: z.literal(taskId), leaseId: z.literal(leaseId), treeSha: z.literal(snapshot.terminalTreeSha) })
+        .strict().parse(await response.json());
+      cancellation.throwIfAborted();
+    } finally {
+      cancellation.removeEventListener("abort", stop);
+      if (stopped && !await stopped) throw new Error("Restore Stop unconfirmed");
+      this.assertCanDispatch?.();
+    }
   }
 
   async getStatus(): Promise<CapturedGitStatus | null> {
@@ -197,30 +242,11 @@ export class SecureGitArtifactClient {
   }
 
   async applyPatch(patch: string): Promise<void> {
-    await this.applyCheckedPatch(patch);
-  }
-
-  private async applyCheckedPatch(
-    patch: string,
-    restoreBase?: WorktreeSnapshot,
-  ): Promise<void> {
     const dryRun = await this.executeGitAction("git_patch_apply", {
       patch,
       dryRun: true,
     });
     assertPluginSuccess(dryRun, "git_patch_apply --check");
-
-    // Preview and apply are separate requests. Recheck the authorized base
-    // before writing saved progress, even if only HEAD changed.
-    if (restoreBase) {
-      const current = await this.captureSnapshot(this.restoreCheckout?.checkoutId);
-      if (
-        current.headSha !== restoreBase.headSha ||
-        current.treeSha !== restoreBase.treeSha
-      ) {
-        throw new Error("Workspace changed during saved progress preview");
-      }
-    }
 
     const applied = await this.executeGitAction("git_patch_apply", {
       patch,
