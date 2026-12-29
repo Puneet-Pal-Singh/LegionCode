@@ -242,6 +242,12 @@ A connection check runs a local command with your permissions or contacts a remo
 - Type `$` or `/skill:` to select a skill. Use `$plugin:skill` or `[$label](skill://plugin:skill)` to choose the source. A short name selects a plugin skill only when it is unique and no standalone skill owns the name. Disabled skills still reserve their names. Desktop plugin installs stay local to the workspace. Cloud chats use the bundled Cloud catalog.
 - Start a line with `/` to browse commands. Command instructions can use `$ARGUMENTS` for the rest of the line or `$1` and `$2` for individual arguments.
 
+### Add a skill
+
+For a repository skill on Desktop, put a `SKILL.md` in `.agents/skills/<name>/` and select **Reload** in Skills settings. Start the file with YAML front matter containing a lowercase, hyphenated `name` and a `description` that says when to use it. Write the instructions below the closing `---`. Set `disable-model-invocation: true` to require explicit selection.
+
+To ship an ordinary built-in skill, put the same file under `packages/platform-protocol/src/skills/app/<name>/` for Desktop or `packages/platform-protocol/src/skills/cloud/<plugin>/skills/<name>/` for Cloud. Match the folder name to the skill name. Rebuild the clients and hosted service to refresh the bundled catalogs. No registry edit is required. Bundled skills default to explicit selection. Only the trusted environment setup workflow can select installer profiles for automatic execution.
+
 ## Some notes
 
 Desktop and CLI clients for local agent execution are in active development, along with orchestration for agent harnesses such as Codex, OpenCode, and Claude Code.
