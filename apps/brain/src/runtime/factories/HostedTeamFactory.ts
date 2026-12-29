@@ -188,7 +188,7 @@ export function createHostedTeamPort(
         if (await savedReviewReadiness(env, claimed, scope.environmentId) !== "ready")
           throw new Error("Review parent unavailable");
         const command = HarnessTeamCommandSchema.parse({
-          type: "start", runId, prompt: "Review the completed saved changes and answer. Prioritize actionable findings.",
+          type: "start", runId, prompt: "Review the supplied saved patch or answer. Prioritize actionable findings and report gaps in the evidence.",
           sourceTurnId: claimed.turnId, sourceAttempt: { threadId, runAttemptId: claimed.runAttemptId },
           reviewers: request.reviewers.map(({ modelId, focus }) => ({ ...targetFor(modelId), focus })),
           ...(request.synthesisModelId ? { synthesis: targetFor(request.synthesisModelId) } : {}),
