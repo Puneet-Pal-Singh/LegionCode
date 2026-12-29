@@ -1,7 +1,7 @@
 import type { R2Bucket } from "@cloudflare/workers-types";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
-  canSynthesizeTeam, containsTeamCredential, HarnessTeamCommandSchema, HarnessTeamRunSchema, MAX_HARNESS_TEAM_RUNS,
+  canSynthesizeTeam, containsTeamCredential, HarnessLeadUsageSchema, HarnessTeamCommandSchema, HarnessTeamRunSchema, MAX_HARNESS_TEAM_RUNS,
   RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema, type HarnessReviewExecution, type HarnessTeamChild,
   type HarnessTeamCommand, type HarnessTeamScope,
 } from "@repo/platform-protocol";
@@ -23,7 +23,8 @@ const entrySchema = z.object({
     z.object({ state: z.literal("waiting") }).strict(),
     z.object({ state: z.literal("dispatched"), until: z.number() }).strict(),
     z.object({ state: z.literal("unknown") }).strict(),
-    z.object({ state: z.literal("completed"), output: z.string().min(1).max(16_000) }).strict(),
+    z.object({ state: z.literal("completed"), output: z.string().min(1).max(16_000),
+      usage: HarnessLeadUsageSchema.optional() }).strict(),
   ]).optional(),
   // Private, server-issued delivery intent. It survives the deletion of the
   // execution job, including a crash immediately after the final child CAS.
@@ -65,10 +66,14 @@ export function teamReceipt({ run, sourceAttempt, attempts }: Entry) {
 export function executionReceipt(entry: Entry) {
   const receipt = teamReceipt(entry);
   if (!entry.delivery) return receipt;
+  const lead = entry.attempts.length ? undefined : entry.leadReturn;
+  const closed = entry.delivery.state === "suppressed" || entry.delivery.state === "expired";
   const execution: HarnessReviewExecution = {
     placement: "hosted", capability: "saved_change_text_review",
     generation: entry.attempts.length, delivery: entry.delivery.state,
-    leadSynthesis: entry.attempts.length ? undefined : entry.leadReturn?.state,
+    leadSynthesis: closed && lead?.state === "waiting" ? "cancelled" :
+      closed && lead?.state === "dispatched" ? "unknown" : lead?.state,
+    leadUsage: lead?.state === "completed" ? lead.usage : undefined,
     tasks: entry.run.children.map(child => {
       const childId = child.id;
       switch (child.state) {
