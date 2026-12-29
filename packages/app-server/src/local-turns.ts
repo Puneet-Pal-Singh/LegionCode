@@ -377,17 +377,17 @@ export class LocalTurnService {
         selection,
       );
       assertLocalTurnReasoningEffort(model, configuration.reasoningEffort);
-      const imageCount = queued?.item.mediaRefs.length ?? images.length;
-      // Only a model that cannot accept images needs a history preflight.
-      // Execution still resolves and validates each attachment from its owner.
-      if (resolveImageInputSupport(model) !== true &&
-          (imageCount > 0 || (configuration.contextAction !== "clear" && await this.hasImageHistory(thread)))) {
-        throw new AppServerOperationError(409, "conflict", "The selected model does not support image input", "local_image_model_unsupported", false);
-      }
       const mediaSignal = AbortSignal.any([binding.signal, this.resources.admissionSignal]);
       mediaSignal.throwIfAborted();
       credentialReference = await runtime.captureRuntimeCredentialReference(selection.providerId, mediaSignal);
       mediaSignal.throwIfAborted();
+      const imageCount = queued?.item.mediaRefs.length ?? images.length;
+      // Only a model that cannot accept images needs a history preflight.
+      // Execution still resolves and validates each attachment from its owner.
+      if (resolveImageInputSupport(model) !== true &&
+          (imageCount > 0 || (configuration.contextAction !== "clear" && await this.hasImageHistory(thread, credentialReference)))) {
+        throw new AppServerOperationError(409, "conflict", "The selected model does not support image input", "local_image_model_unsupported", false);
+      }
       preparedMedia = queued ? await queued.prepareMedia(mediaSignal) : await this.prepareImages(images, mediaSignal);
       binding.assertCurrent();
       this.resources.assertAcceptingAdmission();
@@ -549,9 +549,9 @@ export class LocalTurnService {
     }
   }
 
-  private async hasImageHistory(thread: Thread): Promise<boolean> {
+  private async hasImageHistory(thread: Thread, account: RuntimeCredentialReference): Promise<boolean> {
     const history = await contextAdmissions(this.options.persistence.turnAdmissions, thread,
-      () => this.resources.assertAcceptingAdmission());
+      () => this.resources.assertAcceptingAdmission(), undefined, account);
     for (const admission of history) {
       this.resources.assertAcceptingAdmission();
       if (localTurnImageReferences(admission).length > 0) return true;
@@ -680,7 +680,9 @@ export class LocalTurnService {
       { ...params, respondedBy: run.userId },
       { threadId: run.threadId, runAttemptId, producerId: run.workerId },
       this.options.persistence.lifecycleEvents,
-      () => this.resources.getExecutor(params.turnId)?.respondUserInput,
+      () => run.harnessSelection?.selection
+        ? this.options.harnessTurns?.questionOwner(params.turnId, runAttemptId)
+        : this.resources.getExecutor(params.turnId)?.respondUserInput,
     );
     if (!result.ok) {
       const code = result.status === 400 ? "invalid_request" : result.status === 409 ? "conflict" : "server_unavailable";

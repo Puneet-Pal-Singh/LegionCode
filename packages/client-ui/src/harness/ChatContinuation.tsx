@@ -29,21 +29,21 @@ interface Props {
 
 function matches(a: ChatLead, b?: ChatLead) {
   return a.source === b?.source && a.modelId === b.modelId && a.accountId === b.accountId &&
-    a.admissionId === b.admissionId;
+    a.admissionId === b.admissionId && a.hostedAgent === b.hostedAgent;
 }
 
 export function ChatContinuation({ route, current, builders, input, available, close, sources, expected }: Props) {
   const title = useId();
   const read = useContext(HandoffHistory);
   const history = read();
-  const [snapshot] = useState(() => ({ history, input, initial: route.confirmed ? current : undefined }));
+  const [snapshot] = useState(() => ({ history, input, scope: route.scope, initial: route.confirmed ? current : undefined }));
   const preview = useHandoffPreview(snapshot.history, snapshot.input.trim(), "cloud", sources ? "none" : undefined);
   const { prepared } = preview;
   const [choice, choose] = useState<ChatLead | undefined>(route.confirmed ? current : undefined);
   const [pending, setPending] = useState<"select" | "send">();
   const [error, report] = useState("");
   const busy = useRef(false);
-  const [consent, approve] = useState(false);
+  const [approval, approve] = useState<string>();
 
   // Native admission uses the workspace key. A session picker cannot
   // guarantee which of multiple connected keys the server will capture.
@@ -57,22 +57,23 @@ export function ChatContinuation({ route, current, builders, input, available, c
   }, [builders]);
   const target = options.find(item => matches(item, choice));
   const confirmed = route.confirmed && choice && matches(choice, current) && (route.hostedAgent || target);
-  const stale = snapshot.input !== input || JSON.stringify(snapshot.history) !== JSON.stringify(history);
+  const stale = snapshot.scope !== route.scope || snapshot.input !== input || JSON.stringify(snapshot.history) !== JSON.stringify(history);
   const sensitive = containsTeamCredential(prepared.text);
   const freeOnly = requiresFreeReview(snapshot.input);
   const different = expected && current && !matchesBuilder(expected, current);
   const ready = available && confirmed && !pending && !stale && !sensitive && !freeOnly &&
     (!!sources || history.length > 0) && !!snapshot.input.trim() && !prepared.overLimit && (preview.mode === "none" || prepared.included > 0);
 
-  useLayoutEffect(() => {
-    approve(false);
-  }, [ready, route.scope, route.hostedAgent, target?.admissionId, prepared.text]);
+  const reviewKey = JSON.stringify([route.scope, route.hostedAgent, current?.source, current?.modelId,
+    current?.accountId, current?.admissionId, preview.mode, prepared.text]);
+  const consent = ready && approval === reviewKey;
+  useLayoutEffect(() => { approve(undefined); }, [ready, reviewKey]);
 
   async function select(builder: ChatBuilder) {
     if (busy.current) return;
     busy.current = true;
     setPending("select");
-    approve(false);
+    approve(undefined);
     choose(undefined);
     report("");
     try {
@@ -90,12 +91,16 @@ export function ChatContinuation({ route, current, builders, input, available, c
     if (busy.current || !ready || !consent || JSON.stringify(read()) !== JSON.stringify(snapshot.history)) return;
     busy.current = true;
     setPending("send");
-    approve(false);
+    approve(undefined);
     try {
+      report("");
       const accepted = route.hostedAgent
         ? await route.submit(prepared.text)
         : target?.admissionId && await route.submit(prepared.text, target.admissionId);
       if (accepted) return close();
+    } catch {
+      report("Delivery wasn’t confirmed. Check this thread before trying again.");
+      return;
     } finally {
       busy.current = false;
       setPending(undefined);
@@ -135,11 +140,11 @@ export function ChatContinuation({ route, current, builders, input, available, c
         <p className="text-xs lc-dialog-muted">{route.hostedAgent
           ? "To change coding agents, close this window and choose a connection under Next turn."
           : "Only providers with one verified connected account are listed. Choose hosted agents under Next turn."}</p>
-        <HandoffPreview dialog {...preview} disabled={!!pending} setMode={mode => { approve(false); preview.setMode(mode); }} />
-        {!route.hostedAgent && <p className="text-xs lc-dialog-muted">
+        <HandoffPreview dialog {...preview} disabled={!!pending} setMode={mode => { approve(undefined); preview.setMode(mode); }} />
+        <p className="text-xs lc-dialog-muted">
           This starts fresh model context in the same chat. Only the conversation text below carries over.
-          Later turns start from this handoff.
-        </p>}
+          {!route.hostedAgent && " Later turns start from this handoff."}
+        </p>
         <strong>Exact message to send</strong>
         <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words lc-dialog-inset p-3 text-xs">{prepared.text}</pre>
         {stale ? <p role="alert">The draft or conversation changed. Close and reopen to review it.</p>
@@ -147,12 +152,12 @@ export function ChatContinuation({ route, current, builders, input, available, c
           : !sources && !history.length ? <p role="status">Wait for the conversation to load.</p>
           : freeOnly ? <p role="alert">This connection can’t verify a zero-cost handoff.</p>
           : sensitive ? <p role="alert">Remove possible credentials or reduce the shared history.</p>
-          : prepared.overLimit ? <p role="alert">Shorten your request to 32,000 characters.</p>
+          : prepared.overLimit ? <p role="alert">Shorten your request to 32,000 UTF-8 bytes.</p>
           : pending ? <p role="status">{pending === "select" ? "Checking model…" : "Sending…"}</p>
           : !confirmed || !available ? <p role="status">Confirm an available model and account before sending.</p> : null}
         {error && <p role="alert">{error}</p>}
         <label className="flex items-center gap-2">
-          <input type="checkbox" disabled={!ready} checked={!!ready && consent} onChange={event => approve(event.target.checked)} />
+          <input type="checkbox" disabled={!ready} checked={!!ready && consent} onChange={event => approve(event.target.checked ? reviewKey : undefined)} />
           {different ? "Use the selected builder instead and share this message with " : "Share this message with "}
           {target?.label ?? current?.modelId ?? "the selected model"}.
         </label>

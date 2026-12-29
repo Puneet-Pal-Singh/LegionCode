@@ -1,3 +1,5 @@
+import { planHarnessTransition } from "@repo/harness-core/client";
+import type { RuntimeCredentialReference } from "@repo/shared-types";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
   LocalTurnConfigurationSchema, type EventCursor, type Thread, type TurnAdmission,
@@ -17,8 +19,15 @@ export async function contextAdmissions(
   thread: Pick<Thread, "id" | "workspaceId">,
   assertActive: () => void,
   current?: TurnAdmission,
+  pendingAccount?: RuntimeCredentialReference,
 ) {
   const history: TurnAdmission[] = [];
+  const accountOf = ({ run, turn, runAttemptId }: TurnAdmission) => store.readCredentialAcquisition({
+    userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
+    runId: run.id, turnId: turn.id, runAttemptId,
+  });
+  const account = current ? await accountOf(current) : pendingAccount;
+  const writer = { ...current?.run, providerId: account?.providerId ?? current?.run.providerId, account };
   let afterCursor: EventCursor | null = null;
   do {
     assertActive();
@@ -35,6 +44,13 @@ export async function contextAdmissions(
         continue;
       }
       if (contextAction(admission) === "clear") history.length = 0;
+      const transition = admission === current ? "reuse" : planHarnessTransition(
+        { ...admission.run, account: await accountOf(admission) }, writer, "local", "prompt",
+      );
+      if (transition === "handoff" || transition === "reject") {
+        history.length = 0;
+        continue;
+      }
       history.push(admission);
       if (admission === current) return history;
     }

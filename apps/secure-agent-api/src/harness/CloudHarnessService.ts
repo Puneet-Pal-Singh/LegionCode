@@ -1,10 +1,7 @@
+import { CloudHarnessSupervisor } from "./CloudHarnessSupervisor";
 import {
-  CloudHarnessSupervisor,
-  type HarnessSandbox,
-} from "./CloudHarnessSupervisor";
-import {
+  CodexInventoryRequestSchema,
   HarnessServiceCapabilityRequestSchema,
-  HarnessServiceCapabilitySchema,
   HarnessServiceConnectSchema,
   HarnessServiceWorkerFrameSchema,
   HarnessServiceHostFrameSchema,
@@ -12,16 +9,8 @@ import {
   type HarnessServiceRequest,
 } from "@repo/worker-protocol";
 import { SessionCreateResponseSchema } from "../schemas/http-api";
-import { composeCloudHarnessRuntime } from "../factories/RuntimeCompositionFactory";
-import {
-  cloudHarnessRequestTarget,
-  isCloudHarnessCleanup,
-  sameCloudHarnessSession,
-} from "./CloudHarnessBridgeProtocol";
-import {
-  assertCloudHarnessLaunchAvailable,
-  CLOUD_HARNESS_AVAILABILITY,
-} from "./CloudHarnessAvailability";
+import { protectedCapability, protectedInventory } from "./ProtectedHarnessHost";
+import { ProtectedHarnessSession } from "./ProtectedHarnessSession";
 import {
   CLOUD_HARNESS_BRIDGE_LIMITS,
   encodeCloudHarnessBridgeFrame,
@@ -35,11 +24,7 @@ import type { Sandbox } from "../ports/Sandbox";
 import type { HarnessConnection } from "./CloudHarnessLeaseLookup";
 
 interface CloudHarnessServiceEnvironment {
-  resolveHarnessSandbox?: (lease: {
-    leaseId: string;
-    sandboxId: string;
-    generation: number;
-  }) => Promise<HarnessSandbox>;
+  PROTECTED_HARNESS_HOST?: Fetcher;
   AGENT_RUNTIME: {
     idFromName(name: string): DurableObjectId;
     get(id: DurableObjectId): {
@@ -140,21 +125,37 @@ export async function handleCloudHarnessStatus(
   }
 }
 
+export async function handleCloudHarnessInventory(
+  request: Request,
+  host?: Fetcher,
+): Promise<Response> {
+  const headers = { "Cache-Control": "no-store" };
+  const parsed = CodexInventoryRequestSchema.safeParse(
+    await readBody(request).catch(() => null),
+  );
+  if (!parsed.success)
+    return Response.json({ code: "invalid_request" }, { status: 400, headers });
+  try {
+    if (!host) throw new Error("Protected inventory unavailable");
+    return Response.json(await protectedInventory(host, parsed.data), { headers });
+  } catch {
+    return Response.json({ code: "unavailable" }, { status: 503, headers });
+  }
+}
+
 /** Existing internal-service authentication MUST run before any handler. */
 export async function handleCloudHarnessCapability(
   request: Request,
+  host?: Fetcher,
 ): Promise<Response> {
-  try {
-    HarnessServiceCapabilityRequestSchema.parse(await readBody(request));
-  } catch {
-    return Response.json({ code: "invalid_request" }, { status: 400 });
-  }
-  return Response.json(
-    HarnessServiceCapabilitySchema.parse({
-      available: CLOUD_HARNESS_AVAILABILITY.available,
-      code: CLOUD_HARNESS_AVAILABILITY.code,
-    }),
+  const parsed = HarnessServiceCapabilityRequestSchema.safeParse(
+    await readBody(request).catch(() => null),
   );
+  if (!parsed.success)
+    return Response.json({ code: "invalid_request" }, { status: 400 });
+  return Response.json(await protectedCapability(host, parsed.data), {
+    headers: { "Cache-Control": "no-store" },
+  });
 }
 
 /** Real SECURE_API Fetcher WebSocket endpoint. No cross-Worker JS factory. */
@@ -221,10 +222,9 @@ export function handleCloudHarnessBridge(
     // Missing/replaced leases never create/borrow a replacement checkout.
     return { lease, scope };
   };
+  let protectedSession: ProtectedHarnessSession | undefined;
   const dispatch = async (operation: HarnessServiceRequest) => {
-    const target = cloudHarnessRequestTarget(operation);
-    const { scope } = await verify();
-    if (!isCloudHarnessCleanup(target)) {
+    if (!protectedSession) {
       send({
         type: "error",
         requestId: operation.requestId,
@@ -232,81 +232,28 @@ export function handleCloudHarnessBridge(
       });
       return;
     }
-    if (target.session.runAttemptId !== scope.runAttemptId)
-      throw new Error("Harness cleanup scope mismatch");
-    // An absent process owner cannot attest a stop, even for a live checkout.
-    if (operation.operation === "quiescence" && !env.resolveHarnessSandbox) {
-      send({
+    const value = await protectedSession.dispatch(operation);
+    await verify();
+    send(
+      HarnessServiceResultSchema.parse({
         type: "result",
         requestId: operation.requestId,
-        operation: "quiescence",
-        value: {
-          status: "unknown",
-          session: operation.session,
-          reason: "unsupported",
-        },
-      });
-      return;
-    }
-    // The trusted Node host binds its cleanup-only grant to this existing
-    // checkout bearer plus the exact external session/process generation. No
-    // provider credential or new credential authority is introduced here.
-    const { execution: port } = composeCloudHarnessRuntime(
-      {
-        assertActive: async () => assertCloudHarnessLaunchAvailable(),
-        assertCleanup: async (requested) => {
-          if (!sameCloudHarnessSession(requested.session, target.session))
-            throw new Error("Harness cleanup generation mismatch");
-          await verify();
-        },
-        sandbox: async () => {
-          const { lease } = await verify();
-          if (!env.resolveHarnessSandbox)
-            throw new Error("Harness sandbox process controls unavailable");
-          return env.resolveHarnessSandbox(lease);
-        },
-        bridgeCredential: async () => {
-          throw new Error("Harness provider work unavailable");
-        },
-        cleanupBridgeCredential: async () => {
-          await verify();
-          return bearer;
-        },
-      },
-      60_000,
+        operation: operation.operation,
+        value,
+      }),
     );
-    if (
-      operation.operation === "control" &&
-      (operation.command.kind === "interrupt" ||
-        operation.command.kind === "dispose")
-    ) {
-      const value = await port.control(operation.command, lifetime.signal);
+  };
+  // A quiet provider must not retain write access after lease revocation.
+  const monitor = async () => {
+    if (closed) return;
+    const deadline = setTimeout(fence, 5000);
+    try {
       await verify();
-      send(
-        HarnessServiceResultSchema.parse({
-          type: "result",
-          requestId: operation.requestId,
-          operation: "control",
-          value,
-        }),
-      );
-    } else if (operation.operation === "quiescence") {
-      const value = await port.awaitQuiescence(
-        {
-          session: operation.session,
-          timeoutMs: operation.timeoutMs,
-        },
-        lifetime.signal,
-      );
-      await verify();
-      send(
-        HarnessServiceResultSchema.parse({
-          type: "result",
-          requestId: operation.requestId,
-          operation: "quiescence",
-          value,
-        }),
-      );
+      if (!closed) setTimeout(() => void monitor(), 5000);
+    } catch {
+      fence();
+    } finally {
+      clearTimeout(deadline);
     }
   };
   server.addEventListener("message", (event) => {
@@ -340,6 +287,16 @@ export function handleCloudHarnessBridge(
             const remaining = lease.expiresAt - Date.now();
             if (remaining <= 0) return fence();
             timer = setTimeout(fence, remaining);
+            if (env.PROTECTED_HARNESS_HOST && connection) {
+              protectedSession = new ProtectedHarnessSession(
+                env.PROTECTED_HARNESS_HOST,
+                connection,
+                verify,
+                lifetime.signal,
+                send,
+              );
+              setTimeout(() => void monitor(), 5000);
+            }
             ready = true;
             connecting = false;
             send({ type: "connected" });
@@ -350,6 +307,10 @@ export function handleCloudHarnessBridge(
     }
     if (!ready) {
       fence();
+      return;
+    }
+    if (frame.type === "ack" && protectedSession) {
+      void protectedSession.acknowledge(frame).catch(fence);
       return;
     }
     if (
@@ -377,8 +338,9 @@ export function handleCloudHarnessBridge(
             code: "recovery_required",
           });
         } catch {
-          fence();
+          // A closed peer cannot receive recovery advice.
         }
+        fence();
       })
       .finally(() => {
         activeRequests--;

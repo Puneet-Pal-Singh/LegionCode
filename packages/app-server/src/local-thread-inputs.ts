@@ -1,3 +1,4 @@
+import { planHarnessTransition } from "@repo/harness-core/client";
 import {
   ThreadInputReceiptSchema, ThreadIdSchema,
   parseLocalQueuedInputConfiguration,
@@ -67,6 +68,9 @@ export function createLocalThreadInputOperations(options: {
       if (!sameTarget(scope, admission, target.expectedRunAttemptId) ||
           (await repository.list(scope)).activeRunId !== admission.run.id)
         return { status: "conflict", code: "target_superseded", message: "The selected turn is no longer active." };
+      if (admission.run.harnessSelection?.selection || (target.queued &&
+          planHarnessTransition(admission.run, target.queued, "local", "steer") !== "reuse"))
+        return { status: "conflict", code: "target_superseded", message: "Keep this input queued for its original model." };
       if (hasImages) await options.turns.assertSteerImageInput(admission.turn.id, admission.runAttemptId);
     },
     deliverSteer: async (scope, item) => {

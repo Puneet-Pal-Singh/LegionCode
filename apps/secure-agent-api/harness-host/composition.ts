@@ -1,19 +1,28 @@
+import { LinuxCodexLauncher, type CodexPlacement } from "./LinuxCodexLauncher";
+import {
+  policyId,
+  policyRevision,
+} from "../src/harness/ProtectedHarnessEvidence";
+
 import type { DelegatedHarnessPort } from "@repo/runtime-kernel";
 import {
   createHarnessHost,
+  ProcessSupervisor,
   HarnessExecutionPort,
   HarnessRegistry,
   HarnessSessionManager,
   type HarnessOpeningAuthority,
   type HarnessInstanceScope,
   type HarnessRecoveryInput,
-  type HarnessLaunchPolicy,
-  type SupervisedProcess,
 } from "@repo/harness-core/server";
-import type { CodexDriver } from "@repo/harness-codex/server";
-import type { ClaudeDriver, ClaudeDriverOptions } from "@repo/harness-claude/server";
+import { codexRuntime, type CodexDriver } from "@repo/harness-codex/server";
+import type {
+  ClaudeDriver,
+  ClaudeDriverOptions,
+} from "@repo/harness-claude/server";
 import type { OpenCodeV2Driver } from "@repo/harness-opencode/server";
 import type { HarnessStartCommand } from "@repo/worker-protocol";
+export type { ProcessSupervisor, HarnessLaunchPolicy, ProcessLaunch, SupervisedProcess } from "@repo/harness-core/server";
 import {
   isCloudHarnessCleanup,
   type CloudHarnessTarget,
@@ -21,10 +30,24 @@ import {
   type CloudHarnessCleanupTarget,
 } from "../src/harness/CloudHarnessBridgeProtocol";
 import {
-  assertCloudHarnessLaunchAvailable,
   CLOUD_HARNESS_AVAILABILITY,
   CloudHarnessUnavailableError,
 } from "../src/harness/CloudHarnessAvailability";
+
+export function matchesCodexRuntime(measured: { runtimeVersion: string; protocolVersion: string }) {
+  return measured.runtimeVersion === codexRuntime.version && measured.protocolVersion === codexRuntime.schemaSha256;
+}
+
+export async function createCodexLauncher(
+  selection: HarnessStartCommand["selection"],
+  placement: CodexPlacement,
+  options: CloudCodexInstanceOptions,
+) {
+  const { CodexDriver } = await import("@repo/harness-codex/server");
+  if (!CodexDriver.supportsBinding(selection, placement.executable, options))
+    throw new CloudHarnessUnavailableError();
+  return new LinuxCodexLauncher(placement, new ProcessSupervisor(1));
+}
 
 type HostConfiguration = Omit<
   Parameters<typeof createHarnessHost>[0],
@@ -52,16 +75,6 @@ export type CloudOpenCodeInstanceOptions = ConstructorParameters<
   typeof OpenCodeV2Driver
 >[0];
 
-/** Concrete current-backend policy. There is no unrestricted/UID fallback. */
-export class SandboxHarnessLaunchPolicy implements HarnessLaunchPolicy {
-  async assertEnforced(): Promise<void> {
-    assertCloudHarnessLaunchAvailable();
-  }
-  async launch(): Promise<SupervisedProcess> {
-    throw new CloudHarnessUnavailableError();
-  }
-}
-
 /** Trusted Node composition only. Workers/renderers cannot supply native drivers,
  * executable paths, credentials, or a replacement launch policy.
  */
@@ -71,9 +84,10 @@ export class CloudHarnessComposition {
     new HarnessSessionManager(this.registry),
   );
   readonly execution: DelegatedHarnessPort = this.hostExecution;
-  readonly launchPolicy = new SandboxHarnessLaunchPolicy();
+
   constructor(
     private readonly authority: {
+      launchPolicy?: LinuxCodexLauncher;
       openingAuthority: HarnessOpeningAuthority;
       assertActive(target: CloudHarnessActiveTarget): Promise<void>;
       /** Cleanup is authorized by durable lease/process ownership, not provider reauthentication. */
@@ -106,6 +120,26 @@ export class CloudHarnessComposition {
       resolveObservationIntegrity: (request) =>
         this.authority.resolveObservationIntegrity(request),
     });
+  }
+
+  async assertLaunch(command: HarnessStartCommand) {
+    const policy = this.authority.launchPolicy;
+    if (
+      !policy ||
+      command.selection.harness !== "codex" ||
+      command.selection.billingSource !== "api_key" ||
+      command.selection.policyId !== policyId ||
+      command.selection.policyRevision !== policyRevision ||
+      command.leaseId !== policy.placement.leaseId ||
+      command.filesystemRoot !== policy.placement.workspaceRoot
+    )
+      throw new CloudHarnessUnavailableError();
+    await policy.preflight();
+    return policy;
+  }
+
+  cancel() {
+    this.authority.launchPolicy?.cancel();
   }
 
   status() {
@@ -177,13 +211,13 @@ export class CloudHarnessComposition {
         await this.authority.assertActive({ operation: "open", command });
         // OpenCode boot can auto-resume claims. Gate even open, BEFORE resolving
         // credentials/configuration or touching any provider-owned state.
-        assertCloudHarnessLaunchAvailable();
+        const launchPolicy = await this.assertLaunch(command);
         const configuration = await this.authority.configureHost(command);
         await this.authority.assertActive({ operation: "open", command });
         return createHarnessHost({
           ...configuration,
           workspaceRoot: command.filesystemRoot,
-          launchPolicy: this.launchPolicy,
+          launchPolicy,
         });
       },
     });

@@ -139,3 +139,43 @@ export function canSynthesizeTeam(run: HarnessTeamRun) {
   return run.children.some(child => child.role === "reviewer") &&
     run.children.every(child => child.role === "synthesis" || (child.state === "completed" && !!child.output?.trim()));
 }
+
+// A cursor identifies a position in one ordered, scoped view. Only detail
+// reads carry the full receipts needed for replies and command recovery.
+export const MAX_TEAM_PAGE_SIZE = 6;
+const teamCursor = z.object({
+  revision: ContentDigestSchema,
+  offset: z.number().int().positive().lt(MAX_HARNESS_TEAM_RUNS),
+}).strict();
+export const HarnessTeamSnapshotRequestSchema = HarnessTeamScopeSchema.extend({
+  view: z.literal("snapshot"),
+  limit: z.number().int().positive().max(MAX_TEAM_PAGE_SIZE).optional(),
+  cursor: teamCursor.optional(),
+});
+export const HarnessTeamDetailRequestSchema = HarnessTeamScopeSchema.extend({
+  view: z.literal("detail"),
+  runIds: z.array(reference).min(1).max(MAX_TEAM_PAGE_SIZE)
+    .refine(ids => new Set(ids).size === ids.length),
+});
+const teamSummary = HarnessTeamRunSchema.pick({
+  id: true, createdAt: true, sourceStatus: true, execution: true,
+}).extend({
+  revision: ContentDigestSchema,
+  children: z.array(HarnessTeamChildSchema.pick({ id: true, role: true, state: true })).min(1).max(6),
+});
+export const HarnessTeamSnapshotSchema = HarnessTeamScopeSchema.extend({
+  view: z.literal("snapshot"),
+  revision: ContentDigestSchema,
+  reset: z.boolean(),
+  nextCursor: teamCursor.optional(),
+  runs: z.array(teamSummary).max(MAX_TEAM_PAGE_SIZE),
+});
+export const HarnessTeamDetailSchema = HarnessTeamScopeSchema.extend({
+  view: z.literal("detail"),
+  runs: z.array(z.object({ revision: ContentDigestSchema, run: HarnessTeamRunSchema }).strict())
+    .min(1).max(MAX_TEAM_PAGE_SIZE),
+});
+export type HarnessTeamSnapshotRequest = z.infer<typeof HarnessTeamSnapshotRequestSchema>;
+export type HarnessTeamDetailRequest = z.infer<typeof HarnessTeamDetailRequestSchema>;
+export type HarnessTeamSnapshot = z.infer<typeof HarnessTeamSnapshotSchema>;
+export type HarnessTeamDetail = z.infer<typeof HarnessTeamDetailSchema>;

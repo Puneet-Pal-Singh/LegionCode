@@ -306,13 +306,15 @@ export class DefaultGitService {
       configResult.exitCode === 0
         ? parseNullDelimitedConfig(configResult.stdout).get("remote.origin.url")
         : null;
+    const status = parsePorcelainV2Status(statusResult.stdout);
     return {
       repositoryRoot: repositoryRootResult.stdout.trim(),
       repositoryIdentity: remoteUrl ? normalizeRepoIdentity(remoteUrl) : null,
       githubRepository: remoteUrl && configResult.stdout.split("\0").filter(Boolean).length === 1
         ? githubRepositoryFromOrigin(remoteUrl) : null,
-      branch: parsePorcelainV2Status(statusResult.stdout).branch.head,
-      isDirty: parsePorcelainV2Status(statusResult.stdout).isDirty,
+      branch: status.branch.head,
+      headSha: status.branch.oid,
+      isDirty: status.isDirty,
     };
   }
 

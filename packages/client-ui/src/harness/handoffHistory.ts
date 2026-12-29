@@ -1,6 +1,7 @@
 import { createContext } from "react";
 import { readCanonicalTurnId, type HandoffMessage } from "@legioncode/sdk";
 import type { ChatInterfaceEntry } from "../conversation/chat-interface/chatEntries.js";
+import { buildLifecycleTerminalViewModel } from "../conversation/chat-interface/LifecycleTerminalViewModel.js";
 
 export const HandoffHistory = createContext<() => readonly HandoffMessage[]>(() => []);
 
@@ -27,8 +28,8 @@ export function readHandoffHistory(entries: readonly ChatInterfaceEntry[]): Hand
       continue;
     }
     const { terminal, turnId, assistantText, turnDiff } = entry.projection;
-    if (!terminal) continue;
-    const text = terminal.state === "completed" ? assistantText || terminal.content :
+    if (!terminal || turnId !== entry.turnId) continue;
+    const text = terminal.state === "completed" ? buildLifecycleTerminalViewModel(entry.projection)?.content ?? "" :
       terminal.state === "interrupted" ? assistantText : "";
     if (text.trim()) messages.push({ id: "answer/" + turnId, role: "assistant", text });
     const files = turnDiff?.turnId === turnId ? turnDiff.files.filter(file => file.status !== "unchanged") : [];

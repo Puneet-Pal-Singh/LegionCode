@@ -10,7 +10,7 @@ import type { StoredThreadInput, ThreadInputRepository, ThreadInputScope } from 
 import type { z } from "zod";
 
 export type InputCommand<K extends ThreadInputCommand["operation"]> = Extract<ThreadInputCommand, { operation: K }>;
-export type ThreadInputTarget = Pick<InputCommand<"turn.steer">, "expectedTurnId" | "expectedRunAttemptId">;
+export type ThreadInputTarget = Pick<InputCommand<"turn.steer">, "expectedTurnId" | "expectedRunAttemptId"> & { queued?: ThreadInputConfiguration };
 export type PreparedThreadInputMedia = {
   readonly references: readonly ChatImageAttachmentRef[];
   readonly fingerprint: string | null;

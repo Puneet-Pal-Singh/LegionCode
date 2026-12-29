@@ -265,7 +265,7 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
 
   // Only pure state transitions may be retried here. External calls happen
   // after a successful write and are fenced by a unique execution owner.
-  async function update(change?: (entries: Entry[]) => void) {
+  async function transact(change?: (entries: Entry[]) => void) {
     for (let attempt = 0; attempt < 12; attempt++) {
       const object = await bucket.get(key);
       const entries = object ? history.parse(await object.json()) : [];
@@ -274,11 +274,32 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
       change?.(entries);
       entries.forEach(reconcile);
       const after = JSON.stringify(entries);
-      if (before === after || await bucket.put(key, after, {
+      if (before === after) return { entries, etag: object?.etag };
+      const saved = await bucket.put(key, after, {
         onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: "*" },
-      })) return entries;
+      });
+      if (saved) return { entries, etag: saved.etag };
     }
     throw conflict("Team state changed concurrently. Read the conversation again.");
+  }
+
+  async function update(change?: (entries: Entry[]) => void) {
+    return (await transact(change)).entries;
+  }
+
+  // An unchanged object can still need reconciliation when a deadline passes.
+  async function readSnapshot(previous?: { etag: string; expires: number }) {
+    if (previous && previous.expires > Date.now() &&
+        (await bucket.head(key))?.etag === previous.etag && previous.expires > Date.now()) return null;
+    const { entries, etag } = await transact();
+    let expires = Date.now() + 60_000;
+    for (const { run, job, lease, delivery } of entries) {
+      if (run.sourceStatus === "waiting") expires = Math.min(expires, Date.parse(run.createdAt) + sourceWait);
+      if (job) expires = Math.min(expires, job.deadline);
+      if (lease) expires = Math.min(expires, lease.expires, lease.batch?.deadline ?? Infinity);
+      if (delivery?.state === "pending") expires = Math.min(expires, delivery.deadline);
+    }
+    return { entries, etag, expires };
   }
 
   // Claim one bounded batch. A competing wake cannot inherit this lease,
@@ -352,6 +373,6 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
   async function parentStopped(parent: Delegation) {
     return Boolean(await bucket.head(await stopKey(parent)));
   }
-  return { update, claim, owned, observe, reserve, recordStop, parentStopped };
+  return { update, readSnapshot, claim, owned, observe, reserve, recordStop, parentStopped };
 }
 export type TeamStore = Awaited<ReturnType<typeof openTeamStore>>;

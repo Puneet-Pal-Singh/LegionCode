@@ -7,7 +7,7 @@ import { webSearchDefinition } from "./WebSearchTool.js";
 
 // Per-turn only. Keep the provider and authorization views in sync while the
 // capability manifest retains the fixed upper bound for this Build.
-export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[], ownsNativeCommands = false, supportsPullRequests = false, supportsTeam = false, supportsReviews = false, savedReviewStatus?: HostedTeamPort["savedReviewStatus"] | "byok_required") {
+export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[], ownsNativeCommands = false, supportsPullRequests = false, supportsTeam = false, supportsReviews = false, savedReviewStatus?: HostedTeamPort["savedReviewStatus"] | "byok_required", supportsWriters = false) {
   const capabilities = [
     ...(supportsTeam ? teamCapabilities : []),
     ...(supportsPullRequests ? pullRequestCapabilities : []),
@@ -20,7 +20,10 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>, reque
   const selected = (id: string) => !requested?.length || requested.includes(id);
   const savedChanges = supportsReviews && savedReviewStatus === "available" && selected("task_review_changes");
   for (const [id, tool] of Object.entries(eligible)) {
+    if (id === "task_writer_status" && (!supportsWriters || !selected(id))) continue;
     const definition = getCodingToolDefinition(id);
+    if ((id === "task_writer_models" || id === "task_write") &&
+        (!supportsWriters || savedReviewStatus !== "available" || !selected("task_write"))) continue;
     if (id === "task_review_changes" && !savedChanges) continue;
     if (id === "task_delegate" && !supportsReviews) continue;
     if (id === "task_models" && !savedChanges && !(supportsReviews && selected("task_delegate"))) continue;
@@ -45,6 +48,9 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>, reque
   return {
     tools,
     available,
+    writerInstructions: deferred.has("task_write") && available.has("task_writer_models")
+      ? "Only when explicitly asked to delegate implementation to another writer, call task_writer_models then tool_discover for task_write. Use the requested harness and model only. Never substitute a text reviewer, spend on a free-only request, or launch for a comparison. Ask if ambiguous. Each approved writer starts independently from the remote branch, without local edits or chat history. Report the linked session ID. Never claim completion on admission, retry uncertainty, or promise automatic integration."
+      : "",
     reviewInstructions: deferred.has("task_review_changes") && available.has("task_models")
       ? reviewInstructions
       : savedReviewStatus === "already_scheduled" ? "Review already coordinated separately. Do not schedule another."

@@ -20,10 +20,7 @@ import {
   CLOUD_HARNESS_BRIDGE_LIMITS,
   encodeCloudHarnessBridgeFrame,
 } from "../src/harness/CloudHarnessBridgeLimits";
-import {
-  assertCloudHarnessLaunchAvailable,
-  CloudHarnessUnavailableError,
-} from "../src/harness/CloudHarnessAvailability";
+import { CloudHarnessUnavailableError } from "../src/harness/CloudHarnessAvailability";
 import type { CloudHarnessComposition } from "./composition";
 /** Connection-local delivery/correlation only. Core owns the durable bounded
  * unacknowledged journal, session attachment, and single-use native replies.
@@ -48,6 +45,7 @@ export function attachCloudHarnessBridge(
     )
       throw new Error("Cloud harness bridge binding mismatch");
   };
+  const lifetime = new AbortController();
   let closed = false;
   let activeRequests = 0;
   const seenRequests = new Set<string>();
@@ -67,6 +65,8 @@ export function attachCloudHarnessBridge(
   const fence = () => {
     if (closed) return;
     closed = true;
+    lifetime.abort();
+    if (!cleanupOnly) composition.cancel();
     for (const pending of waitingAcks.values()) {
       clearTimeout(pending.timer);
       pending.reject(
@@ -153,8 +153,10 @@ export function attachCloudHarnessBridge(
       });
     }
     // Gate before provider process/session boot, credentials, or external replies.
-    if (!isCloudHarnessCleanup(target)) assertCloudHarnessLaunchAvailable();
-    const signal = new AbortController().signal;
+    if (!isCloudHarnessCleanup(target))
+      await composition.assertLaunch(admission);
+    const signal = lifetime.signal;
+    signal.throwIfAborted();
     let result: unknown;
     switch (request.operation) {
       case "open":

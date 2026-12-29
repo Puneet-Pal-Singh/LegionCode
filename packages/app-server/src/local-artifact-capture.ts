@@ -56,6 +56,11 @@ export function createLocalArtifactCapture(options: {
   }
   const binding = options.binding;
   const lease = options.lease;
+  const delegation = lease.delegation;
+  const assertDelegatedHead = (head: string | null | undefined) => {
+    if (delegation && head !== delegation.baseCommitSha)
+      throw new Error("Delegated artifact does not match the pinned base");
+  };
   let rootIdentity: { dev: bigint; ino: bigint } | undefined;
   // Capture is retained settlement work, not authority to start a new tool.
   const assertCaptureCurrent = async (
@@ -130,6 +135,9 @@ export function createLocalArtifactCapture(options: {
     await assertCaptureCurrent(authority);
     // The held-FD Git driver validates physical metadata identity. A probe's
     // reported pathname may change after rename and is not root authority.
+    assertDelegatedHead(probe.headSha);
+    if (delegation && probe.branch !== delegation.branchName)
+      throw new Error("Delegated artifact branch changed");
     if (probe.repositoryIdentity !== binding.workspace.repositoryIdentity) {
       throw new Error(
         "Granted repository identity changed before artifact capture",
@@ -158,6 +166,7 @@ export function createLocalArtifactCapture(options: {
             "Git snapshot returned a different workspace identity",
           );
         }
+        assertDelegatedHead(snapshot.headSha);
         await options.git.retainSnapshot({ workspace, snapshot, scope });
         await requireWorkspace(input.workspace, authority);
         return { ...snapshot, runId };
@@ -168,6 +177,8 @@ export function createLocalArtifactCapture(options: {
     ) {
       return await lease.withSettlementAuthority(async (authority) => {
         const workspace = await requireWorkspace(input.workspace, authority);
+        assertDelegatedHead(input.start.headSha);
+        assertDelegatedHead(input.terminal.headSha);
         const diff = await options.git.getSnapshotDiff({ ...input, workspace });
         await requireWorkspace(input.workspace, authority);
         return diff;

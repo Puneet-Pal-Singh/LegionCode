@@ -330,6 +330,7 @@ export class RuntimeKernelNativeRunner {
           Boolean(this.dependencies.hostedTeam?.allowsReview),
           input.input.providerId && input.input.providerId !== "axis"
             ? this.dependencies.hostedTeam?.savedReviewStatus : "byok_required",
+          Boolean(this.dependencies.hostedTeam?.writerDestination),
         )
       : undefined;
     const runtimeTools = repositoryPlan ? planTools() : buildTools?.tools ?? {};
@@ -388,6 +389,7 @@ export class RuntimeKernelNativeRunner {
             ? "This checkout has a bounded Bash worker. Check the project runtime and dependencies before relying on a build."
             : "No Bash worker is available for this checkout. Shell commands require a signed command-capable Cloud checkout. Continue permitted file work and flag unavailable checks.",
           buildTools.reviewInstructions,
+          buildTools.writerInstructions,
           "Tool discovery covers only available integrations. Do not retry discovery for missing capabilities.",
         ].join(" "),
       } : {}),
@@ -462,6 +464,7 @@ export class RuntimeKernelNativeRunner {
           : undefined,
         availableToolIds,
         this.dependencies.hostedTeam?.allowsReview,
+        this.dependencies.hostedTeam?.writerDestination,
       ),
       approvals: new NativeApprovalWaitPort({
         env: this.options.env,
