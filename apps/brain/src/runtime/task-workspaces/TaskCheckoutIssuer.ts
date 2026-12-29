@@ -39,7 +39,7 @@ import {
   type SecureExecutionSessionHandle, type PlanGuard,
   type SecureExecutionSessionPort,
 } from "../../services/secure-execution/SecureExecutionSessionClient";
-import { SecureGitArtifactClient } from "../../services/edit-artifacts/SecureGitArtifactClient";
+import { SecureGitArtifactClient, type BuildRestoreAuthority } from "../../services/edit-artifacts/SecureGitArtifactClient";
 import { DomainError } from "../../domain/errors";
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../../services/persistence/BrainPersistenceRepositoryFactory";
@@ -69,7 +69,7 @@ export interface IssuedTaskCheckout {
   readonly workspaceScope: SecureExecutionWorkspaceScope;
   readonly executionSession: SecureExecutionSessionPort;
   /** Called after the canonical pinned repository bootstrap and before model work. */
-  readonly restoreWorkspaceProgress?: (assertCanDispatch: () => void) => Promise<void>;
+  readonly restoreWorkspaceProgress?: (assertCanDispatch: () => void, build?: BuildRestoreAuthority) => Promise<void>;
 }
 
 export type SecureExecutionSessionFactory = (input: {
@@ -496,7 +496,7 @@ export class TaskCheckoutIssuer {
       if (resumeSnapshot) {
         return {
           ...issuedCheckout,
-          restoreWorkspaceProgress: (assertCanDispatch) =>
+          restoreWorkspaceProgress: (assertCanDispatch, build) =>
             this.restoreResumeSnapshot(
               payload,
               resumeSnapshot,
@@ -505,6 +505,7 @@ export class TaskCheckoutIssuer {
               workspaceScope,
               issuedCheckout.executionSession,
               assertCanDispatch,
+              build,
             ),
         };
       }
@@ -674,6 +675,7 @@ export class TaskCheckoutIssuer {
     workspaceScope: SecureExecutionWorkspaceScope,
     executionSession: SecureExecutionSessionPort,
     assertCanDispatch: () => void,
+    build?: BuildRestoreAuthority,
   ): Promise<void> {
     // The preparation or run lifecycle that claimed this checkout owns cleanup.
     const verifyOnly = payload.input.mode === "plan";
@@ -721,25 +723,17 @@ export class TaskCheckoutIssuer {
         guard,
         verifyOnly ? checkout : undefined,
       );
-      const current = await git.captureWorktreeSnapshot();
-      if (
-        checkout.startTreeId !== baseSnapshot.authorizedTreeId ||
-        current.headSha !== baseSnapshot.authorizedCommitId
-      ) {
+      if (checkout.startTreeId !== baseSnapshot.authorizedTreeId || ref.baseCommitSha !== baseSnapshot.authorizedCommitId)
         throw new Error("Workspace checkout did not match its saved base");
+      if (!verifyOnly) {
+        if (!build) throw new Error("Build restore authority unavailable");
+        await git.restoreWorkspaceBuild(checkout, ref, patch, build);
+        guard();
+        return;
       }
-      if (current.treeSha !== ref.terminalTreeSha) {
-        if (verifyOnly || current.treeSha !== baseSnapshot.authorizedTreeId) {
-          throw new Error("Workspace tree cannot accept saved progress");
-        }
-        const restored = await git.restoreWorktreeSnapshot(patch, current);
-        if (
-          restored.headSha !== baseSnapshot.authorizedCommitId ||
-          restored.treeSha !== ref.terminalTreeSha
-        ) {
-          throw new Error("Restored workspace did not match its provenance");
-        }
-      }
+      const current = await git.captureWorktreeSnapshot();
+      if (current.headSha !== baseSnapshot.authorizedCommitId || current.treeSha !== ref.terminalTreeSha)
+        throw new Error("Workspace tree does not match saved progress");
       guard();
     } catch (error) {
       if (dispatchBlocked) throw error;
@@ -977,7 +971,7 @@ export class TaskCheckoutIssuer {
     if (resumeSnapshot) {
       return {
         ...issued,
-        restoreWorkspaceProgress: (assertCanDispatch) =>
+        restoreWorkspaceProgress: (assertCanDispatch, build) =>
           this.restoreResumeSnapshot(
             payload,
             resumeSnapshot,
@@ -986,6 +980,7 @@ export class TaskCheckoutIssuer {
             workspaceScope,
             issued.executionSession,
             assertCanDispatch,
+            build,
           ),
       };
     }

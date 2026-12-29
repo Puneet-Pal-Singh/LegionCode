@@ -19,6 +19,7 @@ import {
   SessionResumeRequestSchema,
   SessionBorrowRequestSchema,
   ExecuteTaskRequestSchema,
+  PreparedEnvironmentSchema, type PreparedEnvironment,
   CancelTaskRequestSchema,
   ExecuteTaskResponseSchema,
   validateRequestBody,
@@ -58,6 +59,8 @@ import {
 
 type RuntimeStub = Record<string, unknown> & Partial<Pick<AgentRuntime,
   | "observeBuildReservation"
+  | "restoreWorkspace"
+  | "stopWorkspaceRestore"
   | "getNativeCheckoutQualifiedGitIdentity"
   | "getNativeCheckoutReadyEvidence"
   | "bootstrapNativeCheckout"
@@ -82,12 +85,13 @@ const observedStatus = z.object({
 });
 const buildUnavailable = () => errorResponse("Build reservation unavailable", "BUILD_RESERVATION_UNAVAILABLE", 409);
 
-async function buildProof(request: Request, runtime: RuntimeStub, sessionId: string, session: SessionRecord) {
+async function buildProof(request: Request, runtime: RuntimeStub, sessionId: string, session: SessionRecord,
+  prepared?: PreparedEnvironment) {
   if (request.signal.aborted || typeof runtime.observeBuildReservation !== "function" ||
       session.planAccess || session.originalCheckout || hasExecutionDomain(session) ||
       session.lease.owner !== sessionId || session.lease.mutationMode !== "serialized") return null;
   try {
-    const proof = await runtime.observeBuildReservation(sessionId, session.lease, session.token, session.expiresAt);
+    const proof = await runtime.observeBuildReservation(sessionId, session.lease, session.token, session.expiresAt, prepared);
     if (!request.signal.aborted && session.expiresAt > Date.now() && session.lease.expiresAt > Date.now() &&
         typeof proof === "string" && buildProofPattern.test(proof)) return proof;
   } catch {
@@ -1372,6 +1376,39 @@ export async function handleExecuteTask(
         "WORKSPACE_SCOPE_MISMATCH",
         409,
       );
+    }
+
+    const operation = validation.data.params.action;
+    if (operation === "workspace_restore_prepare" || operation === "workspace_restore" || operation === "workspace_restore_stop") {
+      const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
+      if (denied) return denied;
+      const proof = request.headers.get(BUILD_RESERVATION);
+      const { lease, token, expiresAt } = auth.session;
+      if (!borrowedLease || original ||
+          hasExecutionDomain(auth.session) || auth.session.planAccess || validation.data.action !== "git.execute" ||
+          validation.data.retryable || !runtime.restoreWorkspace || !runtime.stopWorkspaceRestore)
+        return buildUnavailable();
+      try {
+        const prepared = PreparedEnvironmentSchema.optional().parse(validation.data.params.prepared);
+        if (operation === "workspace_restore_prepare") {
+          if (!prepared || proof !== "observe") return buildUnavailable();
+          const observed = await buildProof(request, runtime, sessionId, auth.session, prepared);
+          if (!observed) return buildUnavailable();
+          return jsonResponse({ taskId: validation.data.taskId, leaseId: lease.leaseId }, 200, buildHeaders(observed));
+        }
+        if (!proof || !buildProofPattern.test(proof)) return buildUnavailable();
+        if (operation === "workspace_restore_stop") {
+          await runtime.stopWorkspaceRestore(sessionId, lease, token, expiresAt, proof);
+          return new Response(null, { status: 204 });
+        }
+        request.signal.throwIfAborted();
+        const treeSha = await runtime.restoreWorkspace(sessionId, lease, token, expiresAt, proof, validation.data.params);
+        if (!currentBuildProof(auth.session, await buildProof(request, runtime, sessionId, auth.session, prepared), proof))
+          return buildUnavailable();
+        return jsonResponse({ taskId: validation.data.taskId, leaseId: lease.leaseId, treeSha }, 200, buildHeaders(proof));
+      } catch {
+        return buildUnavailable();
+      }
     }
 
     // Opt in only for an authenticated final status on an already running

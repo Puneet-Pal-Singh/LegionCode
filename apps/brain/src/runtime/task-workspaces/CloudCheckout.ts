@@ -8,6 +8,7 @@ import { authorizeSnapshotRepositories, repositoryAccessMessage } from "../../se
 import { filesystemOperation, resolveSecureCloudAuthority, SecureExecutionSessionClient, type SecureExecutionSessionHandle } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
 import type { RuntimeRunMode } from "../../services/chat/RuntimeRunMode";
+import type { PreparedRestoreAuthority } from "../../services/edit-artifacts/SecureGitArtifactClient";
 import type { IssuedTaskCheckout } from "./TaskCheckoutIssuer";
 
 type Project = { owner: string; repo: string; branch?: string; baseUrl?: string };
@@ -21,6 +22,7 @@ type CheckoutGuards = {
   resolveActiveCheckout(): Promise<Checkout>;
   assertCanDispatch(): void;
   verifyResumedPlan?(): Promise<void>;
+  restoreBuildSignal?: AbortSignal;
 };
 
 export function sameCheckout(row: Checkout, expected: Checkout) {
@@ -234,7 +236,8 @@ export function describeCloudCheckout(scope: Scope, issued: IssuedTaskCheckout, 
 
 export async function prepareCloudCheckout(env: Env, scope: Scope, issued: IssuedTaskCheckout,
   bootstrapper: WorkspaceBootstrapper | undefined, signed: boolean, selection: CloudCheckoutPin, guards: CheckoutGuards,
-  onPhase?: (phase: CloudCheckoutPhase) => void): Promise<{ bootstrapper?: WorkspaceBootstrapper; context: string; verifyReady?: () => Promise<void> } | undefined> {
+  onPhase?: (phase: CloudCheckoutPhase) => void): Promise<{ bootstrapper?: WorkspaceBootstrapper; context: string;
+    inspectRestoredBuild?: PreparedRestoreAuthority; verifyReady?: () => Promise<void> } | undefined> {
   const snapshot = selection.snapshot;
   const context = describeCloudCheckout(scope, issued, selection);
   if (!snapshot || !context) return;
@@ -303,12 +306,28 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
   const pinId = selection.environmentId;
   const access = policy ? { policy, values: await cloudSecretValues(env, scope.userId, pinId || "", policy) } : undefined;
   assertCanDispatch();
+  let inspectRestoredBuild: PreparedRestoreAuthority | undefined;
+  if (guards.restoreBuildSignal) {
+    // Restore against the clean primary before the layer adds ignored files.
+    // The layer merge refuses collisions and never replaces checkout files.
+    if (!issued.restoreWorkspaceProgress || original.mutationMode !== "serialized") throw unavailable();
+    await verifyReady();
+    const authority: PreparedRestoreAuthority = {
+      signal: guards.restoreBuildSignal,
+      prepared: { id: snapshot.id, sha256: snapshot.sha256,
+        network: policy ? (policy.unrestricted ? "open" : "restricted") : null },
+    };
+    await issued.restoreWorkspaceProgress(assertCanDispatch, authority);
+    inspectRestoredBuild = { ...authority, inspectOnly: true };
+    await verifyReady();
+    assertCanDispatch();
+  }
   onPhase?.("environment-restore");
   const result = await filesystemOperation(env, { ...operation, action: "restore", access }, auth);
   if (result.restored !== snapshot.id) throw fail("Snapshot verification failed.");
   // Do not pull, reset, or install again when the engine probes this same checkout.
   await verifyReady();
-  return { context, verifyReady, bootstrapper: { async bootstrap(input) {
+  return { context, verifyReady, inspectRestoredBuild, bootstrapper: { async bootstrap(input) {
     const repo = input?.repositoryContext;
     if (!repo || input.runId !== scope.runId || repo.owner !== scope.project.owner || repo.repo !== scope.project.repo ||
         repo.branch !== scope.project.branch || repo.baseUrl !== scope.project.baseUrl) return { status: "invalid-context" };
