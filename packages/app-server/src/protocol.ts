@@ -54,6 +54,7 @@ import {
   TurnScopeReadQuerySchema,
   ReplayLifecycleEventsRequestSchema,
   ReplayLifecycleEventsResponseSchema,
+  type ReplayLifecycleEventsResponse,
   ReadLifecycleEventChunkRequestSchema,
   ReadLifecycleEventChunkResponseSchema,
   GetTurnDiffRequestSchema,
@@ -1034,6 +1035,8 @@ const UserInputReceiptSchema: z.ZodType<LifecycleEvent, z.ZodTypeDef, unknown> =
   "Expected a recorded user input response",
 );
 
+const LifecycleEventsResultSchema: z.ZodType<ReplayLifecycleEventsResponse, z.ZodTypeDef, unknown> = ReplayLifecycleEventsResponseSchema;
+
 export const AppServerResultSchemas = {
   "harness/connections/list": HarnessConnectionsListResponseSchema,
   "harness/opencode-go/quota": HarnessOpenCodeGoQuotaResponseSchema,
@@ -1081,7 +1084,7 @@ export const AppServerResultSchemas = {
   "thread/input/remove": ThreadInputReceiptSchema,
   "thread/input/steer": ThreadInputReceiptSchema,
   "thread/input/start": ThreadInputReceiptSchema,
-  "turn/lifecycleEvents": ReplayLifecycleEventsResponseSchema,
+  "turn/lifecycleEvents": LifecycleEventsResultSchema,
   "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/diff": GetTurnDiffResponseSchema,
   "turn/commitReview": CommitPageSchema,
