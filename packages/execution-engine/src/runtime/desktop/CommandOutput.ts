@@ -1,5 +1,5 @@
 import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
-import type { LocalProcessOutput } from "./NativeProcessOutput.js";
+import type { CaptureGap, LocalProcessOutput } from "./NativeProcessOutput.js";
 
 const GAP = "\n[… output omitted …]\n";
 const MAX_DISPLAY = 16 * 1024;
@@ -31,15 +31,30 @@ export class CommandStream {
   get bytes(): number { return this.count; }
   get truncated(): boolean { return this.count > this.capacity; }
 
-  text(): string {
-    if (!this.truncated) return this.buffer.toString("utf8", 0, this.count);
-    const head = new TextDecoder().decode(this.buffer.subarray(0, this.half), { stream: true });
+  capture({ marker = GAP, preserveBOM = true } = {}): { text: string; gap: CaptureGap } {
+    if (!this.truncated) return { text: this.buffer.toString("utf8", 0, this.count), gap: null };
+    const prefix = this.buffer.subarray(0, this.half);
+    // Local progress and unclipped buffers retain the BOM. Dropping it here
+    // would prevent finish() from recognizing the already emitted prefix.
+    const head = new TextDecoder("utf-8", { ignoreBOM: preserveBOM }).decode(prefix, { stream: true });
+    // Streaming decode withholds at most three bytes of an unfinished scalar.
+    // Re-encoding the decoded head would miscount BOMs and malformed input.
+    const end = completePrefixLength(prefix);
     const pivot = this.half + this.cursor;
     const tail = Buffer.concat([this.buffer.subarray(pivot), this.buffer.subarray(this.half, pivot)]);
     let start = 0;
     while (start < tail.length && (tail[start]! & 0xc0) === 0x80) start++;
-    return head + GAP + tail.toString("utf8", start);
+    return { text: head + marker + tail.toString("utf8", start), gap: [end, this.count - tail.length + start] };
   }
+}
+
+function completePrefixLength(bytes: Buffer): number {
+  for (let i = Math.max(0, bytes.length - 3); i < bytes.length; i++) {
+    if (bytes[i]! < 0xc2) continue;
+    const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+    if (!decoder.decode(bytes.subarray(i), { stream: true })) return i;
+  }
+  return bytes.length;
 }
 
 function stripControlSequences(value: string): string {
@@ -104,11 +119,16 @@ export class CommandProgress {
   }
 }
 
-function displayStream(bytes: Buffer, limit: number): string {
-  if (bytes.length <= limit) return bytes.toString("utf8");
-  const stream = new CommandStream(limit - Buffer.byteLength(GAP));
+function captureNotice(name: "stdout" | "stderr", gap: CaptureGap | undefined): string {
+  return gap ? `\n[${name} raw bytes [${gap[0]}, ${gap[1]}) lost during capture]\n` : "";
+}
+
+function displayStream(bytes: Buffer, limit: number, localCapture: boolean, notice: string): string {
+  if (bytes.length <= limit) return bytes.toString("utf8") + notice;
+  const marker = localCapture ? "\n[… clipped for display …]\n" : GAP;
+  const stream = new CommandStream(limit - Buffer.byteLength(marker));
   stream.append(bytes);
-  return stream.text();
+  return stream.capture({ marker: notice + marker, preserveBOM: localCapture }).text;
 }
 
 /** Fit one live output admission. A noisy stdout cannot displace stderr. */
@@ -121,11 +141,17 @@ export function presentCommandOutput(result: LocalProcessOutput, hideHome = fals
   const stdout = clean(result.stdout);
   const stderr = clean(result.stderr);
   const separator = stderr.length ? "\n[stderr]\n" : "";
-  const available = MAX_DISPLAY - separator.length;
+  // Reserve notices separately: redaction can shrink either stream to a few
+  // bytes or remove the original gap marker entirely.
+  const stdoutNotice = captureNotice("stdout", result.captureGaps?.stdout);
+  const stderrNotice = captureNotice("stderr", result.captureGaps?.stderr);
+  const available = MAX_DISPLAY - separator.length - Buffer.byteLength(stdoutNotice + stderrNotice);
+  const localCapture = result.captureGaps !== undefined;
   const stdoutLimit = Math.max(Math.floor(available / 2), available - stderr.length);
   const stderrLimit = available - Math.min(stdoutLimit, stdout.length);
   return {
-    content: displayStream(stdout, stdoutLimit) + separator + displayStream(stderr, stderrLimit),
+    content: displayStream(stdout, stdoutLimit, localCapture, stdoutNotice) + separator +
+      displayStream(stderr, stderrLimit, localCapture, stderrNotice),
     metadata: {
       exitCode: result.exitCode,
       signal: result.signal,

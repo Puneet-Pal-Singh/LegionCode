@@ -542,12 +542,14 @@ export class GuardianProcess {
         }
         if (input.exactGitStdout && !truncated)
           this.exactOutput = reviewedPack ? Buffer.concat(packChunks, packBytes) : stdout;
+        const captured = output && { stdout: output.stdout.capture(), stderr: output.stderr.capture() };
         resolve({
           exitCode: this.receipt.exitCode,
           signal: this.receipt.signal,
-          stdout: input.exactGitStdout ? "" : output?.stdout.text() ?? stdout.toString("utf8"),
-          stderr: output?.stderr.text() ?? stderr.toString("utf8"),
-          ...(output ? {
+          stdout: input.exactGitStdout ? "" : captured?.stdout.text ?? stdout.toString("utf8"),
+          stderr: captured?.stderr.text ?? stderr.toString("utf8"),
+          ...(output && captured ? {
+            captureGaps: { stdout: captured.stdout.gap, stderr: captured.stderr.gap },
             preStart: this.receipt.preStart,
             stdoutBytes: output.stdout.bytes,
             stderrBytes: output.stderr.bytes,
