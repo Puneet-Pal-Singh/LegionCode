@@ -535,10 +535,10 @@ export function ChatInterface({
   // its persisted project fixed; AgentSetup owns the draft-preserving picker.
   const projectUnavailableReason = "Start a new task to change projects.";
   const questionVisible = !mutationUnavailableReason && !pendingApproval && hasPendingQuestion(lifecycleProjection);
-  const openSetup = useContext(SetupLauncher);
+  const setup = useContext(SetupLauncher);
   const environments = conversationScope?.workspaceId && !questionVisible ? {
-    project: { client: questionClient, openSetup, workspaceId: conversationScope.workspaceId,
-      scopeKey: JSON.stringify([sessionId, runId, conversationScope.threadId]) },
+    project: { client: questionClient, openSetup: setup?.openSetup, workspaceId: conversationScope.workspaceId,
+      scopeKey: setup?.scopeKey ?? sessionId },
     composer: { input, messages, onChange: handleInputChangeWrapper, disabled: Boolean(workspaceControlsDisabledReason) },
   } : undefined;
   const resumeNotice = resumeUnavailableMessage(activeTurn.projection, Boolean(conversationScope));

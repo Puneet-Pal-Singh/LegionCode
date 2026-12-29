@@ -425,6 +425,7 @@ function AppContent() {
       // The first admission can bind the session before its draft context is re-read.
       : sessionWorkspaceContext?.workspaceId ?? activeSession.workspaceId ?? null;
   // Agent setup and handoffs must agree on the selected workspace, even while a session is changing.
+  const environmentScope = JSON.stringify([hostedContext?.userId, activeSession?.id]);
   const settingsScope = harnessScope?.workspaceId === providerScopeWorkspaceId ? harnessScope : null;
   // Keep a valid editor mounted while its acknowledged save refreshes the project list.
   const settingsProject = hostedContext && handshake?.environmentId && workspaceSelectionIsResolved &&
@@ -961,7 +962,7 @@ function AppContent() {
       <WorkspaceFrame
         environmentProject={activeSession && hostedContext && providerScopeWorkspaceId ? {
           client: hostedContext.client, workspaceId: providerScopeWorkspaceId,
-          scopeKey: JSON.stringify([hostedContext.userId, activeSession.id]), sessionTitle: activeSession.name, terminal: activeSession.lastTerminalTurn, openSetup: settingsProject?.openSetup,
+          scopeKey: environmentScope, sessionTitle: activeSession.name, terminal: activeSession.lastTerminalTurn, openSetup: settingsProject?.openSetup,
         } : undefined}
         onShowRightPanel={() => setIsRightSidebarOpen(true)}
         inspector={hostedContext && activeSession?.repository && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
@@ -1096,7 +1097,7 @@ function AppContent() {
       >
         {/* Main Workspace Layer */}
         <div className="flex min-h-0 flex-1 overflow-hidden relative bg-black">
-          <SetupLauncher.Provider value={settingsProject?.openSetup}>
+          <SetupLauncher.Provider value={{ scopeKey: environmentScope, openSetup: settingsProject?.openSetup }}>
           <WorkerAdmission client={hostedContext?.workers} owner={verifiedUserId}
             session={activeSession?.hostedWorker} refresh={refreshSessionProjection}>
           <SessionSubmissionContext.Provider value={canFinishSubmission}>
@@ -1229,7 +1230,7 @@ function AppContent() {
                           requiresRepository={Boolean(activeSession.repository)}
                           environmentProject={activeSession.repository && activeSession.workspaceId && hostedContext
                             ? { client: hostedContext.client, workspaceId: activeSession.workspaceId,
-                                scopeKey: JSON.stringify([hostedContext.userId, activeSessionId]), openSetup: settingsProject?.openSetup }
+                                scopeKey: environmentScope, openSetup: settingsProject?.openSetup }
                             : undefined}
                           draftRef={setupDraftReaderRef}
                           sessionId={activeSessionId}
