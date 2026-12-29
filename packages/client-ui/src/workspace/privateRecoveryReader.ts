@@ -4,7 +4,7 @@ import {
 } from "@repo/platform-protocol";
 
 export type RecoveryTarget = {
-  client: Pick<AppServerClient, "getTurnScope" | "listSessions" | "inspectCheckout">;
+  client: Pick<AppServerClient, "listSessions" | "inspectCheckout">;
   sessionId: string;
   workspaceId: string;
   userId: string;
@@ -33,14 +33,12 @@ export async function readPrivateRecovery(target: RecoveryTarget, reply: FailedR
   const { turnId, attempt: { threadId, runAttemptId } } = reply;
   const runId = recoveryRunId(turnId);
   if (!runId) throw unavailable();
+  signal.throwIfAborted();
   const session = (await client.listSessions()).find(item => item.id === sessionId);
   signal.throwIfAborted();
   if (!session || session.userId !== userId || session.workspaceId !== workspaceId ||
       session.threadId !== threadId || session.dispatch || !session.repository) throw unavailable();
-  const scope = await client.getTurnScope({ sessionId, runId }, signal);
-  signal.throwIfAborted();
-  if (!scope || scope.turnId !== turnId || scope.workspaceId !== workspaceId ||
-      scope.threadId !== threadId || scope.runAttemptId !== runAttemptId) throw unavailable();
+  // A run can admit later turns. Pin every page to the selected failed reply.
   let capture: CloudRecoveryPage | undefined;
   let remaining = 5_000_000;
   const patches = [];
