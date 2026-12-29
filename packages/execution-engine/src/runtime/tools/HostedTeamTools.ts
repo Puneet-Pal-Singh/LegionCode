@@ -17,6 +17,13 @@ const delegate = z.object({
     !/(?:authorization|cookie|api[-_]?key|password|secret|token)["']?\s*[:=]|:\/\/[^/\s:@]+:[^/\s@]+@|\bAKIA[A-Z0-9]{16}\b/iu.test(value)),
 }).strict();
 
+const writerModels = z.object({
+  harness: z.enum(["native", "codex", "claude", "opencode"]),
+  providerId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/u).optional(),
+  modelId: delegate.shape.modelId.optional(),
+}).strict();
+const write = delegate.pick({ route: true, prompt: true });
+
 const reviewer = z.object({
   modelId: delegate.shape.modelId,
   focus: HarnessReviewFocusSchema.optional(),
@@ -53,6 +60,8 @@ export const reviewInstructions = [
 ].join(" ");
 
 export type TeamInputs = {
+  task_writer_models: z.infer<typeof writerModels>;
+  task_write: z.infer<typeof write>;
   task_models: z.infer<typeof models>;
   task_review_changes: z.infer<typeof reviewChanges>;
   task_delegate: z.infer<typeof delegate>;
@@ -62,10 +71,13 @@ export type TeamInputs = {
 };
 
 export interface HostedTeamPort {
+  readonly writerDestination?: (route: string) => string | undefined;
   readonly savedReviewStatus?: "available" | "already_scheduled" | "runtime_unavailable";
   readonly allowsReview?: (route: string, modelId: string, savedChanges: boolean) => boolean;
   (
     request: { type: "task_models" } |
+      { type: "task_writer_models" } & TeamInputs["task_writer_models"] |
+      { type: "task_write"; toolCallId: ToolCallId } & TeamInputs["task_write"] |
       { type: "task_review_changes"; toolCallId: ToolCallId } & TeamInputs["task_review_changes"] |
       { type: "task_delegate"; toolCallId: ToolCallId } & TeamInputs["task_delegate"] |
       { type: "task_status" } & TeamInputs["task_status"] |
@@ -85,6 +97,21 @@ const gated = {
 } as const;
 
 export const teamTools = [
+  {
+    id: "task_writer_models", title: "Find isolated writers",
+    description: "Only for an explicit request to delegate coding. Find an authorized writer in this repository. For native specify the connected providerId. Supply the exact modelId when known. Text reviewers cannot write.",
+    inputSchema: writerModels,
+    sandboxClass: "read",
+    permission: { mode: "allow", scope: "workspace" },
+    requiredBackendCapabilities: ["hosted_team"],
+    outputRenderer: "json",
+    tokenPolicy: { maxOutputBytes: 16 * 1024 },
+  },
+  {
+    ...gated, id: "task_write", title: "Start an isolated writer",
+    description: "Start one approved billed Build in a linked child chat with its own checkout. Copy the route from task_writer_models. Only the bounded prompt is shared. Do not specify secrets. The receipt confirms admission, never completion. No automatic merge.",
+    inputSchema: write,
+  },
   {
     id: "task_status", title: "Check team tasks",
     description: "List this conversation's hosted team runs and child states. With runId, optionally waitSeconds (1–12) for a state change. Timeout leaves work running. Use returned IDs for task_report or task_stop via tool_discover.",
@@ -127,7 +154,7 @@ export const teamTools = [
 ] as const;
 
 export function isTeamRead(name: string) {
-  return name === "task_status" || name === "task_models";
+  return name === "task_status" || name === "task_models" || name === "task_writer_models";
 }
 
 export function isTeamTool(name: string): name is keyof TeamInputs {
@@ -135,6 +162,9 @@ export function isTeamTool(name: string): name is keyof TeamInputs {
 }
 
 export function parseTeamRequest(type: keyof TeamInputs, input: unknown, approvedCallId?: string) {
+  if (type === "task_writer_models") return { type, ...writerModels.parse(input) };
+  if (type === "task_write")
+    return { type, ...write.parse(input), toolCallId: ToolCallIdSchema.parse(approvedCallId) };
   if (type === "task_review_changes")
     return { type, ...reviewChanges.parse(input), toolCallId: ToolCallIdSchema.parse(approvedCallId) };
   if (type === "task_delegate")
