@@ -17,14 +17,24 @@ export async function reconcileRetainedSubmission(
       threadId: ThreadIdSchema.parse(scope.threadId),
       runAttemptId: RunAttemptIdSchema.parse(scope.runAttemptId),
     });
-    const page = acceptLifecycleReplayPage(await lifecycleClient.replayLifecycleEvents(
-      { turnId, afterSequence: 0, limit: 1 },
-      { signal: AbortSignal.timeout(DEFAULT_CANONICAL_EVIDENCE_TIMEOUT_MS) },
-    ), ordering);
-    if (page.recovery && !sameConversationScope(page.recovery, scope)) {
-      throw new Error("Recovery belongs to a different submission.");
+    // A valid prefix cannot settle a retained send while a later page is unknown.
+    const signal = AbortSignal.timeout(DEFAULT_CANONICAL_EVIDENCE_TIMEOUT_MS);
+    let recovered = false;
+    for (;;) {
+      const replay = await lifecycleClient.replayLifecycleEvents(
+        { turnId, afterSequence: ordering.lastSequence, limit: 1_000 },
+        { signal },
+      );
+      signal.throwIfAborted();
+      const page = acceptLifecycleReplayPage(replay, ordering);
+      if (page.recovery) {
+        if (!sameConversationScope(page.recovery, scope)) {
+          throw new Error("Recovery belongs to a different submission.");
+        }
+        recovered = true;
+      }
+      if (page.nextSequence === null) return ordering.lastSequence > 0 || recovered;
     }
-    return page.events.length > 0 || Boolean(page.recovery);
   } catch {
     throw new Error("Could not verify the previous delivery. Your message was kept. Reload the conversation before retrying.");
   }
