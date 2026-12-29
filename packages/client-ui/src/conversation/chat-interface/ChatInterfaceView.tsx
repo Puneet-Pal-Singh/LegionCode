@@ -1,5 +1,6 @@
 import { useThreadNavigation } from "../../navigation/ThreadNavigation.js";
 import { hasDeliveredAnswer } from "../workflow/workflowPresentation.js";
+import { PrivateRecovery } from "../../workspace/PrivateRecovery.js";
 import { useSummaryConversation } from "../../workspace/SummaryContent.js";
 import { HandoffHistory, readHandoffHistory } from "../../harness/handoffHistory.js";
 import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
@@ -655,6 +656,11 @@ function TerminalMessage(
         {terminal.state !== "interrupted" && !redundant ? (
           <ConversationTerminalMarker interrupted={false} content={terminal.content} />
         ) : null}
+        {props.projection.terminal?.state === "failed" && props.projection.executionCapability === "repository" &&
+          props.projection.runtimeAttempt && props.sidebarChatId && (
+            <PrivateRecovery key={JSON.stringify([props.projection.turnId, props.projection.runtimeAttempt.runAttemptId])}
+              sessionId={props.sidebarChatId} turnId={props.projection.turnId} attempt={props.projection.runtimeAttempt} />
+          )}
         <StartedChats projection={props.projection} />
         {!props.projection.assistantText.trim() && props.hookAudits.length > 0 ? (
           <div className="flex"><HookAuditAction audits={props.hookAudits} /></div>
