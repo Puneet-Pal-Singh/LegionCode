@@ -6,6 +6,7 @@ import { HarnessAdmissionSelectionSchema } from "@repo/platform-protocol";
  */
 
 import { z } from "zod";
+export const WriterBaseCommitSchema = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 import { ResumeWorkspaceSnapshotRefSchema, RunIdSchema, TurnScopeBootstrapSchema } from "@repo/platform-protocol";
 import {
   ApprovalDecisionKindSchema,
@@ -110,6 +111,7 @@ export const ExecuteRunPayloadSchema = z.object({
         .object({
           maxOutputTokens: z.number().int().safe().positive().optional(),
           reviewAfterBuild: z.literal(true).optional(),
+          writerBaseCommit: WriterBaseCommitSchema.optional(),
           contextWindowTokens: z.number().int().safe().positive().optional(),
           pricing: BYOKModelPricingSchema.optional(),
           modelCapabilities: BYOKModelCapabilitySchema.optional(),

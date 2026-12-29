@@ -5,6 +5,7 @@ import {
   AppServerEnvironmentIdSchema, containsTeamCredential, HarnessTeamResponseSchema, HarnessTeamScopeSchema,
 } from "@repo/platform-protocol";
 import { savedReviewReadiness, savedReviewReceipt } from "./HostedSavedReview";
+import { createWriterTools } from "./HostedWriterTools";
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
 import { z } from "zod";
 import { createHostedHarnessConnectionService } from "../../services/harness/HostedHarnessConnectionService";
@@ -101,6 +102,7 @@ function observeUntil<T>(signal: AbortSignal, read: () => Promise<T>) {
 
 export function createHostedTeamPort(
   env: Env, claimed: NativeProviderBindingScope, attemptSignal?: AbortSignal, reviewAfterBuild = false,
+  project?: { repository: string; branch: string; baseCommit: string },
 ): RunEngineDependencies["hostedTeam"] {
   const { userId, workspaceId, sessionId, threadId } = claimed;
   const placement = AppServerEnvironmentIdSchema.safeParse(env.APP_SERVER_ENVIRONMENT_ID);
@@ -112,6 +114,7 @@ export function createHostedTeamPort(
   type Port = NonNullable<RunEngineDependencies["hostedTeam"]>;
   // Existing team status and cancellation stay available during a reviewed build.
   const enabled = !reviewAfterBuild && Boolean(env.HARNESS_TEAM_RUNTIME && env.SECURE_API);
+  const writers = enabled && project ? createWriterTools(env, claimed, { ...project, environmentId: placement.data }) : undefined;
   let discovered: Awaited<ReturnType<typeof zenCatalog>>;
   let savedReady = false;
   let lookups = 0;
@@ -123,6 +126,10 @@ export function createHostedTeamPort(
   const execute: Port = async (request, cancellation) => {
     const parent = attemptSignal ? AbortSignal.any([attemptSignal, cancellation]) : cancellation;
     parent.throwIfAborted();
+    if (request.type === "task_writer_models" || request.type === "task_write" || request.type === "task_writer_status") {
+      if (!writers) throw new Error("Writer unavailable.");
+      return writers.execute(request, parent);
+    }
     const seconds = request.type === "task_status" ? request.waitSeconds : undefined;
     if (seconds !== undefined && (request.type !== "task_status" || !request.runId ||
         !Number.isInteger(seconds) || seconds < 1 || seconds > 12 || ++waits > 3))
@@ -268,5 +275,6 @@ export function createHostedTeamPort(
   };
   const savedReviewStatus: Port["savedReviewStatus"] = reviewAfterBuild ? "already_scheduled"
     : enabled ? "available" : "runtime_unavailable";
-  return Object.assign(execute, { savedReviewStatus, ...(enabled ? { allowsReview } : {}) });
+  return Object.assign(execute, { savedReviewStatus, ...(enabled ? { allowsReview } : {}),
+    ...(writers ? { writerDestination: writers.destination } : {}) });
 }

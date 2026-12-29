@@ -68,6 +68,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     private readonly authenticatedOwnerUserId?: string,
     private readonly availableToolIds: ReadonlySet<string> = new Set(),
     private readonly allowsReview?: HostedTeamPort["allowsReview"],
+    private readonly writerDestination?: HostedTeamPort["writerDestination"],
   ) {}
 
   async authorize(
@@ -123,10 +124,11 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       return reject("tool_policy_denied", decision.reason);
     }
     const review = isReviewRequest(resolved.definition.id);
-    if (internalApproval && !review && decision.effect !== "ask") {
+    const writer = resolved.definition.id === "task_write";
+    if (internalApproval && !review && !writer && decision.effect !== "ask") {
       return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
     }
-    if (decision.effect === "allow" && !review) {
+    if (decision.effect === "allow" && !review && !writer) {
       return { status: "authorized", toolCall: resolved.toolCall };
     }
     if (decision.matchedRule?.reviewer === "workspace_edit" && !singleUse &&
@@ -152,6 +154,15 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       resolved.toolCall.input,
     );
     const toolId = resolved.definition.id;
+    if (writer) {
+      const { route, prompt } = resolved.toolCall.input;
+      const destination = this.writerDestination?.(String(route));
+      if (!destination || input.run.executionCapability !== "repository")
+        return reject("tool_policy_denied", "Choose an available writer using task_writer_models.");
+      const question = `Start a billed Build with ${destination}? It can edit a separate cloud checkout. Only the task below is sent. The child runs independently after launch. Review changes before merging.\n\n${prompt}`;
+      if (question.length > 2000) return reject("tool_policy_denied", "Shorten the writer request.");
+      return mapAskDecision(decision, resolved, input, matcherKey, undefined, question);
+    }
     const grants = !singleUse && this.grants?.supportsTool?.(toolId) !== false &&
       input.run.mode === "auto_edit" && input.run.executionCapability === "repository" &&
       hasAuthenticatedGrantIdentity(input.run, this.authenticatedOwnerUserId)
@@ -310,6 +321,7 @@ function mapAskDecision(
     workspaceEditKey?: string;
     duration: string;
   },
+  writerQuestion?: string,
 ): ToolAuthorizationResult {
   const { definition, toolCall } = resolved;
   const category = resolveApprovalCategory(definition);
@@ -325,7 +337,7 @@ function mapAskDecision(
       itemId: createApprovalItemId(toolCall.toolCallId),
       question: grant?.missingPaths.length
         ? `Allow this edit? Additional access needed for ${grant.missingPaths.join(", ")}.`
-        : approvalQuestion(definition, toolCall.input, decision.effect === "ask" ? decision.approval.prompt : definition.title),
+        : writerQuestion ?? approvalQuestion(definition, toolCall.input, decision.effect === "ask" ? decision.approval.prompt : definition.title),
       options: [
         {
           id: "approve",

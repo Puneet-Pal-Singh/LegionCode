@@ -5,6 +5,7 @@ import {
 } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
 import { z } from "zod";
+import { WriterBaseCommitSchema } from "../parsing/ExecuteRunPayloadSchema";
 import { composeHostedHarnessOperations } from "../../integration/app-server/HostedHarnessOperations";
 import { projectConnectedCredentials } from "../../integration/app-server/ProviderCredentialOperations";
 import { resolveSelection } from "../../integration/app-server/ProviderPreferenceOperations";
@@ -18,6 +19,7 @@ export const writerDispatchSchema = z.object({
   prompt: z.string().refine(value => !!value.trim()),
   environmentId: AppServerEnvironmentIdSchema,
   repository: reference,
+  baseCommit: WriterBaseCommitSchema,
   branch: z.string().min(1).refine(value => value === value.trim()),
   target: z.discriminatedUnion("harness", [
     z.object({
