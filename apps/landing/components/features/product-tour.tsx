@@ -39,7 +39,7 @@ const questions = [
   },
   {
     title: "Can I give multiple agents the same prompt?",
-    copy: "Yes. To compare implementations, send the same prompt in separate chats. Give each chat its own Git worktree on your Mac or sandbox in Cloud. We’re also developing a way to ask several models to review one prompt in the same chat.",
+    copy: "Yes. In one chat, ask multiple models to review the same prompt or have one agent build a change and others review it. To compare separate implementations, give each agent its own Git worktree on your Mac or sandbox in Cloud.",
     href: "/docs/parallel-tasks/#use-git-worktrees-on-your-mac",
     label: "Set up Git worktrees",
   },
