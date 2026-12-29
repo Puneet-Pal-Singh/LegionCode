@@ -1942,31 +1942,40 @@ export class RuntimeLifecycleCoordinator {
       assertTurnAcceptsLifecycleEvent(this.status, field.type);
       return this.createEvent(field, index + 1);
     });
-    const pending = this.pendingCancellation;
-    if (pending) {
-      // A later Stop can only confirm the original write, including its timestamp.
-      if (
-        events.length !== 1 ||
-        !sameBatch([pending], [{ ...events[0]!, createdAt: pending.createdAt }]) ||
-        await this.readBatch([pending]) !== "committed"
-      )
-        throw new Error("Pending question cancellation could not be confirmed");
-      events[0] = pending;
+    const first = events[0]!;
+    if (events.length === 1 && first.type === "request.resolved" && first.payload.status === "cancelled") {
+      events[0] = await this.appendCancellation(first);
       this.pendingCancellation = undefined;
-    } else if (events.length === 1 && events[0]?.type === "request.resolved" && events[0].payload.status === "cancelled") {
-      try {
-        const saved = await this.options.sink.appendBatch(events);
-        if (!sameBatch(events, saved)) throw new Error("Question cancellation returned different events");
-      } catch (error) {
-        const outcome = await this.readBatch(events);
-        if (outcome === "unknown") this.pendingCancellation = events[0];
-        if (outcome !== "committed") throw error;
-      }
     } else {
+      if (this.pendingCancellation) throw new Error("Pending question cancellation could not be confirmed");
       await this.options.sink.appendBatch(events);
     }
     this.sequence = events[events.length - 1]!.sequence;
     await this.notifyCommitted(events);
+  }
+
+  private async appendCancellation(proposed: LifecycleEvent): Promise<LifecycleEvent> {
+    const pending = this.pendingCancellation;
+    if (pending) {
+      if (!sameBatch([pending], [{ ...proposed, createdAt: pending.createdAt }]))
+        throw new Error("Question cancellation differs from the pending event");
+      const outcome = await this.readBatch([pending]);
+      if (outcome === "committed") return pending;
+      if (outcome !== "absent") throw new Error("Pending question cancellation could not be confirmed");
+    }
+
+    // The previous append has settled. Only proven absence permits reusing its exact event.
+    const event = pending ?? proposed;
+    try {
+      const saved = await this.options.sink.appendBatch([event]);
+      if (!sameBatch([event], saved)) throw new Error("Question cancellation returned different events");
+    } catch (error) {
+      if (await this.readBatch([event]) !== "committed") {
+        this.pendingCancellation = event;
+        throw error;
+      }
+    }
+    return event;
   }
 
   private async notifyCommitted(events: readonly LifecycleEvent[]): Promise<void> {
