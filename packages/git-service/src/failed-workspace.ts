@@ -1,0 +1,135 @@
+import { linuxGitSupervisor } from "./host-git-process.js";
+
+// Fixed operation executed only under the ordinary Build reservation. Git
+// writes objects and indexes in a disposable repository, never the checkout.
+export function failedWorkspaceRunnerArgs(baseCommitSha: string, baseTreeSha: string): string[] {
+  if (![baseCommitSha, baseTreeSha].every(id => /^[a-f0-9]{40}$/.test(id)))
+    throw new Error("Invalid recovery base");
+  return ["-e", capture, baseCommitSha, baseTreeSha];
+}
+
+const capture = String.raw`
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const [base, baseTree] = process.argv.slice(1);
+const cwd = process.cwd();
+const deadline = Date.now() + 24000;
+const requireSafe = value => { if (!value) throw new Error("Workspace capture unavailable"); };
+const decode = bytes => new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(bytes);
+const scratch = fs.mkdtempSync("/tmp/failed-workspace-");
+const index = path.join(scratch, "index");
+const real = path.join(cwd, ".git");
+function git(args, dir = scratch, stdin, absent = false) {
+  const timeoutMs = deadline - Date.now();
+  requireSafe(timeoutMs > 0);
+  const request = {
+    cwd, timeoutMs, readOnlyProbe: true, protectedSnapshot: true, protectedSnapshotRead: true,
+    args: ["--no-replace-objects", "--git-dir=" + dir, "--work-tree=" + cwd,
+      "-c", "protocol.allow=never", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args],
+  };
+  const result = spawnSync("python3", ["-I", "-c", ${JSON.stringify(linuxGitSupervisor(false))}, JSON.stringify(request)], {
+    cwd, input: stdin, stdio: ["pipe", "pipe", "pipe", "pipe"], maxBuffer: 5000000,
+  });
+  requireSafe(!result.error && result.status === (absent ? 1 : 0) &&
+    result.output[3].toString() === "quiescent" && !result.stderr.length);
+  return decode(result.stdout);
+}
+function regular(file) {
+  const stat = fs.lstatSync(file);
+  requireSafe(stat.isFile() && stat.nlink === 1 && stat.size <= 5000000);
+  return fs.readFileSync(file);
+}
+function observe() {
+  requireSafe(!fs.existsSync(".git/index.lock") &&
+    git(["symbolic-ref", "HEAD"], real) === "refs/heads/task/" + path.basename(cwd) + "\n");
+  const head = git(["rev-parse", "--verify", "HEAD^{commit}"], real).trim();
+  requireSafe(/^[0-9a-f]{40}$/.test(head));
+  return head;
+}
+function paths(output) {
+  return output.split("\0").filter(Boolean);
+}
+function safePath(file) {
+  requireSafe(file.length <= 512 && file.split("/").every(part => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(part)) &&
+    !/(secret|password|credential|token|private|auth|\.env|\.pem|\.key|id_rsa|^env\b)/i.test(file) &&
+    /\.(?:[cm]?[jt]sx?|py|rs|go|java|css|html|md|txt|json|c|cpp|h)$/.test(file));
+}
+function edition(treeSha) {
+  requireSafe(/^[0-9a-f]{40}$/.test(treeSha));
+  const names = git(["diff", "--no-renames", "--name-only", "-z", base, treeSha]);
+  for (const file of paths(names)) safePath(file);
+  if (names) requireSafe(!git(["check-ignore", "--no-index", "-z", "--stdin"], scratch, names, true));
+  const patch = git(["diff", "--no-ext-diff", "--no-textconv", "--full-index", "--no-renames", base, treeSha]);
+  requireSafe(!/^(Binary files |GIT binary patch|.* 1[26]0000\b)/m.test(patch));
+  requireSafe(!/PRIVATE KEY|bearer\s+\S+|(?:password|secret|token|api[_-]?key|authorization)\s*["']?\s*[:=]|[a-z0-9+/_=-]{32,}/im.test(
+    patch.split("\n").filter(line => /^[ +\-]/.test(line)).join("\n")));
+  git(["read-tree", base]);
+  if (patch) git(["apply", "--cached", "--whitespace=nowarn", "-"], scratch, patch);
+  requireSafe(git(["write-tree"]) === treeSha + "\n");
+  return { treeSha, patch };
+}
+try {
+  for (const dir of [".git", ".git/objects", ".git/objects/info", ".git/objects/pack", ".git/info"])
+    requireSafe(fs.lstatSync(dir).isDirectory());
+  for (const name of ["commondir", "gitdir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts", "info/attributes"])
+    requireSafe(!fs.existsSync(path.join(real, name)));
+  regular(".git/config");
+  regular(".git/HEAD");
+  requireSafe(!git(["config", "--no-includes", "--name-only", "--get-regexp",
+    "^(include|includeif|filter|extensions|core[.](worktree|sparsecheckout|autocrlf|attributesfile|excludesfile)|diff[.])"], real, undefined, true));
+  const observedHeadSha = observe();
+  const original = regular(".git/index");
+  fs.mkdirSync(scratch + "/objects/info", {recursive:true});
+  fs.mkdirSync(scratch + "/refs");
+  fs.mkdirSync(scratch + "/info");
+  fs.writeFileSync(scratch + "/HEAD", base + "\n");
+  fs.writeFileSync(scratch + "/objects/info/alternates", real + "/objects\n");
+  if (fs.existsSync(".git/info/exclude")) fs.writeFileSync(scratch + "/info/exclude", regular(".git/info/exclude"));
+  fs.writeFileSync(index, original);
+  requireSafe(git(["rev-parse", "--verify", base + "^{tree}"]) === baseTree + "\n");
+  const head = git(["rev-parse", "--verify", observedHeadSha + "^{tree}"]).trim();
+  requireSafe(!git(["ls-files", "--unmerged"]) &&
+    paths(git(["ls-files", "-v", "-z"])).every(entry => entry.startsWith("H ")) &&
+    paths(git(["ls-files", "--stage", "-z"])).every(entry => /^100(644|755) /.test(entry)));
+  requireSafe(!git(["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude).legioncode"]));
+  const staged = git(["write-tree"]).trim();
+  requireSafe(!git(["diff", "--cached", "--ita-invisible-in-index", "--name-only", staged]));
+  git(["read-tree", staged]);
+  const modified = paths(git(["ls-files", "--modified", "-z"]));
+  const changes = [];
+  let bytes = 0;
+  for (const file of modified) {
+    safePath(file);
+    let current = cwd;
+    for (const part of file.split("/")) {
+      current = path.join(current, part);
+      let stat;
+      try { stat = fs.lstatSync(current); } catch (err) { if (err.code === "ENOENT") {
+        changes.push("0 " + "0".repeat(40) + "\t" + file);
+        break;
+      } throw err; }
+      if (current !== path.join(cwd, file)) {
+        requireSafe(stat.isDirectory());
+        continue;
+      }
+      const data = regular(current);
+      bytes += data.length;
+      requireSafe(bytes <= 5000000);
+      const blob = git(["hash-object", "-w", "--no-filters", "--stdin"], scratch, data).trim();
+      changes.push((stat.mode & 0o100 ? "100755 " : "100644 ") + blob + "\t" + file);
+    }
+  }
+  if (changes.length) git(["update-index", "-z", "--index-info"], scratch, changes.join("\0") + "\0");
+  const worktree = git(["write-tree"]).trim();
+  const editions = { head: edition(head), index: edition(staged), worktree: edition(worktree) };
+  requireSafe(observe() === observedHeadSha && original.equals(regular(".git/index")));
+  const output = JSON.stringify({baseCommitSha:base, baseTreeSha:baseTree, observedHeadSha, editions});
+  requireSafe(Buffer.byteLength(output) <= 5000000);
+  process.stdout.write(output);
+} catch {
+  process.exitCode = 1;
+} finally {
+  fs.rmSync(scratch, {recursive:true});
+}
+`;
