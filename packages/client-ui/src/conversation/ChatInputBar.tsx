@@ -181,7 +181,7 @@ function ChatInputBarView({
   isLoadingRepoTree = false,
   repoTreeError = null,
   repoTreeNotice = null,
-  loadSkills, loadMcpTools, onAttachMcpTool, composerCommands, onOpenMcp,
+  cloudSkillsEnabled, loadSkills, loadMcpTools, onAttachMcpTool, composerCommands, onOpenMcp,
   onFileMentionQueryChange,
   retryRepoTree,
   layout = "docked",
@@ -567,11 +567,11 @@ function ChatInputBarView({
     }
   }
   const effectivePlaceholder = placeholder ?? (isPlanMode ? PLAN_PLACEHOLDER : [
-    BUILD_PLACEHOLDER, loadSkills ? "$ for skills" : loadMcpTools ? "$ for tools" : null,
+    BUILD_PLACEHOLDER, cloudSkillsEnabled || loadSkills ? "$ for skills" : loadMcpTools ? "$ for tools" : null,
     commands.length ? "/ for commands" : null,
   ].filter(Boolean).join(", "));
   const picker = useSkillPicker(
-    { loadSkills, loadMcpTools, onAttachMcpTool, composerCommands: commands },
+    { cloudSkillsEnabled, loadSkills, loadMcpTools, onAttachMcpTool, composerCommands: commands },
     surfaceRef, sessionId, input, cursorPosition, canSuggest && !shouldShowFilePicker,
     (value, position) => {
       pendingCaret.current = { value, position };

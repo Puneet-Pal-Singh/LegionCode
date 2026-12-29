@@ -75,6 +75,7 @@ export function WebChatInputBar({
     <ChatInputBar
       {...props}
       {...providerControls}
+      cloudSkillsEnabled
       setupRequest={setupLaunch?.matches(input)}
       repoTree={repoTree}
       repoTreeError={repoTreeError}

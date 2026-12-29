@@ -1,4 +1,4 @@
-export type Skill = { reference?: string; argumentHint?: string; name: string; displayName?: string; description: string; source: string; scope: string };
+export type Skill = { plugin?: string; pluginTitle?: string; reference?: string; argumentHint?: string; name: string; displayName?: string; description: string; source: string; scope: string };
 export type ToolRef = { server: string; tool: string; revision: string };
 type Tool = ToolRef & { description: string; origin?: string };
 export type ComposerCommand = { name: string; description: string; run: () => void };
@@ -7,6 +7,7 @@ export type ComposerCommand = { name: string; description: string; run: () => vo
 export type CatalogItems<T> = T[] | { items: T[]; warning: string };
 
 export interface ComposerSources {
+  cloudSkillsEnabled?: boolean;
   loadSkills?: () => Promise<Skill[]>;
   loadMcpTools?: () => Promise<CatalogItems<Tool>>;
   onAttachMcpTool?: (ref: ToolRef) => void;
@@ -59,6 +60,7 @@ export type Completion = {
   insertion?: string;
   displayName?: string;
   description: string;
+  pluginTitle?: string;
   badge: string;
   run?: () => void;
 };
@@ -107,11 +109,16 @@ export function completionRows(
       }
       continue;
     }
+    const plugin = skill.source === "Plugin" ? skill.plugin : undefined;
+    const qualified = plugin ? plugin + ":" + skill.name : skill.name;
+    const pluginTitle = skill.pluginTitle ?? plugin;
+    const title = skill.displayName ?? skill.name;
     add({
-      id: "skill:" + (skill.reference ?? skill.name), insertion: skill.reference,
-      label: (slash || /^\d+[km]?$/.test(skill.name) ? "/skill:" : "$") + skill.name,
-      description: skill.description, badge: skillBadge(skill), displayName: skill.displayName ?? skill.name,
-    }, skill.name, [skill.displayName, skill.source].join(" "));
+      id: "skill:" + (skill.reference ?? qualified), insertion: plugin ? undefined : skill.reference,
+      label: (slash || /^\d+[km]?$/.test(skill.name) ? "/skill:" : "$") + qualified,
+      description: skill.description, badge: plugin ? "Plugin" : skillBadge(skill), pluginTitle,
+      displayName: pluginTitle ? pluginTitle + ": " + title : title,
+    }, skill.name, [skill.displayName, skill.source, pluginTitle].join(" "));
   }
   if (attach) {
     for (const { server, tool, revision, description, origin } of tools) {
