@@ -133,7 +133,9 @@ export function createHostedTeamPort(
     const delegation = request.type === "task_delegate" ? delegationSchema.parse({
       turnId: claimed.turnId, threadId, runAttemptId: claimed.runAttemptId,
     }) : undefined;
-    const parentScope = request.type === "task_review_changes" ? { threadId, reviewedBuild: true as const } : { threadId, delegation };
+    const parentScope = request.type === "task_review_changes"
+      ? { threadId, reviewedBuild: true as const, returnToLead: request.returnToLead }
+      : { threadId, delegation };
     const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal, parentScope);
     const read = () => observeUntil(signal, () => team.read(scope));
     let runs: ReturnType<typeof ownedRuns>;
@@ -197,7 +199,8 @@ export function createHostedTeamPort(
         signal.throwIfAborted();
         const result = savedReviewReceipt(command, ownedRuns(receipt, threadId).find(item => item.id === runId));
         console.log(formatDiagnosticLogLine("team/review", "waiting", {
-          placement: "hosted", scope: "attempt", reviewerCount: command.reviewers.length, synthesis: !!command.synthesis,
+          placement: "hosted", scope: "attempt", reviewerCount: command.reviewers.length,
+          synthesis: request.returnToLead ? "lead" : command.synthesis ? "reviewer" : "none",
         }));
         return result;
       }

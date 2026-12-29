@@ -140,6 +140,8 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       const changes = resolved.definition.id === "task_review_changes"
         ? reviewChanges.parse(resolved.toolCall.input) : undefined;
       const targets = changes ? changes.reviewers.map(item => item.modelId) : [String(modelId)];
+      if (changes?.returnToLead && changes.synthesisModelId)
+        return reject("tool_policy_denied", "Choose only one model to combine reviews.");
       if (changes?.synthesisModelId) targets.push(changes.synthesisModelId);
       if (this.reviewRequested || !targets.every(id => this.allowsReview?.(String(route), id, !!changes)))
         return reject("tool_policy_denied", "One review request per attempt. Select verified targets from task_models.");
