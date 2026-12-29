@@ -164,8 +164,9 @@ export class LocalMcpWorker {
         throw new StaleMcpSelection();
       await assertLocalToolApproved({ ...this.approval, input, schema: McpCallSchema });
       signal.throwIfAborted();
+      const scope = localMcpScope(this.approval.admission.run);
       this.dispatched.add(id);
-      const text = await this.port.call(localMcpScope(this.approval.admission.run), call, server.revision, signal);
+      const text = await this.port.call(scope, call, server.revision, signal);
       signal.throwIfAborted();
       return { kind: "completed", output: { content: text } };
     } catch (error) {
@@ -177,12 +178,14 @@ export class LocalMcpWorker {
           failure: mcpCatalogFailure(error instanceof StaleMcpSelection ? "mcp_selection_stale" : "mcp_catalog_unavailable"),
         };
       }
-      const message = error instanceof DiscoveryError ? error.message
-        : "MCP call unavailable or failed. Check the approved tool and refresh the server in Settings before retrying.";
       return {
         kind: "failed", disposition: "recoverable",
-        failure: { code: "command_failed", message,
-          retryable: false, correlationId: null, details: null },
+        failure: input.toolCall.toolName === "tool_discover" && error instanceof DiscoveryError
+          ? { code: "command_failed", message: error.message, retryable: false, correlationId: null, details: null }
+          : toPublicProtocolError({
+              code: "command_failed", retryable: false,
+              details: { reason: this.dispatched.has(id) ? "mcp_call_unconfirmed" : "mcp_call_not_started" },
+            }),
       };
     } finally {
       this.pending = undefined;
