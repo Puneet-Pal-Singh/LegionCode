@@ -1116,6 +1116,8 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
         <DesktopSavedReads thread={selectedThread ? "local/" + selectedThread.id : undefined} scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
         <SubagentWorkspace scope={JSON.stringify([active, cloud.accountKey, workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={() => setRightPanelOpen(true)}>
         <WorkspaceFrame
+          environmentProject={environments?.project}
+          onShowRightPanel={() => setRightPanelOpen(true)}
           className="desktop-workspace-frame"
           sidebarOpen={active && sidebarOpen}
           onSidebarOpenChange={setSidebarOpen}
