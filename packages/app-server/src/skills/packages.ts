@@ -15,14 +15,14 @@ export function inspectPackage(text: string) {
   if (data["user-invocable"] === false) throw new Error("Automatic-only skills require folder discovery");
   return SkillBundle.parse({
     name: data.name,
-    skills: [{ name: data.name, description: data.description, agent: data.agent, body: markdown[2] }],
+    skills: [{ name: data.name, description: data.description, agent: data.agent, argumentHint: data["argument-hint"], body: markdown[2] }],
   });
 }
 
 function definitions(bundle: Bundle): Definition[] {
   const source = { scope: "project", source: "Plugin", plugin: bundle.name } as const;
   return [
-    ...bundle.skills?.map(skill => ({ ...source, ...skill, implicit: skill.implicit === true })) ?? [],
+    ...bundle.skills?.map(skill => ({ ...source, ...skill, name: bundle.name + ":" + skill.name, implicit: skill.implicit === true })) ?? [],
     ...bundle.commands?.map(command => ({
       ...source, ...command, name: commandName(command.name), implicit: false,
     })) ?? [],
@@ -36,7 +36,10 @@ export function installedPackages(records: ReturnType<Store>) {
   const entries = new Map<string, Definition>();
   const installed = records.map(({ id, content }) => {
     const items = definitions(SkillBundle.parse(JSON.parse(content)));
-    for (const item of items) entries.set(item.name, item);
+    for (const item of items) {
+      if (entries.has(item.name)) throw new Error("Duplicate installed skill");
+      entries.set(item.name, item);
+    }
     return { id, names: items.map(item => item.name) };
   });
   return { entries, installed };

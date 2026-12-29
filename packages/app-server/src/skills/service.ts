@@ -64,7 +64,7 @@ export class LocalSkills {
             const skill = skills.find(item => item.name === params.name);
             if (!skill) throw new Error("Skill unavailable");
             binding.assertCurrent();
-            this.store.skillPreferences(binding.workspace, params);
+            this.store.skillPreferences(binding.workspace, params, installed.flatMap(item => item.names));
             skill.enabled = params.enabled;
           }
           return { skills, installed, incomplete };
@@ -97,11 +97,11 @@ export class LocalSkills {
       // Each directory and file read crosses the native helper boundary. Reuse
       // metadata between turns, but read selected instructions again on use.
       if (catalog !== cached?.catalog) this.cache = { key, catalog, expires: Date.now() + 300_000 };
-      const disabled = this.store.skillPreferences(workspace);
       if (this.packages?.key !== key) {
         this.packages = { key, data: installedPackages(this.store.skillPackages(workspace)) };
       }
       const { installed, entries } = this.packages.data;
+      const disabled = this.store.skillPreferences(workspace, undefined, [...entries.keys()]);
       const defaults = [...entries.values(), ...appSkills].filter(skill => !catalog.entries.has(skill.name));
       const result = await use({
         installed, incomplete: catalog.incomplete,

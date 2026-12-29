@@ -3,7 +3,13 @@ import { z } from "zod";
 import { SkillBundle, SkillName } from "@repo/platform-protocol/skills";
 export { SkillBundle, SkillName };
 
-const EntryName = z.string().regex(/^\/?[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64);
+const EntryName = z.union([
+  z.string().regex(/^\/?[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64),
+  z.string().max(129).refine(value => {
+    const parts = value.split(":");
+    return parts.length === 2 && parts.every(part => SkillName.safeParse(part).success);
+  }),
+]);
 const scope = LocalWorkspaceGrantSchema.pick({ workspaceId: true, grantedAt: true });
 export const LocalSkillsParamsSchema = z.discriminatedUnion("action", [
   scope.extend({ action: z.literal("inspect"), text: z.string().max(98304) }).strict(),
