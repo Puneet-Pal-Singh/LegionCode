@@ -28,15 +28,18 @@ export async function reconcileRetainedSubmission(
         { signal },
       );
       signal.throwIfAborted();
-      const page = acceptLifecycleReplayPage(replay, ordering);
-      if (page.recovery) {
-        if (!sameConversationScope(page.recovery, scope)) {
-          throw new Error("Recovery belongs to a different submission.");
-        }
-        recovered = true;
+      if (replay.recovery && !sameConversationScope(replay.recovery, scope)) {
+        throw new Error("Recovery belongs to a different submission.");
       }
-      const highWater = retainSubmissionReplaySequence(attempt, ordering.lastSequence);
-      if (page.nextSequence !== null) continue;
+      let highWater: number;
+      try {
+        acceptLifecycleReplayPage(replay, ordering);
+      } finally {
+        // A later event or cursor can fail after a contiguous prefix was verified.
+        highWater = retainSubmissionReplaySequence(attempt, ordering.lastSequence);
+      }
+      if (replay.recovery) recovered = true;
+      if (replay.nextSequence !== null) continue;
       if (ordering.lastSequence < highWater) throw new Error("Replay ended before previously verified history.");
       return ordering.lastSequence > 0 || recovered;
     }
