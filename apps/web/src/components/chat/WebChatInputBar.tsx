@@ -79,7 +79,7 @@ export function WebChatInputBar({
     if (lead.blocked || !setupLaunch || (!selected && !readyForSetup) || needsProvider || hasMessages || submissionUnavailableReason) return;
     if (setupLaunch.claim(input)) void onSubmit();
   }, [lead.blocked, selected, setupLaunch, readyForSetup, needsProvider, hasMessages, submissionUnavailableReason, input, onSubmit]);
-  const scope = JSON.stringify([credentialScopeKey, lead.receipt?.threadId, lead.receipt?.revision]);
+  const scope = JSON.stringify([credentialScopeKey, lead.receipt]);
   // An acknowledgement only consumes the exact draft that opened the review.
   const draft = useRef<symbol | null>(null);
   useLayoutEffect(() => {
@@ -91,7 +91,7 @@ export function WebChatInputBar({
       {...props}
       {...providerControls}
       permissionEnvironment="hosted"
-      continuation={onContinue && credentialScopeKey ? {
+      continuation={onContinue && (selected || credentialScopeKey) ? {
         scope,
         hostedAgent: !!selected,
         confirmed: !lead.blocked && (!!selected || routeConfirmed),

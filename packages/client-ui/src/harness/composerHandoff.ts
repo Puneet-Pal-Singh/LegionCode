@@ -12,9 +12,9 @@ export function useComposerSnapshot(sessionId: string, text: string, enabled: bo
   // Each mount and session owns its own slot. A result may arrive after a
   // navigation, a send, or an edit. Never write into a replacement composer.
   const owner = useMemo(() => ({ sessionId, text, enabled }), [sessionId, text, enabled]);
-  const slot = useMemo<{ owner: typeof owner; write?: typeof change }>(() => ({ owner }), [owner]);
+  const slot = useMemo<{ owner: typeof owner; consumed?: boolean; write?: typeof change }>(() => ({ owner }), [owner]);
   useLayoutEffect(() => {
-    if (!slot.owner.enabled) return;
+    if (!slot.owner.enabled || slot.consumed) return;
     slot.write = change;
     return () => { delete slot.write; };
   }, [slot, change]);
@@ -29,6 +29,7 @@ export function useComposerSnapshot(sessionId: string, text: string, enabled: bo
         const text = original ? original + "\n\n" + proposal : proposal;
         if (!ThreadInputContentSchema.safeParse({ text, images: [] }).success) return false;
         // Consume the captured draft before React commits its next render.
+        slot.consumed = true;
         delete slot.write;
         write(text);
         return true;

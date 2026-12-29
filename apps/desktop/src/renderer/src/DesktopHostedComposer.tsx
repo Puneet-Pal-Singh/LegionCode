@@ -241,7 +241,7 @@ export function DesktopHostedComposer({
     <ChatInputBar
       setupRequest={setupRequest}
       continuation={!configurationLocked && leadTarget ? {
-        scope: JSON.stringify([scopeKey, leadTarget.context?.threadId, lead.selected]),
+        scope: JSON.stringify([scopeKey, leadTarget.context?.threadId, lead.receipt]),
         hostedAgent: !!lead.selected,
         confirmed: !lead.blocked && !!(lead.selected || selection),
         submit: (text, admissionId) => submit(undefined, undefined, undefined, { text, admissionId }),
