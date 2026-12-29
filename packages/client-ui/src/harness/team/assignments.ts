@@ -210,11 +210,17 @@ export function requiresFreeReview(text: string): boolean {
   return hasFreeRequirement(instruction(text));
 }
 
-// A billable chat turn needs a named builder and an unambiguously separate
-// review price. Never infer permission from an arbitrary word before "build".
+// Only relax the price guard for a separately priced review. This does
+// not select a model or dispatch a job.
 function reviewPriceOnly(value: string, builder: string | undefined) {
-  if (!builder || (!builder.startsWith("@") && !modelAlias.test(splitMention(normalize(builder)).alias)) ||
-      /\b(?:only|every|all|both|exclusively|entirely|everything)\b/u.test(value)) return false;
+  if (/\b(?:only|every|all|both|exclusively|entirely|everything)\b/u.test(value)) return false;
+  const review = value.match(/\b(?:and then|then|and) (?:review|audit|verify) (?:it |the changes )?(?:with|using) (?:(?:a|one|two|three|four|[1-4]) )?free (?:models?|agents?|reviewers?)[.!?]?\s*$/u);
+  if (review) {
+    const request = value.slice(0, review.index);
+    return /\b(?:build|implement|fix|edit|write|refactor)\b/u.test(request) &&
+      !/\bfree\b/u.test(request) && !hasFreeRequirement(request);
+  }
+  if (!builder || (!builder.startsWith("@") && !modelAlias.test(splitMention(normalize(builder)).alias))) return false;
   const rest = value
     .replace(/@[\w./-]{1,192}-free:opencode(?=,?\s+(?:(?:free\s+model\s+)?for\s+(?:the\s+)?(?:free\s+)?|to\s+)?review\b)/gu, " ")
     .replace(/\breview\s+(?:it\s+)?(?:with|using|by)\s+@[\w./-]{1,192}-free:opencode\b/gu, "review")
