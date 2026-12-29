@@ -47,6 +47,8 @@ export interface GitReviewContextValue {
   commitErrorMetadata: GitMutationErrorMetadata | null;
   diffLoading: boolean;
   pendingReceipt: string | null;
+  confirmationState: ReturnType<typeof useGitCommit>["confirmationState"];
+  stopConfirmation: () => void;
   isReviewOpen: boolean;
   selectedFile: FileStatus | null;
   reviewFiles: FileStatus[];

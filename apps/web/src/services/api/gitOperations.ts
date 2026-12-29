@@ -28,8 +28,11 @@ export async function stageGitFiles(context: GitRequestContext & StageFilesReque
   return client().stageGitFiles(context);
 }
 
-export async function commitGitChanges(context: { runId: string; sessionId: string; payload: HostedCommitPayload }) {
-  return createHostedAppServerClient({ timeoutMs: 120_000, maxResponseBytes: 8_000_000 }).commitGitChanges(context);
+export async function commitGitChanges(
+  context: { runId: string; sessionId: string; payload: HostedCommitPayload },
+  signal?: AbortSignal,
+) {
+  return createHostedAppServerClient({ signal, timeoutMs: 120_000, maxResponseBytes: 8_000_000 }).commitGitChanges(context);
 }
 
 export async function createGitBranch(context: GitRequestContext & { payload: CreateBranchPayload }) {

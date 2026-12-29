@@ -359,6 +359,13 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     return this.readOriginal(false, undefined, undefined, { proof, signal });
   }
 
+  // Plan and Build share this root. It requires original custody but proves neither mode.
+  private async hasRestoredRoot(reference: PersistedSecureExecutionSessionReference) {
+    return !this.executionDomain && !reference.secureSessionId.startsWith("sess_oc_") &&
+      this.workspaceScope.root === canonicalTaskCheckoutRoot(await savedPlanCheckoutId(
+        this.workspaceScope.workspaceId, this.workspaceScope.runAttemptId));
+  }
+
   private async readOriginal(requireNativeBootstrap = false, observeNativeGitIdentity?: true, reservationId?: string,
     build?: { proof: string; signal?: AbortSignal }): Promise<
     SecureExecutionSessionHandle & { nativeCheckoutReady?: unknown; nativeGitIdentity?: unknown }
@@ -370,16 +377,16 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
       );
     }
     await this.validateReferenceDomain();
-    // A resumed saved Plan has the deterministic checkout root even without the acquisition receipt.
-    const savedPlan = !!reservationId || (!this.executionDomain && !reference.secureSessionId.startsWith("sess_oc_") &&
-      this.workspaceScope.root === canonicalTaskCheckoutRoot(await savedPlanCheckoutId(
-        this.workspaceScope.workspaceId, this.workspaceScope.runAttemptId)));
+    const restored = await this.hasRestoredRoot(reference);
+    // Secure currently issues only Plan borrow receipts for restored checkouts.
+    if (restored && (build || this.requireOriginalBuild))
+      throw new Error("Saved Build issuance proof unavailable");
     const response = await fetchWithTimeout(
       this.env.SECURE_API,
       `http://internal/api/v1/session/${encodeURIComponent(reference.secureSessionId)}/borrow?session=${encodeURIComponent(this.brainSessionId)}`,
       {
         method: "POST",
-        ...(savedPlan || build ? { redirect: "manual" as const } : {}),
+        ...(restored || build ? { redirect: "manual" as const } : {}),
         ...(build?.signal ? { signal: build.signal as import("@cloudflare/workers-types").AbortSignal } : {}),
         headers: {
           "Content-Type": "application/json",
@@ -402,18 +409,20 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
       },
       DEFAULT_EXECUTION_TIMEOUT_MS,
     );
-    if (!response.ok || ((savedPlan || build) && (response.status !== 200 || response.redirected)) ||
+    if (!response.ok || ((restored || build) && (response.status !== 200 || response.redirected)) ||
         (build && response.headers.get(buildReservationHeader) !== build.proof)) {
       throw new Error(
         "The original secure checkout session is unavailable for Git borrowing",
       );
     }
     const body = await parseJsonResponse(response);
-    const physical = savedPlan ? response.headers.get("X-Plan-Reservation") : null;
-    if (reservationId && physical !== null && physical !== reservationId)
+    const physical = response.headers.get("X-Plan-Reservation");
+    if (restored !== (physical !== null) || (reservationId && physical !== reservationId) ||
+        (restored && (reference.generation !== 0 || response.headers.has(buildReservationHeader))) ||
+        (!restored && body && typeof body === "object" && "reservationId" in body))
       throw new Error("Saved Plan reservation mismatch");
-    const handle = savedPlan
-      ? this.parsePlanBorrow(body, reference, reservationId ?? physical)
+    const handle = physical !== null
+      ? this.parsePlanBorrow(body, reference, physical)
       : SecureExecutionSessionResponseSchema.parse(body);
     const nativeCheckoutReady = requireNativeBootstrap && body && typeof body === "object" && "nativeCheckoutReady" in body
       ? body.nativeCheckoutReady : undefined;
@@ -1040,6 +1049,8 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
   private async resume(
     reference: PersistedSecureExecutionSessionReference,
   ): Promise<SecureExecutionSessionHandle> {
+    if (await this.hasRestoredRoot(reference))
+      throw new Error("SECURE_ORIGINAL_SESSION_RECOVERY_REQUIRED");
     const response = await fetchWithTimeout(
       this.env.SECURE_API,
       `http://internal/api/v1/session/${encodeURIComponent(reference.secureSessionId)}/resume?session=${encodeURIComponent(this.brainSessionId)}`,

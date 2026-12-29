@@ -1,7 +1,7 @@
 import { savedPlanLeaseId, SavedPlanReceiptSchema, type SavedPlanReceipt } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { SavedPlanRequestSchema, validateSavedPlan, type SavedPlanRequest } from "../schemas/http-api";
 import { prepareSavedPlan, publishedSandbox, restoreOperation } from "../plugins/git/SavedPlan";
-import type { PlanAccess } from "../runtime/Sandbox";
+import { BuildReviewBindingSchema, type BuildReviewBinding, type PlanAccess } from "../runtime/Sandbox";
 import { isEmergencyModeActive } from "../services/LaunchSafetyService";
 import { createRuntimeEventClient, PlanProducerDenied, publishTaskEvent } from "../services/runtime-events/InternalRuntimeEventClient";
 import { resolveScopedWorkspaceRoot } from "../plugins/security/WorkspaceScope";
@@ -133,6 +133,7 @@ type PlanClaim = VerifiedPlan | { requestId: string; custody: string; generation
 
 interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessionFields {
   planAccess?: PlanAccess;
+  buildReview?: BuildReviewBinding;
   originalCheckout?: {
     scope: OriginalCheckoutScope;
     restoration?: OriginalRestore;
@@ -181,6 +182,7 @@ type NativeArtifactReadBinding = Parameters<typeof nativeArtifactGitAuthorizatio
 type NativeRetainedArtifactReadPurpose = Parameters<typeof nativeRetainedArtifactReadAuthorizationBytes>[3];
 
 interface WorkspaceRuntimeEntry {
+  readonly reviewAccessId?: string;
   transport?: { taskId: string; sequence: number; signal: AbortSignal; pending: Promise<unknown>[]; commands: number;
     restore?: Awaited<ReturnType<typeof verifyOriginalRestore>>; restoreDeadline?: number };
   readonly lease: SandboxExecutionLease;
@@ -273,8 +275,9 @@ export class AgentRuntime extends DurableObject<Env> {
   private async ensureWorkspaceRuntime(
     lease: SandboxExecutionLease,
     initializePlugins: boolean,
+    reviewAccessId?: string,
   ): Promise<WorkspaceRuntimeEntry> {
-    const original = await this.getExecutionSession(lease.owner);
+    const original = await this.#loadSession(lease.owner, reviewAccessId);
     if (!original || !sameExecutionLease(original.lease, lease)) throw new Error("ORIGINAL_SESSION_UNAVAILABLE");
     const native = original.executionDomain?.domain === "legioncode_native";
     if (hasExecutionDomain(original) && !native) throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
@@ -286,7 +289,7 @@ export class AgentRuntime extends DurableObject<Env> {
       if (pending) {
         entry = await pending;
       } else {
-        const creation = this.composeWorkspaceRuntime(lease);
+        const creation = this.composeWorkspaceRuntime(lease, reviewAccessId);
         this.workspaceRuntimePromises.set(workspaceKey, creation);
         try {
           entry = await creation;
@@ -299,6 +302,9 @@ export class AgentRuntime extends DurableObject<Env> {
       }
     }
 
+    if (entry.reviewAccessId !== reviewAccessId || (reviewAccessId &&
+        (initializePlugins || !sameSandboxExecutionLease(entry.lease, lease))))
+      throw new Error("Build review runtime mismatch");
     // Marked cache entries retain their exact original after shared awaits.
     // Unmarked legacy callers retain their existing multi-lease behavior.
     if (
@@ -322,8 +328,9 @@ export class AgentRuntime extends DurableObject<Env> {
 
   private async composeWorkspaceRuntime(
     lease: SandboxExecutionLease,
+    reviewAccessId?: string,
   ): Promise<WorkspaceRuntimeEntry> {
-    const original = await this.getExecutionSession(lease.owner);
+    const original = await this.#loadSession(lease.owner, reviewAccessId);
     if (!original || !sameExecutionLease(original.lease, lease)) throw new Error("ORIGINAL_SESSION_UNAVAILABLE");
     if (hasExecutionDomain(original) && original.executionDomain?.domain !== "legioncode_native")
       throw new Error("EXECUTION_DOMAIN_BINDING_UNAVAILABLE");
@@ -332,7 +339,10 @@ export class AgentRuntime extends DurableObject<Env> {
     // SDK composition types its RPC stub as the concrete Sandbox class. This
     // transport-only adaptation follows exact resolver validation, not proof.
     const checkout = original.originalCheckout ? this.originalExecutionPort(original) : undefined;
-    const sandbox = checkout?.sandbox ?? (nativeSandboxBinding
+    const deny = async () => { throw new Error("Build review requires the original commit hook"); };
+    const sandbox: Sandbox = reviewAccessId
+      ? { exec: deny, execIfRunning: deny, readFile: deny, writeFile: deny, destroy: deny }
+      : checkout?.sandbox ?? (nativeSandboxBinding
       ? await resolveNativeSandbox(this.env.NativeSandbox, lease, nativeSandboxBinding) as unknown as Sandbox
       : original.planAccess ? publishedSandbox(this.env.Sandbox.getByName(lease.sandboxId), original.planAccess)
       : this.env.Sandbox.getByName(lease.sandboxId));
@@ -344,7 +354,7 @@ export class AgentRuntime extends DurableObject<Env> {
       r2Bucket: this.artifactBucket,
       executionLease: lease,
     });
-    return { composed, sandbox, plugins, lease, nativeSandboxBinding, pluginsBooted: false };
+    return { composed, sandbox, plugins, lease, nativeSandboxBinding, reviewAccessId, pluginsBooted: false };
   }
 
   private async ensurePluginsBooted(
@@ -1513,6 +1523,21 @@ export class AgentRuntime extends DurableObject<Env> {
     });
   }
 
+  #buildReviewBinding(row: RuntimeSessionRecord) {
+    const { lease } = row;
+    const binding = BuildReviewBindingSchema.parse(row.buildReview);
+    const { intent, access } = binding;
+    if (row.planAccess || row.originalCheckout || hasExecutionDomain(row) || row.nativeSandboxBinding ||
+        row.nativeCheckoutIntent || lease.generation !== 0 || lease.mutationMode !== "serialized" ||
+        lease.owner !== access.sessionId || lease.sandboxId !== access.sandboxId || lease.leaseId !== access.leaseId ||
+        row.expiresAt !== lease.expiresAt || lease.expiresAt !== access.receipt.expiresAt ||
+        !sameWorkspaceScope(lease.workspaceScope, intent.workspaceScope) ||
+        !sameWorkspaceScope(row.workspaceScope, intent.workspaceScope) ||
+        this.env.AGENT_RUNTIME.idFromName(intent.brainSessionId).toString() !== this.ctx.id.toString())
+      throw new Error("Invalid Build review session");
+    return binding;
+  }
+
   async reviewGit(value: unknown, authorization: string | null) {
     const request = ReviewedGitRequestSchema.or(HostedReceiptLookupSchema).parse(value);
     const { sessionId, scope } = request;
@@ -1530,31 +1555,69 @@ export class AgentRuntime extends DurableObject<Env> {
       resolveScopedWorkspaceRoot({ workspaceScope: row.workspaceScope }, row.runId);
       return row;
     };
-    if (!("intent" in request)) {
-      return this.ctx.storage.transaction(async tx => {
-        await original(tx);
-        return lookupHostedReceipt(tx, request);
-      });
-    }
-    const { lease } = await this.ctx.storage.transaction(original);
-    const runtime = await this.ensureWorkspaceRuntime(lease, false);
-    if (!sameSandboxExecutionLease(runtime.lease, lease)) throw new Error("Original checkout unavailable");
+    const resolved = await this.ctx.storage.transaction(async tx => {
+      const session = await original(tx);
+      if (!("intent" in request) && session.buildReview === undefined)
+        return { kind: "lookup" as const, result: await lookupHostedReceipt(tx, request) };
+      return { kind: "session" as const, session };
+    });
+    if (resolved.kind === "lookup") return resolved.result;
+    const { session } = resolved;
+    const { lease, buildReview } = session;
+    const binding = buildReview === undefined ? undefined : this.#buildReviewBinding(session);
     const verify = async (tx: DurableObjectTransaction) => {
       const row = await original(tx);
-      if (!sameSandboxExecutionLease(row.lease, lease)) throw new Error("Original lease changed");
+      if (!sameSandboxExecutionLease(row.lease, lease) ||
+          JSON.stringify(row.buildReview) !== JSON.stringify(buildReview))
+        throw new Error("Original lease changed");
+      if (binding) {
+        if (row.recoveryExhausted || isEmergencyModeActive(this.env)) throw new Error("Build review unavailable");
+        this.#buildReviewBinding(row);
+      }
       return Math.min(row.expiresAt, row.lease.expiresAt);
     };
-    const executor = new SandboxGitCommandExecutor(runtime.sandbox,
-      { runId: scope.runId, callId: request.toolCallId, borrowedLease: true }, "git.commit");
-    if (request.action.kind === "receipt" || request.action.kind === "cancel")
-      return reviewedCommit(this.ctx.storage, executor, request, verify);
-    let originalOperation: ReturnType<typeof reviewedCommit> | undefined;
+    const onBuild = async (bound: BuildReviewBinding, signal?: AbortSignal) => {
+      this.assertProductPlane();
+      const secret = this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
+      if (!secret) throw new Error("Build review unavailable");
+      const confirm = async () => {
+        signal?.throwIfAborted();
+        await this.ctx.storage.transaction(verify);
+        signal?.throwIfAborted();
+      };
+      await confirm();
+      const result = await this.env.Sandbox.getByName(lease.sandboxId).reviewBuildGit(secret, bound, request, confirm);
+      await confirm();
+      return result;
+    };
+    if (!("intent" in request)) {
+      if (!binding) throw new Error("Build receipt binding unavailable");
+      return onBuild(binding);
+    }
+    const runtime = await this.ensureWorkspaceRuntime(lease, false, binding?.access.accessId);
+    if (!sameSandboxExecutionLease(runtime.lease, lease)) throw new Error("Original checkout unavailable");
+    const execute = (signal?: AbortSignal) => binding ? onBuild(binding, signal) :
+      reviewedCommit(this.ctx.storage, startDispatch => {
+        const deny = async () => { throw new Error("Reviewed Git only"); };
+        const sandbox: Sandbox = startDispatch ? {
+          exec: deny, readFile: deny, writeFile: deny, destroy: deny,
+          execIfRunning: async (argv, options) => {
+            await this.ctx.storage.transaction(verify);
+            startDispatch();
+            return runtime.sandbox.execIfRunning(argv, options);
+          },
+        } : runtime.sandbox;
+        return new SandboxGitCommandExecutor(sandbox,
+          { runId: scope.runId, callId: request.toolCallId, borrowedLease: true }, "git.commit");
+      }, request, verify, signal);
+    if (request.action.kind === "receipt" || request.action.kind === "cancel") return execute();
+    let originalOperation: ReturnType<typeof execute> | undefined;
     const outcome = await runtime.composed.executionPort.executeTask(lease.leaseId, {
       taskId: request.toolCallId, lease, action: "git_commit", borrowedLease: true,
       params: { runId: scope.runId, action: "git_commit" },
     }, {
       reviewedCommit: async signal => {
-        originalOperation = reviewedCommit(this.ctx.storage, executor, request, verify, signal);
+        originalOperation = execute(signal);
         await originalOperation;
       },
     });
@@ -2249,7 +2312,7 @@ export class AgentRuntime extends DurableObject<Env> {
   ): Promise<void> {
     this.assertProductPlane();
     const scope = issuance;
-    if (session.planAccess || session.originalCheckout || sessionId.startsWith("sess_oc_") !== !!scope ||
+    if (session.buildReview !== undefined || session.planAccess || session.originalCheckout || sessionId.startsWith("sess_oc_") !== !!scope ||
         session.lease.sandboxId.startsWith("oc-") !== !!scope)
       throw new Error("Invalid original issuance");
     const incomingDomain = session.executionDomain ? snapshotExecutionDomain(session.executionDomain) : undefined;
@@ -2302,6 +2365,7 @@ export class AgentRuntime extends DurableObject<Env> {
         await this.originalBox(session).issueOriginal(lease.sandboxId, lease.leaseId, scope.checkoutId,
           Math.min(session.expiresAt, lease.expiresAt));
       }
+      if (existing?.buildReview !== undefined) throw new Error("Build review lease is immutable");
       if (existing?.planAccess) throw new Error("Private Plan lease is immutable");
       if (!scope && !incomingDomain) {
         if (!sameWorkspaceScope(session.workspaceScope, session.lease.workspaceScope) ||
@@ -2443,14 +2507,19 @@ export class AgentRuntime extends DurableObject<Env> {
     }
   }
 
-  async getExecutionSession(
-    sessionId: string,
-  ): Promise<RuntimeSessionRecord | null> {
+  async getExecutionSession(sessionId: string): Promise<RuntimeSessionRecord | null> {
+    return this.#loadSession(sessionId);
+  }
+
+  async #loadSession(sessionId: string, reviewAccessId?: string): Promise<RuntimeSessionRecord | null> {
     this.assertProductPlane();
     const session = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(
       this.getExecutionSessionKey(sessionId),
     );
     if (!session || isQualificationRecord(session) || isRetiredExecutionSession(session) || session.cleanupInProgress) return null;
+    if (session.buildReview !== undefined || reviewAccessId !== undefined) {
+      if (!reviewAccessId || this.#buildReviewBinding(session).access.accessId !== reviewAccessId) return null;
+    }
     if (session.planAccess) {
       const { lease, planAccess } = session;
       const claim = await this.ctx.storage.get<PlanClaim>("checkout:plan:" + lease.sandboxId);
@@ -2639,7 +2708,15 @@ export class AgentRuntime extends DurableObject<Env> {
         if (session.executionDomain?.domain === "legioncode_native" && !this.hasPositiveNativeClosure(session)) throw new Error("Original physical closure remains unknown");
         if (!session.originalCheckout?.activeTask) await this.releaseLoadedLease(session.lease.leaseId);
       }
-      if (original.originalCheckout) {
+      if (group.some(([, row]) => row.buildReview !== undefined)) {
+        const secret = this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
+        if (!secret || group.length !== 1 || original.lease.sandboxId !== sandboxId)
+          throw new Error("Build cleanup unavailable");
+        const { intent, access } = this.#buildReviewBinding(original);
+        const result = await this.env.Sandbox.getByName(sandboxId).savedBuild(secret, { action: "stop", intent, access });
+        if (result.state !== "stopped" || result.requestId !== access.receipt.requestId)
+          throw new Error("Build cleanup unconfirmed");
+      } else if (original.originalCheckout) {
         const id = this.env.Sandbox.idFromName(sandboxId);
         if (group.length !== 1 || id.toString() !== original.originalCheckout.objectId)
           throw new Error("Original cleanup binding unavailable");

@@ -4,6 +4,7 @@ import { acknowledgeCommitReview, CommitDetailSchema, displayCommitReview, MAX_R
 
 type Selection = Awaited<ReturnType<DefaultGitService["readStagedSelection"]>>;
 type Receipt = { commitSha: string; branchName: string };
+type ReviewExecutor = (startDispatch?: () => void) => GitCommandExecutor;
 export interface CommitRecord {
   binding: string;
   lookupBinding?: string;
@@ -13,6 +14,7 @@ export interface CommitRecord {
   selection: Omit<Selection, "status">;
   chunks: number;
   consumedBy?: string;
+  pendingDispatch?: boolean;
   cancelled?: true;
   receipt?: Receipt;
 }
@@ -117,15 +119,16 @@ export async function lookupHostedReceipt(tx: DurableObjectTransaction, request:
     return { kind: "conflict" as const };
   }
   if (record.consumedBy !== request.actor) throw new Error("Commit unconfirmed");
-  if (record.conflict) return { kind: "conflict" as const };
+  if (record.cancelled || record.conflict) return { kind: "conflict" as const };
   if (!record.receipt) throw new Error("Commit unconfirmed");
   return record.receipt;
 }
 
 // The transaction owns the irreversible claim. Never run Git in a storage
 // callback that can be retried, or reconstruct a selection on publication.
-export async function reviewedCommit(storage: DurableObjectStorage, executor: GitCommandExecutor,
-  request: ReviewedGitRequest, verifySession: (tx: DurableObjectTransaction) => Promise<number>, signal?: AbortSignal) {
+export async function reviewedCommit(storage: DurableObjectStorage, executor: ReviewExecutor,
+  request: ReviewedGitRequest, verifySession: (tx: DurableObjectTransaction) => Promise<number>, signal?: AbortSignal,
+  expectedBranch?: string) {
   const { action, ...bindingFields } = request;
   if (action.kind === "publish") assertReviewablePaths(request.intent.files);
   const binding = await digest(bindingFields);
@@ -137,7 +140,9 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
       : undefined;
     const deadline = await storage.transaction(verifySession);
     const expiresAt = Math.min(deadline, Date.now() + 300000);
-    const prepared = await prepareCommit(executor, request, expiresAt);
+    const prepared = await prepareCommit(executor(), request, expiresAt);
+    if (expectedBranch !== undefined && prepared.selection.branchName !== expectedBranch)
+      throw new Error("Checkout branch changed");
     await storage.transaction(async tx => {
       if (await verifySession(tx) < expiresAt || expiresAt <= Date.now() || await tx.get(key))
         throw new Error("Review no longer available");
@@ -156,11 +161,13 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
   const claimed = await storage.transaction(async tx => {
     const deadline = await verifySession(tx);
     const record = await tx.get<CommitRecord>(key);
-    if (!record || record.binding !== binding || action.decidedBy !== request.actor ||
+    if (!record || (expectedBranch !== undefined && record.selection.branchName !== expectedBranch) ||
+        record.binding !== binding || action.decidedBy !== request.actor ||
         action.acknowledgment !== record.acknowledgment) throw new Error("Review does not match");
-    if (action.kind === "cancel" && !record.consumedBy) {
-      await tx.put(key, { ...record, cancelled: true });
-      return { record: { ...record, cancelled: true as const }, status: "" };
+    if (action.kind === "cancel" && !record.cancelled && (!record.consumedBy || record.pendingDispatch)) {
+      const cancelled = { ...record, cancelled: true as const, pendingDispatch: false };
+      await tx.put(key, cancelled);
+      return { record: cancelled, status: "" };
     }
     if (action.kind !== "publish") return { record, status: "" };
     if (record.cancelled || record.consumedBy)
@@ -172,7 +179,7 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
       return { record: expired, status: "" };
     }
     signal?.throwIfAborted();
-    const consumed = { ...record, consumedBy: action.decidedBy };
+    const consumed = { ...record, consumedBy: action.decidedBy, pendingDispatch: true };
     await tx.put(key, consumed);
     let status = "";
     for (let i = 0; i < record.chunks; i++) {
@@ -189,29 +196,61 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
     return record.receipt;
   }
   if (record.conflict) return { kind: "conflict" as const };
+  // Both review owners use SQLite. Compete with authenticated cancellation
+  // on the claim itself, synchronously at the last local step before dispatch.
+  // A consumed legacy record without pendingDispatch is never safe to retract.
+  let started = false;
+  let closed = false;
+  const startDispatch = () => {
+    signal?.throwIfAborted();
+    if (closed || started || record.selection.expiresAt <= Date.now())
+      throw new Error("Review no longer available");
+    storage.transactionSync(() => {
+      const current = storage.kv.get<CommitRecord>(key);
+      if (!current?.pendingDispatch || current.cancelled || current.consumedBy !== action.decidedBy ||
+          current.binding !== binding || current.acknowledgment !== action.acknowledgment)
+        throw new Error("Review no longer available");
+      storage.kv.put(key, { ...current, pendingDispatch: false });
+    });
+    started = true;
+  };
   const settleRefusal = async () => {
-    await storage.put(key, { ...record, conflict: true });
+    await storage.transaction(async tx => {
+      const current = await tx.get<CommitRecord>(key);
+      if (!current || current.binding !== binding || current.acknowledgment !== action.acknowledgment ||
+          current.consumedBy !== action.decidedBy || current.receipt)
+        throw new Error("Commit unconfirmed");
+      if (!current.cancelled && !current.conflict)
+        await tx.put(key, { ...current, pendingDispatch: false, conflict: true });
+    });
     return { kind: "conflict" as const };
   };
   // Only this claim holder knows Git hasn't started. Once dispatched, an
   // abort alone cannot tell us whether the ref advanced.
-  if (record.lookupBinding && signal?.aborted) return settleRefusal();
-  signal?.throwIfAborted();
   let receipt: Receipt;
   try {
-    const { commitSha, branchName } = await new DefaultGitService(executor).commit({
+    signal?.throwIfAborted();
+    const { commitSha, branchName } = await new DefaultGitService(executor(startDispatch)).commit({
       workspace: { runId: request.scope.runId, filesystemRoot: request.scope.root },
       paths: request.intent.files, message: request.intent.message, author: record.author,
       expectedSelection: { ...record.selection, status },
     });
+    if (!started) throw new Error("Commit dispatch unconfirmed");
     receipt = { commitSha, branchName };
   } catch (error) {
+    // Fence delayed execution before recording non-dispatch. Propagate the
+    // original failure so a rejected caller cannot receive a result.
+    closed = true;
+    if (!started) {
+      await settleRefusal();
+      throw error;
+    }
     // Only a definitive pre-publication refusal permits fresh review.
     if (!record.lookupBinding || !(error instanceof GitServiceError) ||
         (error.code !== "git_artifact_conflict" && error.code !== "git_commit_hook_rejected"))
       throw error;
     return settleRefusal();
   }
-  await storage.put(key, { ...record, receipt });
+  await storage.put(key, { ...record, pendingDispatch: false, receipt });
   return receipt;
 }
