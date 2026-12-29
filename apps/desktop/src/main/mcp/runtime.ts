@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { parsePullRequestCommand, type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import { z } from "zod";
 import { LocalTurnConfigurationSchema, ProviderIdSchema, WorkspaceIdSchema, type LocalTurnConfiguration } from "@repo/platform-protocol";
@@ -13,8 +14,9 @@ const catalog = z.array(server.pick({ name: true, revision: true, tools: true })
 }).strict()).max(32);
 const id = z.string().uuid();
 const scope = z.object({ workspaceId: WorkspaceIdSchema, providerId: ProviderIdSchema, agentId: z.literal("native") }).strict();
+const catalogRequest = z.object({ type: z.literal("mcp-catalog"), id, scope, includeSchema: z.boolean(), tools: LocalTurnConfigurationSchema.shape.mcpTools });
 const request = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("mcp-catalog"), id, scope, includeSchema: z.boolean(), tools: LocalTurnConfigurationSchema.shape.mcpTools }),
+  catalogRequest,
   z.object({ type: z.literal("github-pr"), id, action: z.string(), input: z.record(z.unknown()) }).strict(),
   z.object({ type: z.literal("mcp-call"), id, scope, revision: id, input: McpCallSchema }),
   z.object({ type: z.literal("mcp-cancel"), id }),
@@ -70,6 +72,13 @@ export function createMcpHost(store: ServerStore, send: (message: Response) => v
 }
 
 export class McpRuntimeClient implements LocalMcpPort {
+  // Each profile's utility process owns its client. Only combine reads queued
+  // before dispatch: the host can revoke a grant while a reply is in transit.
+  private readonly queued = new Map<string, {
+    controller: AbortController;
+    readers: number;
+    result: Promise<Response["result"]>;
+  }>();
   private readonly pending = new Map<string, (value: Response["result"]) => void>();
   constructor(private readonly post: (message: Request) => void) {}
 
@@ -81,7 +90,36 @@ export class McpRuntimeClient implements LocalMcpPort {
   }
 
   async catalog(scope: LocalMcpScope, signal: AbortSignal, tools?: LocalTurnConfiguration["mcpTools"], includeSchema = false) {
-    return catalog.parse(await this.send({ type: "mcp-catalog", scope, tools, includeSchema, id: crypto.randomUUID() }, signal));
+    signal.throwIfAborted();
+    const message = catalogRequest.parse({ type: "mcp-catalog", scope, tools, includeSchema, id: crypto.randomUUID() });
+    const key = JSON.stringify([message.scope, message.tools, message.includeSchema]);
+    let read = this.queued.get(key);
+    if (!read) {
+      const controller = new AbortController();
+      const result = nextTurn(undefined, { signal: controller.signal }).then(() => {
+        this.queued.delete(key);
+        return this.send(message, controller.signal);
+      });
+      read = { controller, readers: 0, result };
+      this.queued.set(key, read);
+    }
+    read.readers++;
+    let cancel: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      cancel = () => reject(signal.reason);
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+    try {
+      const result = await Promise.race([read.result, cancelled]);
+      signal.throwIfAborted();
+      return catalog.parse(result);
+    } finally {
+      signal.removeEventListener("abort", cancel!);
+      if (--read.readers === 0 && signal.aborted) {
+        if (this.queued.get(key) === read) this.queued.delete(key);
+        read.controller.abort();
+      }
+    }
   }
 
   async call(scope: LocalMcpScope, input: z.infer<typeof McpCallSchema>, revision: string, signal: AbortSignal) {
