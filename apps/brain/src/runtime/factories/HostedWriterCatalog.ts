@@ -17,7 +17,7 @@ type Target = {
   harness: External; instanceId: string; connectionId: string; accountRevision: string; modelId: string;
 };
 
-export type WriterProject = { repository: string; branch: string; environmentId: string };
+export type WriterProject = { repository: string; branch: string; environmentId: string; baseCommit: string };
 export type WriterOption = { target: Target; revision: string };
 
 async function nativeTargets(env: Env, claim: NativeProviderBindingScope, query: WriterQuery, signal: AbortSignal): Promise<WriterOption[]> {

@@ -29,7 +29,8 @@ export function createWriterTools(env: Env, claim: NativeProviderBindingScope, p
   const destination = (route: string) => {
     const option = routes.get(route);
     if (!option || started.size >= 4) return;
-    return [label(option), option.target.modelId, project.repository, project.branch, "route " + route.slice(0, 12)].join(" · ");
+    return [label(option), option.target.modelId, project.repository,
+      project.branch + " @ " + project.baseCommit.slice(0, 12), "route " + route.slice(0, 12)].join(" · ");
   };
 
   async function execute(request: Request, signal: AbortSignal) {
@@ -46,7 +47,7 @@ export function createWriterTools(env: Env, claim: NativeProviderBindingScope, p
         routes.set(route, option);
         return { route, source: label(option), modelId: option.target.modelId };
       }));
-      return JSON.stringify(models.length ? { models, repository: project.repository, branch: project.branch }
+      return JSON.stringify(models.length ? { models, repository: project.repository, branch: project.branch, baseCommit: project.baseCommit }
         : { models, unavailable: "No unambiguous writable destination for this provider, repository and account. Do not substitute another." });
     }
     const { route, prompt } = request;

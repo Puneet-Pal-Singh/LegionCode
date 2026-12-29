@@ -102,7 +102,7 @@ function observeUntil<T>(signal: AbortSignal, read: () => Promise<T>) {
 
 export function createHostedTeamPort(
   env: Env, claimed: NativeProviderBindingScope, attemptSignal?: AbortSignal, reviewAfterBuild = false,
-  project?: { repository: string; branch: string },
+  project?: { repository: string; branch: string; baseCommit: string },
 ): RunEngineDependencies["hostedTeam"] {
   const { userId, workspaceId, sessionId, threadId } = claimed;
   const placement = AppServerEnvironmentIdSchema.safeParse(env.APP_SERVER_ENVIRONMENT_ID);

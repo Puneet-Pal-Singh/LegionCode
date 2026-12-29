@@ -72,7 +72,7 @@ export async function dispatchHostedWriter(
     await reservation.confirm();
     deadline.throwIfAborted();
     sent = true;
-    const response = await submitHostedChat(context, { ...scope, body, imageInput }, env);
+    const response = await submitHostedChat(context, { ...scope, body, imageInput, writerBaseCommit: input.baseCommit }, env);
     // The receipt is entirely in the headers. Release the unused stream without
     // buffering events or waiting for a potentially unbounded response body.
     const ack = hostedChatSubmissionResult(response);
