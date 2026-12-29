@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { LocalPersistence } from "@repo/event-store/local";
-import { SkillBundle, type SkillSummary } from "./contract.js";
+import { localSkillLimits, SkillBundle, type SkillSummary } from "./contract.js";
 import { commandName } from "./commands.js";
 import { header, redactHome, yaml } from "./discovery.js";
 
@@ -49,7 +49,7 @@ export function checkPackage(bundle: Bundle, existing: SkillSummary[], packages:
   const items = definitions(bundle);
   const used = new Set([...existing.map(skill => skill.name), ...packages.flatMap(item => item.names)]);
   if (!items.length || packages.some(item => item.id === bundle.name) ||
-      packages.flatMap(item => item.names).length + items.length > 64) throw new Error("Package unavailable");
+      packages.flatMap(item => item.names).length + items.length > localSkillLimits.installed) throw new Error("Package unavailable");
   for (const item of items) {
     if (used.has(item.name) || Buffer.byteLength(item.body) > 65536) throw new Error("Invalid or duplicate entry");
     used.add(item.name);

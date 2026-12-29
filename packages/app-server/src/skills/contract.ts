@@ -1,7 +1,10 @@
+import { appSkills } from "@repo/platform-protocol/app-skills";
 import { LocalWorkspaceGrantSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 import { SkillBundle, SkillName } from "@repo/platform-protocol/skills";
 export { SkillBundle, SkillName };
+
+export const localSkillLimits = Object.freeze({ discovered: 128, installed: 64 });
 
 const EntryName = z.union([
   z.string().regex(/^\/?[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64),
@@ -34,7 +37,7 @@ export const LocalSkillsResultSchema = z.object({
     argumentHint: z.string().max(160).optional(),
     implicit: z.boolean(),
     enabled: z.boolean(),
-  }).strict()).max(195),
+  }).strict()).max(localSkillLimits.discovered + localSkillLimits.installed + appSkills.length),
   proposal: SkillBundle.optional(),
   installed: z.array(z.object({ id: SkillName, names: z.array(EntryName).max(48) })).max(24).optional(),
   incomplete: z.boolean(),

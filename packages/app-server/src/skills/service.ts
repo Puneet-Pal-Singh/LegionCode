@@ -102,23 +102,25 @@ export class LocalSkills {
       }
       const { installed, entries } = this.packages.data;
       const disabled = this.store.skillPreferences(workspace, undefined, [...entries.keys()]);
-      const defaults = [...entries.values(), ...appSkills].filter(skill => !catalog.entries.has(skill.name));
+      const defaults = new Map([...entries.values(), ...appSkills]
+        .filter(skill => !catalog.entries.has(skill.name)).map(skill => [skill.name, skill]));
       const result = await use({
         installed, incomplete: catalog.incomplete,
         skills: [
           ...Array.from(catalog.entries.values(), ({ directory, file, ...summary }) =>
             ({ ...summary, enabled: !disabled.has(summary.name) })),
-          ...defaults.map(({ body, ...skill }) => ({ ...skill, enabled: !disabled.has(skill.name) })),
+          ...Array.from(defaults.values(), ({ body, ...skill }) => ({ ...skill, enabled: !disabled.has(skill.name) })),
         ],
         load: async name => {
-          const builtIn = defaults.find(skill => skill.name === name);
+          const builtIn = defaults.get(name);
           if (builtIn) return builtIn.body;
           const location = catalog.entries.get(name);
           const current = location && await readSkill(readers, location, signal).catch(error => {
             this.cache = undefined;
             throw error;
           });
-          if (!current || current.entry.name !== name || location.agent !== current.entry.agent || location.userInvocable !== current.entry.userInvocable || location.implicit !== current.entry.implicit) {
+          if (!current || current.entry.name !== name || location.description !== current.entry.description ||
+              location.agent !== current.entry.agent || location.userInvocable !== current.entry.userInvocable || location.implicit !== current.entry.implicit) {
             this.cache = undefined;
             throw new Error("Skill changed during use");
           }

@@ -4,7 +4,7 @@ import { yaml } from "@repo/platform-protocol/skills";
 export { yaml } from "@repo/platform-protocol/skills";
 import { z } from "zod";
 import type { LocalWorkspaceFileReader } from "../local-workspace-files.js";
-import { SkillName, type SkillSummary } from "./contract.js";
+import { localSkillLimits, SkillName, type SkillSummary } from "./contract.js";
 
 const roots = [
   [".legioncode/skills", "LegionCode"],
@@ -104,7 +104,7 @@ export async function discoverSkills(readers: SkillReaders, signal: AbortSignal)
       const queue: Array<{ directory: string; depth: number }> = [{ directory: root, depth: 0 }];
       while (queue.length) {
         signal.throwIfAborted();
-        if (--budget < 0 || locations.length >= 128) { incomplete = true; break; }
+        if (--budget < 0 || locations.length >= localSkillLimits.discovered) { incomplete = true; break; }
         const { directory, depth } = queue.shift()!;
         try {
           const page = await readers[scope].listDirectory({ path: directory, signal });
@@ -120,7 +120,7 @@ export async function discoverSkills(readers: SkillReaders, signal: AbortSignal)
               if (depth >= 5 || queue.length >= budget) { incomplete = true; continue; }
               queue.push({ directory: directory + "/" + item.name, depth: depth + 1 });
             } else if (item.kind === "file" && /\.md$/i.test(item.name) && !/^readme\.md$/i.test(item.name)) {
-              if (locations.length >= 128) { incomplete = true; break; }
+              if (locations.length >= localSkillLimits.discovered) { incomplete = true; break; }
               locations.push({ location: { directory, file: item.name, scope, source }, page });
             }
           }
