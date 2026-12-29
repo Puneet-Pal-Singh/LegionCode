@@ -6,14 +6,16 @@ import type { Env } from "../types/ai";
 import { addressSchema, advanceTeam } from "../services/harness/team/TeamQueue";
 import { admit, delegationSchema, jobLifetime, openTeamStore, teamReceipt } from "../services/harness/team/TeamStore";
 
-const admission = addressSchema.extend({ command: HarnessTeamCommandSchema, delegation: delegationSchema.optional() });
+const admission = addressSchema.extend({
+  command: HarnessTeamCommandSchema, delegation: delegationSchema.optional(), reviewedBuild: z.literal(true).optional(),
+});
 const wake = addressSchema.extend({ expires: z.number() });
 
 // One object per submission. Its ID fences old alarms from subsequent retries
 // in the same R2 history. Only the authenticated Worker can call this binding.
 export class HarnessTeamRuntime extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
-    const { userId, scope, command, delegation } = admission.parse(await request.json());
+    const { userId, scope, command, delegation, reviewedBuild } = admission.parse(await request.json());
     const bucket = this.env.EDIT_ARTIFACTS;
     if (!bucket || command.type === "stop") return new Response(null, { status: 400 });
     const store = await openTeamStore(bucket, userId, scope);
@@ -26,7 +28,7 @@ export class HarnessTeamRuntime extends DurableObject<Env> {
         await tx.setAlarm(Date.now());
       });
       try {
-        const entries = await store.update(items => admit(items, command, id, delegation));
+        const entries = await store.update(items => admit(items, command, id, delegation, reviewedBuild));
         return Response.json({ runs: entries.map(teamReceipt) });
       } catch (error) {
         if (error instanceof AppServerOperationError && error.statusCode === 409)

@@ -2,7 +2,7 @@ import type { LocalWorkspaceGitComparisonRefsResult } from "@legioncode/app-serv
 import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse, type HarnessModelsRequest, type HarnessModelsResponse, type HarnessSelectionReadRequest, type HarnessSelectionResponse, type HarnessSelectRequest } from "@repo/platform-protocol";
-import { HarnessTeamScopeSchema, HarnessTeamRequestSchema, type HarnessTeamScope, type HarnessTeamRequest, type HarnessTeamResponse } from "@repo/platform-protocol";
+import { HarnessTeamReadSchema, HarnessTeamRequestSchema, type HarnessTeamRead, type HarnessTeamRequest, type HarnessTeamResponse } from "@repo/platform-protocol";
 import { HarnessGenerateRequestSchema, type HarnessGenerateRequest, type HarnessGenerateResponse } from "@repo/platform-protocol";
 import { HarnessOpenCodeGoQuotaRequestSchema, type HarnessOpenCodeGoQuotaRequest, type HarnessOpenCodeGoQuotaResponse } from "@repo/platform-protocol";
 import { InspectionParamsSchema, CheckoutListFilesParamsSchema, CheckoutReadParamsSchema } from "@legioncode/app-server/protocol";
@@ -238,7 +238,7 @@ export type AppServerClient = {
   checkOpenCodeGoQuota?(params: HarnessOpenCodeGoQuotaRequest, signal?: AbortSignal): Promise<HarnessOpenCodeGoQuotaResponse>;
   setupHarness(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   getHarnessStatus(params: HarnessStatusRequest): Promise<HarnessStatusResponse>;
-  readHarnessTeam?(scope: HarnessTeamScope, signal?: AbortSignal): Promise<HarnessTeamResponse>;
+  readHarnessTeam?(scope: HarnessTeamRead, signal?: AbortSignal): Promise<HarnessTeamResponse>;
   commandHarnessTeam?(input: HarnessTeamRequest, signal?: AbortSignal): Promise<HarnessTeamResponse>;
   generateHarnessText?(params: HarnessGenerateRequest, signal?: AbortSignal): Promise<HarnessGenerateResponse>;
   getHarnessModels(params: HarnessModelsRequest): Promise<HarnessModelsResponse>;
@@ -406,7 +406,7 @@ export function createAppServerClient(
     setupHarness: (params) => request(options, { method: "harness/setup", params: HarnessSetupRequestSchema.parse(params) }, AppServerResultSchemas["harness/setup"]),
     getHarnessStatus: (params) => request(options, { method: "harness/status", params: HarnessStatusRequestSchema.parse(params) }, AppServerResultSchemas["harness/status"]),
     readHarnessTeam: (scope, signal) => request(options, {
-      method: "harness/team/read", params: HarnessTeamScopeSchema.parse(scope),
+      method: "harness/team/read", params: HarnessTeamReadSchema.parse(scope),
     }, AppServerResultSchemas["harness/team/read"], signal),
     commandHarnessTeam: (input, signal) => request(options, {
       method: "harness/team/command", params: HarnessTeamRequestSchema.parse(input),
