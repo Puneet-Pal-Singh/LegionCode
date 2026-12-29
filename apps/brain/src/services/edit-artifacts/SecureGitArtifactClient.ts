@@ -1,3 +1,4 @@
+import { FailedWorkspaceCaptureSchema } from "@repo/worker-protocol/private/failed-workspace";
 import type { TaskCheckout } from "@repo/platform-protocol";
 import { z } from "zod";
 import type { SecureExecutionWorkspaceScope } from "../../runtime/RuntimeWorkspaceScope";
@@ -187,6 +188,38 @@ export class SecureGitArtifactClient {
       baseCommitSha: input.baseCommitSha,
       terminalTreeSha,
     });
+  }
+
+  async captureFailedBuild(checkout: TaskCheckout, baseCommitSha: string, proof: string, signal?: AbortSignal) {
+    const secret = this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
+    const session = await this.executionSession.acquire();
+    const { leaseId, sandboxId, generation } = checkout;
+    if (!secret || session.nativeSandboxBinding || session.lease.executionDomainDigest ||
+        session.sessionId !== checkout.secureSessionId || session.lease.leaseId !== leaseId ||
+        session.lease.sandboxId !== sandboxId || session.lease.generation !== generation ||
+        checkout.status !== "active" || !(session.expiresAt > Date.now()) || !/^[a-f0-9]{64}$/.test(proof))
+      throw new Error("Original Build unavailable");
+    const taskId = crypto.randomUUID();
+    const timeout = AbortSignal.timeout(30_000);
+    const stop = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    stop.throwIfAborted();
+    const response = await this.env.SECURE_API.fetch(buildSecureApiUrl(this.brainSessionId, "/api/v1/execute"), {
+      method: "POST", redirect: "manual", signal: stop as import("@cloudflare/workers-types").AbortSignal,
+      headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json",
+        "X-Internal-Runtime-Secret": secret, "X-Build-Reservation": proof },
+      body: JSON.stringify({ sessionId: session.sessionId, taskId, action: "git.execute",
+        borrowedLease: { leaseId, sandboxId, generation },
+        params: { action: "capture_failed_build", workspaceScope: this.workspaceScope,
+          checkoutId: checkout.checkoutId, baseCommitSha, baseTreeSha: checkout.startTreeId } }),
+    });
+    if (response.status !== 200 || response.redirected || response.headers.get("X-Build-Reservation") !== proof)
+      throw new Error("Build capture unavailable");
+    const { capture } = z.object({ taskId: z.literal(taskId), leaseId: z.literal(leaseId),
+      capture: FailedWorkspaceCaptureSchema }).strict().parse(await response.json());
+    stop.throwIfAborted();
+    if (capture.baseCommitSha !== baseCommitSha || capture.baseTreeSha !== checkout.startTreeId)
+      throw new Error("Build capture base changed");
+    return capture;
   }
 
   async restoreWorkspaceBuild(
