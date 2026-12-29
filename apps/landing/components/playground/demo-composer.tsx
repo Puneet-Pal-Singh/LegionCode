@@ -12,6 +12,8 @@ import {
   X,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { FaApple } from "react-icons/fa6";
+import { desktopInstaller, desktopRelease } from "@/lib/desktop-release";
 import ModelPicker from "./model-picker";
 import { localMachine, tasks, type DemoTask } from "./mock-tasks";
 
@@ -57,11 +59,9 @@ function Picker({
 
 export default function DemoComposer({
   task,
-  onSend,
   select,
 }: {
   task?: DemoTask;
-  onSend?: (message: string) => void;
   select: (index: number) => void;
 }) {
   const [input, setInput] = useState("");
@@ -75,7 +75,7 @@ export default function DemoComposer({
   const [branch, setBranch] = useState(task?.branch ?? "main");
   const [attachment, attach] = useState("");
   const [showFiles, setShowFiles] = useState(false);
-  const [showExamples, setShowExamples] = useState(false);
+  const [showDownload, setShowDownload] = useState(false);
   const candidates = tasks.filter(
     (item) => !project || item.project === project,
   );
@@ -88,7 +88,7 @@ export default function DemoComposer({
     setProject(next);
     setBranch("main");
     attach("");
-    setShowExamples(false);
+    setShowDownload(false);
   }
   return (
     <div
@@ -132,6 +132,45 @@ export default function DemoComposer({
           )}
         </>
       )}
+      {showDownload && (
+        <div className="mb-3 rounded-xl border border-white/15 bg-[#101113] p-4 text-left">
+          <div className="flex items-start justify-between gap-3">
+            <div role="status">
+              <p className="text-sm font-medium text-white">
+                Delegate this task to LegionCode
+              </p>
+              <p className="mt-1 text-[13px] leading-5 text-zinc-400">
+                This demo keeps your draft here. Download the app to run it on
+                your own project.
+              </p>
+            </div>
+            <button
+              aria-label="Dismiss download banner"
+              className="-m-1.5 rounded-md p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+              onClick={() => setShowDownload(false)}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
+            <a
+              href={desktopInstaller}
+              download={desktopRelease.file}
+              className="inline-flex min-h-9 items-center gap-2 rounded-full bg-white px-4 font-medium text-black hover:bg-zinc-200"
+            >
+              <FaApple aria-hidden size={15} /> Download LegionCode
+            </a>
+            <a
+              href="/download/"
+              target="_blank"
+              rel="noopener"
+              className="text-zinc-300 hover:underline"
+            >
+              Mac install guide ↗
+            </a>
+          </div>
+        </div>
+      )}
       <form
         onBlur={(event) => {
           if (!event.relatedTarget?.closest("[data-file-picker]"))
@@ -142,17 +181,7 @@ export default function DemoComposer({
           event.preventDefault();
           if (!input.trim()) return;
           setShowFiles(false);
-          if (onSend) {
-            onSend(
-              [attachment && "@" + attachment, input.trim()]
-                .filter(Boolean)
-                .join(" "),
-            );
-            setInput("");
-            attach("");
-          } else {
-            setShowExamples(true);
-          }
+          setShowDownload(true);
         }}
       >
         {attachment && (
@@ -174,7 +203,7 @@ export default function DemoComposer({
           onChange={(event) => {
             setInput(event.target.value);
             setShowFiles(event.target.value.endsWith("@"));
-            setShowExamples(false);
+            setShowDownload(false);
           }}
           onKeyDown={(event) => {
             if (event.key === "Escape") setShowFiles(false);
@@ -331,27 +360,6 @@ export default function DemoComposer({
           </span>
         )}
       </div>
-      {showExamples && (
-        <div className="mt-3 text-center text-sm text-zinc-400" role="status">
-          <p>
-            This demo keeps your draft in the browser. Open a sample chat to
-            explore the results.
-          </p>
-          <div className="mt-2 flex flex-wrap justify-center gap-2">
-            {candidates
-              .filter((item) => branch === "main" || branch === item.branch)
-              .map((item) => (
-                <button
-                  key={item.title}
-                  className="rounded-lg bg-white/10 px-3 py-2 text-white hover:bg-white/20"
-                  onClick={() => select(tasks.indexOf(item))}
-                >
-                  {item.title}
-                </button>
-              ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

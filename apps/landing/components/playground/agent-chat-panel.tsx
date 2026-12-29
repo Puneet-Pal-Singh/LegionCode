@@ -7,7 +7,6 @@ import {
 } from "lucide-react";
 import WorkspaceMenu from "./workspace-menu";
 import DemoComposer from "./demo-composer";
-import { useState, useEffect, useRef } from "react";
 import { RunStatusPanel } from "./run-status";
 import type { DemoTask, RunStatus } from "./mock-tasks";
 import { Counts, type Panel } from "./review-panel";
@@ -33,12 +32,6 @@ export default function AgentChatPanel({
   toggleLeft,
   toggleRight,
 }: Props) {
-  const [question, setQuestion] = useState("");
-  const history = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (question && history.current)
-      history.current.scrollTop = history.current.scrollHeight;
-  }, [question]);
   const files = Object.entries(task.files);
   return (
     <div className="flex h-full min-w-0 flex-col bg-black">
@@ -64,10 +57,7 @@ export default function AgentChatPanel({
           </button>
         </div>
       </div>
-      <div
-        ref={history}
-        className="mx-auto w-full max-w-4xl flex-1 space-y-4 overflow-y-auto px-5 py-5 text-[14px] leading-[1.55] sm:px-6 xl:text-[15px]"
-      >
+      <div className="mx-auto w-full max-w-4xl flex-1 space-y-4 overflow-y-auto px-5 py-5 text-[14px] leading-[1.55] sm:px-6 xl:text-[15px]">
         <p className="ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-md bg-[#202022] px-4 py-2.5 text-zinc-100">
           {task.prompt}
         </p>
@@ -128,20 +118,8 @@ export default function AgentChatPanel({
             </div>
           </>
         )}
-        {question && (
-          <div aria-live="polite">
-            <p className="break-words rounded-xl bg-white/10 p-3">{question}</p>
-            <p className="mt-3">
-              Your message stays in this demo.{" "}
-              <a className="underline" href="/cloud/">
-                Open LegionCode Cloud
-              </a>{" "}
-              to run a task on your own repository.
-            </p>
-          </div>
-        )}
       </div>
-      <DemoComposer task={task} onSend={setQuestion} select={select} />
+      <DemoComposer task={task} select={select} />
     </div>
   );
 }
