@@ -3,6 +3,7 @@ name: setup
 description: Inspect a pinned Cloud checkout and prepare installation and startup instructions for a new or revised private environment.
 metadata:
   workflow: environment-setup
+  usage: Choose Create environment, select repositories, then choose Set up and publish. LegionCode attaches this skill automatically.
   automatic: Use {skill} to set up this cloud environment
   review: Use {skill} to propose setup changes for review
 ---

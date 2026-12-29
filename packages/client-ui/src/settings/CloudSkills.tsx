@@ -4,17 +4,30 @@ import { cloudSkills } from "@legioncode/sdk/cloud-skills";
 import { DeferredMarkdown } from "../DeferredMarkdown.js";
 import { PRIMARY_BUTTON } from "../actionStyles.js";
 import { EnvironmentDialog } from "../workspace/EnvironmentDialog.js";
-import { ConnectionGroup } from "./ConnectionSettings.js";
+import { ConnectionGroup, ConnectionSearch } from "./ConnectionSettings.js";
 
 type CloudSkill = (typeof cloudSkills)[number];
-const plugins = new Map(cloudSkills.map(skill => [skill.plugin, skill.pluginTitle]));
+const catalog = cloudSkills.map(skill => ({
+  skill, search: [skill.reference, skill.displayName, skill.pluginTitle, skill.description].join(" ").toLowerCase(),
+}));
 
 export function CloudSkills() {
   const [selected, select] = useState<CloudSkill>();
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLowerCase();
+  const groups = new Map<string, CloudSkill[]>();
+  for (const { skill, search } of catalog) {
+    if (term && !search.includes(term)) continue;
+    const group = groups.get(skill.plugin);
+    if (group) group.push(skill);
+    else groups.set(skill.plugin, [skill]);
+  }
   return <section aria-label="Cloud skills" className="lc-connections">
-    {Array.from(plugins, ([plugin, title]) => (
-      <ConnectionGroup key={plugin} title={title}>
-        {cloudSkills.filter(skill => skill.plugin === plugin).map(skill => {
+    <ConnectionSearch label="Search Cloud skills or plugins" value={query} onChange={setQuery} />
+    {!groups.size && <p role="status">No matching Cloud skills.</p>}
+    {Array.from(groups, ([plugin, skills]) => (
+      <ConnectionGroup key={plugin} title={skills[0]!.pluginTitle}>
+        {skills.map(skill => {
           const Icon = skill.userInvocable ? Cloud : Box;
           return <button type="button" key={skill.name} aria-haspopup="dialog"
             onClick={() => select(skill)} className="lc-catalog-row text-left focus-visible:-outline-offset-2">
@@ -56,8 +69,7 @@ export function CloudSkillPreview({ skill, close }: { skill: CloudSkill; close: 
       </button>
       {copyState === "failed" && <p role="alert" className="text-sm text-amber-300">Select the mention and copy it manually.</p>}
     </footer> : <p className="text-sm text-zinc-400">
-      Choose <strong>Create environment</strong>, select your repositories, then choose <strong>Set up and publish</strong>.
-      LegionCode attaches this skill automatically.
+      {skill.usage ?? "This skill is available through its associated workflow."}
     </p>}
   </EnvironmentDialog>;
 }
