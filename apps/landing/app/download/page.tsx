@@ -20,15 +20,15 @@ export const metadata = {
 const steps = [
   [
     "Install the package",
-    "Open the PKG to install LegionCode Desktop and its local execution service. macOS may block this unsigned preview.",
+    "Verify the download, then open the PKG to install LegionCode and its local service. macOS may block this preview.",
   ],
   [
     "Set up local execution",
     "Open LegionCode from Applications. Choose File → Set Up Local Execution, select Node.js and npm, then authorize setup.",
   ],
   [
-    "Start a local chat",
-    "Open a project you trust, connect a provider in Settings and choose a model. You can work locally without a Cloud invitation.",
+    "Connect an agent",
+    "Open a project you trust. In Settings, connect a coding agent or add a provider key. Start a chat and choose a model.",
   ],
 ];
 
@@ -37,21 +37,24 @@ export default function DownloadPage() {
     <>
       <Header />
       <main className="mx-auto max-w-[1248px] px-5 sm:px-8">
-        <section className="grid items-center gap-6 py-12 md:grid-cols-[1.1fr_1fr] md:py-20 lg:py-24">
+        <section className="grid items-center gap-6 py-12 md:grid-cols-[1.1fr_1fr] md:py-16 lg:py-20">
           <div>
-            <p className="mb-5 font-mono text-sm text-blue-300">
-              {release.tag}
+            <p className="mb-4 text-sm font-medium text-blue-300">
+              Desktop preview · {release.tag}
             </p>
             <h1 className="text-[clamp(2.75rem,5.6vw,5rem)] leading-[1.04] font-medium tracking-[-0.06em]">
               LegionCode
               <br />
               for macOS
             </h1>
-            <p className="mt-6 text-base text-zinc-200 sm:text-lg">
-              Apple silicon (M1 or newer) ·{" "}
-              <span className="whitespace-nowrap">Node.js and npm</span>
+            <p className="mt-5 max-w-md text-pretty leading-relaxed text-zinc-300 sm:text-lg">
+              Desktop is free. Use your own subscription or API key to run
+              agents on your Mac without a Cloud invitation.
             </p>
-            <p className="mt-3 max-w-md leading-relaxed text-zinc-400">
+            <p className="mt-5 text-sm font-medium text-white">
+              Apple silicon (M1 or newer) · Node.js and npm
+            </p>
+            <p className="mt-2 max-w-md text-pretty text-sm leading-relaxed text-zinc-400">
               First installs only. This unsigned, unnotarized preview can’t
               upgrade or repair an existing installation. Use a disposable
               profile for evaluation.
@@ -72,13 +75,30 @@ export default function DownloadPage() {
               </a>
             </div>
           </div>
-          <div className="mx-auto w-full max-w-[300px] md:max-w-none">
+          <div className="mx-auto hidden w-full md:block">
             <DesktopChip />
           </div>
         </section>
-        <section className="border-t border-white/15 py-12 md:py-16">
+        <details className="group border-t border-white/15 py-5">
+          <summary className="flex cursor-pointer list-none items-center justify-between font-medium [&::-webkit-details-marker]:hidden">
+            Verify the download (SHA-256)
+            <ChevronDown size={18} className="group-open:rotate-180" />
+          </summary>
+          <p className="mt-4 text-zinc-400">
+            In Terminal, open the folder containing the PKG and run this
+            command. Compare the first 64 characters with the checksum below. If
+            they differ, do not install the package.
+          </p>
+          <code className="my-4 block select-all break-all rounded-lg bg-zinc-900 p-4 text-sm">
+            shasum -a 256 {release.file}
+          </code>
+          <code className="block select-all break-all text-sm text-blue-200">
+            {release.sha256}
+          </code>
+        </details>
+        <section className="border-t border-white/15 py-10 md:py-12">
           <h2 className="text-3xl font-medium tracking-[-0.04em] sm:text-4xl">
-            Your first run
+            Get started on your Mac
           </h2>
           <ol className="mt-9 grid gap-8 md:grid-cols-3 md:gap-12">
             {steps.map(([title, body], i) => (
@@ -96,23 +116,13 @@ export default function DownloadPage() {
             ))}
           </ol>
         </section>
-        <details className="group border-y border-white/15 py-5">
-          <summary className="flex cursor-pointer list-none items-center justify-between font-medium [&::-webkit-details-marker]:hidden">
-            Verify the installer{" "}
-            <ChevronDown size={18} className="group-open:rotate-180" />
-          </summary>
-          <p className="mt-4 text-zinc-400">
-            In the download folder, run this command and compare the result with
-            the published SHA-256 digest.
-          </p>
-          <code className="my-4 block break-all text-sm">
-            shasum -a 256 {release.file}
-          </code>
-          <code className="block select-all break-all text-sm text-blue-200">
-            {release.sha256}
-          </code>
-        </details>
-        <div className="flex flex-wrap gap-x-7 gap-y-4 py-10 text-sm text-zinc-300">
+        <div className="flex flex-wrap gap-x-7 gap-y-4 border-t border-white/15 py-8 text-sm text-zinc-300">
+          <a
+            href="/docs/providers/#connect-a-coding-agent"
+            className="hover:underline"
+          >
+            Connect an agent ↗
+          </a>
           <a
             href="/docs/local-development/#build-desktop"
             className="hover:underline"

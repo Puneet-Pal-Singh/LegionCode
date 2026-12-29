@@ -12,8 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { FaApple } from "react-icons/fa6";
-import { desktopInstaller, desktopRelease } from "@/lib/desktop-release";
+import DesktopDownload from "@/components/desktop-download";
 import ModelPicker from "./model-picker";
 import { localMachine, tasks, type DemoTask } from "./mock-tasks";
 
@@ -153,13 +152,7 @@ export default function DemoComposer({
             </button>
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
-            <a
-              href={desktopInstaller}
-              download={desktopRelease.file}
-              className="inline-flex min-h-9 items-center gap-2 rounded-full bg-white px-4 font-medium text-black hover:bg-zinc-200"
-            >
-              <FaApple aria-hidden size={15} /> Download LegionCode
-            </a>
+            <DesktopDownload compact />
             <a
               href="/download/"
               target="_blank"

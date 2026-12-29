@@ -1,6 +1,5 @@
-import { desktopInstaller, desktopRelease } from "@/lib/desktop-release";
+import DesktopDownload from "@/components/desktop-download";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
-import { FaApple } from "react-icons/fa6";
 
 export function GetStarted({
   align = "center",
@@ -11,14 +10,7 @@ export function GetStarted({
     <div
       className={`mt-7 flex flex-wrap items-center justify-center gap-3 text-sm font-medium ${align === "left" ? "md:justify-start" : ""}`}
     >
-      <a
-        href={desktopInstaller}
-        download={desktopRelease.file}
-        title="Apple silicon only · Unsigned preview for first installs"
-        className="hidden h-11 items-center justify-center gap-2 rounded-full bg-white px-5 text-black transition-colors hover:bg-zinc-200 lg:inline-flex"
-      >
-        <FaApple aria-hidden size={17} /> Download for macOS
-      </a>
+      <DesktopDownload />
       <a
         href="/cloud/"
         className="inline-flex h-12 items-center justify-center gap-2 rounded-full border border-transparent bg-white px-6 text-[15px] text-black transition-colors hover:bg-zinc-200 lg:h-11 lg:border-white/20 lg:bg-zinc-950 lg:px-5 lg:text-sm lg:text-white lg:hover:border-white/60 lg:hover:bg-zinc-950"
