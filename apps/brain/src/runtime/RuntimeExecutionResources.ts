@@ -1,6 +1,7 @@
 import { HostedWorkerLeases } from "./task-workspaces/HostedWorkerLeases";
 import { nativePreparedArchive } from "./task-workspaces/NativeCheckoutBootstrap";
-import { describeCloudCheckout, prepareCloudCheckout, resolvePinnedCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
+import { cloudSkillContext } from "@legioncode/app-server/cloud-skills";
+import { onboardingContext, describeCloudCheckout, prepareCloudCheckout, resolvePinnedCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
   IAgent,
@@ -127,6 +128,7 @@ async function prepareOwnedRuntimeResources(
       nativeProviderCredentials: nativeCredentials,
     }),
     workspace: null,
+    cloudContext: reportSender ? undefined : cloudSkillContext(payload.input.prompt),
   });
   const selected = payload.input.repositoryContext && Object.freeze({ ...payload.input.repositoryContext });
   if (session.repository === null) {
@@ -404,6 +406,7 @@ async function prepareOwnedRuntimeResources(
           ? "Bash runs each check on a fresh offline copy of the current edited files with setup dependencies. No Git metadata or credentials are copied. Use file tools for lasting edits and Git tools for status. Build outputs disappear after each command."
           : "This Cloud checkout has no authorized shell. Explicitly report unavailable command execution or verification if requested. Do not claim a build passed without tool evidence.",
         deferCheckout ? describeCloudCheckout(scope, issued, selection) : prepared?.context,
+        onboardingContext(selection, payload.input.prompt) ?? cloudSkillContext(payload.input.prompt),
       ].filter(Boolean).join("\n"),
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
