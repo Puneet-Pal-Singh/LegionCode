@@ -3,9 +3,9 @@ import { FaApple } from "react-icons/fa6";
 import { desktopInstaller, desktopRelease } from "@/lib/desktop-release";
 
 const styles = {
-  primary: "hidden h-11 px-5 lg:inline-flex",
+  primary: "hidden h-11 px-5 desktop-cta:inline-flex",
   compact: "inline-flex min-h-9 px-4",
-  navigation: "hidden hover:text-white lg:inline-flex",
+  navigation: "hidden hover:text-white lg:desktop-cta:inline-flex",
 };
 
 export default function DesktopDownload({

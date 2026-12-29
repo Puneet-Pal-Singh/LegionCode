@@ -17,7 +17,7 @@ export default function DownloadScene() {
           >
             Get started with
             <br />
-            LegionCode<span className="lg:hidden"> Cloud</span>
+            LegionCode<span className="desktop-cta:hidden"> Cloud</span>
           </h2>
           <GetStarted align="left" />
         </div>

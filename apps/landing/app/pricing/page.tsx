@@ -27,7 +27,7 @@ const options = [
         <DesktopDownload />
         <a
           href="/download/"
-          className="inline-flex items-center gap-2 py-3 text-sm hover:underline lg:hidden"
+          className="inline-flex items-center gap-2 py-3 text-sm hover:underline desktop-cta:hidden"
         >
           Mac install guide <ArrowRight size={15} />
         </a>

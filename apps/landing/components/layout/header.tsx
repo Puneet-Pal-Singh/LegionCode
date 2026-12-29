@@ -52,7 +52,7 @@ export default function Header() {
           <a
             href="/download/"
             onClick={() => setMobileMenuOpen(false)}
-            className="flex min-h-11 items-center hover:text-white lg:hidden"
+            className="flex min-h-11 items-center hover:text-white lg:min-h-0 lg:desktop-cta:hidden"
           >
             Mac install guide
           </a>

@@ -13,11 +13,11 @@ export function GetStarted({
       <DesktopDownload />
       <a
         href="/cloud/"
-        className="inline-flex h-12 items-center justify-center gap-2 rounded-full border border-transparent bg-white px-6 text-[15px] text-black transition-colors hover:bg-zinc-200 lg:h-11 lg:border-white/20 lg:bg-zinc-950 lg:px-5 lg:text-sm lg:text-white lg:hover:border-white/60 lg:hover:bg-zinc-950"
+        className="inline-flex h-12 items-center justify-center gap-2 rounded-full border border-transparent bg-white px-6 text-[15px] text-black transition-colors hover:bg-zinc-200 desktop-cta:h-11 desktop-cta:border-white/20 desktop-cta:bg-zinc-950 desktop-cta:px-5 desktop-cta:text-sm desktop-cta:text-white desktop-cta:hover:border-white/60 desktop-cta:hover:bg-zinc-950"
       >
         Explore Cloud
-        <ArrowRight size={17} aria-hidden className="lg:hidden" />
-        <ArrowUpRight size={16} aria-hidden className="hidden lg:block" />
+        <ArrowRight size={17} aria-hidden className="desktop-cta:hidden" />
+        <ArrowUpRight size={16} aria-hidden className="hidden desktop-cta:block" />
       </a>
     </div>
   );
