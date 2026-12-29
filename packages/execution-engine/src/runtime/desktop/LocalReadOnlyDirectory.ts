@@ -17,6 +17,8 @@ const openBufferDirectory = opendir as unknown as (
   close(): Promise<void>;
 }>;
 
+export class StaleDirectoryPageError extends Error {}
+
 export interface LocalDirectoryCursor {
   readonly path: string;
   readonly version: string;
@@ -99,8 +101,11 @@ export async function readLocalDirectory(input: DirectoryInput) {
     throw new Error("Listing requires a workspace directory");
   const version = directoryVersion(before);
   const page = input.cursor ?? await collectNames(input, version);
-  if (page.path !== input.path || page.version !== version)
-    throw new Error("Directory changed during search; restart without cursor");
+  if (page.path !== input.path || page.version !== version) {
+    await input.validateAfterOperation();
+    input.assertActive();
+    throw new StaleDirectoryPageError("Directory changed before continuation");
+  }
 
   const entries: NativeDirectoryEntry[] = [];
   const end = page.offset + LOCAL_DIRECTORY_ENTRY_LIMIT;
@@ -128,10 +133,14 @@ export async function readLocalDirectory(input: DirectoryInput) {
             : "other",
     });
   }
-  if (directoryVersion(await input.handle.stat({ bigint: true })) !== version)
-    throw new Error("Directory changed during listing; request a fresh listing");
   await input.validateAfterOperation();
+  const after = await input.handle.stat({ bigint: true });
   input.assertActive();
+  if (directoryVersion(after) !== version) {
+    if (input.cursor)
+      throw new StaleDirectoryPageError("Directory changed during continuation");
+    throw new Error("Directory changed during listing; request a fresh listing");
+  }
   const nextCursor = end < page.names.length ? { ...page, offset: end } : null;
   return {
     path: input.path,

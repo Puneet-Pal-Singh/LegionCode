@@ -10,6 +10,7 @@ import {
 } from "./NativeFilesystemBridge.js";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { formatLocalDirectory } from "./LocalDirectoryOutput.js";
+import { StaleDirectoryPageError } from "./LocalReadOnlyDirectory.js";
 
 type Directory = Parameters<typeof formatLocalDirectory>[0];
 
@@ -134,7 +135,13 @@ async function scan<C>(
   // Breadth first so one deep package cannot consume the whole scan.
   scan: while (pending.length && pages++ < 64) {
     const directory = pending[0]!;
-    const page = await list(directory.path, directory.cursor);
+    let page;
+    try {
+      page = await list(directory.path, directory.cursor);
+    } catch (error) {
+      if (error instanceof StaleDirectoryPageError) return stale();
+      throw error;
+    }
     if (page.path !== directory.path)
       throw new Error("Search directory receipt mismatch");
     // A result limit can pause mid-page, including on the first page.
