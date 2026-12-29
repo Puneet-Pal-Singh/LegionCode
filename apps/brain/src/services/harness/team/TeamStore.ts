@@ -68,6 +68,7 @@ export function executionReceipt(entry: Entry) {
   const execution: HarnessReviewExecution = {
     placement: "hosted", capability: "saved_change_text_review",
     generation: entry.attempts.length, delivery: entry.delivery.state,
+    leadSynthesis: entry.attempts.length ? undefined : entry.leadReturn?.state,
     tasks: entry.run.children.map(child => {
       const childId = child.id;
       switch (child.state) {

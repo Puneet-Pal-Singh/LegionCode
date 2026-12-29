@@ -86,6 +86,7 @@ export const HarnessReviewExecutionSchema = z.object({
   capability: z.literal("saved_change_text_review"),
   generation: z.number().int().min(0).max(64),
   delivery: z.enum(["pending", "delivered", "suppressed", "expired"]),
+  leadSynthesis: z.enum(["waiting", "dispatched", "completed", "unknown"]).optional(),
   tasks: z.array(z.object({
     childId: reference,
     state: z.enum(["accepted", "preparing", "running", "blocked", "cancelled", "failed", "unknown", "completed"]),
