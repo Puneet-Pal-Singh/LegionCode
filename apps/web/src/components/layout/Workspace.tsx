@@ -312,6 +312,7 @@ export function Workspace({
       activeTurn.isActive,
     ],
   );
+  const historyComplete = hydrationStatus === "readable" || hydrationStatus === "empty";
   useEffect(() => {
     if (!initialPromptSubmission) {
       return;
@@ -336,6 +337,8 @@ export function Workspace({
       void retryScopeRead();
       return;
     }
+    // A partial read can confirm this prompt, but only complete history can rule it out.
+    if (!historyComplete) return;
     if (!isSessionPersisted) {
       return;
     }
@@ -403,6 +406,7 @@ export function Workspace({
     appendWhenPersisted,
     initialPromptSubmission,
     hasHydrated,
+    historyComplete,
     conversationScope,
     sessionId,
     activeRunId,
@@ -549,7 +553,12 @@ export function Workspace({
           <main className="ui-center-surface relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
             {initialPromptSubmission?.status === "queued" && (
               <div role="status" className="flex items-center justify-between border-b border-white/10 px-4 py-2 text-sm">
-                Preparing your message…
+                {historyComplete
+                  ? "Preparing your message…"
+                  : "Waiting for saved history before sending…"}
+                {hydrationStatus === "cancelled" && (
+                  <button type="button" onClick={retryHydration}>Retry history</button>
+                )}
                 <button type="button" onClick={() => onInitialPromptStatusChange(initialPromptSubmission.id, "stopped")}>Stop</button>
               </div>
             )}
