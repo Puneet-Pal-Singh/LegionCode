@@ -174,11 +174,12 @@ export class RuntimeToolGateway {
             const { approval } = input;
             const review = CommitReviewSchema.safeParse(approval?.requestMetadata.commitReview);
             if (!this.input.reviewedGit || !approval?.decidedBy || !review.success ||
-                review.data.toolCallId !== input.taskId || review.data.expiresAt <= Date.now() ||
-                !approval.reason || !this.input.reviewedGit.matches(review.data, approval.reason) ||
+                review.data.toolCallId !== input.taskId || !approval.reason ||
                 !await this.claimIntegration(payload, input))
               throw new Error("A live, single-use approval of the exact staged commit is required.");
             try {
+              // The review owner consumes the exact approval and checks expiry
+              // after the asynchronous integration claim and checkout checks.
               const receipt = await this.input.reviewedGit.publish(review.data, payload, approval.decidedBy,
                 approval.reason, input.signal);
               if ("kind" in receipt) {

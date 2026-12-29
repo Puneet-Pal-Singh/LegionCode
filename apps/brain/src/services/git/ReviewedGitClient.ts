@@ -1,9 +1,13 @@
 import { userIdFromExternalId } from "@repo/platform-protocol";
-import { CommitDetailSchema, ReviewedGitRequestSchema, ReviewedGitReceiptSchema, ReviewedGitRefusalSchema, REVIEW_PAGE_SIZE,
+import { CommitDetailSchema, CommitIntentSchema, ReviewedGitRequestSchema, ReviewedGitReceiptSchema, ReviewedGitRefusalSchema, REVIEW_PAGE_SIZE,
   displayCommitReview, acknowledgeCommitReview, type ReviewedGitPort, type CommitReview } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "../../runtime/task-workspaces/TaskCheckoutIssuer";
 import type { HostedReceiptLookup, ReviewedGitRequest } from "@repo/shared-types";
+
+// Allow an already approved decision to reach dispatch after its review expires.
+// This window never extends approval, page access or publication.
+const REFUSAL_WINDOW_MS = 30_000;
 
 export async function postReviewedGit(env: Env, session: string, token: string,
   body: ReviewedGitRequest | HostedReceiptLookup, stop: AbortSignal): Promise<unknown> {
@@ -43,8 +47,15 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
   attempt?: AbortSignal): ReviewedGitPort {
   const { checkout, workspaceScope: scope } = issued;
   const actor = userIdFromExternalId(owner);
-  const pending = new Map<string, { review: CommitReview; text: string; acknowledgment: string;
-    delivered: number; timer: ReturnType<typeof setTimeout> }>();
+  const pending = new Map<string, { review: CommitReview; text: string | null; acknowledgment: string;
+    intent: string; delivered: number; timer: ReturnType<typeof setTimeout> }>();
+  function deliveredReview(review: CommitReview, acknowledgment: string) {
+    const entry = pending.get(review.approvalId);
+    if (!entry || attempt?.aborted || entry.acknowledgment !== acknowledgment ||
+        JSON.stringify(entry.review) !== JSON.stringify(review) ||
+        (entry.text !== null && entry.delivered !== entry.text.length)) return;
+    return entry;
+  }
   function discard(approvalId: string) {
     const entry = pending.get(approvalId);
     if (entry) clearTimeout(entry.timer);
@@ -54,13 +65,14 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
     for (const id of pending.keys()) discard(id);
   }, { once: true });
 
-  async function send(toolCallId: string, approvalId: string, intent: unknown, action: unknown, signal?: AbortSignal) {
+  async function bindRequest(toolCallId: string, approvalId: string, intent: unknown,
+    action: ReviewedGitRequest["action"], signal?: AbortSignal) {
     const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
     if (!secret || env.NATIVE_CHECKOUT_MODE !== undefined) throw new Error("Review unavailable");
     const original = await issued.executionSession.acquire();
     const current = await active();
     const { leaseId, sandboxId, generation } = original.lease;
-    if (original.lease.executionDomainDigest !== undefined || original.expiresAt <= Date.now() ||
+    if (!original.token?.trim() || original.lease.executionDomainDigest !== undefined || original.expiresAt <= Date.now() ||
         original.sessionId !== checkout.secureSessionId || leaseId !== checkout.leaseId ||
         sandboxId !== checkout.sandboxId || generation !== checkout.generation ||
         current.status !== "active" || current.checkoutId !== checkout.checkoutId ||
@@ -72,14 +84,16 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
     const body = ReviewedGitRequestSchema.parse({ sessionId: original.sessionId, leaseId, sandboxId,
       generation, checkoutId: checkout.checkoutId, owner, actor, scope, approvalId, toolCallId, intent, action });
     const stop = AbortSignal.any([...(attempt ? [attempt] : []), ...(signal ? [signal] : [])]);
-    return postReviewedGit(env, session, original.token, body, stop);
+    return { original, stop, send: () => postReviewedGit(env, session, original.token, body, stop) };
   }
 
   return {
     async prepare(toolCallId, approvalId, intent) {
       const identity = await resolveAuthor();
       const author = identity ? { name: identity.authorName, email: identity.authorEmail } : null;
-      const detail = CommitDetailSchema.parse(await send(toolCallId, approvalId, intent, { kind: "prepare", author }));
+      const selection = CommitIntentSchema.parse(intent);
+      const request = await bindRequest(toolCallId, approvalId, selection, { kind: "prepare", author });
+      const detail = CommitDetailSchema.parse(await request.send());
       const { review } = detail;
       if (review.checkoutId !== checkout.checkoutId || review.workspaceId !== scope.workspaceId ||
           review.approvalId !== approvalId || review.toolCallId !== toolCallId)
@@ -88,13 +102,19 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
       const acknowledgment = await acknowledgeCommitReview(review, text);
       attempt?.throwIfAborted();
       if (pending.has(approvalId) || review.expiresAt <= Date.now()) throw new Error("Review unavailable");
-      const timer = setTimeout(() => discard(approvalId), review.expiresAt - Date.now());
-      pending.set(approvalId, { review, text, acknowledgment, delivered: 0, timer });
+      const timer = setTimeout(() => {
+        const entry = pending.get(approvalId);
+        if (!entry || entry.delivered !== entry.text?.length) return discard(approvalId);
+        entry.text = null;
+        entry.timer = setTimeout(() => discard(approvalId), REFUSAL_WINDOW_MS);
+      }, review.expiresAt - Date.now());
+      pending.set(approvalId, { review: Object.freeze(review), text, acknowledgment,
+        intent: JSON.stringify(selection), delivered: 0, timer });
       return review;
     },
     readPage(request) {
       const entry = pending.get(request.approvalId);
-      if (!entry || attempt?.aborted || request.turnId !== scope.turnId || entry.review.nonce !== request.nonce ||
+      if (!entry?.text || attempt?.aborted || request.turnId !== scope.turnId || entry.review.nonce !== request.nonce ||
           entry.review.expiresAt <= Date.now() || request.offset > entry.delivered || request.offset >= entry.text.length)
         throw new Error("Commit review is no longer active");
       const text = entry.text.slice(request.offset, request.offset + REVIEW_PAGE_SIZE);
@@ -102,25 +122,39 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
       return { ...request, text, length: entry.text.length };
     },
     matches(review, acknowledgment) {
-      const entry = pending.get(review.approvalId);
-      return !!entry && JSON.stringify(entry.review) === JSON.stringify(review) &&
-        entry.review.expiresAt > Date.now() && entry.delivered === entry.text.length && entry.acknowledgment === acknowledgment;
+      return !!deliveredReview(review, acknowledgment)?.text && review.expiresAt > Date.now();
     },
     discard,
     async publish(review, intent, decidedBy, acknowledgment, signal) {
-      if (decidedBy !== actor || !this.matches(review, acknowledgment)) throw new Error("Invalid approval");
+      const entry = deliveredReview(review, acknowledgment);
+      const selection = CommitIntentSchema.parse(intent);
+      if (decidedBy !== actor || !entry || entry.intent !== JSON.stringify(selection))
+        throw new Error("Invalid approval");
+      signal?.throwIfAborted();
       discard(review.approvalId);
-      const request = (kind: "publish" | "receipt") =>
-        send(review.toolCallId, review.approvalId, intent, { kind, decidedBy, acknowledgment }, signal);
+      const bind = (kind: "publish" | "receipt") =>
+        bindRequest(entry.review.toolCallId, entry.review.approvalId, selection,
+          { kind, decidedBy: actor, acknowledgment }, signal);
+      const { original, stop, send } = await bind("publish");
+      stop.throwIfAborted();
+      const now = Date.now();
+      if (entry.text === null || entry.review.expiresAt <= now) {
+        if (now < entry.review.expiresAt || now >= entry.review.expiresAt + REFUSAL_WINDOW_MS ||
+            !(original.expiresAt > now) ||
+            !("expiresAt" in original.lease) || typeof original.lease.expiresAt !== "number" ||
+            !(original.lease.expiresAt > now)) throw new Error("Review unavailable");
+        return ReviewedGitRefusalSchema.parse({ kind: "not_dispatched", acknowledgment });
+      }
       try {
-        const result = await request("publish");
+        const result = await send();
         const refusal = ReviewedGitRefusalSchema.safeParse(result);
         if (refusal.success && refusal.data.acknowledgment === acknowledgment &&
             !signal?.aborted && !attempt?.aborted) return refusal.data;
         return ReviewedGitReceiptSchema.parse(result);
       } catch {
         // A lost response can only trigger a read of the original receipt.
-        return ReviewedGitReceiptSchema.parse(await request("receipt"));
+        const lookup = await bind("receipt");
+        return ReviewedGitReceiptSchema.parse(await lookup.send());
       }
     },
   };
