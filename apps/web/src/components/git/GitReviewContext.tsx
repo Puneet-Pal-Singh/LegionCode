@@ -58,6 +58,8 @@ export function GitReviewProvider({
   } = useGitDiff(runId ?? undefined, sessionId ?? undefined);
   const {
     pendingReceipt,
+    confirmationState,
+    stopConfirmation,
     error: commitError,
     errorState: commitErrorState,
     commit,
@@ -312,6 +314,8 @@ export function GitReviewProvider({
     commitErrorMetadata: commitErrorState?.metadata ?? null,
     diffLoading,
     pendingReceipt,
+    confirmationState,
+    stopConfirmation,
     isReviewOpen,
     selectedFile: fileSelection.selectedFile,
     reviewFiles,

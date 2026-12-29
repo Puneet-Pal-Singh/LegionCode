@@ -1,4 +1,4 @@
-import { type BuildCommitDispatch, lookupHostedReceipt, reviewedCommit } from "../core/ReviewedCommit";
+import { lookupHostedReceipt, reviewedCommit } from "../core/ReviewedCommit";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
 import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";
 import { SavedBuildIntentSchema, savedBuildRequestId, savedPlanLeaseId } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -430,23 +430,21 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     }
 
     const deny = async () => { throw new Error("Reviewed Git only"); };
-    const dispatch: BuildCommitDispatch | undefined = request.action.kind === "publish" ? { state: "pending" } : undefined;
-    const sandbox: SandboxPort = {
+    const executor = (startDispatch?: () => void) => new SandboxGitCommandExecutor({
       exec: deny, readFile: deny, writeFile: deny, destroy: deny,
       execIfRunning: async (argv, options) => {
         if (argv[0] !== "node" || options?.cwd !== access.root || !options.borrowedLease)
           throw new Error("Invalid review command");
         await check();
-        const result = await this.#executeRunning(argv, options, undefined, undefined, { access, dispatch });
+        const result = await this.#executeRunning(argv, options, undefined, undefined, { access, startDispatch });
         // Publish returns one verified index transaction. Let reviewedCommit persist
         // its outcome before the final session and reservation check below.
         if (request.action.kind !== "publish") await check();
         return result;
       },
-    };
-    const executor = new SandboxGitCommandExecutor(sandbox,
+    },
       { runId: request.scope.runId, callId: request.toolCallId, borrowedLease: true }, "git.commit");
-    const result = await reviewedCommit(this.ctx.storage, executor, request, verify, undefined, intent.branch, dispatch);
+    const result = await reviewedCommit(this.ctx.storage, executor, request, verify, undefined, intent.branch);
     await check();
     return result;
   }
@@ -980,7 +978,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   async #executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>, stdin?: ReadableStream,
-    review?: { access: SavedBuildAccess; dispatch: BuildCommitDispatch | undefined }) {
+    review?: { access: SavedBuildAccess; startDispatch?: () => void }) {
     const container = this.readyContainer;
     const env: Record<string, string> = { HOME: "/root", LANG: "C.UTF-8" };
     // Never inject user variables into Git credential handling or trusted preparation helpers.
@@ -997,10 +995,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         : undefined;
     if (review) {
       this.verifyBuild(review.access);
-      if (review.dispatch) {
-        if (review.dispatch.state !== "pending") throw new Error("Review no longer available");
-        review.dispatch.state = "started";
-      }
+      review.startDispatch?.();
     }
     else if (this.#confirmBuild) this.#confirmBuild();
     else if (this.#original?.build) throw new Error("Build producer unavailable");
