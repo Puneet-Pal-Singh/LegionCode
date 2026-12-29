@@ -53,6 +53,19 @@ function instructions(entry: Entry, child: HarnessTeamChild) {
 
 type Outcome = Pick<HarnessTeamChild, "state" | "output" | "error">;
 
+// Only join callers already ready before the storage operation starts.
+// A later cancellation check must never inherit an in-flight snapshot.
+function sameTurn<T>(operation: () => Promise<T>) {
+  let pending: Promise<T> | undefined;
+  return () => {
+    pending ??= Promise.resolve().then(() => {
+      pending = undefined;
+      return operation();
+    });
+    return pending;
+  };
+}
+
 export async function executeTeamPhase(
   entry: Entry,
   store: TeamStore, owner: string, plane: HostedHarnessControlPlane, context: HostedHarnessOperationContext,
@@ -61,6 +74,10 @@ export async function executeTeamPhase(
   const service = createHostedHarnessConnectionService(plane);
   const { workspaceId, environmentId, userId } = context;
   const controllers = new Map<string, AbortController>();
+
+  // Only the lease read is shared. Each child independently checks access,
+  // refreshes its catalog and reserves its own dispatch.
+  const readSelection = sameTurn(() => store.owned(owner));
 
   // A stop may be served by another Worker. Observe the durable decision
   // while a sandbox is in flight and cancel its actual service-binding fetch.
@@ -112,7 +129,7 @@ export async function executeTeamPhase(
       if (instance?.harness !== harness || instance.connectionId !== connectionId)
         return { state: "failed", error: "Configured harness does not match the selected account." };
       if (!await reauthorize("models", child.id, signal)) return { state: "interrupted" };
-      const selected = await store.owned(owner);
+      const selected = await readSelection();
       if (!selected?.run.children.some(item => item.id === child.id && item.state === "running"))
         return { state: "stopped" };
       signal.throwIfAborted();
@@ -148,21 +165,13 @@ export async function executeTeamPhase(
   // Combine outcomes ready in the same turn without waiting for a slower
   // sibling. Each CAS retries against the current owner and durable stops.
   const outcomes = new Map<string, Outcome>();
-  let pending: Promise<Entry | undefined> | undefined;
   function applyOutcomes(current: Entry) {
     for (const child of current.run.children) {
       const outcome = outcomes.get(child.id);
       if (outcome && child.state === "running") Object.assign(child, outcome);
     }
   }
-  function settle(id: string, result: Outcome) {
-    outcomes.set(id, result);
-    pending ??= Promise.resolve().then(() => {
-      pending = undefined;
-      return store.owned(owner, applyOutcomes);
-    });
-    return pending;
-  }
+  const settle = sameTurn(() => store.owned(owner, applyOutcomes));
 
   schedule();
   try {
@@ -179,7 +188,8 @@ export async function executeTeamPhase(
           else signal.addEventListener("abort", interrupt, { once: true });
         });
         const result = await Promise.race([generate(entry, child, signal), cancelled]);
-        await settle(child.id, result);
+        outcomes.set(child.id, result);
+        await settle();
       } finally {
         controllers.delete(child.id);
       }
