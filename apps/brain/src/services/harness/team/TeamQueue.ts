@@ -1,4 +1,5 @@
 import { AppServerOperationError } from "@legioncode/app-server/server";
+import { createLogger } from "@repo/observability";
 import { containsTeamCredential, HarnessTeamScopeSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 import type { Env } from "../../../types/ai";
@@ -6,8 +7,10 @@ import { hasUserCloudAccess } from "../../AuthService";
 import { withTranscriptRepository } from "../../sessions/TranscriptPersistenceFactory";
 import { createPostgresHostedHarnessControlPlane } from "../PostgresHostedHarnessControlPlane";
 import { executeTeamPhase } from "./TeamExecution";
+import { deliverTeamResult } from "./TeamDelivery";
+import { advanceLeadReturn } from "./TeamLeadReturn";
 import { canRunDelegation, readTeamReviewSource } from "./TeamReviewSource";
-import { active, delegationSchema, type Entry, openTeamStore, stopTeam, unavailable } from "./TeamStore";
+import { active, delegationSchema, type Entry, openTeamStore, stopTeam, teamReceipt, type TeamStore, unavailable } from "./TeamStore";
 
 export const addressSchema = z.object({
   userId: z.string().min(1),
@@ -77,12 +80,60 @@ function reviewSource(env: Env, address: Address, entry: Entry) {
     { turnId, ...entry.sourceAttempt }, { prompt, context: entry.context });
 }
 
+// Settlement and transcript append live in different stores. The execution
+// alarm stays armed until the transcript acknowledges the same generation.
+// A lost reply can repeat delivery, never the model calls.
+async function finishDelivery(
+  env: Env, address: Address, store: TeamStore, entry: Entry, owner: string,
+): Promise<number | null> {
+  if (!entry.delivery || entry.delivery.state !== "pending") return null;
+  const { sourceAttempt, run } = entry;
+  if (!sourceAttempt || !run.sourceTurnId || entry.lease || run.children.some(active))
+    throw new Error("Invalid review delivery state.");
+  const origin = delegationSchema.parse({ ...sourceAttempt, turnId: run.sourceTurnId });
+  const stopped = await store.parentStopped(origin);
+  let state: "suppressed" | "delivered" = "suppressed";
+  if (!stopped && run.sourceStatus === "ready" && run.children.some(child => child.state !== "stopped")) {
+    if (!await authorizeWake(env, address, AbortSignal.timeout(10_000))) return 30_000;
+    const latest = (await store.update()).find(item => item.delivery?.owner === owner);
+    if (latest?.delivery?.state !== "pending" || latest.job || await store.parentStopped(origin)) return 0;
+    // Retry approval covers the requested reviewers only. It never buys
+    // a second response from the original builder.
+    const lead = latest.attempts.length ? undefined : latest.leadReturn;
+    if (lead?.state === "waiting" || lead?.state === "dispatched") {
+      return advanceLeadReturn(env, address, store, owner, latest, async () => {
+        const source = await reviewSource(env, address, latest);
+        if (source.status !== "ready" || source.context !== latest.preparedContext ||
+            !await authorizeWake(env, address, AbortSignal.timeout(10_000)) ||
+            await store.parentStopped(origin)) return false;
+        return (await store.update()).some(item => item.delivery?.owner === owner &&
+          item.delivery.state === "pending" && item.leadReturn?.state === "dispatched");
+      });
+    }
+    await deliverTeamResult(env, address, teamReceipt(latest), lead);
+    state = "delivered";
+  }
+  await store.update(entries => {
+    const current = entries.find(item => item.delivery?.owner === owner);
+    if (current?.delivery?.state === "pending" && !current.job) current.delivery.state = state;
+  });
+  createLogger({ service: "brain" }).info("hosted_review.settled", {
+    state, elapsedMs: Date.now() - Date.parse(run.createdAt),
+    completed: run.children.filter(child => child.state === "completed").length,
+    interrupted: run.children.filter(child => child.state === "interrupted").length,
+    children: run.children.length, generation: entry.attempts.length,
+  });
+  return null;
+}
+
 // Return the next wake delay, or null once this admission has settled.
 export async function advanceTeam(env: Env, address: Address, jobId: string): Promise<number | null> {
   const signal = AbortSignal.timeout(660_000);
   const store = await teamStore(env, address);
-  const entry = (await store.update()).find(item => item.job?.id === jobId);
+  const entries = await store.update();
+  const entry = entries.find(item => item.job?.id === jobId || item.delivery?.owner === jobId);
   if (!entry) return null;
+  if (!entry.job) return finishDelivery(env, address, store, entry, jobId);
   if (entry.lease) return Math.max(1000, entry.lease.expires - Date.now());
   const authorization = await authorizeWake(env, address, signal);
   if (!authorization) {

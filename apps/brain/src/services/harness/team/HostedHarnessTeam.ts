@@ -5,7 +5,7 @@ import { AppServerEnvironmentIdSchema, HarnessTeamResponseSchema, type TurnScope
 import type { Env } from "../../../types/ai";
 import { readTeamNotice } from "./TeamMailbox";
 import { addressSchema, authorizeTeam } from "./TeamQueue";
-import { stopTeam, teamReceipt, visibleParentTasks, type Delegation } from "./TeamStore";
+import { executionReceipt, stopTeam, teamReceipt, visibleParentTasks, type Delegation } from "./TeamStore";
 
 /** A runtime stop applies to descendants of that exact attempt. The queue
  * also checks persisted cancellation for delayed admissions and lost replies. */
@@ -38,18 +38,21 @@ export async function interruptScheduledReviews(
 
 export function composeHostedHarnessTeam(
   env: Env, userId: string, expectedEnvironmentId: string | null, signal: AbortSignal,
-  parent?: { threadId: string; delegation?: Delegation },
+  parent?: { threadId: string; delegation?: Delegation; reviewedBuild?: true; returnToLead?: true },
 ): NonNullable<AppServerComposition["harnessTeam"]> {
-  async function apply(scope: HarnessTeamScope, command?: HarnessTeamCommand) {
+  async function apply(scope: HarnessTeamScope, command?: HarnessTeamCommand, includeExecution = false) {
     const address = { userId, scope };
     const { store } = await authorizeTeam(env, address, signal, expectedEnvironmentId);
     if (command && command.type !== "stop") {
+      if (parent?.reviewedBuild && (command.type !== "start" || command.sourceAttempt?.threadId !== parent.threadId))
+        throw new AppServerOperationError(409, "conflict", "Review attempt changed.", undefined, false);
       const queue = env.HARNESS_TEAM_RUNTIME;
       if (!queue)
         throw new AppServerOperationError(503, "server_unavailable", "Team runtime unavailable.", undefined, false);
       const stub = queue.get(queue.newUniqueId());
       const response = await stub.fetch("https://team.internal/admit", {
-        method: "POST", body: JSON.stringify({ ...address, command, delegation: parent?.delegation }),
+        method: "POST", body: JSON.stringify({ ...address, command, delegation: parent?.delegation,
+          reviewedBuild: parent?.reviewedBuild, returnToLead: parent?.returnToLead }),
       });
       if (response.status === 409)
         throw new AppServerOperationError(409, "conflict", await response.text(), undefined, false);
@@ -58,11 +61,12 @@ export function composeHostedHarnessTeam(
       return HarnessTeamResponseSchema.parse(await response.json());
     }
     const entries = await store.update(command ? items => stopTeam(items, command) : undefined);
-    return { runs: (parent ? visibleParentTasks(entries, parent.threadId) : entries).map(teamReceipt) };
+    const visible = parent ? visibleParentTasks(entries, parent.threadId) : entries;
+    return { runs: visible.map(includeExecution ? executionReceipt : teamReceipt) };
   }
-  async function handle(scope: HarnessTeamScope, command?: HarnessTeamCommand) {
+  async function handle(scope: HarnessTeamScope, command?: HarnessTeamCommand, includeExecution = false) {
     try {
-      return await apply(scope, command);
+      return await apply(scope, command, includeExecution);
     } catch (error) {
       if (error instanceof AppServerOperationError) throw error;
       throw new AppServerOperationError(503, "server_unavailable",
@@ -70,7 +74,7 @@ export function composeHostedHarnessTeam(
     }
   }
   return {
-    read: scope => handle(scope),
+    read: ({ includeExecution, ...scope }) => handle(scope, undefined, includeExecution),
     command: ({ command, ...scope }) => handle(scope, command),
   };
 }

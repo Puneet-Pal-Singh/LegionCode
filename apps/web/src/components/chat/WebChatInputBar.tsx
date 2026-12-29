@@ -90,6 +90,7 @@ export function WebChatInputBar({
     <ChatInputBar
       {...props}
       {...providerControls}
+      permissionEnvironment="hosted"
       continuation={onContinue && credentialScopeKey ? {
         scope,
         hostedAgent: !!selected,

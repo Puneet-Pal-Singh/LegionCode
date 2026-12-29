@@ -1,7 +1,7 @@
 import { CloudInspectionSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
 import { LocalSkillsParamsSchema, LocalSkillsResultSchema } from "./skills/contract.js";
 export { LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult } from "./skills/contract.js";
-import { HarnessTeamScopeSchema, HarnessTeamRequestSchema, HarnessTeamResponseSchema } from "@repo/platform-protocol";
+import { HarnessTeamReadSchema, HarnessTeamRequestSchema, HarnessTeamResponseSchema } from "@repo/platform-protocol";
 import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessGenerateRequestSchema, HarnessGenerateResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
 import { HarnessOpenCodeGoQuotaRequestSchema, HarnessOpenCodeGoQuotaResponseSchema } from "@repo/platform-protocol";
 import { BYOKPreferenceSchema, BYOKPreferencesUpdateRequestSchema, BYOKResolutionSchema, BYOKResolveRequestSchema } from "@repo/shared-types";
@@ -848,7 +848,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("harness/setup"), params: HarnessSetupRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/status"), params: HarnessStatusRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/models"), params: HarnessModelsRequestSchema }).strict(),
-  z.object({ ...AppServerRequestShape, method: z.literal("harness/team/read"), params: HarnessTeamScopeSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("harness/team/read"), params: HarnessTeamReadSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/team/command"), params: HarnessTeamRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/generate"), params: HarnessGenerateRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/selection/read"), params: HarnessSelectionReadRequestSchema }).strict(),

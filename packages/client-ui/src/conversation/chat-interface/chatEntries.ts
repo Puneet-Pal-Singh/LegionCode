@@ -589,7 +589,7 @@ function isRepresentedByWorkflow(
   return renderedFinalText.includes(messageContent);
 }
 
-function readMessageMetadata(message: Message): Record<string, unknown> | null {
+export function readMessageMetadata(message: Message): Record<string, unknown> | null {
   const data = (message as Message & { data?: unknown }).data;
   if (!data || typeof data !== "object") return null;
   const metadata = (data as Record<string, unknown>).metadata;

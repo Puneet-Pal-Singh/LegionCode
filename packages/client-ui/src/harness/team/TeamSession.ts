@@ -155,7 +155,8 @@ export class TeamSession {
     clearTimeout(this.timer);
     if (this.state.status === "offline") {
       this.timer = setTimeout(this.refresh, Math.min(60_000, 8000 * 2 ** Math.max(0, this.failedReads - 1)));
-    } else if (this.state.pending || (this.state.uncertain && !this.state.resumable) || this.state.runs.some(isWorking)) {
+    } else if (this.state.pending || (this.state.uncertain && !this.state.resumable) ||
+        this.state.runs.some(run => isWorking(run) || run.execution?.delivery === "pending")) {
       this.timer = setTimeout(this.refresh, 2000);
     }
   }
@@ -172,7 +173,7 @@ export class TeamSession {
       if (("environment" in handshake && handshake.environment !== "hosted") ||
           !handshake.environmentId || !client.readHarnessTeam || !client.commandHarnessTeam) throw new Error();
       const scope = this.state.scope ?? { workspaceId, sessionId, environmentId: handshake.environmentId };
-      const { runs } = await client.readHarnessTeam(scope, controller.signal);
+      const { runs } = await client.readHarnessTeam({ ...scope, includeExecution: true }, controller.signal);
       if (generation !== this.generation || version !== this.readVersion) return;
       const checkWriters = !this.state.scope && !this.state.writerDraft && !this.batch;
       const saved = this.restoring;
