@@ -330,10 +330,14 @@ async function prepareOwnedRuntimeResources(
     // Only a fresh pinned environment can wait for the first tool.
     const deferCheckout = env.ENVIRONMENT === "development" && !native && issued.fresh &&
       !!selection.snapshot && payload.input.mode === "build" && !payload.resumeSnapshotRef && !issued.restoreWorkspaceProgress;
+    const restorePreparedBuild = !native && !!selection.snapshot && payload.input.mode === "build" && !!issued.restoreWorkspaceProgress;
+    if (restorePreparedBuild && !attemptSignal)
+      throw new DomainError("BUILD_CHECKOUT_UNAVAILABLE", "Build restore requires a live attempt.", 409, false, payload.correlationId);
     const prepare = (signal?: AbortSignal) => prepareCloudCheckout(env, scope, claimedCheckout,
       dependencies.runEngineDeps.workspaceBootstrapper, native, selection, {
         issuedCheckout: issued.checkout, resolveActiveCheckout,
         assertCanDispatch: () => { signal?.throwIfAborted(); assertCanDispatch(); },
+        restoreBuildSignal: restorePreparedBuild ? attemptSignal : undefined,
         verifyResumedPlan: savedPlan && !native ? verifyResumedPlan : undefined,
       }, onPhase);
     const prepared = deferCheckout ? undefined : await prepare();
@@ -358,6 +362,7 @@ async function prepareOwnedRuntimeResources(
     const repoOwner = selected.owner.toLowerCase();
     const repoName = selected.repo.toLowerCase();
     const ordinaryBuild = !native && !deferCheckout && !prepared && payload.input.mode === "build";
+    let reservation: string | undefined;
     let buildGuard: { assertActive(): Promise<void>; assertCanDispatch(): void } | undefined;
     let workspaceBootstrapper = prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper;
     if (!native && !deferCheckout && !prepared) {
@@ -390,7 +395,6 @@ async function prepareOwnedRuntimeResources(
         }) : undefined;
       // Only the initial status may establish a reservation. Later borrows
       // must prove continuity even if the logical lease has not changed.
-      let reservation: string | undefined;
       let validUntil = 0;
       const assertActive = async (live?: SecureExecutionSessionHandle) => {
         assertCanDispatch();
@@ -735,7 +739,17 @@ async function prepareOwnedRuntimeResources(
             try {
               if (buildGuard) await buildGuard.assertActive();
               if (issued.restoreWorkspaceProgress) {
-                await issued.restoreWorkspaceProgress(buildGuard?.assertCanDispatch ?? assertCanDispatch);
+                if (ordinaryBuild && (!reservation || !attemptSignal))
+                  throw new Error("Build restore authority unavailable");
+                // Prepared progress was applied before merging the environment.
+                // Verify the resulting tree without authorizing another apply.
+                if (restorePreparedBuild) {
+                  if (!prepared?.verifyReady || !prepared.inspectRestoredBuild)
+                    throw new Error("Prepared restore authority unavailable");
+                  await prepared.verifyReady();
+                }
+                await issued.restoreWorkspaceProgress(buildGuard?.assertCanDispatch ?? assertCanDispatch,
+                  ordinaryBuild && reservation && attemptSignal ? { proof: reservation, signal: attemptSignal } : prepared?.inspectRestoredBuild);
                 assertCanDispatch();
                 if (buildGuard) await buildGuard.assertActive();
               }

@@ -1450,7 +1450,7 @@ export class RunEngineRequestHandler {
     let retainedOwnerClaimed = false;
     let startupPhase = "provider-binding";
     let startupOwner = false;
-    let resumedPlanPreparing = false;
+    let preparingResume = false;
     const attemptController = new AbortController();
     let payload: ExecuteRunPayload;
     try {
@@ -1665,10 +1665,10 @@ export class RunEngineRequestHandler {
           startupInterruptReason = reason;
           attemptController.abort(new DOMException("Run cancelled", "AbortError"));
         };
-        // Authority negotiation and original capture can suspend before a runtime runner exists.
-        resumedPlanPreparing =
-          effectivePayload.input.mode === "plan" && Boolean(effectivePayload.resumeSnapshotRef);
-        const pendingStop = resumedPlanPreparing
+        // Stop must reach saved progress preparation before the runtime runner takes over.
+        preparingResume = Boolean(effectivePayload.resumeSnapshotRef) &&
+          (effectivePayload.input.mode === "plan" || effectivePayload.input.mode === "build");
+        const pendingStop = preparingResume
           ? this.interruptRegistry.register(turnId, async reason => cancelAttempt(reason))
           : this.interruptRegistry.takePendingRequest(turnId);
         startupInterruptReason = this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ?? pendingStop;
@@ -1729,7 +1729,7 @@ export class RunEngineRequestHandler {
               await runtimeRunner.interrupt(turnId, reason);
             },
           );
-          resumedPlanPreparing = false;
+          preparingResume = false;
           if (pendingInterruptReason) {
             cancelAttempt(pendingInterruptReason);
             await runtimeRunner.interrupt(turnId, pendingInterruptReason);
@@ -1960,7 +1960,7 @@ export class RunEngineRequestHandler {
             startupInterruptReason =
               this.interruptRegistry.takePendingRequest(turnId) ??
               startupInterruptReason;
-            if (!resumedPlanPreparing) this.interruptRegistry.unregister(turnId);
+            if (!preparingResume) this.interruptRegistry.unregister(turnId);
             this.approvalResolutionRegistry.unregister(turnId);
             this.userInputResponses.unregister(turnId);
             this.permissionOwners.delete(turnId);
@@ -1998,7 +1998,7 @@ export class RunEngineRequestHandler {
           this.interruptRegistry.takePendingRequest(claimedExecution.turnId) ??
           startupInterruptReason;
         // Keep the preparation owner through failure settlement. The outer finally releases it.
-        if (!resumedPlanPreparing) this.interruptRegistry.unregister(claimedExecution.turnId);
+        if (!preparingResume) this.interruptRegistry.unregister(claimedExecution.turnId);
         try {
           const identity = payload.identity;
           if (identity && payload.userId && startupPhase !== "runtime") {
