@@ -114,10 +114,11 @@ export class RuntimeKernel {
   >();
   private readonly artifactSettlementEmissions = new Map<
     string,
-    Promise<TurnArtifactSettlementResult>
+    Promise<TurnArtifactSettlementResult> | { unpublished: TurnArtifactSettlementResult }
   >();
   private readonly unsafeWorkspaces = new Set<string>();
   private readonly pendingInterrupts = new Map<string, string>();
+  private readonly interruptedAnswers = new Map<string, Promise<void> | null>();
   private readonly executions = new Map<string, Promise<StartTurnResult>>();
   private readonly preparedTurns = new Map<string, PreparedTurn>();
   private readonly activeContexts = new Map<
@@ -232,6 +233,12 @@ export class RuntimeKernel {
     this.executions.set(prepared.turn.id, execution);
     try {
       return await execution;
+    } catch (error) {
+      // Keep only the right to finish an interrupted Native answer. The
+      // prepared executor and its workspace must still be retired below.
+      if (!prepared.delegated && prepared.executionSignal.aborted && prepared.lifecycle.hasPendingAnswer)
+        this.interruptedAnswers.set(prepared.turn.id, null);
+      throw error;
     } finally {
       this.executions.delete(prepared.turn.id);
       this.executionControllers.delete(prepared.turn.id);
@@ -539,7 +546,26 @@ export class RuntimeKernel {
         `Turn ${turnId} is not owned by this runtime kernel`,
       );
     }
+    const retry = this.interruptedAnswers.get(turnId);
+    if (retry) return retry;
     if (lifecycle.isTerminalDecided) return;
+
+    if (retry === null) {
+      const settlement = (async () => {
+        try {
+          await this.settleArtifacts(turnId, lifecycle, this.artifactSettlements.get(turnId) ?? null,
+            true, false, this.artifactSettlementEmissions.has(turnId) ? undefined : "worker_not_quiescent");
+          await lifecycle.interrupt(reason);
+          this.interruptedAnswers.delete(turnId);
+          this.pendingInterrupts.delete(turnId);
+        } catch (error) {
+          this.interruptedAnswers.set(turnId, null);
+          throw error;
+        }
+      })();
+      this.interruptedAnswers.set(turnId, settlement);
+      return settlement;
+    }
 
     this.pendingInterrupts.set(turnId, reason);
     this.executionControllers
@@ -591,6 +617,11 @@ export class RuntimeKernel {
 
   isTurnTerminal(turnId: Turn["id"]): boolean {
     return this.getTurnTerminalStatus(turnId) !== null;
+  }
+
+  /** Settlement only. No prepared execution or workspace authority survives. */
+  hasInterruptedAnswer(turnId: Turn["id"]): boolean {
+    return this.interruptedAnswers.has(turnId);
   }
 
   isTurnReady(turnId: Turn["id"]): boolean {
@@ -1290,8 +1321,10 @@ export class RuntimeKernel {
       return { resumeUnavailableReason };
     }
     const existing = this.artifactSettlementEmissions.get(turnId);
-    if (existing) return await existing;
+    if (existing && !("unpublished" in existing)) return await existing;
     const settlement = this.settleArtifactsNow(
+      turnId,
+      existing?.unpublished,
       lifecycle,
       coordinator,
       interruptedSettlement,
@@ -1303,6 +1336,8 @@ export class RuntimeKernel {
   }
 
   private async settleArtifactsNow(
+    turnId: Turn["id"],
+    unpublished: TurnArtifactSettlementResult | undefined,
     lifecycle: RuntimeLifecycleCoordinator,
     coordinator: TurnArtifactSettlementCoordinator,
     interruptedSettlement: boolean,
@@ -1310,11 +1345,22 @@ export class RuntimeKernel {
     resumeUnavailableReason?: ResumeWorkspaceUnavailableReason,
   ): Promise<TurnArtifactSettlementResult> {
     try {
-      const settlement = await coordinator.settle({
+      const settlement = unpublished ?? await coordinator.settle({
         interrupted: interruptedSettlement,
         preserveWorkspaceProgress,
         resumeUnavailableReason,
       });
+      if (interruptedSettlement) {
+        // Only a blocked answer before the first publication permits retry.
+        // Keep the immutable result, never repeat capture or a partial emission.
+        try {
+          await lifecycle.confirmPendingAnswer();
+        } catch (error) {
+          if (lifecycle.hasPendingAnswer)
+            this.artifactSettlementEmissions.set(turnId, { unpublished: settlement });
+          throw error;
+        }
+      }
       if (!settlement.terminalSnapshot) {
         await lifecycle.markWorkspaceSnapshotUnavailable(
           settlement.resumeUnavailableReason ?? "snapshot_unavailable",

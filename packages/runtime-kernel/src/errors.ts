@@ -53,6 +53,25 @@ export class RuntimeKernelError extends Error {
   }
 }
 
+/** A timeout bounds the caller's wait. It does not cancel a store write. */
+export async function withAnswerPersistenceDeadline<T>(operation: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([operation, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Answer persistence timed out")), 5_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A live delivery can be confirmed by replay, never by dispatching it again. */
+export class UserInputConfirmationRequired extends Error {
+  constructor(readonly confirm: (stillOwned: () => boolean) => Promise<"committed" | "absent">) {
+    super("The user input transition could not be confirmed");
+  }
+}
+
 export class RuntimeLifecycleSettlementError extends Error {
   readonly code = "lifecycle_settlement_failed" as const;
 

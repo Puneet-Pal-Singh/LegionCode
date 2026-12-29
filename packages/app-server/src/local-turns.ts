@@ -156,6 +156,7 @@ export class LocalTurnService {
       executor: {
         interrupt: (turnId, reason) =>
           this.requireExecutor(turnId).interrupt(turnId, reason),
+        retryCleanup: (identity) => this.resources.retryCleanup(identity),
       },
     });
     this.resources = new LocalTurnResources({
