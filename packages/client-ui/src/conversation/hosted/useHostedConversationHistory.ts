@@ -6,6 +6,7 @@ import {
   readConversationHistory,
   readConversationHistoryItems,
   RunIdSchema,
+  sameConversationScope,
   replayConversationLifecycleProjection,
   settledTurnCache,
   watchPendingSubmission,
@@ -33,6 +34,7 @@ interface HistoryState {
   readonly turns?: ReturnType<typeof buildConversationTurns<Message>>;
   readonly context: HostedSessionWorkspaceContext | null;
   readonly scope: ConversationScope | null;
+  readonly terminalReader?: ConversationScope;
   readonly projections: Record<string, LifecycleProjection>;
   readonly ready: boolean;
   readonly error: string | null;
@@ -82,6 +84,7 @@ export function useHostedConversationHistory(
     // Keep the current transcript painted during a same-identity refresh.
     // Scope, context and mutation readiness still require a fresh response.
     setState((previous) => ({ identity, revision, messages: previous?.identity === identity ? previous.messages : [],
+      terminalReader: previous?.identity === identity && previous.revision === revision ? previous.terminalReader : undefined,
       context: null, scope: null, projections: {}, ready: false, error: null, replayError: null, scopeRecoveryError: null }));
     void (async () => {
       // A preview is display-only. Wait for the same workspace and turn
@@ -109,6 +112,10 @@ export function useHostedConversationHistory(
       ]).then(([context, restored]) => {
         assertHostedWorkspace(identity, context);
         const scope = restored.scope ? hostedConversationScope(identity, restored.scope, context) : null;
+        // Invalidate a superseded reader even if transcript pagination is still pending.
+        if (active()) setState(previous => previous?.identity === identity && previous.revision === revision &&
+          previous.terminalReader && !sameConversationScope(previous.terminalReader, scope)
+          ? { ...previous, terminalReader: undefined } : previous);
         verified = true;
         showPreview();
         return { context, scope, restored };
@@ -191,6 +198,7 @@ export function useHostedConversationHistory(
     turns: visible?.turns,
     workspaceContext: visible?.context ?? null,
     scope: visible?.scope ?? null,
+    terminalReader: visible?.terminalReader,
     projections: visible?.projections ?? {},
     historyReady: visible?.ready === true,
     loading: identity.enabled && !visible?.ready && !visible?.error,
@@ -215,10 +223,13 @@ export function useHostedConversationHistory(
           ? { ...previous, error: error instanceof Error ? error.message : "Could not refresh messages." } : previous);
       });
     },
-    reload: () => {
+    reload: (terminalReader?: ConversationScope) => {
       if (current.current !== identity || !identity.enabled) return;
       requestedRevision.current += 1;
-      setRevision(requestedRevision.current);
+      const next = requestedRevision.current;
+      if (terminalReader) setState(previous => previous?.identity === identity
+        ? { ...previous, revision: next, terminalReader, ready: false, context: null, scope: null } : previous);
+      setRevision(next);
     },
   };
 }

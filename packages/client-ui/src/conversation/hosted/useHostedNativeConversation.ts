@@ -91,7 +91,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   // source user message is canonical, the server's current scope wins, including
   // a later turn started by another client. Older reads cannot acknowledge a
   // newer reservation because they lack its client message ID and turn identity.
-  const deliveredScope = visibleDelivery?.scope;
+  const deliveredScope = visibleDelivery?.optimisticScope;
   const deliveredDraft = visibleDelivery?.optimisticDraft;
   const deliveryAcknowledged = Boolean(deliveredScope && deliveredDraft &&
     !visibleDelivery.submitting && history.scope &&
@@ -101,8 +101,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   const observeReplay = useCallback((page: ReplayLifecycleEventsResponse) => {
     recoveryObserver.observeReplay(identity, page);
   }, [identity, recoveryObserver]);
-  const lifecycle = useMemo(() => hostedLifecycleClient(client, scope, identity, observeReplay), [client, scope, identity, observeReplay]);
-  const live = useConversationTurnLifecycle(scope?.turnId, identity.enabled && scope !== null, lifecycle, scope);
+  // A terminal transcript refresh preserves observation only, never command authority.
+  const reader = scope ?? history.terminalReader ?? null;
+  const lifecycle = useMemo(() => hostedLifecycleClient(client, reader, identity, observeReplay), [client, reader, identity, observeReplay]);
+  const live = useConversationTurnLifecycle(reader?.turnId, identity.enabled && reader !== null, lifecycle, reader);
   const activeProjection = identity.enabled && live.isReplayReady ? live.projection : null;
   const commitReview = useCommitReview(client, activeProjection?.turnId, activeProjection?.pendingApproval);
   const liveTurn = activeProjection && !activeProjection.terminal ? activeProjection.turnId : null;
@@ -121,6 +123,13 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     [history.projections, activeProjection]);
   recoveryObserver.observeProjections(identity, history.projections, live.projection);
   const recovery = recoveryObserver.recovery;
+  const readerStopped = useRef(false);
+  readerStopped.current = Boolean(live.error || recovery);
+  // Both Stop paths leave settlement and the transcript refresh to the live reader.
+  const resumeAfterStop = (selected: ConversationScope) => {
+    if (readerStopped.current && sameConversationScope(recoveryObserver.selectedScope, selected) &&
+        !recoveryObserver.hasObservedTerminal(identity, selected)) live.retry();
+  };
   // Only the canonical history reader can confirm a durable source message.
   // Optimistic rows below may already carry reserved identity and are not receipts.
   const canonicalMessages: readonly Message[] = history.messages;
@@ -196,9 +205,11 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         activeProjection.runtimeAttempt?.threadId === history.scope.threadId &&
         activeProjection.runtimeAttempt.runAttemptId === history.scope.runAttemptId) return;
     const captured = owner.current;
-    if (active(captured)) updateDelivery(captured, { stopping: false });
+    // Settlement ends the local reservation bridge. Keep the optimistic identity
+    // for message acknowledgement, but let fresh history select the next attempt.
+    if (active(captured)) updateDelivery(captured, { stopping: false, scope: null });
     stopCommand.current = null;
-    history.reload();
+    history.reload(reader ?? undefined);
   }, [identity, activeProjection?.terminal?.eventId]);
 
   useEffect(() => { approvalCommand.current = null; }, [identity, activeProjection?.pendingApproval?.approvalId]);
@@ -264,7 +275,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         assertMutationAllowed(identity, selected);
         return client.interruptTurn(request);
       } },
-        selected, () => { if (active(captured)) live.retry(); });
+        selected, () => undefined);
     };
     let receiptAttempt: SubmissionAttempt | null = null;
     const operation = submitConversationMessage({
@@ -318,7 +329,9 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
             if (!sameConversationScope(recoveryObserver.selectedScope, reserved))
               throw new Error("The hosted task changed before command dispatch.");
           }), attempt: acquired, request,
-          onAcknowledgement: () => { if (active(captured)) live.retry(); },
+          onAcknowledgement: () => {
+            if (active(captured) && !recoveryObserver.hasObservedTerminal(identity, reserved)) live.retry();
+          },
         });
       },
       interruptAcceptedTurn: async (_acquired, reserved) => {
@@ -346,6 +359,12 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
           ? { error: "Message accepted. Stop is unconfirmed. Check saved status or try Stop again." } : {}),
         ...(outcome.status === "unconfirmed" ? { error: outcome.message } : {}),
       });
+      if (outcome.status === "cancelled" && outcome.admission === "accepted" && !outcome.stopUnconfirmed && outcome.scope) {
+        resumeAfterStop(outcome.scope);
+        return outcome;
+      }
+      // A late submission response must not replace a reader draining receipts.
+      if (outcome.scope && recoveryObserver.hasObservedTerminal(identity, outcome.scope)) return outcome;
       if (confirmed || outcome.scope) history.reload();
       live.retry();
       return outcome;
@@ -379,11 +398,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         if (!recoveryObserver.canInterrupt(identity, selected)) throw new Error("The selected task changed before Stop.");
         return client.interruptTurn(request);
       } },
-      selected, () => { if (active(captured)) live.retry(); }).then(() => {
-      if (!active(captured)) return;
+      selected, () => undefined).then(() => {
+      if (!active(captured) || recoveryObserver.selectedScope !== selected) return;
       updateDelivery(captured, { stopping: false });
-      live.retry();
-      history.reload();
+      resumeAfterStop(selected);
     }).catch((error: unknown) => {
       updateDelivery(captured, { stopping: false, error: error instanceof Error ? error.message : "Stop settlement is unconfirmed." });
       throw error;

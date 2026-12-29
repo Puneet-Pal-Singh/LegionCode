@@ -57,7 +57,7 @@ export class HostedRecoveryObservation {
     if (this.identity) this.selectScope(this.identity, scope);
   }
 
-  private hasObservedTerminal(identity: HostedConversationIdentity, scope: ConversationScope): boolean {
+  hasObservedTerminal(identity: HostedConversationIdentity, scope: ConversationScope): boolean {
     return this.terminal?.identity === identity && this.terminal.key === recoveryScopeKey(identity, scope);
   }
 
