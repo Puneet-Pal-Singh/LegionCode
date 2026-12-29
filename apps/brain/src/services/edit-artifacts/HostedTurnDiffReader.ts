@@ -30,7 +30,7 @@ const PAGE_SIZE = 128;
 const MAX_PAGES = 128;
 const MAX_PAGE_BYTES = 12_000_000;
 
-async function readAuthorizedScope(env: Env, userId: string, turnId: TurnId) {
+export async function readAuthorizedScope(env: Env, userId: string, turnId: TurnId) {
   const runId = runIdFromTurnId(turnId);
   const run = await withRunRepository(env, (repository) => repository.getRun(runId, userId));
   if (!run || run.id !== runId || run.userId !== userId) return null;
@@ -52,6 +52,7 @@ async function readAuthorizedScope(env: Env, userId: string, turnId: TurnId) {
       sessionId: run.sessionId,
       settledAdmission: admission.executionState === "settled",
       completedRun: run.status === "completed",
+      failedRun: run.status === "failed",
     },
     scope: {
       userId: userIdFromExternalId(run.userId),
@@ -293,17 +294,8 @@ function validateArtifact(
   return artifact;
 }
 
-async function readArtifact(
-  env: Env,
-  scope: AuthorizedScope,
-  frozen: TurnDiffPayload,
-  artifact: ArtifactMetadata,
-  captures: CapturedSnapshots,
-  publicationOwner?: AdmittedAuthority["owner"],
-): Promise<{ diff: TurnDiffPayload; publication?: VerifiedPublicationArtifact }> {
-  const bucket = env.EDIT_ARTIFACTS;
-  if (!bucket) throw unavailable();
-  const { checkout: original, snapshot, provenance } = await withBrainPersistenceRepository(
+export function readArtifactCheckout(env: Env, scope: AuthorizedScope) {
+  return withBrainPersistenceRepository(
     env,
     env.AUTH_TASK_WORKSPACE_REPOSITORY,
     (client) => new PostgresTaskWorkspaceRepository(client),
@@ -319,7 +311,19 @@ async function readArtifact(
       return { checkout, snapshot, provenance: snapshot.provenance };
     },
   );
+}
 
+async function readArtifact(
+  env: Env,
+  scope: AuthorizedScope,
+  frozen: TurnDiffPayload,
+  artifact: ArtifactMetadata,
+  captures: CapturedSnapshots,
+  publicationOwner?: AdmittedAuthority["owner"],
+): Promise<{ diff: TurnDiffPayload; publication?: VerifiedPublicationArtifact }> {
+  const bucket = env.EDIT_ARTIFACTS;
+  if (!bucket) throw unavailable();
+  const { checkout: original, snapshot, provenance } = await readArtifactCheckout(env, scope);
   const [startObject, terminalObject] = await Promise.all([
     bucket.head(runtimeTurnArtifactKey(captures.start.artifact.artifactId)),
     bucket.head(runtimeTurnArtifactKey(captures.terminal.artifact.artifactId)),
