@@ -57,9 +57,16 @@ function safePath(file) {
 }
 function edition(treeSha) {
   requireSafe(/^[0-9a-f]{40}$/.test(treeSha));
-  const names = git(["diff", "--no-renames", "--name-only", "-z", base, treeSha]);
-  for (const file of paths(names)) safePath(file);
-  if (names) requireSafe(!git(["check-ignore", "--no-index", "-z", "--stdin"], scratch, names, true));
+  // Unchanged links stay in the base. Both sides of every delta must be
+  // ordinary files or absent, including deletions and type changes.
+  const delta = paths(git(["diff", "--no-renames", "--ignore-submodules=none", "--raw", "-z", base, treeSha]));
+  const names = [];
+  for (let i = 0; i < delta.length; i += 2) {
+    requireSafe(/^:(?:000000|100644|100755) (?:000000|100644|100755) /.test(delta[i]));
+    safePath(delta[i + 1]);
+    names.push(delta[i + 1]);
+  }
+  if (names.length) requireSafe(!git(["check-ignore", "--no-index", "-z", "--stdin"], scratch, names.join("\0") + "\0", true));
   const patch = git(["diff", "--no-ext-diff", "--no-textconv", "--full-index", "--no-renames", base, treeSha]);
   requireSafe(!/^(Binary files |GIT binary patch|.* 1[26]0000\b)/m.test(patch));
   requireSafe(!/PRIVATE KEY|bearer\s+\S+|:\/\/[^\s/]+:[^\s/]+@|(?:password|passwd|secret|token|api[_-]?key|authorization|credential|access[_-]?key|cookie)\s*["']?\s*[:=]|[a-z0-9+/_=-]{32,}/im.test(
@@ -70,8 +77,11 @@ function edition(treeSha) {
   return { treeSha, patch };
 }
 try {
-  for (const dir of [".git", ".git/objects", ".git/objects/info", ".git/objects/pack", ".git/info"])
+  for (const dir of [".git", ".git/objects", ".git/objects/info", ".git/objects/pack"])
     requireSafe(fs.lstatSync(dir).isDirectory());
+  // A template-free git init can omit info and its optional exclude file.
+  const info = fs.lstatSync(".git/info", { throwIfNoEntry: false });
+  requireSafe(!info || info.isDirectory());
   for (const name of ["commondir", "gitdir", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "objects/info/alternates", "objects/info/http-alternates", "info/grafts", "info/attributes"])
     requireSafe(!fs.existsSync(path.join(real, name)));
   regular(".git/config");
@@ -90,19 +100,27 @@ try {
   requireSafe(git(["rev-parse", "--verify", base + "^{tree}"]) === baseTree + "\n");
   const head = git(["rev-parse", "--verify", observedHeadSha + "^{tree}"]).trim();
   if (observedHeadSha !== base) git(["merge-base", "--is-ancestor", base, observedHeadSha]);
-  for (const tree of new Set([baseTree, head]))
-    requireSafe(paths(git(["ls-tree", "-r", "-z", tree])).every(entry => /^100(644|755) blob /.test(entry)));
   requireSafe(!git(["ls-files", "--unmerged"]) &&
-    paths(git(["ls-files", "-v", "-z"])).every(entry => entry.startsWith("H ")) &&
-    paths(git(["ls-files", "--stage", "-z"])).every(entry => /^100(644|755) /.test(entry)));
-  requireSafe(!git(["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude).legioncode"]));
+    paths(git(["ls-files", "-v", "-z"])).every(entry => entry.startsWith("H ")));
+  for (const entry of paths(git(["ls-files", "--stage", "-z"]))) {
+    requireSafe(/^(100644|100755|120000|160000) /.test(entry));
+    if (!entry.startsWith("160000 ")) continue;
+    // Ordinary pinned checkouts leave gitlinks empty. Never inspect a nested repository.
+    let dir = cwd;
+    for (const part of entry.slice(entry.indexOf("\t") + 1).split("/")) {
+      dir = path.join(dir, part);
+      requireSafe(fs.lstatSync(dir).isDirectory());
+    }
+    requireSafe(fs.readdirSync(dir).length === 0);
+  }
+  const added = new Set(paths(git(["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude).legioncode"])));
   const staged = git(["write-tree"]).trim();
   requireSafe(!git(["diff", "--cached", "--ita-invisible-in-index", "--name-only", staged]));
   git(["read-tree", staged]);
   const modified = paths(git(["ls-files", "--modified", "-z"]));
   const changes = [];
   let bytes = 0;
-  for (const file of modified) {
+  for (const file of [...modified, ...added]) {
     safePath(file);
     let current = cwd;
     for (const part of file.split("/")) {
@@ -110,7 +128,7 @@ try {
       let stat;
       try { stat = fs.lstatSync(current); }
       catch (err) {
-        if (err.code !== "ENOENT") throw err;
+        if (err.code !== "ENOENT" || added.has(file)) throw err;
         changes.push("0 " + "0".repeat(40) + "\t" + file);
         break;
       }
@@ -131,7 +149,8 @@ try {
   const editions = { head: edition(head), index: edition(staged), worktree: edition(worktree) };
   requireSafe(observe() === observedHeadSha && original.equals(regular(".git/index")));
   const output = JSON.stringify({baseCommitSha:base, baseTreeSha:baseTree, observedHeadSha, editions});
-  requireSafe(Buffer.byteLength(output) <= 5000000);
+  // Reserve space for the v1 envelope (version, binding, capturedAt and capture key).
+  requireSafe(Buffer.byteLength(output) + 256 <= 5000000);
   process.stdout.write(output);
 } catch {
   process.exitCode = 1;
