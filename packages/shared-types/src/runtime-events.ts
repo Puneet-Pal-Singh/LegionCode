@@ -65,17 +65,43 @@ export function redactStructuredCommandOutput(text: string): string {
     start++;
     if (json) {
       while (start < text.length && /\s/.test(text[start]!)) start++;
-    }
-    parts.push(text.slice(copied, start), json ? '"[REDACTED]"' : " [REDACTED]");
-    if (json) {
+      parts.push(text.slice(copied, start), '"[REDACTED]"');
       copied = jsonValueEnd(text, start);
     } else {
+      const inString = insideCommandString(text, copied, match.index);
+      // Omit the colon inside JSON so downstream assignment redaction
+      // cannot treat the closing quote as part of an unquoted value.
+      parts.push(text.slice(copied, inString ? start - 1 : start), " [REDACTED]");
       copied = start;
-      while (copied < text.length && text[copied] !== "\r" && text[copied] !== "\n") copied++;
+      while (copied < text.length && text[copied] !== "\r" && text[copied] !== "\n") {
+        const char = text[copied++];
+        if (inString && char === '"') {
+          // A quote opening a plain cookie value is not a JSON terminator.
+          let next = copied;
+          while (next < text.length && /[ \t]/.test(text[next]!)) next++;
+          if (next === text.length || /[,\]}\r\n]/.test(text[next]!)) {
+            parts.push('"');
+            break;
+          }
+        }
+        if (inString && char === "\\" && copied < text.length) copied++;
+      }
     }
     field.lastIndex = copied;
   }
   return parts.length ? parts.join("") + text.slice(copied) : text;
+}
+
+// Each replacement ends outside a string. Scan only the untouched range
+// before this header, so repeated headers cost linear time.
+function insideCommandString(text: string, from: number, end: number): boolean {
+  let quoted = false;
+  for (let i = from; i < end; i++) {
+    if (text[i] === "\r" || text[i] === "\n") quoted = false;
+    else if (quoted && text[i] === "\\") i++;
+    else if (text[i] === '"') quoted = !quoted;
+  }
+  return quoted;
 }
 
 // Skip a whole value once, without recursion or parsing the surrounding log.
