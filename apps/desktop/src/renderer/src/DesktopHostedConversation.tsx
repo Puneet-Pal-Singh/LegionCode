@@ -422,6 +422,8 @@ export function DesktopHostedConversation({
   const lastEntry = entries.at(-1);
   const executionActive = Boolean(!controller.recoveryRequired && projection && projection.lastSequence > 0 && !projection.terminal);
   useChatAutoScroll({ activeRun: active && executionActive,
+    followOnMessageChange: controller.isSubmitting && lastEntry?.kind === "message" &&
+      lastEntry.message.id === controller.pendingDraft?.id,
     latestMessageKey: lastEntry ? lastEntry.kind === "message" ? lastEntry.message.id : lastEntry.key : null,
     lifecycleSequence: projection?.lastSequence ?? 0,
     placeholderVisible: !active || (controller.loading && !controller.historyReady && entries.length === 0),

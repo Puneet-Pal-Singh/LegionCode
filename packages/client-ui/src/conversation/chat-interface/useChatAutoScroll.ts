@@ -21,7 +21,7 @@ interface UseChatAutoScrollOptions {
   activeRun: boolean;
   latestMessageKey: string | null;
   /** History can extend the transcript without a new local prompt. */
-  followOnMessageChange?: boolean;
+  followOnMessageChange: boolean;
   lifecycleSequence: number;
   placeholderVisible: boolean;
   scopeKey: string;
@@ -36,7 +36,7 @@ interface UseChatAutoScrollOptions {
 export function useChatAutoScroll({
   activeRun,
   latestMessageKey,
-  followOnMessageChange = true,
+  followOnMessageChange,
   lifecycleSequence,
   placeholderVisible,
   scopeKey,
