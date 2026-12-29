@@ -47,26 +47,25 @@ export function useChatAutoScroll({
   const previousMessageKeyRef = useRef<string | null>(null);
   const previousPlaceholderRef = useRef(true);
   const previousScopeKeyRef = useRef<string | null>(null);
-  const animationFrameRef = useRef<number | null>(null);
-  const boundaryRef = useRef<"start" | "end">("end");
+  const pendingFrame = useRef<{ id: number; intent: "follow" | "start" | "end" } | null>(null);
   const previousNavigationKeyRef = useRef<string | null>(null);
 
   const cancelScroll = useCallback(() => {
-    if (animationFrameRef.current === null) return;
-    cancelAnimationFrame(animationFrameRef.current);
-    animationFrameRef.current = null;
+    if (!pendingFrame.current) return;
+    cancelAnimationFrame(pendingFrame.current.id);
+    pendingFrame.current = null;
   }, []);
 
-  const scheduleScroll = useCallback((boundary: "start" | "end" = "end") => {
+  const scheduleScroll = useCallback((intent: "follow" | "start" | "end" = "follow") => {
     // A stream update and a resize can arrive before the same paint.
-    boundaryRef.current = boundary;
-    if (animationFrameRef.current !== null || !scrollRef.current) return;
-    animationFrameRef.current = requestAnimationFrame(() => {
-      animationFrameRef.current = null;
+    if (pendingFrame.current || !scrollRef.current) return;
+    const id = requestAnimationFrame(() => {
+      pendingFrame.current = null;
       const element = scrollRef.current;
       if (!element) return;
-      element.scrollTo({ top: boundaryRef.current === "start" ? 0 : element.scrollHeight, behavior: "auto" });
+      element.scrollTo({ top: intent === "start" ? 0 : element.scrollHeight, behavior: "auto" });
     });
+    pendingFrame.current = { id, intent };
   }, [scrollRef]);
 
   useEffect(() => {
@@ -75,6 +74,7 @@ export function useChatAutoScroll({
 
     const updateFollowState = () => {
       followBottomRef.current = isChatNearBottom(element);
+      if (!followBottomRef.current && pendingFrame.current?.intent === "follow") cancelScroll();
     };
     element.addEventListener("scroll", updateFollowState, { passive: true });
 
@@ -91,7 +91,7 @@ export function useChatAutoScroll({
       element.removeEventListener("scroll", updateFollowState);
       resizeObserver?.disconnect();
     };
-  }, [activeRun, placeholderVisible, scopeKey, scrollRef, scheduleScroll]);
+  }, [activeRun, placeholderVisible, scopeKey, scrollRef, scheduleScroll, cancelScroll]);
 
   useLayoutEffect(() => cancelScroll, [cancelScroll, scopeKey]);
 
@@ -121,7 +121,7 @@ export function useChatAutoScroll({
       // A new prompt must supersede any queued follow of the previous row.
       cancelScroll();
       followBottomRef.current = true;
-      scheduleScroll();
+      scheduleScroll("end");
       return;
     }
 
