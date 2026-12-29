@@ -1,3 +1,3 @@
 export { SkillName, SkillBundle } from "./contract.js";
 export { yaml } from "./metadata.js";
-export { skillMentions } from "./mentions.js";
+export { invocableSkills, skillContextLimits, skillMentions } from "./mentions.js";
