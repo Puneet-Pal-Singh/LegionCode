@@ -1,4 +1,3 @@
-import { UserInputConfirmationRequired } from "@repo/runtime-kernel/errors";
 import { isDeviceChat, type TurnAdmission, type TurnId } from "@repo/platform-protocol";
 import type { LocalNativeFileIdentity } from "@repo/event-store";
 import type { LocalTurnExecutor } from "./local-turns.js";
@@ -121,20 +120,20 @@ export class LocalTurnResources {
       }
     });
     const deviceChat = isDeviceChat(admission.run.harnessSelection?.selection);
-    let unconfirmedAnswer = false;
     const finished = execution
       .then(
         () => undefined,
-        (error: unknown) => {
-          unconfirmedAnswer = error instanceof UserInputConfirmationRequired;
+        () => {
           console.error(
             "Local runtime execution rejected; canonical replay remains authoritative",
           );
         },
       );
+    let releaseStarted = false;
     let awaitingProof = false;
     const release = () => finished
       .then(async () => {
+        releaseStarted = true;
         // Neither fulfillment nor rejection is physical or terminal proof.
         if ((await executor.awaitResourceRelease(admission.turn.id)) !== true) {
           awaitingProof = true;
@@ -168,7 +167,7 @@ export class LocalTurnResources {
     const cleanup = release();
     const owned: OwnedTurnExecution = {
       admission,
-      get executor() { return deviceChat || unconfirmedAnswer ? recoveryExecutor : executor; },
+      get executor() { return deviceChat || executor.prepareResourceSettlement ? recoveryExecutor : executor; },
       binding,
       started,
       execution,
@@ -178,6 +177,7 @@ export class LocalTurnResources {
       ...executor,
       interrupt: async (id, reason) => {
         await executor.interrupt(id, reason);
+        if (!deviceChat && !releaseStarted) return;
         if (deviceChat && !(await executor.awaitResourceRelease(id))) return;
         // Join the original cleanup before retrying a missing proof.
         // Concurrent Stops share the retry. Never repeat a close or capture.

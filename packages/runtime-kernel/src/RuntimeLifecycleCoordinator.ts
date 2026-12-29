@@ -232,6 +232,9 @@ export class RuntimeLifecycleCoordinator {
   get requiresHarnessRecovery(): boolean { return this.harnessFenced; }
   get hasPendingAnswer(): boolean { return this.pendingAnswer !== undefined; }
 
+  /** Join any in-flight answer write before publishing interrupted artifacts. */
+  confirmPendingAnswer(): Promise<void> { return this.enqueue(); }
+
   async restoreHarnessHistory(history: readonly LifecycleEvent[]): Promise<void> {
     await this.restoreHistory(history);
   }

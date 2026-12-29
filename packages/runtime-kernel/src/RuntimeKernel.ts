@@ -114,7 +114,7 @@ export class RuntimeKernel {
   >();
   private readonly artifactSettlementEmissions = new Map<
     string,
-    Promise<TurnArtifactSettlementResult>
+    Promise<TurnArtifactSettlementResult> | { unpublished: TurnArtifactSettlementResult }
   >();
   private readonly unsafeWorkspaces = new Set<string>();
   private readonly pendingInterrupts = new Map<string, string>();
@@ -554,7 +554,7 @@ export class RuntimeKernel {
       const settlement = (async () => {
         try {
           await this.settleArtifacts(turnId, lifecycle, this.artifactSettlements.get(turnId) ?? null,
-            true, false, "worker_not_quiescent");
+            true, false, this.artifactSettlementEmissions.has(turnId) ? undefined : "worker_not_quiescent");
           await lifecycle.interrupt(reason);
           this.interruptedAnswers.delete(turnId);
           this.pendingInterrupts.delete(turnId);
@@ -1321,8 +1321,10 @@ export class RuntimeKernel {
       return { resumeUnavailableReason };
     }
     const existing = this.artifactSettlementEmissions.get(turnId);
-    if (existing) return await existing;
+    if (existing && !("unpublished" in existing)) return await existing;
     const settlement = this.settleArtifactsNow(
+      turnId,
+      existing?.unpublished,
       lifecycle,
       coordinator,
       interruptedSettlement,
@@ -1334,6 +1336,8 @@ export class RuntimeKernel {
   }
 
   private async settleArtifactsNow(
+    turnId: Turn["id"],
+    unpublished: TurnArtifactSettlementResult | undefined,
     lifecycle: RuntimeLifecycleCoordinator,
     coordinator: TurnArtifactSettlementCoordinator,
     interruptedSettlement: boolean,
@@ -1341,11 +1345,22 @@ export class RuntimeKernel {
     resumeUnavailableReason?: ResumeWorkspaceUnavailableReason,
   ): Promise<TurnArtifactSettlementResult> {
     try {
-      const settlement = await coordinator.settle({
+      const settlement = unpublished ?? await coordinator.settle({
         interrupted: interruptedSettlement,
         preserveWorkspaceProgress,
         resumeUnavailableReason,
       });
+      if (interruptedSettlement) {
+        // Only a blocked answer before the first publication permits retry.
+        // Keep the immutable result, never repeat capture or a partial emission.
+        try {
+          await lifecycle.confirmPendingAnswer();
+        } catch (error) {
+          if (lifecycle.hasPendingAnswer)
+            this.artifactSettlementEmissions.set(turnId, { unpublished: settlement });
+          throw error;
+        }
+      }
       if (!settlement.terminalSnapshot) {
         await lifecycle.markWorkspaceSnapshotUnavailable(
           settlement.resumeUnavailableReason ?? "snapshot_unavailable",
