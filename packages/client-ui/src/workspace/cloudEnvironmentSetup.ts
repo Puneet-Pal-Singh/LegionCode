@@ -1,3 +1,4 @@
+import { reviewPrompt } from "@legioncode/sdk/cloud-skills";
 import type { AppServerClient, HostedWorkspaceConfiguration, HostedWorkspaceSelection } from "@legioncode/sdk";
 import type { CloudEnvironmentCatalog, CloudEnvironmentDefinition, CloudInspectionResult } from "@repo/platform-protocol";
 
@@ -88,28 +89,14 @@ function setupHeader(draft: CloudEnvironmentDefinition) {
   return setupHeading(draft.name) + "\nInspect these checked-out repositories: " + roots.join(", ") + ".";
 }
 
-export function setupRequest(draft: CloudEnvironmentDefinition) {
-  return [
-    setupHeader(draft) + " Follow repository instructions and preserve existing work. Reuse current checkout evidence. Check Git only if required or the evidence is missing or stale.",
-    "Check OS, architecture, available disk, CPU and memory limits, including cgroup limits where readable. Use a bounded job count and check space before large downloads. Don't enumerate credentials.",
-    "Compare project version pins and lockfiles with installed tools. Use approved command tools to prepare dependencies and verify the build. Check the workspace is writable, and keep caches and binaries in a new workspace subdirectory. Use copies of manifests if tools could change them.",
-    "Run the exact proposed installer again with the populated cache where safe. Verify tool versions in a fresh shell using the start instructions. If setup could have changed tracked files, verify the affected paths. Report each command and result with sensitive arguments redacted, failures, retries, disk usage, persisted files and gaps.",
-    "Identify required services, package registries and missing configuration. Ask for missing non-secret information. Never ask for secrets in the chat. Stop rather than bypassing network or access controls.",
-    "Keep the setup private. No repository edits, tests or fixtures added or changed, Git mutations, delegation, publication, permission changes or secrets. Keep planning and architecture documents out of Git. Respect the project’s commit rules for any later work.",
-    "Propose a repeatable Bash installer using relative paths. It runs at the root without Git metadata or credentials. Only new workspace files persist. Pin versions, verify downloads, avoid global writes and use workspace-relative caches. Explain how to start services and confirm readiness. State what you actually tested and what remains unverified.",
-    "Fill in a short description, the install script and startup instructions. End with one fenced json block using these fields for review.",
-    JSON.stringify({ cloudEnvironment: draft.name, description: "", installScript: "", startInstructions: "" }),
-  ].join("\n");
-}
-
 // A reply can propose text for review. It cannot set repository access, save,
 // publish, authorize execution, or act as evidence that a command succeeded.
 export function setupSuggestion(messages: readonly SetupMessage[] | undefined, draft: CloudEnvironmentDefinition) {
   const first = messages?.find(message => message.role === "user")?.content;
   // A proposal belongs to the original setup request and its ordered repository list.
-  const header = setupRequest(draft).split("\n", 2).join("\n");
+  const header = setupHeader(draft) + " Follow repository instructions and preserve existing work. Reuse current checkout evidence. Check Git only if required or the evidence is missing or stale.";
   const legacy = setupHeader(draft) + " Confirm each revision, branch, status, diffs and repository instructions. Preserve existing work.";
-  if (!first?.startsWith(header + "\n") && !first?.startsWith(legacy + "\n")) return;
+  if (first !== reviewPrompt && !first?.startsWith(header + "\n") && !first?.startsWith(legacy + "\n")) return;
   const last = messages?.at(-1);
   if (last?.role !== "assistant" || typeof last.content !== "string") return;
   const tail = last.content.slice(-24000).trimEnd();

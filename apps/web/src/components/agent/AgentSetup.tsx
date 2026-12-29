@@ -1,3 +1,4 @@
+import { isSetupPrompt } from "@legioncode/sdk/cloud-skills";
 import {
   useState,
   useRef,
@@ -84,7 +85,7 @@ export function AgentSetup({
   const [task, setTask] = useState(initialDraft?.task ?? "");
   const [launch, setLaunch] = useState(initialDraft?.setupLaunch);
   const recover = !task && sessionTitle?.startsWith("Set up ");
-  const cloudSetup = recover || task.startsWith("Cloud environment setup · ");
+  const cloudSetup = recover || isSetupPrompt(task);
   const imageDraft = useChatImageAttachmentDraft(
     true,
     initialDraft?.imageAttachments,

@@ -1,3 +1,4 @@
+import { onboardingSkill } from "@legioncode/sdk/cloud-skills";
 import { LivePermissionControl, useTurnControls } from "./TurnControls.js";
 import { useSummaryComposer } from "../workspace/SummaryContent.js";
 import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
@@ -862,7 +863,7 @@ function ChatInputBarView({
                 textareaRef.current?.setSelectionRange(0, 0);
               });
             }}>
-            <span className="min-w-0 truncate">{input.split("\n", 1)[0]}</span>
+            <span className="min-w-0 truncate">{input.split("\n", 1)[0]?.replace(onboardingSkill.reference, onboardingSkill.pluginTitle + ": " + onboardingSkill.displayName)}</span>
             <span className="shrink-0 text-xs text-zinc-400 hover:text-white">Review request</span>
           </button>}
           <textarea

@@ -1,9 +1,11 @@
+import { onboardingSkill, reviewPrompt, setupPrompt } from "@legioncode/sdk/cloud-skills";
+import { CloudSkillPreview } from "../settings/CloudSkills.js";
 import { useContext, useState, type ReactNode } from "react";
 import { Box, Check, Cloud, CodeXml, Copy } from "lucide-react";
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
 import { isPublished } from "./CloudSetupActions.js";
-import { automaticPrompt, setupChecks, setupInstallers } from "./automaticSetup.js";
+import { matchesAutomaticSetup, setupChecks, setupInstallers } from "./automaticSetup.js";
 
 function useSetupEntry() {
   const controller = useContext(EnvironmentTabContext);
@@ -14,13 +16,15 @@ function useSetupEntry() {
 
 export function SetupPrompt({ content, children }: { content: string; children: ReactNode }) {
   const { entry } = useSetupEntry();
-  if (!entry || content !== automaticPrompt(entry.draft)) return children;
-  return <details>
-    <summary className="cursor-pointer list-none rounded focus-visible:outline">
-      Use <span className="text-indigo-300"><Box size={15} className="inline align-text-bottom" /> Cloud Environment Onboarding: Setup</span> to set up this cloud environment
-    </summary>
-    <div className="mt-3 border-t border-white/10 pt-3">{children}</div>
-  </details>;
+  const [preview, setPreview] = useState(false);
+  const request = content === reviewPrompt ? reviewPrompt :
+    content === setupPrompt || (entry && matchesAutomaticSetup(content, entry.draft)) ? setupPrompt : undefined;
+  if (!request) return children;
+  const [before, after] = request.split(onboardingSkill.reference);
+  return <>{before}<button type="button" aria-haspopup="dialog" className="inline text-left text-indigo-300 hover:underline"
+    onClick={() => setPreview(true)}><Box size={15} className="inline align-text-bottom" /> {onboardingSkill.pluginTitle}: {onboardingSkill.displayName}</button>{after}
+    {preview && <CloudSkillPreview skill={onboardingSkill} close={() => setPreview(false)} />}
+  </>;
 }
 
 export function SetupCommands({ source, children }: { source: string; children: ReactNode }) {
@@ -105,5 +109,5 @@ export function useSetupReply() {
     }
     return lines.join("\n");
   };
-  return { prompt: automaticPrompt(draft), format };
+  return { matches: (text: unknown) => typeof text === "string" && matchesAutomaticSetup(text, draft), format };
 }

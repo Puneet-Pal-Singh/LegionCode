@@ -1,3 +1,4 @@
+import { setupPrompt } from "@legioncode/sdk/cloud-skills";
 import type { CloudEnvironmentDefinition, CloudInspectionResult } from "@repo/platform-protocol";
 import type { EnvironmentProject } from "./CloudEnvironments.js";
 import { readRepositoryText } from "./readRepositoryText.js";
@@ -65,17 +66,18 @@ type Request = { workspaceId: string; id: string; revision: string | null; promp
 // Opening a transcript, resuming a draft or pasting a prompt grants nothing.
 const launches = new Map<string, Request>();
 
-export function beginAutomaticSetup(sessionId: string, workspaceId: string, id: string, revision: string | null,
-  draft: CloudEnvironmentDefinition) {
-  const prompt = automaticPrompt(draft);
+export function beginAutomaticSetup(sessionId: string, workspaceId: string, id: string, revision: string | null) {
+  const prompt = setupPrompt;
   for (const [key, request] of launches) if (request.expires <= Date.now()) launches.delete(key);
   launches.set(sessionId, { id, workspaceId, revision, prompt, expires: Date.now() + 30 * 60_000 });
   return prompt;
 }
 
-export function automaticPrompt(draft: CloudEnvironmentDefinition) {
+export function matchesAutomaticSetup(input: string, draft: CloudEnvironmentDefinition) {
+  if (input === setupPrompt) return true;
   const roots = draft.repositories.map(({ owner, name }, i) => (i ? "cloud-repos/" : "") + owner + "/" + name + (i ? "" : " (root)"));
-  return [
+  // Only collapse exact historical requests. Preserve all user edits.
+  return input === [
     setupHeading(draft.name),
     "Set up and publish a private environment for " + roots.join(", ") + ".",
     "Use the Cloud setup skill to inspect each checkout and choose the installer. Publish only after verification.",
@@ -89,7 +91,7 @@ export function pendingSetup(sessionId?: string) {
 
 export function canRetrySetup(draft: CloudEnvironmentDefinition, messages?: readonly SetupMessage[]) {
   const first = messages?.find(message => message.role === "user");
-  return first?.content.startsWith(setupHeading(draft.name) + "\nSet up and publish a private environment for ") &&
+  return matchesAutomaticSetup(first?.content ?? "", draft) &&
     !draft.access?.secrets.length && !draft.access?.variables.length &&
     (!draft.installScript || !!setupChecks(draft) || draft.installScript.startsWith("set -eo pipefail\n(\ncd '.'\n"));
 }

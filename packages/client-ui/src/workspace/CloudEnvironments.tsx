@@ -1,3 +1,4 @@
+import { isSetupPrompt, reviewPrompt } from "@legioncode/sdk/cloud-skills";
 import { InspectionContext, useDescription } from "./useCloudDescription.js";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
 import { EnvironmentList } from "./EnvironmentList.js";
@@ -11,7 +12,7 @@ import { ArrowLeft, Check, ChevronRight, Cloud, LoaderCircle, Maximize2, Minimiz
 import { AppServerClientError, type AppServerClient, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudEnvironmentChange, CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { CloudSetupActions, SetupPanelStatus, SetupProgress } from "./CloudSetupActions.js";
-import { matchSetupChat, nextEnvironmentName, resolveSetupTarget, setupHeading, setupRequest, setupSuggestion, type SetupMessage, type SetupChat } from "./cloudEnvironmentSetup.js";
+import { matchSetupChat, nextEnvironmentName, resolveSetupTarget, setupSuggestion, type SetupMessage, type SetupChat } from "./cloudEnvironmentSetup.js";
 import { PRIMARY_BUTTON as primary, SECONDARY_BUTTON as secondary } from "../actionStyles.js";
 import { CloudEnvironmentEditor, repoName } from "./CloudEnvironmentEditor.js";
 
@@ -57,7 +58,7 @@ type Editor = { writes?: { key: string; value: string }[]; id?: string; initial:
 export function CloudEnvironments(props: Props) {
   if (props.composer && !props.menu) {
     const first = props.composer.messages?.find(message => message.role === "user")?.content ?? props.composer.input;
-    if (!first.startsWith(setupHeading(""))) return null;
+    if (!isSetupPrompt(first)) return null;
   }
   return <Catalog key={JSON.stringify([props.project.scopeKey, props.project.workspaceId])} {...props} />;
 }
@@ -235,8 +236,8 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         });
         if (!opener.current) return;
         const prompt = auto
-          ? beginAutomaticSetup(sessionId, target.workspaceId, id, result.catalog.revision, draft)
-          : setupRequest(draft);
+          ? beginAutomaticSetup(sessionId, target.workspaceId, id, result.catalog.revision)
+          : reviewPrompt;
         await opener.current({ workspaceId: target.workspaceId, selection: target.selection, sessionId, title: "Set up " + draft.name, prompt,
           repository: repoName(draft.repositories[0]!) });
         setPicking(false); setEditor(undefined); setManage(false); menu?.("");
@@ -310,11 +311,12 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   const status = <>
     {notice && <p role="status" className="mb-3 rounded-xl bg-emerald-400/10 p-3 text-emerald-200">{notice}</p>}
     {error && <p role="alert" className="my-2 text-rose-300">{error} <button type="button" className="underline" onClick={() => {
-      if (tab?.initial?.setupChat && live) {
+      const previous = tab?.initial;
+      if (previous?.setupChat && live) {
         leave(() => {
           setError("");
           setEditor(undefined);
-          initial.current = { ...tab.initial, proposal: undefined };
+          initial.current = { ...previous, proposal: undefined };
           environmentTab?.refresh();
         });
         return;

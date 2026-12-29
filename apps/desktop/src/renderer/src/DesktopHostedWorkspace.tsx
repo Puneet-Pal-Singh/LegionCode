@@ -1,3 +1,4 @@
+import { isSetupPrompt } from "@legioncode/sdk/cloud-skills";
 import { DesktopSavedReads } from "./DesktopSavedRead";
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
@@ -446,7 +447,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
               savedReviewCustody={savedReviewCustody}
-              cloudSetup={draft.input.startsWith("Cloud environment setup · ") || (!draft.input && session.title?.startsWith("Set up "))} active={active} projectName={projectName} onControllerReady={observe}
+              cloudSetup={isSetupPrompt(draft.input) || (!draft.input && session.title?.startsWith("Set up "))} active={active} projectName={projectName} onControllerReady={observe}
               onAcceptedDraft={(outgoing) => {
                 if (current.current.accountKey !== accountKey) return;
                 settleAcceptedDraft(outgoing);
@@ -465,7 +466,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   session.title?.startsWith("Set up ") && <ResumeCloudSetup title={session.title} sessionId={session.id}
                     project={{ client: workspaceClient, workspaceId, scopeKey: viewKey }}
                     restore={(input, setupLaunch) => changeDraft({ input, setupLaunch, productMode: "ask_always" })} />}
-                {(layout !== "hero" || draft.input.startsWith("Cloud environment setup · ")) && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop), controller.canonicalMessages)}
+                {(layout !== "hero" || isSetupPrompt(draft.input)) && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop), controller.canonicalMessages)}
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   allowSetup={layout === "hero" && !controller.canonicalMessages.length && session.repository === draft.setupLaunch?.repository}
                   scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
