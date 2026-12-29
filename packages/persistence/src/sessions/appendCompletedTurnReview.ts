@@ -6,7 +6,7 @@ import { PostgresTranscriptRepository } from "./PostgresTranscriptRepository.js"
 export async function appendCompletedTurnReview(client: SqlClient, input: {
   userId: string; workspaceId: string; sessionId: string; threadId: string;
   runId: string; turnId: string; runAttemptId: string;
-  environmentId: string; teamRunId: string; text: string;
+  environmentId: string; teamRunId: string; generation: number; text: string;
 }): Promise<void> {
   const { sessionId, userId, workspaceId, threadId, runId, turnId, runAttemptId } = input;
   await client.transaction(async tx => {
@@ -26,7 +26,8 @@ export async function appendCompletedTurnReview(client: SqlClient, input: {
     // Use a fresh snapshot after acquiring the session lock. A later
     // admission may reuse the run, or revise this turn on a different run.
     const latest = await new PostgresTurnAdmissionRepository(tx).getBySessionAndRunId(sessionId, runId);
-    if (latest?.turnId !== turnId || latest.runAttemptId !== runAttemptId ||
+    if (latest?.turnId !== turnId || latest.runAttemptId !== runAttemptId || latest.userId !== userId ||
+        latest.sessionId !== sessionId || latest.runId !== runId || latest.harnessSelection?.selection ||
         latest.threadId !== threadId || latest.workspaceId !== workspaceId ||
         (latest.harnessSelection && latest.harnessSelection.environmentId !== input.environmentId) ||
         latest.state !== "admitted" || latest.executionState !== "settled") throw stale;
@@ -43,10 +44,10 @@ export async function appendCompletedTurnReview(client: SqlClient, input: {
     // Link to the original prompt without claiming a runtime item or final phase.
     await transcript.appendMessageToExistingSession({
       sessionId, runId, role: "assistant",
-      dedupeKey: `team-review:${turnId}:${runAttemptId}`,
+      dedupeKey: `team-review:${turnId}:${runAttemptId}:${input.teamRunId}:${input.generation}`,
       parts: [{ type: "text", content: { text: input.text, metadata: {
         canonicalIdentity: { threadId, turnId, runAttemptId },
-        teamReview: { teamRunId: input.teamRunId, untrusted: true },
+        teamReview: { teamRunId: input.teamRunId, generation: input.generation, untrusted: true },
       } } }],
     });
   });

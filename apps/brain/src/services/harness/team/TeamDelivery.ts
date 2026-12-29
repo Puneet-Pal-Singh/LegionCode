@@ -55,13 +55,15 @@ export async function deliverTeamResult(
   if (!userId.trim() || env.APP_SERVER_ENVIRONMENT_ID !== scope.environmentId ||
       receipt.sourceStatus !== "ready" || !sourceAttempt || !sourceTurnId || receipt.replyTo ||
       !reviewers.length || reviewers.length > 4 || children.length - reviewers.length > 1 ||
+      children.every(child => child.state === "stopped") ||
       children.some(child => child.role === "lead" || child.state === "queued" ||
-        child.state === "running" || child.state === "stopped" || containsTeamCredential(attribution(child)))) {
+        child.state === "running" || containsTeamCredential(attribution(child)))) {
     throw new Error("Review is not eligible for delivery.");
   }
   const turnId = TurnIdSchema.parse(sourceTurnId);
   const text = resultText(receipt);
   await withSharedPersistenceClient(env, client => appendCompletedTurnReview(client, {
-    userId, ...scope, ...sourceAttempt, turnId, runId: runIdFromTurnId(turnId), teamRunId: receipt.id, text,
+    userId, ...scope, ...sourceAttempt, turnId, runId: runIdFromTurnId(turnId), teamRunId: receipt.id,
+    generation: receipt.retryReceipts?.length ?? 0, text,
   }));
 }
