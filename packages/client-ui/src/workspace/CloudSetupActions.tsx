@@ -7,7 +7,7 @@ import { PRIMARY_BUTTON as primary, SECONDARY_BUTTON as secondary } from "../act
 
 type Entry = CloudEnvironmentCatalog["environments"][number];
 
-export function CloudSetupActions({ entry, messages, edit, disabled, publish, retry, operation, dirty, panelOpen, publishingSince }: {
+export function CloudSetupActions({ entry, messages, edit, disabled, publish, retry, operation, dirty, failed, panelOpen, publishingSince }: {
   publishingSince?: number;
   panelOpen?: boolean;
   entry: Entry;
@@ -15,6 +15,7 @@ export function CloudSetupActions({ entry, messages, edit, disabled, publish, re
   disabled?: boolean;
   operation?: string;
   dirty?: boolean;
+  failed?: boolean;
   publish: () => void;
   retry?: () => void;
   edit: (draft: CloudEnvironmentDefinition) => void;
@@ -26,7 +27,7 @@ export function CloudSetupActions({ entry, messages, edit, disabled, publish, re
     suggestion.startInstructions !== entry.draft.startInstructions);
   const key = JSON.stringify([entry.draft, suggestion]);
   const attention = !operation && !dirty && changed && key !== skipped;
-  const published = !dirty && isPublished(entry);
+  const published = !failed && !dirty && isPublished(entry);
   return <div className="mb-2 flex justify-center text-sm">
     {review?.key === key && attention ? <section className="ui-surface-popover min-w-0 w-full space-y-4 rounded-2xl p-4">
       <div className="flex items-center justify-between gap-3">
@@ -54,21 +55,22 @@ export function CloudSetupActions({ entry, messages, edit, disabled, publish, re
           </span>
         </button> : published ? <span role="status" className="inline-flex items-center gap-2 px-2 py-1"><Check size={15} className="text-emerald-400"/>Environment published</span>
           : <button type="button" disabled={disabled} className="inline-flex items-center gap-1 px-2 py-1 hover:text-white disabled:opacity-50"
-            onClick={retry ?? publish}>{retry ? "Retry setup and publish" : "Save and publish"} <ChevronRight size={14}/></button>}
+            onClick={retry ?? publish}>{retry ? "Retry setup and publish" : failed || entry.prepared ? "Rebuild and publish" : "Save and publish"} <ChevronRight size={14}/></button>}
     </div>}
   </div>;
 }
 
-function isPublished(entry?: Entry) {
-  return entry?.snapshot && JSON.stringify(entry.draft) === JSON.stringify(entry.published);
+export function isPublished(entry?: Entry) {
+  return !entry?.prepared && entry?.snapshot && JSON.stringify(entry.draft) === JSON.stringify(entry.published);
 }
 
-export function SetupPanelStatus({ entry, dirty, publishingSince, busy }: {
-  entry?: Entry; dirty: boolean; publishingSince?: number; busy: boolean;
+export function SetupPanelStatus({ entry, dirty, failed, publishingSince, busy }: {
+  entry?: Entry; dirty: boolean; failed: boolean; publishingSince?: number; busy: boolean;
 }) {
   if (publishingSince !== undefined) return <><Elapsed since={publishingSince}/> elapsed</>;
   if (busy) return null;
   if (dirty) return "Unsaved changes";
+  if (failed) return "Not published";
   if (!isPublished(entry)) return "Draft saved";
   return <span role="status" className="inline-flex items-center gap-2">
     <Check size={15} className="text-emerald-400"/>Published

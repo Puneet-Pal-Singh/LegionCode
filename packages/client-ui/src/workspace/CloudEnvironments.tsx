@@ -100,7 +100,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   }, [modal, onDialogOpen]);
   useEffect(() => {
     let active = true;
-    setError("");
+    if (!liveConfig || initial.current) setError("");
     const source = liveConfig ? Promise.resolve(liveConfig)
       : client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true });
     void source.then(result => {
@@ -268,6 +268,9 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         setNotice("Environment deleted.");
       }
     } catch (reason) {
+      // Saving and preparing a new draft may have committed before publish failed.
+      // Reload the owner of the shared catalog without discarding the editor error.
+      if (tab?.initial?.setupChat && (step === "build" || step === "publish")) onChanged?.();
       const server = reason instanceof AppServerClientError ? reason.serverError : undefined;
       setError(server && (server.code === "conflict" || server.code === "forbidden" ||
           ("operationCode" in server && server.operationCode?.startsWith("GITHUB_"))) ? server.message :
@@ -307,6 +310,15 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   const status = <>
     {notice && <p role="status" className="mb-3 rounded-xl bg-emerald-400/10 p-3 text-emerald-200">{notice}</p>}
     {error && <p role="alert" className="my-2 text-rose-300">{error} <button type="button" className="underline" onClick={() => {
+      if (tab?.initial?.setupChat && live) {
+        leave(() => {
+          setError("");
+          setEditor(undefined);
+          initial.current = { ...tab.initial, proposal: undefined };
+          environmentTab?.refresh();
+        });
+        return;
+      }
       leave(() => { if (menu && !choicesOnly) setManage(true); setEditor(undefined); setConfig(undefined); setAttempt(n => n + 1); });
     }}>Reload</button></p>}
     {!catalog && !error && <p role="status" className="p-3 text-zinc-400">Loading environments…</p>}
@@ -327,9 +339,9 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   const panelId = tab && entry?.id;
   useLayoutEffect(() => {
     if (!setPanel || !panelId) return;
-    setPanel({ scope: project.scopeKey, id: panelId, dirty, operation, publishingSince });
+    setPanel({ scope: project.scopeKey, id: panelId, dirty, failed: !!error, operation, publishingSince });
     return () => setPanel(undefined);
-  }, [setPanel, panelId, project.scopeKey, dirty, operation, publishingSince]);
+  }, [setPanel, panelId, project.scopeKey, dirty, error, operation, publishingSince]);
   useLayoutEffect(() => {
     if (!publish || !panelId) return;
     publish.current = () => {
@@ -377,13 +389,13 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
             }}>Set up and publish</button>
           </> : settingsEditor ? <>
             <span className="mr-auto text-zinc-400">{!entry || dirty ? "Unsaved changes" : "All changes saved"}</span>
-            {entry && !dirty && (!entry.snapshot || JSON.stringify(entry.published) !== JSON.stringify(entry.draft)) &&
+            {entry && !dirty && (entry.prepared || !entry.snapshot || JSON.stringify(entry.published) !== JSON.stringify(entry.draft)) &&
               <button type="button" disabled={!canSave} className={secondary} onClick={() => saveEditor("publish")}>Save and publish</button>}
             <button type="button" className={primary} disabled={!canSave || Boolean(entry && !dirty)}
               onClick={() => saveEditor("draft")}>Save</button>
           </> : <>
             <span className="mr-auto text-zinc-400">
-              {setupPanel ? <SetupPanelStatus entry={entry} dirty={dirty} publishingSince={panelPublication} busy={saving || !!live?.phase} />
+              {setupPanel ? <SetupPanelStatus failed={!!error} entry={entry} dirty={dirty} publishingSince={panelPublication} busy={saving || !!live?.phase} />
                 : updated && !dirty ? "No pending edits" : entry ? "Started from " + editor.initial.name : "Private"}
             </span>
             {!setupPanel && (!updated || dirty) && <button type="button" className={secondary} disabled={!canSave}
@@ -392,7 +404,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
               {entry ? "Update environment" : "Publish environment"}
             </button>}
             {tab && entry && <button type="button" className={primary}
-              disabled={Boolean(!pin || saving || live?.phase || dirty || !entry.snapshot || !entry.published || !supports(entry.published) || pin.snapshotId === entry.snapshot.id ||
+              disabled={Boolean(!pin || saving || live?.phase || dirty || !!entry.prepared || !!error || !entry.snapshot || !entry.published || !supports(entry.published) || pin.snapshotId === entry.snapshot.id ||
                 JSON.stringify(entry.published) !== JSON.stringify(entry.draft))}
               onClick={() => setApplying(true)}>Apply to this chat</button>}
             {applying && entry && pin && <EnvironmentDialog title="Apply to this chat?" action="Apply" width={420}
@@ -451,7 +463,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
       operation={operation ?? (automatic ? "inspect" : editingSetup ? panel?.operation : undefined)}
       panelOpen={editingSetup && environmentTab?.visible}
       publishingSince={publishingSince ?? (editingSetup ? panel?.publishingSince : undefined)}
-      dirty={editingSetup && panel?.dirty} disabled={composer.disabled || saving}
+      failed={!!error || (editingSetup && panel?.failed)} dirty={editingSetup && panel?.dirty} disabled={composer.disabled || saving}
       retry={catalog && project.openSetup && !(editingSetup && panel?.dirty) && !setup.published && canRetrySetup(setup.draft, composer.messages)
         ? () => void save({ action: "save", id: setup.id, draft: setup.draft, revision: catalog.revision }, "retry")
         : undefined}

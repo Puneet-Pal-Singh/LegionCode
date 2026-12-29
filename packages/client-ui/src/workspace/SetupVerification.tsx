@@ -2,12 +2,14 @@ import { useContext, useState, type ReactNode } from "react";
 import { Box, Check, Cloud, CodeXml, Copy } from "lucide-react";
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
+import { isPublished } from "./CloudSetupActions.js";
 import { automaticPrompt, setupChecks, setupInstallers } from "./automaticSetup.js";
 
 function useSetupEntry() {
-  const setup = useContext(EnvironmentTabContext)?.setup;
+  const controller = useContext(EnvironmentTabContext);
+  const setup = controller?.setup;
   const entry = setup?.config.catalog?.environments.find(item => item.id === setup.id);
-  return { setup, entry };
+  return { setup, entry, failed: controller?.panel?.id === setup?.id && controller?.panel?.failed };
 }
 
 export function SetupPrompt({ content, children }: { content: string; children: ReactNode }) {
@@ -67,23 +69,23 @@ export function SetupIntroduction() {
 
 // Only the original setup reply is formatted. Keep the transcript intact for replay.
 export function useSetupReply() {
-  const { setup, entry } = useSetupEntry();
+  const { setup, entry, failed } = useSetupEntry();
   if (!setup || !entry) return;
   const { draft } = entry;
   const format = (content: string) => {
     if (!setupInstallers(content, draft.repositories.length)) return content;
     const inspection = content.slice(0, content.toLowerCase().lastIndexOf("setup:")).replace(/[*`\s]+$/, "");
     const report = setupChecks(draft);
-    const published = entry.snapshot && JSON.stringify(entry.published) === JSON.stringify(draft);
+    const published = !failed && isPublished(entry);
     const snapshot = published ? entry.snapshot : entry.prepared;
     const revisions = setup.revisions;
     const verified = revisions && snapshot && snapshot.repositories.length === revisions.length &&
       snapshot.repositories.every((repo, i) => repo.commit === revisions[i] && repo.id === draft.repositories[i]?.id);
     const building = setup.phase === "build";
-    if (!report || revisions?.length !== draft.repositories.length || (!building && !verified)) {
+    if (failed || !report || revisions?.length !== draft.repositories.length || (!building && !verified)) {
       return inspection || "Repository inspection complete.";
     }
-    const status = building ? "Verifying setup…" : published ? "Development setup verified and published privately." : "Setup verified. Publication pending.";
+    const status = building ? "Verifying setup…" : published ? "Development setup verified and published privately." : setup.phase === "publish" ? "Setup verified. Publication pending." : "Setup verified. Draft saved.";
     const lines = ["## " + draft.repositories[0]!.name + " cloud environment", "", "**" + status + "**", "",
       "### Repository verification", "", "| Repository | Commit |", "| --- | --- |"];
     draft.repositories.forEach((repo, i) => lines.push("| `" + repo.owner + "/" + repo.name + "` | `" + revisions[i] + "` |"));

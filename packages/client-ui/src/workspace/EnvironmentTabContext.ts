@@ -4,7 +4,7 @@ import type { EnvironmentProject, EnvironmentTabOptions } from "./CloudEnvironme
 
 export type Target = NonNullable<EnvironmentTabOptions["initial"]>;
 type Open = (target: Target) => boolean;
-type Panel = { scope: string; id: string; dirty: boolean; operation?: string; publishingSince?: number };
+type Panel = { scope: string; id: string; dirty: boolean; failed: boolean; operation?: string; publishingSince?: number };
 type Setup = { scope: string; id: string; config: HostedWorkspaceConfiguration; revisions?: readonly string[]; phase?: string; publishingSince?: number };
 type Controller = {
   setup?: Setup;
