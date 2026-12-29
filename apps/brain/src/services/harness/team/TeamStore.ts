@@ -17,6 +17,14 @@ export const delegationSchema = z.object({
 export type Delegation = z.infer<typeof delegationSchema>;
 const entrySchema = z.object({
   delegation: delegationSchema.optional(),
+  // Only the approved lead tool can authorize one additional BYOK call.
+  // Explicit retries of individual reviewers never renew this permission.
+  leadReturn: z.discriminatedUnion("state", [
+    z.object({ state: z.literal("waiting") }).strict(),
+    z.object({ state: z.literal("dispatched"), until: z.number() }).strict(),
+    z.object({ state: z.literal("unknown") }).strict(),
+    z.object({ state: z.literal("completed"), output: z.string().min(1).max(16_000) }).strict(),
+  ]).optional(),
   // Private, server-issued delivery intent. It survives the deletion of the
   // execution job, including a crash immediately after the final child CAS.
   delivery: z.object({
@@ -148,9 +156,11 @@ export function stopTeam(entries: Entry[], command: Extract<HarnessTeamCommand, 
 }
 
 export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { type: "stop" }>, id: string,
-  delegation?: Delegation, reviewedBuild = false) {
+  delegation?: Delegation, reviewedBuild = false, returnToLead = false) {
   const job = { id, deadline: Date.now() + jobLifetime };
   const entry = entries.find(item => item.run.id === command.runId);
+  if (returnToLead && (!reviewedBuild || command.type !== "start" || command.synthesis))
+    throw conflict("Choose one approved synthesis destination.");
   if (reviewedBuild && (delegation || command.type !== "start" || !command.sourceAttempt ||
       !command.sourceTurnId || command.context !== undefined || command.replyTo || command.lead ||
       !command.reviewers.length || command.reviewers.some(target => !target.publicFree) ||
@@ -169,7 +179,8 @@ export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { t
       throw conflict("Invalid delegated review.");
   }
   if (command.type === "start" && entry) {
-    if (!!entry.delivery !== reviewedBuild || JSON.stringify(entry.delegation) !== JSON.stringify(delegation))
+    if (!!entry.delivery !== reviewedBuild || !!entry.leadReturn !== returnToLead ||
+        JSON.stringify(entry.delegation) !== JSON.stringify(delegation))
       throw conflict("Review parent changed.");
     const { run, context } = entry;
     const original = HarnessTeamCommandSchema.safeParse({
@@ -233,6 +244,7 @@ export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { t
     run: { id: runId, prompt, sourceTurnId, replyTo, sourceStatus: sourceAttempt ? "waiting" : undefined, createdAt: new Date().toISOString(), children },
     context, sourceAttempt, delegation, attempts: [], job,
     delivery: reviewedBuild ? pendingDelivery(job) : undefined,
+    leadReturn: returnToLead ? { state: "waiting" } : undefined,
   });
 }
 
