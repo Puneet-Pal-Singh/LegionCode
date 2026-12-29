@@ -209,7 +209,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         setConfig(result.config);
         if (editor) openEditor(result.item.draft, result.item.id);
         setUpdated(true);
-        setNotice("Updated " + result.item.published!.name + " for future chats");
+        if (mode !== "automatic") setNotice("Updated " + result.item.published!.name + " for future chats");
         onChanged?.();
         if (composer && !menu) environmentTab?.refresh();
         return;

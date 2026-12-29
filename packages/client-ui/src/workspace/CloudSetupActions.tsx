@@ -40,21 +40,21 @@ export function CloudSetupActions({ entry, messages, edit, disabled, publish, re
         <button type="button" className={primary} disabled={disabled} onClick={() => { setReview(false); edit(proposed); }}>Finish review</button>
       </div>
     </section> : <div className="inline-flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/10 bg-[var(--lc-color-surface-elevated)] px-2 py-1 text-zinc-300">
-      {attention ? <button type="button" className="px-2 py-1 hover:text-white" onClick={() => setReview(true)}>Needs attention 1</button> : <>
         <button type="button" className="inline-flex items-center gap-1 px-2 py-1 hover:text-white" onClick={() => edit(entry.draft)}>
           <Settings size={15}/>Edit environment
         </button>
         <span aria-hidden>·</span>
-        {operation ? <button type="button" disabled className="inline-flex items-center gap-1.5 px-2 py-1 text-zinc-400"
+        {attention ? <button type="button" className="px-2 py-1 hover:text-white" onClick={() => setReview(true)}>
+          Needs attention <span className="text-indigo-300">1</span>
+        </button> : operation ? <button type="button" disabled className="inline-flex items-center gap-1.5 px-2 py-1 text-zinc-400"
           title="Setup will publish privately after verification">
           <LoaderCircle aria-hidden size={14} className="animate-spin"/>
           <span role="status">{operation === "publish" ? "Publishing…" : "Save and publish"}
             <span className="sr-only"> · {phaseLabel(operation)}</span>
           </span>
-        </button> : published ? <span role="status" className="inline-flex items-center gap-1 px-2"><Check size={15} className="text-emerald-400"/>Environment published</span>
+        </button> : published ? <span role="status" className="inline-flex items-center gap-1 px-2"><Check size={15} className="text-emerald-400"/>Published</span>
           : <button type="button" disabled={disabled} className="inline-flex items-center gap-1 px-2 py-1 hover:text-white disabled:opacity-50"
             onClick={retry ?? publish}>{retry ? "Retry setup and publish" : "Save and publish"} <ChevronRight size={14}/></button>}
-      </>}
     </div>}
   </div>;
 }
