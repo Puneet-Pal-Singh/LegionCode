@@ -26,6 +26,7 @@ export const ReviewedHandoffRequest = z.discriminatedUnion("action", [
 const snapshot = z.object({
   id, workspaceId: scope.workspaceId, createdAt: z.string().datetime(), messages: reviewedHandoffMessagesSchema,
 }).strict();
-export const ReviewedHandoffResponse = z.object({ items: z.array(snapshot).max(10) }).strict();
+export const ReviewedHandoffResponse = z.object({ items: z.array(snapshot).max(10)
+  .refine(items => new Set(items.map(item => item.id)).size === items.length) }).strict();
 export type ReviewedHandoffSnapshot = z.infer<typeof snapshot>;
 export type ReviewedHandoffResult = z.infer<typeof ReviewedHandoffResponse>;
