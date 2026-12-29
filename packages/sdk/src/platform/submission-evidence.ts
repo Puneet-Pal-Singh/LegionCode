@@ -1,6 +1,7 @@
 import { RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema, type LifecycleEvent, type TurnId } from "@repo/platform-protocol";
 import { sameConversationScope, type ConversationScope } from "./conversation-scope.js";
 import { acceptLifecycleReplayPage, createLifecycleOrderingState } from "./lifecycle-ordering.js";
+import { retainSubmissionReplaySequence, type SubmissionAttempt } from "./submission-attempt-registry.js";
 import type { PlatformClient } from "./types.js";
 
 const DEFAULT_CANONICAL_EVIDENCE_TIMEOUT_MS = 2_000;
@@ -10,6 +11,7 @@ const DEFAULT_CANONICAL_EVIDENCE_TIMEOUT_MS = 2_000;
 export async function reconcileRetainedSubmission(
   lifecycleClient: Pick<PlatformClient, "replayLifecycleEvents">,
   scope: ConversationScope,
+  attempt: SubmissionAttempt,
 ): Promise<boolean> {
   try {
     const turnId = TurnIdSchema.parse(scope.turnId);
@@ -33,7 +35,10 @@ export async function reconcileRetainedSubmission(
         }
         recovered = true;
       }
-      if (page.nextSequence === null) return ordering.lastSequence > 0 || recovered;
+      const highWater = retainSubmissionReplaySequence(attempt, ordering.lastSequence);
+      if (page.nextSequence !== null) continue;
+      if (ordering.lastSequence < highWater) throw new Error("Replay ended before previously verified history.");
+      return ordering.lastSequence > 0 || recovered;
     }
   } catch {
     throw new Error("Could not verify the previous delivery. Your message was kept. Reload the conversation before retrying.");
