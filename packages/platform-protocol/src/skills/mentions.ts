@@ -7,7 +7,7 @@ export function skillMentions(prompt: string) {
   const names = new Set<string>();
   // An explicit link identifies the catalog entry. Never reinterpret its
   // display label as a second selection or accept a filesystem path.
-  const text = prose.replace(/\[([^\]\[\n]{0,256})\]\(([^)\n]{0,2048})\)/g, (_, label: string, target: string) => {
+  const text = prose.replace(/\[([^[\]\n]{0,256})\]\(([^)\n]{0,2048})\)/g, (_, label: string, target: string) => {
     if (!label.startsWith("$")) return " ";
     const id = /^skill:\/\/([a-z0-9-]+(?::[a-z0-9-]+)?)$/.exec(target)?.[1];
     return id ? " /skill:" + id + " " : " ";
