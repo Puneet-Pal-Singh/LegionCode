@@ -8,7 +8,7 @@ import ByokSection from "./byok-section";
 const questions = [
   {
     title: "Why use LegionCode?",
-    copy: "Run Claude Code and Codex in parallel on separate branches, or use LegionCode’s own agent with a model you choose. Follow their progress, approve commands and compare changes across projects without switching apps.",
+    copy: "Use Claude Code, Codex and LegionCode’s own agent in one workspace. Run tasks in parallel, see which agents need your input and review their changes before you merge.",
     href: "#integrations",
     label: "Explore coding agents",
     order: "max-lg:-order-2",
@@ -38,8 +38,8 @@ const questions = [
     label: "Choose a model",
   },
   {
-    title: "How do agents work on the same project in parallel?",
-    copy: "Give each chat a separate Git worktree on your Mac. In Cloud, each task gets its own sandbox. You can review both versions and resolve any conflicts when you merge.",
+    title: "Can I give multiple agents the same prompt?",
+    copy: "Yes. To compare implementations, send the same prompt in separate chats. Give each chat its own Git worktree on your Mac or sandbox in Cloud. We’re also developing a way to ask several models to review one prompt in the same chat.",
     href: "/docs/parallel-tasks/#use-git-worktrees-on-your-mac",
     label: "Set up Git worktrees",
   },
