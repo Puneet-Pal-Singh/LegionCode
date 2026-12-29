@@ -135,7 +135,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   private get readyContainer(): Container {
-    if (this.#workspaceRestore?.state === "pending") throw new Error("Workspace restore unconfirmed");
+    if (this.#inspectingRestore || this.#workspaceRestore?.state === "pending") throw new Error("Workspace restore unconfirmed");
     return this.#runningContainer;
   }
 
@@ -193,6 +193,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   #workspaceUsers = 0;
+  #inspectingRestore = false;
 
   get #workspaceRestore() {
     return this.ctx.storage.kv.get<{ binding: string; state: "pending" | "verified"; index?: string }>("workspace:restore");
@@ -220,24 +221,37 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       if (this.#workspaceUsers || storage.kv.get("workspace:stop:" + proof) || this.observeBuildReservation(sandboxId) !== generation ||
           (previous && (previous.binding !== binding || previous.state !== "verified" || !previous.index)))
         throw new Error("Workspace restore unavailable");
-      index = previous?.index;
+      if (previous) {
+        // A read-only replay owns access only for this inspection. A restart
+        // or a changed worktree must leave the verified receipt intact.
+        index = previous.index;
+        this.#inspectingRestore = true;
+        return;
+      }
       storage.kv.put(key, { binding, state: "pending" });
       await storage.sync();
     });
     const check = () => {
-      const pending = this.#workspaceRestore;
-      if (pending?.binding !== binding || pending.state !== "pending" ||
+      const receipt = this.#workspaceRestore;
+      if (receipt?.binding !== binding || (index
+          ? !this.#inspectingRestore || receipt.state !== "verified" || receipt.index !== index
+          : receipt.state !== "pending") ||
           storage.kv.get("workspace:stop:" + proof) || this.reservation?.generation !== generation || Date.now() >= deadline)
         throw new Error("Workspace restore custody lost");
     };
-    const verified = await restoreWorkspaceBuild((argv, options, stdin) => {
+    try {
+      const verified = await restoreWorkspaceBuild((argv, options, stdin) => {
+        check();
+        return this.#executeRunning(argv, options ?? {}, undefined, stdin, undefined, check);
+      }, runId, evidence, patch, confirm, index);
+      await confirm();
       check();
-      return this.#executeRunning(argv, options ?? {}, undefined, stdin, undefined, check);
-    }, runId, evidence, patch, confirm, index);
-    await confirm();
-    check();
-    storage.kv.put(key, { binding, state: "verified", index: verified });
-    await storage.sync();
+      if (index) return;
+      storage.kv.put(key, { binding, state: "verified", index: verified });
+      await storage.sync();
+    } finally {
+      if (index) this.#inspectingRestore = false;
+    }
   }
 
   async #useWorkspace<T>(operation: () => Promise<T>) {
@@ -635,7 +649,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   protected async ensureRunning(instance: "basic" | "lite" = "lite", unrestricted?: boolean): Promise<void> {
     if (this.originalOnly) throw new Error("Original checkout requires explicit start");
-    if (this.#workspaceRestore?.state === "pending") throw new Error("Workspace restore unconfirmed");
+    if (this.#inspectingRestore || this.#workspaceRestore?.state === "pending") throw new Error("Workspace restore unconfirmed");
     this.#assertBootSettled();
     if (this.container.running && unrestricted === undefined) return;
     await this.withLifecycleLock(async () => {
