@@ -1,4 +1,4 @@
-import { isReviewRequest, isTeamRead, isTeamTool, reviewApproval, reviewChanges } from "../tools/HostedTeamTools.js";
+import { isReviewRequest, isTeamRead, isTeamTool, reviewApproval, reviewChanges, type HostedTeamPort } from "../tools/HostedTeamTools.js";
 import { isPullRequestTool } from "../tools/PullRequestTools.js";
 import {
   evaluatePermission,
@@ -67,7 +67,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     private readonly grants?: ApprovalGrantReader,
     private readonly authenticatedOwnerUserId?: string,
     private readonly availableToolIds: ReadonlySet<string> = new Set(),
-    private readonly allowsReview?: (route: string, modelId: string) => boolean,
+    private readonly allowsReview?: HostedTeamPort["allowsReview"],
   ) {}
 
   async authorize(
@@ -141,7 +141,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
         ? reviewChanges.parse(resolved.toolCall.input) : undefined;
       const targets = changes ? changes.reviewers.map(item => item.modelId) : [String(modelId)];
       if (changes?.synthesisModelId) targets.push(changes.synthesisModelId);
-      if (this.reviewRequested || !targets.every(id => this.allowsReview?.(String(route), id)))
+      if (this.reviewRequested || !targets.every(id => this.allowsReview?.(String(route), id, !!changes)))
         return reject("tool_policy_denied", "One review request per attempt. Select verified targets from task_models.");
       this.reviewRequested = true;
     }

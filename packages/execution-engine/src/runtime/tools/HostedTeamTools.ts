@@ -59,7 +59,7 @@ export type TeamInputs = {
 
 export interface HostedTeamPort {
   readonly savedReviewStatus?: "available" | "already_scheduled" | "runtime_unavailable";
-  readonly allowsReview?: (route: string, modelId: string) => boolean;
+  readonly allowsReview?: (route: string, modelId: string, savedChanges: boolean) => boolean;
   (
     request: { type: "task_models" } |
       { type: "task_review_changes"; toolCallId: ToolCallId } & TeamInputs["task_review_changes"] |
