@@ -629,8 +629,8 @@ export function createAppServerClient(
         signal?.throwIfAborted();
         const summary = result.nativeReceipts;
         const selection = verified.receiptSelection;
-        if (result.nativeReceiptError && !selection) {
-          throw invalidResponse("turn/lifecycleEvents", "Unexpected native receipt error");
+        if ((result.nativeReceiptError || result.nativeReceiptsPending) && !selection) {
+          throw invalidResponse("turn/lifecycleEvents", "Unexpected native receipt status");
         }
         if (summary && !matchesNativeReceiptSelection(summary, verified.turnId, selection)) {
           throw invalidResponse("turn/lifecycleEvents", "Native receipts did not match the selected turn");
