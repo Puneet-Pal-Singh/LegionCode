@@ -542,7 +542,7 @@ function TurnWorkflowEntry({
           {isCurrentTurn && props.hostedReceipt && terminal?.eventId === props.hostedReceipt.terminalEventId &&
             props.hostedReceipt.scope.turnId === turnId && props.hostedReceipt.scope.threadId === props.threadId &&
             props.hostedReceipt.scope.runAttemptId === props.runAttemptId &&
-            <ProviderReceipts receipt={props.hostedReceipt} />}
+            <ProviderReceipts receipt={props.hostedReceipt} interrupted={terminal.state === "interrupted"} />}
           {props.renderTurnSupplement?.(entry.projection)}
           {snapshotNotice ? <ConversationNoticeMarker message={snapshotNotice} /> : null}
         </div>
@@ -551,12 +551,17 @@ function TurnWorkflowEntry({
   );
 }
 
-function ProviderReceipts({ receipt }: { receipt: HostedReceiptProjection }) {
+function ProviderReceipts({ receipt, interrupted }: { receipt: HostedReceiptProjection; interrupted: boolean }) {
   if ("error" in receipt) {
     return <p role="status" className="mt-2 text-xs text-amber-600 dark:text-amber-400">
       Provider measurements unavailable. {receipt.error === "limit_exceeded"
         ? "This run exceeds the receipt limit."
-        : receipt.error === "invalid_measurement" ? "A measurement was invalid." : "The receipts could not be read."}
+        : receipt.error === "invalid_measurement" ? "A measurement was invalid." : "The receipts could not be read. Reopen the chat to check again."}
+    </p>;
+  }
+  if (receipt.summary === null) {
+    return <p role="status" className="mt-2 text-xs text-zinc-600 dark:text-zinc-400">
+      No provider measurements are available for this interrupted turn. Usage and cost are unknown.
     </p>;
   }
   const { receiptCount, promptTokens, completionTokens, cachedInputTokens, cacheWriteTokens, reasoningTokens, costUsd } = receipt.summary;
@@ -565,6 +570,9 @@ function ProviderReceipts({ receipt }: { receipt: HostedReceiptProjection }) {
   return <details className="mt-2 text-xs leading-5 text-zinc-600 dark:text-zinc-400">
     <summary className="cursor-pointer">
       Measured provider receipts ({receiptCount}) · {tokens(promptTokens)} input · {tokens(completionTokens)} output
+      {interrupted && <span className="block">
+        These receipts may cover only part of this interrupted turn. Unreported usage and cost are unknown.
+      </span>}
     </summary>
     <p>Cache read: {tokens(cachedInputTokens)} · Cache write: {tokens(cacheWriteTokens)} · Reasoning: {tokens(reasoningTokens)}</p>
     <p>Receipt cost: {cost}. These measurements may already be included in reported usage.</p>
