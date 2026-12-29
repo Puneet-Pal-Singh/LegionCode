@@ -1,5 +1,6 @@
-import type { TurnAdmission, TurnId } from "@repo/platform-protocol";
+import { isDeviceChat, type TurnAdmission, type TurnId } from "@repo/platform-protocol";
 import type { LocalNativeFileIdentity } from "@repo/event-store";
+import type { LocalInterruptionIdentity } from "./local-interruption.js";
 import type { LocalTurnExecutor } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding, LocalWorkspaceNativeTurnBinding, LocalWorkspaceFolderPlanBinding } from "./local-workspace.js";
 import { AppServerOperationError } from "./server.js";
@@ -28,6 +29,7 @@ interface OwnedTurnExecution {
   readonly started: Promise<void>;
   readonly execution: Promise<unknown>;
   readonly cleanup: Promise<void>;
+  retryCleanup(): Promise<void>;
   stop?: Promise<void>;
 }
 
@@ -119,7 +121,8 @@ export class LocalTurnResources {
         markStarted();
       }
     });
-    const cleanup = execution
+    const deviceChat = isDeviceChat(admission.run.harnessSelection?.selection);
+    const finished = execution
       .then(
         () => undefined,
         () => {
@@ -127,11 +130,17 @@ export class LocalTurnResources {
             "Local runtime execution rejected; canonical replay remains authoritative",
           );
         },
-      )
+      );
+    let releaseStarted = false;
+    let awaitingProof = false;
+    const release = () => finished
       .then(async () => {
+        releaseStarted = true;
         // Neither fulfillment nor rejection is physical or terminal proof.
-        if ((await executor.awaitResourceRelease(admission.turn.id)) !== true)
+        if ((await executor.awaitResourceRelease(admission.turn.id)) !== true) {
+          awaitingProof = true;
           throw retained();
+        }
         const recordSettlement = await executor.prepareResourceSettlement?.(admission);
         const root = recordSettlement ? await binding.rootDirectory.stat({ bigint: true }) : undefined;
         if (root && !root.isDirectory()) throw retained();
@@ -156,18 +165,42 @@ export class LocalTurnResources {
           });
         }
       });
+    const initialCleanup = release();
+    let cleanup = initialCleanup;
     const owned: OwnedTurnExecution = {
       admission,
-      executor,
+      get executor() { return deviceChat || executor.prepareResourceSettlement ? recoveryExecutor : executor; },
       binding,
       started,
       execution,
-      cleanup,
+      get cleanup() { return cleanup; },
+      async retryCleanup() {
+        if (!deviceChat && !releaseStarted) return;
+        // Join the original release. Only missing proof permits another attempt,
+        // never a failed close or receipt. Concurrent Stops share the retry.
+        try {
+          await initialCleanup;
+        } catch {
+          if (awaitingProof) {
+            awaitingProof = false;
+            cleanup = release();
+          }
+          await cleanup;
+        }
+      },
+    };
+    const recoveryExecutor: LocalTurnExecutor = {
+      ...executor,
+      interrupt: async (id, reason) => {
+        await executor.interrupt(id, reason);
+        if (deviceChat && !(await executor.awaitResourceRelease(id))) return;
+        await owned.retryCleanup();
+      },
     };
     this.executors.set(admission.turn.id, owned);
     preparation.binding = undefined;
     preparation.releaseUnadmitted = undefined;
-    void cleanup.catch(() => {
+    void initialCleanup.catch(() => {
       console.error(
         "Local runtime resource release was not confirmed; binding retained",
       );
@@ -179,6 +212,15 @@ export class LocalTurnResources {
 
   getExecutor(turnId: TurnId): LocalTurnExecutor | undefined {
     return this.executors.get(turnId)?.executor;
+  }
+
+  async retryCleanup(identity: LocalInterruptionIdentity): Promise<void> {
+    const owned = this.executors.get(identity.turnId);
+    if (!owned?.executor.prepareResourceSettlement) return;
+    const { run, runAttemptId } = owned.admission;
+    if (run.workspaceId !== identity.workspaceId || run.threadId !== identity.threadId ||
+        run.id !== identity.runId || runAttemptId !== identity.runAttemptId) return;
+    await owned.retryCleanup();
   }
 
   shutdown(): Promise<void> {

@@ -7,6 +7,7 @@ import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments, verifyCloudS
 import { authorizeSnapshotRepositories, repositoryAccessMessage } from "../../services/workspaces/CloudFilesystem";
 import { filesystemOperation, resolveSecureCloudAuthority, SecureExecutionSessionClient, type SecureExecutionSessionHandle } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
+import type { RuntimeRunMode } from "../../services/chat/RuntimeRunMode";
 import type { IssuedTaskCheckout } from "./TaskCheckoutIssuer";
 
 type Project = { owner: string; repo: string; branch?: string; baseUrl?: string };
@@ -103,10 +104,14 @@ async function defaultEnvironment(env: Env, userId: string, project: Project) {
   });
 }
 
-export async function verifyPlanEnvironment(env: Env, userId: string, sessionId: string, project: Project,
+export async function verifyResumeEnvironment(env: Env, mode: RuntimeRunMode, userId: string, sessionId: string, project: Project,
   base: WorkspaceSnapshot, ref: ResumeWorkspaceSnapshotRef) {
   // A stored null snapshot explicitly selects the ordinary checkout.
   const pinned = await readCloudCheckoutPin(env, userId, sessionId);
+  // Only the workspace runner can apply saved Build progress. Leave environment
+  // selection and the actual restore to its existing checkout owner.
+  if (mode === "build")
+    return pinned?.authority !== "signed" && await resolveSecureCloudAuthority(env) === "workspace";
   const selection = pinned ?? await defaultEnvironment(env, userId, project);
   const prepared = selection?.snapshot;
   const authority = await resolveSecureCloudAuthority(env);

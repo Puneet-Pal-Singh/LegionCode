@@ -6,6 +6,7 @@ import type {
   RunAttemptId,
   ThreadId,
   TurnId,
+  UserId,
   WorkspaceId,
 } from "@repo/platform-protocol";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
@@ -121,6 +122,7 @@ interface EmptySettlement extends SettlementTarget {
  * fence. A startup failure alone never authorizes closing started work. */
 export async function settleFencedNativeStop(input: SettlementTarget & {
   readonly reason: string;
+  readonly admittedUserId: UserId;
 }): Promise<RuntimeLifecycleSettlementResult> {
   const history = await readLifecycleHistory(input.store, input.identity.turnId);
   const terminalEvent = history.find(isTerminalEvent);
@@ -134,7 +136,7 @@ export async function settleFencedNativeStop(input: SettlementTarget & {
     ...input.identity,
     producerId: "runtime-kernel-native",
     clock: { now: () => new Date().toISOString() },
-  }, history, input.reason);
+  }, history, input.reason, input.admittedUserId);
   return appendSettlement(input, events);
 }
 
