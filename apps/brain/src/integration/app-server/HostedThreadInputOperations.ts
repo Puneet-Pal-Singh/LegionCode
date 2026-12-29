@@ -1,4 +1,3 @@
-import { planHarnessTransition } from "@repo/harness-core/client";
 import { assertHostedChatEnvironment } from "../../services/chat/ChatExecutionStrategy";
 import {
   ResumeTurnReceiptSchema,
@@ -13,6 +12,7 @@ import {
 import { ThreadInputConflictError } from "@repo/persistence";
 import {
   AppServerOperationError,
+  planHarnessTransition,
   AppServerMethodOutcome,
   type AppServerComposition,
 } from "@legioncode/app-server/server";

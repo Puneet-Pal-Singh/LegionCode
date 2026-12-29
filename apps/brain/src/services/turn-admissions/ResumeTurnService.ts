@@ -1,4 +1,4 @@
-import { planHarnessTransition } from "@repo/harness-core/client";
+import { planHarnessTransition } from "@legioncode/app-server/server";
 import { verifyHostedHarnessAdmission } from "../../integration/app-server/HostedHarnessAdmission";
 import { requireAdmittedHarnessSelection } from "../chat/ChatExecutionStrategy";
 import {

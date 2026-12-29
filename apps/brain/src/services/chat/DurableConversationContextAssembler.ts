@@ -1,4 +1,4 @@
-import { planHarnessTransition } from "@repo/harness-core/client";
+import { planHarnessTransition } from "@legioncode/app-server/server";
 import type { CoreMessage } from "ai";
 import { TurnIdSchema, type LifecycleEvent } from "@repo/platform-protocol";
 import type { TurnAdmissionRecord, ReplayLifecycleEventsResult, TranscriptMessageRecord } from "@repo/persistence";

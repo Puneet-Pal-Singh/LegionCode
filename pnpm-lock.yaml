@@ -97,9 +97,6 @@ importers:
       '@repo/event-store':
         specifier: workspace:*
         version: link:../../packages/event-store
-      '@repo/harness-core':
-        specifier: workspace:*
-        version: link:../../packages/harness-core
       '@repo/hook-protocol':
         specifier: workspace:*
         version: link:../../packages/hook-protocol

@@ -1,6 +1,7 @@
 import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
 import type { HarnessTeamRead, HarnessTeamRequest, HarnessTeamResponse } from "@repo/platform-protocol";
 import { decideHarnessTransition } from "@repo/harness-core/client";
+export { decideHarnessTransition, planHarnessTransition } from "@repo/harness-core/client";
 import { HarnessSelectionResponseSchema, type HarnessSelectRequest } from "@repo/platform-protocol";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
