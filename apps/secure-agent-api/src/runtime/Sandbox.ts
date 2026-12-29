@@ -702,9 +702,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         generation = await this.capacity.reserve(id);
       }
       try {
-        const check = this.ctx.id.name?.startsWith("check-");
+        const check = name?.startsWith("check-");
         if (check && (!developmentWorkspace(this.env) || unrestricted !== undefined)) throw new Error("Invalid check");
-        const idleMs = check ? 120_000 : this.ctx.id.name?.startsWith("draft-")
+        const draft = name?.startsWith("draft-");
+        const idleMs = check ? 120_000 : draft
           ? DRAFT_IDLE_MS
           : WORKSPACE_IDLE_MS;
         const reservation: Reservation = { generation, idleMs };
@@ -724,6 +725,11 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           props: { policy: { unrestricted: false, packages: false, domains: ["github.com"], secrets: [] }, values: [] },
         });
         if (bootstrap) await container.interceptOutboundHttps("*", bootstrap);
+        let profile: ContainerStartupOptions["instance"] = instance;
+        if (developmentWorkspace(this.env)) {
+          if (draft) profile = "standard-4";
+          else if (check || /^sb-[0-9a-f]{60}$/.test(name ?? "")) profile = "standard-2";
+        }
         if (deadline !== undefined) {
           await this.ctx.storage.sync();
           if (deadline <= Date.now()) throw new Error("Original checkout expired");
@@ -731,7 +737,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         if (this.#original?.build && (!physicalGeneration.test(generation) ||
             this.reservation?.generation !== generation || this.#original.phase !== "starting"))
           throw new Error("Invalid Build reservation");
-        container.start({ image, instance, enableInternet: check ? false : unrestricted ?? true });
+        container.start({ image, instance: profile, enableInternet: check ? false : unrestricted ?? true });
         if (bootstrap) {
           // DirectoryBackup needs its own hostname before the HTTP catch-all.
           // Initially deny all requests. Only restore() can grant a scoped read.
