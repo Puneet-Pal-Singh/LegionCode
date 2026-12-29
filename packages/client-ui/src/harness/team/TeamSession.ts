@@ -4,8 +4,9 @@ import {
   AppServerClientError, captureReviewedSubmission,
   HostedWriterError, launchHostedWriter, type HarnessTeamTarget,
   type AppServerClient, type HarnessTeamCommand, type HarnessTeamRun,
+  type HarnessTeamSnapshot, type HarnessTeamDetail, type HarnessTeamScope,
 } from "@legioncode/sdk";
-import type { HarnessStatusRequest } from "@repo/platform-protocol";
+import { MAX_TEAM_PAGE_SIZE, MAX_HARNESS_TEAM_RUNS, type HarnessStatusRequest } from "@repo/platform-protocol";
 import { matchesTeamReceipt } from "./teamReceipt.js";
 import { confirmedReview, readReview, removeReview, saveReview, type PendingReview } from "./pendingReview.js";
 
@@ -63,6 +64,7 @@ export class TeamSession {
   private timer?: ReturnType<typeof setTimeout>;
   private generation = 0;
   private readVersion = 0;
+  private details = new Map<string, HarnessTeamDetail["runs"][number]>();
   private failedReads = 0;
   private readController?: AbortController;
   private batch?: Batch;
@@ -148,6 +150,7 @@ export class TeamSession {
       this.batch = undefined;
       this.writerController?.abort();
       this.failedReads = 0;
+      this.details.clear();
       this.state = initial;
     };
   };
@@ -160,6 +163,47 @@ export class TeamSession {
       this.timer = setTimeout(this.refresh, 2000);
     }
   }
+  // The existing conversation renders complete receipts, including questions,
+  // replies and retries. Never publish a partial page or a mix of revisions.
+  private async readRuns(scope: HarnessTeamScope, signal: AbortSignal) {
+    const { client } = this.owner;
+    if (!client.readHarnessTeamSnapshot || !client.readHarnessTeamDetail) {
+      if (!client.readHarnessTeam) throw new Error("Team history unavailable");
+      const { runs } = await client.readHarnessTeam({ ...scope, includeExecution: true }, signal);
+      return { runs, details: new Map<string, HarnessTeamDetail["runs"][number]>() };
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let cursor: HarnessTeamSnapshot["nextCursor"];
+      const summaries: HarnessTeamSnapshot["runs"] = [];
+      let resets = 0;
+      do {
+        const page: HarnessTeamSnapshot = await client.readHarnessTeamSnapshot({
+          ...scope, view: "snapshot", cursor,
+        }, signal);
+        if (page.reset) {
+          if (++resets > 1) throw new Error("Team history keeps changing");
+          summaries.length = 0;
+        }
+        summaries.push(...page.runs);
+        if (summaries.length > MAX_HARNESS_TEAM_RUNS || (page.nextCursor && !page.runs.length))
+          throw new Error("Invalid team page");
+        cursor = page.nextCursor;
+      } while (cursor);
+
+      const details = new Map(this.details);
+      const missing = summaries.filter(item => details.get(item.id)?.revision !== item.revision);
+      for (let i = 0; i < missing.length; i += MAX_TEAM_PAGE_SIZE) {
+        const runIds = missing.slice(i, i + MAX_TEAM_PAGE_SIZE).map(item => item.id);
+        const result = await client.readHarnessTeamDetail({ ...scope, view: "detail", runIds }, signal);
+        for (const item of result.runs) details.set(item.run.id, item);
+      }
+      if (summaries.some(item => details.get(item.id)?.revision !== item.revision)) continue;
+      const runs = summaries.map(item => details.get(item.id)!.run);
+      return { runs, details };
+    }
+    throw new Error("Team changed during detail read");
+  }
+
   refresh = async () => {
     clearTimeout(this.timer);
     const { client, workspaceId, sessionId } = this.owner;
@@ -171,9 +215,9 @@ export class TeamSession {
       const handshake = this.state.scope ?? await client.initialize();
       if (generation !== this.generation || version !== this.readVersion) return;
       if (("environment" in handshake && handshake.environment !== "hosted") ||
-          !handshake.environmentId || !client.readHarnessTeam || !client.commandHarnessTeam) throw new Error();
+          !handshake.environmentId || !client.commandHarnessTeam) throw new Error();
       const scope = this.state.scope ?? { workspaceId, sessionId, environmentId: handshake.environmentId };
-      const { runs } = await client.readHarnessTeam({ ...scope, includeExecution: true }, controller.signal);
+      const { runs, details } = await this.readRuns(scope, controller.signal);
       if (generation !== this.generation || version !== this.readVersion) return;
       const checkWriters = !this.state.scope && !this.state.writerDraft && !this.batch;
       const saved = this.restoring;
@@ -207,6 +251,7 @@ export class TeamSession {
       }
       this.restoring = undefined;
       this.failedReads = 0;
+      this.details = details;
       const found = uncertain && runs.some(run => matchesTeamReceipt(uncertain, run));
       this.update({ scope, runs, status: "ready", ...recovery,
         ...(saved && !delivery ? { notice: "The environment changed. No review was resumed." } : {}),
