@@ -31,10 +31,12 @@ export class CommandStream {
   get bytes(): number { return this.count; }
   get truncated(): boolean { return this.count > this.capacity; }
 
-  capture(marker = GAP): { text: string; gap: CaptureGap } {
+  capture({ marker = GAP, preserveBOM = true } = {}): { text: string; gap: CaptureGap } {
     if (!this.truncated) return { text: this.buffer.toString("utf8", 0, this.count), gap: null };
     const prefix = this.buffer.subarray(0, this.half);
-    const head = new TextDecoder().decode(prefix, { stream: true });
+    // Local progress and unclipped buffers retain the BOM. Dropping it here
+    // would prevent finish() from recognizing the already emitted prefix.
+    const head = new TextDecoder("utf-8", { ignoreBOM: preserveBOM }).decode(prefix, { stream: true });
     // Streaming decode withholds at most three bytes of an unfinished scalar.
     // Re-encoding the decoded head would miscount BOMs and malformed input.
     const end = completePrefixLength(prefix);
@@ -121,11 +123,12 @@ function captureNotice(name: "stdout" | "stderr", gap: CaptureGap | undefined): 
   return gap ? `\n[${name} raw bytes [${gap[0]}, ${gap[1]}) lost during capture]\n` : "";
 }
 
-function displayStream(bytes: Buffer, limit: number, marker: string, notice: string): string {
+function displayStream(bytes: Buffer, limit: number, localCapture: boolean, notice: string): string {
   if (bytes.length <= limit) return bytes.toString("utf8") + notice;
+  const marker = localCapture ? "\n[… clipped for display …]\n" : GAP;
   const stream = new CommandStream(limit - Buffer.byteLength(marker));
   stream.append(bytes);
-  return stream.capture(notice + marker).text;
+  return stream.capture({ marker: notice + marker, preserveBOM: localCapture }).text;
 }
 
 /** Fit one live output admission. A noisy stdout cannot displace stderr. */
@@ -143,12 +146,12 @@ export function presentCommandOutput(result: LocalProcessOutput, hideHome = fals
   const stdoutNotice = captureNotice("stdout", result.captureGaps?.stdout);
   const stderrNotice = captureNotice("stderr", result.captureGaps?.stderr);
   const available = MAX_DISPLAY - separator.length - Buffer.byteLength(stdoutNotice + stderrNotice);
-  const marker = result.captureGaps ? "\n[… clipped for display …]\n" : GAP;
+  const localCapture = result.captureGaps !== undefined;
   const stdoutLimit = Math.max(Math.floor(available / 2), available - stderr.length);
   const stderrLimit = available - Math.min(stdoutLimit, stdout.length);
   return {
-    content: displayStream(stdout, stdoutLimit, marker, stdoutNotice) + separator +
-      displayStream(stderr, stderrLimit, marker, stderrNotice),
+    content: displayStream(stdout, stdoutLimit, localCapture, stdoutNotice) + separator +
+      displayStream(stderr, stderrLimit, localCapture, stderrNotice),
     metadata: {
       exitCode: result.exitCode,
       signal: result.signal,
