@@ -183,11 +183,12 @@ function readWindow(content: string, path: string, offset: number) {
   if (!match) return;
   let returnedLines = 0;
   while (lines[returnedLines]?.startsWith(`${offset + returnedLines + 1}: `)) returnedLines++;
+  if (returnedLines > Number(match[1]) || (!returnedLines && Number(match[1]) > 0)) return;
   return {
     returnedLines,
     partial: match[3] === "true" || match[2] === "unknown" || offset + returnedLines < Number(match[2]) ||
       returnedLines !== Number(match[1]) ||
-      lines.some(line => line.endsWith(" [line truncated]")) || content.endsWith("[output truncated]"),
+      lines.some(line => line.endsWith(" [line truncated]")),
   };
 }
 
@@ -200,17 +201,21 @@ function observationSource(call: ToolCallItemContent, result: ToolResult, conten
   const offset = typeof call.input.offset === "number" ? call.input.offset : 0;
   const byteColumn = typeof call.input.byteColumn === "number" ? call.input.byteColumn : 0;
   const window = read ? readWindow(content, path, offset) : undefined;
-  const count = metadata.returnedLines;
-  const returnedLines = window?.returnedLines ??
-    (typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : "unknown");
+  // Hosted returnedLines is measured before the output byte cap. Only
+  // numbered lines in the matching window prove what reached the worker.
+  const skipped = typeof metadata.skipped === "number" && Number.isSafeInteger(metadata.skipped) &&
+    metadata.skipped > 0 ? metadata.skipped : undefined;
   const partial = result.output.partial === true || result.output.truncated === true ||
     metadata.truncated === true || metadata.partial === true || metadata.shortenedLine === true ||
-    (read && (offset > 0 || byteColumn > 0 || window?.partial === true || returnedLines === "unknown"));
+    metadata.stdoutTruncated === true || skipped !== undefined || content.endsWith("\n[output truncated]") ||
+    (read && (offset > 0 || byteColumn > 0 || !window || window.partial));
   const revision = metadata.contentRevision;
   return {
     tool: call.toolName,
     ...(result.failure ? { requestedPath: path } : { path }),
-    ...(read && { offset, returnedLines }),
+    ...(read && (window ? { offset, returnedLines: window.returnedLines }
+      : { requestedOffset: offset, returnedLines: "unknown" })),
+    skipped,
     ...(byteColumn > 0 && { requestedByteColumn: byteColumn }),
     ...(metadata.shortenedLine === true && typeof metadata.nextByteColumn === "number" &&
       Number.isSafeInteger(metadata.nextByteColumn) && metadata.nextByteColumn > 0 &&
