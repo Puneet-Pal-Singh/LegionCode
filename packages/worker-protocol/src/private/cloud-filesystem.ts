@@ -1,5 +1,5 @@
 export { CloudInspectionResultSchema } from "@repo/platform-protocol";
-import { packageHosts, CloudAccessSchema, CloudSecretWriteSchema, CloudRuntimeInspectionSchema, CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
+import { cloudEnvironmentLimits, packageHosts, CloudAccessSchema, CloudSecretWriteSchema, CloudRuntimeInspectionSchema, CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 
 export const CLOUD_FILESYSTEM_PATH = "/api/v1/internal/cloud-filesystem";
@@ -28,7 +28,7 @@ export const CloudFilesystemRequestSchema = z.discriminatedUnion("action", [
     action: z.literal("build"), owner,
     repositories: CloudFilesystemSnapshotSchema.shape.repositories,
     variables: CloudAccessSchema.innerType().shape.variables.optional(),
-    installScript: z.string().max(8192),
+    installScript: z.string().max(cloudEnvironmentLimits.installScript),
     gitToken: z.string().min(1).max(8192).regex(/^[^\s]+$/),
   }).strict(),
   z.object({

@@ -1,4 +1,4 @@
-import { CloudEnvironmentDefinitionSchema } from "@repo/platform-protocol";
+import { cloudEnvironmentLimits, CloudEnvironmentDefinitionSchema } from "@repo/platform-protocol";
 import { reviewPrompt, setupPrompt, setupOutput } from "@legioncode/sdk/cloud-skills";
 import type { AppServerClient, HostedWorkspaceConfiguration, HostedWorkspaceSelection } from "@legioncode/sdk";
 import type { CloudEnvironmentCatalog, CloudEnvironmentDefinition, CloudInspectionResult } from "@repo/platform-protocol";
@@ -9,7 +9,7 @@ export function nextEnvironmentName(primary: string, catalog: CloudEnvironmentCa
   const names = new Set(catalog.environments.flatMap(item => [item.draft.name.toLowerCase(), item.published?.name.toLowerCase()]));
   for (let n = 1; ; n++) {
     const suffix = n === 1 ? "" : "-" + n;
-    const name = primary.slice(0, 80 - suffix.length) + suffix;
+    const name = primary.slice(0, cloudEnvironmentLimits.name - suffix.length) + suffix;
     if (!names.has(name.toLowerCase())) return name;
   }
 }

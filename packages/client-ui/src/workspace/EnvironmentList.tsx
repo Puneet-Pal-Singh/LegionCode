@@ -1,3 +1,4 @@
+import { cloudEnvironmentLimits } from "@repo/platform-protocol";
 import { useState } from "react";
 import { Cloud, Ellipsis, FolderGit2, Lock, MessageCircle, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import type { CloudEnvironmentCatalog } from "@repo/platform-protocol";
@@ -20,6 +21,7 @@ export function EnvironmentList({ catalog, currentId, busy, create, edit, resume
   const [vault, setVault] = useState(false);
   const [query, setQuery] = useState("");
   const [deleting, setDeleting] = useState<Entry>();
+  const full = catalog.environments.length >= cloudEnvironmentLimits.environments;
   const selected = catalog.defaults?.[currentId];
   const matches = catalog.environments.flatMap(item => {
     const { draft, published } = item;
@@ -44,9 +46,10 @@ export function EnvironmentList({ catalog, currentId, busy, create, edit, resume
         <input className="min-w-0 flex-1 bg-transparent outline-none" type="search" value={query} placeholder="Search"
           aria-label={vault ? "Search personal keys" : "Search environments"} onChange={e => setQuery(e.target.value)} />
       </label>
-      {!vault && <button type="button" className={primary} disabled={busy}
+      {!vault && <button type="button" className={primary} disabled={busy || full}
         onClick={create}><Plus size={16}/>Create environment</button>}
     </div>
+    {!vault && full && <p role="status">All {cloudEnvironmentLimits.environments} environment slots are in use. You can edit an existing environment.</p>}
     <div className="divide-y divide-white/10">
       <div className="pb-2 pt-5 text-xs text-zinc-400">Environment</div>
       {matches.map(({ item, keys }) => {

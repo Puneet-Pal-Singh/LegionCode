@@ -3,7 +3,7 @@ import { SecretVault, retainSecrets, sealSecrets, resolveSecrets } from "./Cloud
 import { ActivityContextSchema, CloudFilesystemSnapshotSchema, type CloudAccess, type CloudFilesystemSnapshot } from "@repo/platform-protocol";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
-  CloudEnvironmentCatalogSchema,
+  cloudEnvironmentLimits, CloudEnvironmentCatalogSchema,
   type CloudEnvironmentCatalog,
   type CloudEnvironmentChange,
 } from "@repo/platform-protocol";
@@ -157,7 +157,8 @@ export async function changeCloudEnvironment(
   } else {
     const draft = change.action === "save" ? change.draft : existing?.draft;
     if (!draft) throw conflict();
-    if (!existing && entries.length >= 16) throw conflict("You can save up to 16 Cloud environments.");
+    if (!existing && entries.length >= cloudEnvironmentLimits.environments)
+      throw conflict("You can save up to " + cloudEnvironmentLimits.environments + " Cloud environments.");
     if (entries.some(entry => entry !== existing &&
       [entry.draft.name, entry.published?.name].some(name => name?.toLowerCase() === draft.name.toLowerCase()))) {
       throw conflict("Choose a different environment name.");

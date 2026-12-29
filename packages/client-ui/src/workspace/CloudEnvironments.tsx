@@ -1,3 +1,4 @@
+import { cloudEnvironmentLimits } from "@repo/platform-protocol";
 import { isSetupPrompt, reviewPrompt } from "@legioncode/sdk/cloud-skills";
 import { InspectionContext, useDescription } from "./useCloudDescription.js";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
@@ -117,7 +118,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         const target = initial.current;
         if (!target) return;
         initial.current = undefined;
-        if (target.create) {
+        if (target.create && result.catalog.environments.length < cloudEnvironmentLimits.environments) {
           create();
           return;
         }
@@ -140,6 +141,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
     return () => { active = false; };
   }, [client, workspaceId, attempt, setupRevision, liveConfig]);
   const catalog = config?.catalog;
+  const full = catalog && catalog.environments.length >= cloudEnvironmentLimits.environments;
   const current = config?.repository.providerRepoId ? {
     id: config.repository.providerRepoId, name: config.repository.name, owner: config.repository.owner,
   } : undefined;
@@ -456,7 +458,10 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
         })}
         {!choicesOnly && <>
         <div role="separator" className="my-1 border-t border-white/10" />
-        <button type="button" role="menuitem" disabled={saving} className={menuItem} onClick={() => openFromMenu({ create: true, useProjectDefault: false }, create)}><Plus size={16} />Create environment</button>
+        <button type="button" role="menuitem" disabled={saving || full} className={menuItem}
+          onClick={() => openFromMenu({ create: true, useProjectDefault: false }, create)}>
+          <Plus size={16} />{full ? "Environment limit reached (" + cloudEnvironmentLimits.environments + ")" : "Create environment"}
+        </button>
         <button type="button" role="menuitem" disabled={saving} className={menuItem} onClick={() => openFromMenu({ useProjectDefault: false }, () => setManage(true))}><Settings size={16} />Manage environments</button>
         </>}
       </>}
