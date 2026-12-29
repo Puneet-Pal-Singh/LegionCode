@@ -20,18 +20,32 @@ type Target = {
 export type WriterProject = { repository: string; branch: string; environmentId: string };
 export type WriterOption = { target: Target; revision: string };
 
-async function nativeTargets(env: Env, claim: NativeProviderBindingScope, query: WriterQuery): Promise<WriterOption[]> {
+async function nativeTargets(env: Env, claim: NativeProviderBindingScope, query: WriterQuery, signal: AbortSignal): Promise<WriterOption[]> {
   const parsed = ProviderIdSchema.safeParse(query.providerId);
   if (!parsed.success || parsed.data === "axis") return [];
   const providerId = parsed.data;
   const config = createPostgresProviderConfigService(env, claim.userId, claim.workspaceId, claim.runId);
   const admissionId = await config.writerAdmission(providerId);
   if (!admissionId) return [];
-  const page = await config.getDiscoveredModels(providerId, { view: "all", surface: "picker", limit: 200 });
-  if (page.providerId !== providerId || page.metadata.status !== "available") return [];
-  return page.models.flatMap(model => model.providerId === providerId && model.availability === "available"
-    ? [{ target: { harness: "native" as const, providerId, modelId: model.id, admissionId }, revision: admissionId }]
-    : []);
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  const options: WriterOption[] = [];
+  // Exact model requests must also work beyond the first picker page.
+  for (let i = 0; i < 16; i++) {
+    signal.throwIfAborted();
+    const page = await config.getDiscoveredModels(providerId, { view: "all", surface: "picker", limit: 200, cursor });
+    if (page.providerId !== providerId || page.metadata.status !== "available") return [];
+    for (const model of page.models) {
+      if (model.providerId !== providerId || model.availability !== "available" ||
+          (query.modelId && query.modelId !== model.id)) continue;
+      options.push({ target: { harness: "native", providerId, modelId: model.id, admissionId }, revision: admissionId });
+    }
+    if (!page.page.hasMore || options.length >= (query.modelId ? 1 : 24)) return options;
+    cursor = page.page.nextCursor;
+    if (!cursor || seen.has(cursor)) return [];
+    seen.add(cursor);
+  }
+  return [];
 }
 
 async function externalTargets(env: Env, request: Request, claim: NativeProviderBindingScope,
@@ -73,7 +87,7 @@ export async function writerOptions(env: Env, claim: NativeProviderBindingScope,
   if (!source || source.repositoryBranch !== branch ||
       (source.repositoryOwner + "/" + source.repositoryName).toLowerCase() !== repository.toLowerCase()) return [];
   signal.throwIfAborted();
-  const rows = query.harness === "native" ? await nativeTargets(env, claim, query)
+  const rows = query.harness === "native" ? await nativeTargets(env, claim, query, signal)
     : query.providerId ? [] : await externalTargets(env, request, claim, environmentId, query.harness);
   signal.throwIfAborted();
   const matches = rows.filter(({ target }) => (!query.modelId || query.modelId === target.modelId) &&
