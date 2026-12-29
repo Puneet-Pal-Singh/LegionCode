@@ -83,14 +83,17 @@ export function matchSetupChat(config: HostedWorkspaceConfiguration, pin: Extrac
 
 export const setupHeading = (name: string) => "Cloud environment setup · " + name;
 
-export function setupRequest(draft: CloudEnvironmentDefinition) {
+function setupHeader(draft: CloudEnvironmentDefinition) {
   const roots = draft.repositories.map(({ owner, name }, i) => i ? "cloud-repos/" + owner + "/" + name : owner + "/" + name + " (workspace root)");
+  return setupHeading(draft.name) + "\nInspect these checked-out repositories: " + roots.join(", ") + ".";
+}
+
+export function setupRequest(draft: CloudEnvironmentDefinition) {
   return [
-    setupHeading(draft.name),
-    "Inspect these checked-out repositories: " + roots.join(", ") + ". Confirm each revision, branch, status, diffs and repository instructions. Preserve existing work.",
+    setupHeader(draft) + " Follow repository instructions and preserve existing work. Reuse current checkout evidence. Check Git only if required or the evidence is missing or stale.",
     "Check OS, architecture, available disk, CPU and memory limits, including cgroup limits where readable. Use a bounded job count and check space before large downloads. Don't enumerate credentials.",
     "Compare project version pins and lockfiles with installed tools. Use approved command tools to prepare dependencies and verify the build. Check the workspace is writable, and keep caches and binaries in a new workspace subdirectory. Use copies of manifests if tools could change them.",
-    "Run the exact proposed installer again with the populated cache where safe. Verify tool versions in a fresh shell using the start instructions. Check status and both diffs again. Report each command and result with sensitive arguments redacted, failures, retries, disk usage, persisted files and gaps.",
+    "Run the exact proposed installer again with the populated cache where safe. Verify tool versions in a fresh shell using the start instructions. If setup could have changed tracked files, verify the affected paths. Report each command and result with sensitive arguments redacted, failures, retries, disk usage, persisted files and gaps.",
     "Identify required services, package registries and missing configuration. Ask for missing non-secret information. Never ask for secrets in the chat. Stop rather than bypassing network or access controls.",
     "Keep the setup private. No repository edits, tests or fixtures added or changed, Git mutations, delegation, publication, permission changes or secrets. Keep planning and architecture documents out of Git. Respect the project’s commit rules for any later work.",
     "Propose a repeatable Bash installer using relative paths. It runs at the root without Git metadata or credentials. Only new workspace files persist. Pin versions, verify downloads, avoid global writes and use workspace-relative caches. Explain how to start services and confirm readiness. State what you actually tested and what remains unverified.",
@@ -105,7 +108,8 @@ export function setupSuggestion(messages: readonly SetupMessage[] | undefined, d
   const first = messages?.find(message => message.role === "user")?.content;
   // A proposal belongs to the original setup request and its ordered repository list.
   const header = setupRequest(draft).split("\n", 2).join("\n");
-  if (!first?.startsWith(header + "\n")) return;
+  const legacy = setupHeader(draft) + " Confirm each revision, branch, status, diffs and repository instructions. Preserve existing work.";
+  if (!first?.startsWith(header + "\n") && !first?.startsWith(legacy + "\n")) return;
   const last = messages?.at(-1);
   if (last?.role !== "assistant" || typeof last.content !== "string") return;
   const tail = last.content.slice(-24000).trimEnd();
