@@ -1,4 +1,6 @@
 import { CloudHostSchema, CloudPortSchema } from "./cloud-access.js";
+import { RunAttemptIdSchema, RunIdSchema, TaskCheckoutIdSchema, ThreadIdSchema, TurnIdSchema } from "./ids.js";
+import { ContentDigestSchema, GitObjectIdSchema } from "./task-workspaces.js";
 import { z } from "zod";
 
 const coordinate = (max: number) => z.number().int().min(0).max(max);
@@ -27,7 +29,55 @@ const reviewText = z.object({
   body: z.string().trim().min(1).max(6000),
   digest: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
-export const CloudInspectionSchema = z.union([CloudRuntimeInspectionSchema, z.object({
+export const RECOVERY_PAGE_BYTES = 256 * 1024;
+const recoveryBytes = coordinate(5_000_000);
+const recoverySelection = {
+  kind: z.literal("recovery"),
+  turnId: TurnIdSchema,
+  threadId: ThreadIdSchema,
+  runAttemptId: RunAttemptIdSchema,
+  edition: z.enum(["head", "index", "worktree"]),
+  offset: recoveryBytes.multipleOf(RECOVERY_PAGE_BYTES),
+};
+export const CloudRecoveryInspectionSchema = z.object({
+  ...recoverySelection,
+  sha256: ContentDigestSchema.optional(),
+}).strict().refine(page => page.offset === 0 || page.sha256 !== undefined,
+  "Continuation requires the original edition digest");
+
+export const CloudRecoveryPageSchema = z.object({
+  ...recoverySelection,
+  sessionId: z.string().min(1).max(256),
+  runId: RunIdSchema,
+  workspaceId: z.string().min(1).max(256),
+  checkoutId: TaskCheckoutIdSchema,
+  baseCommitSha: GitObjectIdSchema,
+  observedHeadSha: GitObjectIdSchema,
+  capturedAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  treeSha: GitObjectIdSchema,
+  sha256: ContentDigestSchema,
+  totalBytes: recoveryBytes,
+  byteLength: coordinate(RECOVERY_PAGE_BYTES),
+  dataBase64: z.string().max(4 * Math.ceil(RECOVERY_PAGE_BYTES / 3)),
+  nextOffset: recoveryBytes.nullable(),
+}).strict().refine(page => {
+  const end = page.offset + page.byteLength;
+  if (!(Date.parse(page.capturedAt) < Date.parse(page.expiresAt)) ||
+      (page.totalBytes > 0 && page.offset >= page.totalBytes) ||
+      page.byteLength !== Math.min(RECOVERY_PAGE_BYTES, page.totalBytes - page.offset) ||
+      page.nextOffset !== (end < page.totalBytes ? end : null) ||
+      page.dataBase64.length !== 4 * Math.ceil(page.byteLength / 3)) return false;
+  try {
+    const bytes = atob(page.dataBase64);
+    return bytes.length === page.byteLength && btoa(bytes) === page.dataBase64;
+  } catch {
+    return false;
+  }
+}, "Invalid recovery page");
+export type CloudRecoveryPage = z.infer<typeof CloudRecoveryPageSchema>;
+
+export const CloudInspectionSchema = z.union([CloudRuntimeInspectionSchema, CloudRecoveryInspectionSchema, z.object({
   kind: z.literal("review"), index: coordinate(7), create: reviewText.optional(),
 }).strict()]);
 const count = z.number().int().nonnegative();
@@ -62,7 +112,8 @@ export const CloudInspectionResultSchema = z.discriminatedUnion("kind", [
   }).strict(),
 ]);
 export type CloudInspection = z.infer<typeof CloudInspectionSchema>;
-export type CloudInspectionResult = z.infer<typeof CloudInspectionResultSchema>;
+export const HostedInspectionResultSchema = z.union([CloudInspectionResultSchema, CloudRecoveryPageSchema]);
+export type CloudInspectionResult = z.infer<typeof HostedInspectionResultSchema>;
 
 export async function cloudReviewDigest(changes: z.infer<typeof changesResult>) {
   const content = JSON.stringify([changes.branch, changes.base, changes.patch]);

@@ -59,6 +59,7 @@ import {
 
 type RuntimeStub = Record<string, unknown> & Partial<Pick<AgentRuntime,
   | "observeBuildReservation"
+  | "captureFailedBuild"
   | "restoreWorkspace"
   | "stopWorkspaceRestore"
   | "getNativeCheckoutQualifiedGitIdentity"
@@ -1379,6 +1380,24 @@ export async function handleExecuteTask(
     }
 
     const operation = validation.data.params.action;
+    if (operation === "capture_failed_build") {
+      const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
+      if (denied) return denied;
+      const proof = request.headers.get(BUILD_RESERVATION);
+      const { lease, token, expiresAt } = auth.session;
+      if (!borrowedLease || original || hasExecutionDomain(auth.session) || auth.session.planAccess ||
+          validation.data.action !== "git.execute" || validation.data.retryable || !runtime.captureFailedBuild ||
+          !proof || !buildProofPattern.test(proof)) return buildUnavailable();
+      try {
+        request.signal.throwIfAborted();
+        const capture = await runtime.captureFailedBuild(sessionId, lease, token, expiresAt, proof, validation.data.params);
+        if (!currentBuildProof(auth.session, await buildProof(request, runtime, sessionId, auth.session), proof))
+          return buildUnavailable();
+        return jsonResponse({ taskId: validation.data.taskId, leaseId: lease.leaseId, capture }, 200, buildHeaders(proof));
+      } catch {
+        return buildUnavailable();
+      }
+    }
     if (operation === "workspace_restore_prepare" || operation === "workspace_restore" || operation === "workspace_restore_stop") {
       const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
       if (denied) return denied;

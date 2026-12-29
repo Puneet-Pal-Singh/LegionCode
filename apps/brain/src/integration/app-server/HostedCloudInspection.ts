@@ -1,5 +1,11 @@
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
-import { cloudReviewDigest, CloudFilesystemSnapshotSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
+import {
+  cloudReviewDigest, CloudFilesystemSnapshotSchema, CloudInspectionResultSchema,
+  CloudRecoveryPageSchema, RECOVERY_PAGE_BYTES, workspaceIdFromExternalId,
+} from "@repo/platform-protocol";
+import { readFailedWorkspaceRecovery } from "../../services/edit-artifacts/FailedWorkspaceRecovery";
+import { BrainLifecycleEventStore } from "../../services/lifecycle/BrainLifecycleEventStore";
+import { resolveHostedResourceProof } from "./HostedResourceScope";
 import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
 import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
@@ -14,6 +20,39 @@ export function composeCloudInspection(request: Request, env: Env, owner: string
     if (!session || session.id !== sessionId || session.userId !== owner)
       throw new AppServerOperationError(404, "not_found", "Chat unavailable.");
     if (!env.EDIT_ARTIFACTS) throw new AppServerOperationError(503, "server_unavailable", "Cloud storage unavailable.");
+    if (operation.kind === "recovery") {
+      // Historical evidence is independent of the current checkout and its lease.
+      const unavailable = new AppServerOperationError(404, "not_found", "Recovery unavailable.");
+      try {
+        if (!runId || !session.repository || session.threadId !== operation.threadId) throw unavailable;
+        const { scope, run } = await resolveHostedResourceProof(request, env, owner, crypto.randomUUID(), runId, sessionId);
+        if (!run || run.workspaceId !== scope.workspaceId || session.workspaceId !== scope.workspaceId)
+          throw unavailable;
+        const saved = await readFailedWorkspaceRecovery(env, new BrainLifecycleEventStore(env), owner, operation.turnId);
+        if (!saved || saved.sessionId !== sessionId || saved.runId !== runId ||
+            saved.workspaceId !== workspaceIdFromExternalId(scope.workspaceId) ||
+            saved.threadId !== operation.threadId || saved.turnId !== operation.turnId ||
+            saved.runAttemptId !== operation.runAttemptId || !(Date.parse(saved.expiresAt) > Date.now()))
+          throw unavailable;
+        const { edition, offset } = operation;
+        const { treeSha, patch, byteLength: totalBytes, sha256 } = saved.editions[edition];
+        if ((offset !== 0 || operation.sha256 !== undefined) && operation.sha256 !== sha256) throw unavailable;
+        const bytes = new TextEncoder().encode(patch);
+        const end = Math.min(offset + RECOVERY_PAGE_BYTES, totalBytes);
+        let binary = "";
+        for (const byte of bytes.subarray(offset, end)) binary += String.fromCharCode(byte);
+        return CloudRecoveryPageSchema.parse({
+          kind: "recovery", sessionId, runId, workspaceId: scope.workspaceId, threadId: saved.threadId,
+          turnId: saved.turnId, runAttemptId: saved.runAttemptId, checkoutId: saved.checkoutId,
+          baseCommitSha: saved.baseCommitSha, observedHeadSha: saved.observedHeadSha,
+          capturedAt: saved.capturedAt, expiresAt: saved.expiresAt, edition, treeSha, sha256,
+          totalBytes, offset, byteLength: end - offset, dataBase64: btoa(binary),
+          nextOffset: end < totalBytes ? end : null,
+        });
+      } catch {
+        throw unavailable;
+      }
+    }
     if (operation.kind === "review") {
       if (!runId) throw new AppServerOperationError(409, "conflict", "Start a Cloud task before drafting a PR.");
       const key = chatSnapshotKey(owner, sessionId) + ".review-" + encodeURIComponent(runId) + "-" + operation.index;

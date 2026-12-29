@@ -293,7 +293,8 @@ export const AppServerController = {
     return json(env, request, result.statusCode, result.payload, {
       ...result.headers,
       ...submissionAck,
-      ...(parsed.success && (parsed.data.method === "turn/commitReview" || parsed.data.method === "git/commit")
+      ...(parsed.success && (parsed.data.method === "turn/commitReview" || parsed.data.method === "git/commit" ||
+        (parsed.data.method === "checkout/inspect" && parsed.data.params.operation.kind === "recovery"))
         ? { "Cache-Control": "private, no-store" } : {}),
     });
   },

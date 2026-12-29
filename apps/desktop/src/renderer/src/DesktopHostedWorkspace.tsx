@@ -371,6 +371,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         onShowRightPanel={() => setRightOpen(true)}
         inspector={active && accountKey && workspaceClient && session?.repository ? {
           client: workspaceClient, account: accountKey, sessionId: session.id, repository: session.repository,
+          recoveryUserId: session.dispatch ? undefined : accountId,
           workspaceId, turnId: summaryReview?.turnId ?? session.lastTerminalTurnId, reviewRunId,
           runId: session.threadId || session.lastTerminalTurnId ? runId ?? undefined : undefined,
         } : undefined} className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}

@@ -1,3 +1,4 @@
+import { expireFailedWorkspaces } from "./FailedWorkspaceStore";
 import type { ArtifactRepository } from "@repo/persistence";
 import type { Env } from "../../types/ai";
 import { isRunAdmissionBlocked } from "../../runtime/RunEmergencyShutoffPolicy";
@@ -30,6 +31,7 @@ export class EditArtifactRetentionService {
       }),
     );
 
+    await expireFailedWorkspaces(this.env.EDIT_ARTIFACTS, Date.parse(now));
     return { expiredCount, repairedPendingCount };
   }
 }

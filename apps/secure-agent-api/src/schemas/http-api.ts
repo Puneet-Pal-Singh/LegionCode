@@ -20,6 +20,8 @@ import { ServerExecutionDomainBindingSchema, ExecutionDomainDigestSchema } from 
  * Session Management Schemas
  */
 
+import { FailedWorkspaceBaseSchema } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+
 const WorkspaceScopeSchema = z
   .object({
     runId: z.string().min(1),
@@ -30,6 +32,12 @@ const WorkspaceScopeSchema = z
     root: z.string().min(1),
   })
   .strict();
+
+export const FailedBuildRequestSchema = FailedWorkspaceBaseSchema.extend({
+  action: z.literal("capture_failed_build"),
+  workspaceScope: WorkspaceScopeSchema,
+  checkoutId: z.string().regex(/^checkout_[A-Za-z0-9_-]{1,128}$/),
+}).refine(input => input.workspaceScope.root === "/home/sandbox/checkouts/" + input.checkoutId);
 
 export const SessionCreateRequestSchema = z
   .object({

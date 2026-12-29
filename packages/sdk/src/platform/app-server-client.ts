@@ -694,9 +694,27 @@ export function createAppServerClient(
       method: "artifact/diff",
       params: { artifactId, path, ...identity },
     }, AppServerResultSchemas["artifact/diff"]),
-    inspectCheckout: (params) => request(options, {
-      method: "checkout/inspect", params: InspectionParamsSchema.parse(params),
-    }, AppServerResultSchemas["checkout/inspect"]),
+    inspectCheckout: async (input) => {
+      const params = InspectionParamsSchema.parse(input);
+      const { operation } = params;
+      const result = await request(options, {
+        method: "checkout/inspect", params,
+      }, AppServerResultSchemas["checkout/inspect"]).catch(error => {
+        if (operation.kind !== "recovery") throw error;
+        throw new AppServerClientError("server_error", "Recovery unavailable", "checkout/inspect");
+      });
+      if (operation.kind === "recovery" || result.kind === "recovery") {
+        if (operation.kind !== "recovery" || result.kind !== "recovery" ||
+            result.sessionId !== params.sessionId || result.runId !== params.runId ||
+            result.turnId !== operation.turnId || result.threadId !== operation.threadId ||
+            result.runAttemptId !== operation.runAttemptId || result.edition !== operation.edition ||
+            result.offset !== operation.offset || (operation.sha256 && result.sha256 !== operation.sha256) ||
+            Date.parse(result.expiresAt) <= Date.now()) {
+          throw invalidResponse("checkout/inspect", "Recovery unavailable");
+        }
+      }
+      return result;
+    },
     listCheckoutFiles: (params) => request(options, {
       method: "checkout/listFiles", params: CheckoutListFilesParamsSchema.parse(params),
     }, AppServerResultSchemas["checkout/listFiles"]),

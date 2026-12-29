@@ -62,3 +62,5 @@ export {
   type NativeGitRefEffect,
   type NativeGitTransactionPort,
 } from "./native-index-transaction.js";
+
+export { failedWorkspaceRunnerArgs } from "./failed-workspace.js";

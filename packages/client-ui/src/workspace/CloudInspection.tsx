@@ -21,6 +21,7 @@ export type CheckoutInspector = {
   workspaceId?: string | null;
   turnId?: string | null;
   account: string;
+  recoveryUserId?: string | null;
   sessionId: string;
   runId?: string;
   reviewRunId?: string | null;
@@ -47,7 +48,11 @@ export function useCloudInspection(target?: CheckoutInspector) {
   // Bind panels and cached results to the exact authenticated client and checkout.
   const scope = inspect;
   const [draft, setDraft] = useState<CloudDraftTarget>();
-  const { workspaceId, turnId, reviewRunId: expectedRunId = runId } = target ?? {};
+  const { workspaceId, recoveryUserId, turnId, reviewRunId: expectedRunId = runId } = target ?? {};
+  // Recovery follows the selected reply, independently of the live checkout.
+  const recoveryTarget = useMemo(() => client && account && recoveryUserId && sessionId && workspaceId && repository
+    ? { client, sessionId, workspaceId, userId: recoveryUserId } : undefined,
+    [client, account, recoveryUserId, sessionId, workspaceId, repository]);
   const reviewRunId = useMemo(() => {
     if (!turnId || !expectedRunId) return null;
     try {
@@ -72,7 +77,7 @@ export function useCloudInspection(target?: CheckoutInspector) {
     setResults(last => ({ scope, stats: { ...(last?.scope === scope ? last.stats : {}), [index]: { additions, deletions, truncated, branch } } }));
   }, [scope]);
   const value = useMemo<Controller | null>(() => client && account && repository && sessionId ? {
-    inspect, sessionId, turnId, repository, reviewDraft, preview: !runId, selected: panel?.index,
+    inspect, sessionId, turnId, repository, recoveryTarget, reviewDraft, preview: !runId, selected: panel?.index,
     desktopStatus: panel?.index === null ? desktopStatus :
       desktopStatus === "connected" ? "closed" : desktopStatus === "connecting" ? undefined : desktopStatus,
     stats: results?.scope === scope ? results.stats : {},
@@ -80,7 +85,7 @@ export function useCloudInspection(target?: CheckoutInspector) {
       if (index === null && panel?.index !== null) report("connecting");
       select({ index, name, scope, returnFocus });
     },
-  } : null, [client, account, sessionId, turnId, reviewDraft, inspect, repository, runId, panel, results, scope, desktopStatus, report]);
+  } : null, [client, account, sessionId, turnId, recoveryTarget, reviewDraft, inspect, repository, runId, panel, results, scope, desktopStatus, report]);
   return {
     draftDialog: draft && draft.client === client && draft.sessionId === sessionId &&
       draft.workspaceId === workspaceId && draft.turnId === turnId && draft.runId === reviewRunId &&
