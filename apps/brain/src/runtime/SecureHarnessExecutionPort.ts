@@ -7,6 +7,10 @@ import type {
 } from "@repo/platform-protocol";
 import {
   HarnessOpeningCloudLeaseSchema,
+  HarnessStartCommandSchema,
+  type HarnessStartCommand,
+  type HarnessSession,
+  fingerprintHarnessCommand,
   HARNESS_SERVICE_BRIDGE_PATH,
   HARNESS_SERVICE_CAPABILITY_PATH,
   HarnessServiceCapabilityRequestSchema,
@@ -36,7 +40,25 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
     | ((observation: HarnessObservation) => Promise<HarnessCommitAck>)
     | null = null;
   private openingLease?: ReturnType<typeof HarnessOpeningCloudLeaseSchema.parse>;
+  private pin?: Readonly<{
+    selection: HarnessStartCommand["selection"];
+    filesystemRoot: string;
+    headSha: string;
+    leaseId: string;
+    sandboxId: string;
+    generation: number;
+    executionDomainDigest: string;
+    assertActive(): Promise<void>;
+  }>;
+  private opened?: HarnessSession;
+  private fingerprint?: string;
   private closed = false;
+
+  pinAttempt(pin: NonNullable<SecureHarnessExecutionPort["pin"]>): void {
+    if (this.pin || this.socket || this.closed)
+      throw new Error("Harness attempt already bound");
+    this.pin = Object.freeze({ ...pin, selection: Object.freeze({ ...pin.selection }) });
+  }
   private queue: Promise<void> = Promise.resolve();
   private pendingBytes = 0;
   private pendingFrames = 0;
@@ -84,28 +106,58 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
     return HarnessServiceCapabilitySchema.parse(await response.json());
   }
   async open(input: Parameters<DelegatedHarnessPort["open"]>[0]) {
-    await this.connect(input.signal);
-    const result = await this.request({
-      type: "request",
-      requestId: crypto.randomUUID(),
-      operation: "open",
-      executionLease: HarnessOpeningCloudLeaseSchema.parse(this.openingLease),
-      command: input.command,
-    });
-    if (result.operation !== "open")
-      throw new Error("Harness service open correlation mismatch");
-    return result.value;
+    const command = HarnessStartCommandSchema.parse(input.command);
+    const pin = this.pin;
+    if (!pin || this.opened || this.fingerprint || command.mode !== "start" || command.resumeSession ||
+        command.leaseId !== pin.leaseId || command.filesystemRoot !== pin.filesystemRoot ||
+        command.startSnapshot.phase !== "start" || command.startSnapshot.turnId !== this.scope.turnId ||
+        command.startSnapshot.headSha !== pin.headSha ||
+        JSON.stringify(command.selection) !== JSON.stringify(pin.selection))
+      throw new Error("Harness admission or start artifact changed");
+    this.fingerprint = "opening";
+    const abort = () => this.fence();
+    input.signal.addEventListener("abort", abort, { once: true });
+    try {
+      this.fingerprint = await fingerprintHarnessCommand(command);
+      await pin.assertActive();
+      await this.connect(input.signal);
+      await pin.assertActive();
+      input.signal.throwIfAborted();
+      const result = await this.request({
+        type: "request",
+        requestId: crypto.randomUUID(),
+        operation: "open",
+        executionLease: HarnessOpeningCloudLeaseSchema.parse(this.openingLease),
+        command,
+      });
+      if (result.operation !== "open" || result.value.instanceId !== pin.selection.instanceId ||
+          result.value.runAttemptId !== this.scope.runAttemptId)
+        throw new Error("Harness service open correlation mismatch");
+      this.opened = result.value;
+      return result.value;
+    } catch (error) {
+      this.fence();
+      throw error;
+    } finally {
+      input.signal.removeEventListener("abort", abort);
+    }
   }
   async execute(
     input: Parameters<DelegatedHarnessPort["execute"]>[0],
   ): Promise<void> {
+    const command = HarnessStartCommandSchema.parse(input.command);
+    if (!this.pin || !this.opened || JSON.stringify(this.opened) !== JSON.stringify(input.session) ||
+        await fingerprintHarnessCommand(command) !== this.fingerprint)
+      throw new Error("Harness dispatch binding mismatch");
+    this.fingerprint = undefined;
+    await this.pin.assertActive();
     this.observer = input.observe;
     await this.runObserved(
       {
         type: "request",
         requestId: crypto.randomUUID(),
         operation: "execute",
-        command: input.command,
+        command,
         session: input.session,
       },
       input.signal,
@@ -158,7 +210,9 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
     const abort = () => this.fence();
     signal.addEventListener("abort", abort, { once: true });
     try {
-      await this.request(request);
+      const result = await this.request(request);
+      if (result.operation !== request.operation)
+        throw new Error("Harness service execution correlation mismatch");
       await this.queue;
     } finally {
       signal.removeEventListener("abort", abort);
@@ -173,6 +227,11 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
       throw new Error("Harness service requires the canonical checkout lease");
     const session = await this.executionSession.acquire();
     signal.throwIfAborted();
+    if (this.pin && (session.lease.leaseId !== this.pin.leaseId ||
+        session.lease.generation !== this.pin.generation ||
+        session.lease.sandboxId !== this.pin.sandboxId ||
+        session.lease.executionDomainDigest !== this.pin.executionDomainDigest))
+      throw new Error("Harness checkout changed");
     const response = await this.env.SECURE_API.fetch(
       `http://internal${HARNESS_SERVICE_BRIDGE_PATH}`,
       {
@@ -186,8 +245,12 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
     const socket = response.webSocket;
     if (response.status !== 101 || !socket)
       throw new Error("Harness service bridge unavailable");
-    this.socket = socket;
     socket.accept();
+    if (this.closed || signal.aborted) {
+      socket.close(1008, "Harness admission interrupted");
+      throw new Error("Harness admission interrupted");
+    }
+    this.socket = socket;
     socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") {
         this.fence();
@@ -272,6 +335,9 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
     if (frame.type === "observation") {
       if (!this.observer)
         throw new Error("Harness observation has no canonical owner");
+      if (frame.observation.session.runAttemptId !== this.scope.runAttemptId ||
+          (this.opened && JSON.stringify(frame.observation.session) !== JSON.stringify(this.opened)))
+        throw new Error("Harness observation binding mismatch");
       const ack = await this.observer(frame.observation);
       this.send({ type: "ack", deliveryId: frame.deliveryId, ack });
       return;
