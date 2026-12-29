@@ -139,6 +139,7 @@ async function scan(
     const signature = digest(JSON.stringify(page.entries));
     if (state.directoryDigest && state.directoryDigest !== signature) return stale();
     state.directoryDigest = signature;
+    let recheckPage = false;
     for (; state.index < page.entries.length; state.index++) {
       const entry = page.entries[state.index]!;
       // Validate every entry, independent of the display limit on list_files.
@@ -177,6 +178,14 @@ async function scan(
       // A growing file can invalidate both the directory receipt and the
       // remaining scan budget between listing and opening the descriptor.
       const actual = Buffer.byteLength(content);
+      // Linux can expand invalid UTF-8 into replacement characters. Never search
+      // lossy text or trust the page until its sizes have been rechecked.
+      if (actual > entry.bytes && content.includes("\uFFFD")) {
+        bytes += actual;
+        state.skipped++;
+        recheckPage = true;
+        continue;
+      }
       if (actual !== entry.bytes) return stale();
       bytes += actual;
       if (content.includes("\0")) {
@@ -199,6 +208,9 @@ async function scan(
       state.line = 0;
       state.fileDigest = undefined;
     }
+    // A paused scan already checks this digest on resume. For a completed page,
+    // repeat just the listing within the page budget, retaining the end index.
+    if (recheckPage) continue scan;
     state.index = 0;
     state.directoryDigest = undefined;
     pending.shift();
