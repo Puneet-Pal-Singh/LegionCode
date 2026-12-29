@@ -210,7 +210,11 @@ export async function changeCloudEnvironment(
       if (change.action === "build") {
         if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before building.");
         if (draft.access?.ssh && !env.CLOUD_SSH_GATEWAY) throw conflict("SSH requires a configured gateway. Disable SSH before building on this host.");
+        if (change.verifiedStartInstructions !== undefined && (!change.expectedRevisions || existing.published))
+          throw conflict("Start instructions require a pinned setup draft.");
         const snapshot = await buildEnvironment(env, userId, draft, branch, change.expectedRevisions);
+        // Only attach startup guidance once the installer and fresh restore succeeded.
+        if (change.verifiedStartInstructions !== undefined) draft.startInstructions = change.verifiedStartInstructions;
         candidate = archivePrefix(userId) + snapshot.id + ".tar.zst";
         existing.prepared = { ...snapshot, access: draft.access, startInstructions: draft.startInstructions };
       } else if (change.action === "publish") {

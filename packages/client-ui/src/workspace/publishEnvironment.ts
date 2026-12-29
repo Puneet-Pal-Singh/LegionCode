@@ -17,7 +17,8 @@ export async function publishEnvironment(
   let id = change.id;
   if (dirty || !id) {
     current = await client.updateHostedWorkspaceConfiguration({
-      workspaceId, expectedVersion: config.version, patch: { environmentChange: change },
+      workspaceId, expectedVersion: config.version, patch: { environmentChange: expectedRevisions
+        ? { ...change, draft: { ...change.draft, startInstructions: "" } } : change },
     });
     id ??= current.catalog?.environments.find(item => !before.environments.some(old => old.id === item.id))?.id;
   }
@@ -29,13 +30,15 @@ export async function publishEnvironment(
     client.updateHostedWorkspaceConfiguration({
       workspaceId: target.workspaceId, expectedVersion: base.version,
       patch: { environmentChange: { action, id: saved.id, revision: base.catalog!.revision,
-        ...(action === "build" && expectedRevisions && { expectedRevisions: [...expectedRevisions] }) } },
+        ...(action === "build" && expectedRevisions && { expectedRevisions: [...expectedRevisions],
+          verifiedStartInstructions: change.draft.startInstructions }) } },
     });
   progress("build", current, id);
   const built = await update("build", target.config);
   const prepared = built.catalog?.environments.find(item => item.id === id)?.prepared;
   if (!prepared || built.workspaceId !== target.workspaceId) throw new Error("Missing verified checkout");
-  if (expectedRevisions && (prepared.repositories.length !== expectedRevisions.length ||
+  if (expectedRevisions && (prepared.startInstructions !== change.draft.startInstructions ||
+      prepared.repositories.length !== expectedRevisions.length ||
       prepared.repositories.some((repo, i) => repo.commit !== expectedRevisions[i]))) {
     throw new Error("Setup revisions changed");
   }
