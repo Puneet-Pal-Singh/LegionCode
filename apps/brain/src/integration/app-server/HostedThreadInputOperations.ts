@@ -1,3 +1,4 @@
+import { planHarnessTransition } from "@repo/harness-core/client";
 import { assertHostedChatEnvironment } from "../../services/chat/ChatExecutionStrategy";
 import {
   ResumeTurnReceiptSchema,
@@ -50,6 +51,8 @@ export function composeHostedThreadInputOperations(request: Request, env: Env, u
     repository,
     authorize: (identity) => resolveThreadScope(env, userId, identity),
     validateConfiguration: (configuration) => {
+      if (configuration.harnessSelection?.selection && configuration.providerId)
+        throw operationError(409, "conflict", "Choose one writer for queued input.", "HARNESS_SELECTION_CHANGED");
       assertHostedChatEnvironment(configuration.harnessSelection, env.APP_SERVER_ENVIRONMENT_ID, correlationId);
     },
     prepareMedia: async ({ scope, inputId, clientInputId, mediaRevision, images }) => ({
@@ -90,7 +93,7 @@ export function composeHostedThreadInputOperations(request: Request, env: Env, u
 
 async function assertSteeringTarget(input: {
   request: Request; env: Env; scope: ThreadInputScope;
-  target: { expectedTurnId: string; expectedRunAttemptId: string }; hasImages: boolean;
+  target: { expectedTurnId: string; expectedRunAttemptId: string; queued?: StoredThreadInput["configuration"] }; hasImages: boolean;
   operation: "turn.steer" | "thread.input.steer"; correlationId: string;
 }) {
   const { request, env, scope, target, hasImages, operation, correlationId } = input;
@@ -102,6 +105,12 @@ async function assertSteeringTarget(input: {
       throw operationError(409, "conflict", "The selected turn is no longer active.", "TURN_NOT_ACTIVE");
     return ThreadInputReceiptSchema.parse({ status: "conflict", code: "turn_not_active", message: "The selected turn is no longer active." }) as Extract<import("@repo/platform-protocol").ThreadInputReceipt, { status: "conflict" }>;
   }
+  if (target.queued && planHarnessTransition({
+    harnessSelection: admission.harnessSelection,
+    providerId: admission.nativeProviderBinding?.providerId,
+    modelId: admission.nativeProviderBinding?.modelId,
+  }, target.queued, "hosted", "steer") !== "reuse")
+    return { status: "conflict", code: "target_superseded", message: "Keep this input queued for its original model." } as const;
   const runtimeScope = await resolveExecutionScope(request, env, admission.runId, correlationId);
   if (runtimeScope.userId !== scope.userId || runtimeScope.workspaceId !== scope.workspaceId) {
     if (operation === "thread.input.steer")

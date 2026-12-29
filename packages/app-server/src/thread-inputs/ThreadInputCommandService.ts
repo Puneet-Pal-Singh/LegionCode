@@ -113,7 +113,7 @@ export class ThreadInputCommandService {
       return conflict("target_superseded", "This input is already bound to a different turn attempt.");
     if (isDeliveryReceipt(item.receipt)) return { statusCode: 200, result: item.receipt };
     if (item.receipt?.status === "conflict") return { statusCode: 409, result: item.receipt };
-    const targetConflict = await this.ports.assertSteeringTarget(scope, command, item.mediaRefs.length > 0, "thread.input.steer");
+    const targetConflict = await this.ports.assertSteeringTarget(scope, { ...command, queued: item.configuration }, item.mediaRefs.length > 0, "thread.input.steer");
     if (targetConflict) return { statusCode: 409, result: targetConflict };
     await this.ports.authorize(command);
     if (item.delivery === "queue") {
