@@ -79,12 +79,15 @@ export function useSetupReply() {
   const format = (content: string) => {
     if (!setupInstallers(content, draft.repositories.length)) return content;
     const inspection = content.slice(0, content.toLowerCase().lastIndexOf("setup:")).replace(/[*`\s]+$/, "");
-    const report = setupChecks(draft);
     const published = !failed && isPublished(entry);
     const snapshot = published ? entry.snapshot : entry.prepared;
     const revisions = setup.revisions;
     const verified = revisions && snapshot && snapshot.repositories.length === revisions.length &&
       snapshot.repositories.every((repo, i) => repo.commit === revisions[i] && repo.id === draft.repositories[i]?.id);
+    // A previous installer format may have been retired. Keep its verified
+    // snapshot visible without interpreting old or user-edited shell text.
+    const report = setupChecks(draft) ?? (published && verified && draft.installScript
+      ? { commands: undefined, checks: [["Saved install script"]] } : undefined);
     const building = setup.phase === "build";
     if (failed || !report || revisions?.length !== draft.repositories.length || (!building && !verified)) {
       return inspection || "Repository inspection complete.";

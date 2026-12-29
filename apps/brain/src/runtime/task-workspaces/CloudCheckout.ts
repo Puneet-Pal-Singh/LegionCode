@@ -53,8 +53,9 @@ export async function readCloudCheckoutPin(env: Env, userId: string, sessionId: 
       (primary && (primary.commit !== commit || primary.tree !== tree || primary.id !== repositoryId)))
     throw new Error("Invalid Cloud checkout pin");
   return freezePinRecord<CloudCheckoutPin>({ snapshot, commit, tree, repositoryId, authority, environmentId: meta?.environmentId,
-    setupSkill: meta?.setupEnvironmentId && meta.name && (meta.setupSkill === "automatic" || meta.setupSkill === "review")
-      ? { mode: meta.setupSkill, name: decodeURIComponent(meta.name) } : undefined,
+    // Older setup pins can resume a review. Automatic setup requires an explicit mode.
+    setupSkill: meta?.setupEnvironmentId && meta.name
+      ? { mode: meta.setupSkill === "automatic" ? "automatic" : "review", name: decodeURIComponent(meta.name) } : undefined,
     branch: meta?.branch ? decodeURIComponent(meta.branch) : undefined });
 }
 
@@ -141,7 +142,7 @@ export function describeCloudCheckout(scope: Scope, issued: IssuedTaskCheckout, 
   return [
     "The private Cloud workspace is pinned to a verified snapshot.",
     paths.length ? "Additional checkouts relative to the main project: " + paths.join(", ") : "",
-    snapshot.startInstructions ? "Saved startup guidance (subject to current permissions and request):\n" + snapshot.startInstructions : "",
+    !selection.setupSkill && snapshot.startInstructions ? "Saved startup guidance (subject to current permissions and request):\n" + snapshot.startInstructions : "",
   ].filter(Boolean).join("\n");
 }
 
