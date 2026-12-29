@@ -2,6 +2,7 @@ import { useThreadNavigation } from "../../navigation/ThreadNavigation.js";
 import { hasDeliveredAnswer } from "../workflow/workflowPresentation.js";
 import { useSummaryConversation } from "../../workspace/SummaryContent.js";
 import { TeamActivity } from "../../harness/team/TeamActivity.js";
+import { useHostedReviewDelivery } from "../hosted/useHostedReviewDelivery.js";
 import { HandoffHistory, readHandoffHistory } from "../../harness/handoffHistory.js";
 import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
 import { useDevicePreference } from "../../settings/devicePreferences.js";
@@ -151,6 +152,10 @@ export const ChatInterfaceView = forwardRef<
   }, [props.chatEntries, props.hydrationStatus]);
   const navigation = useThreadNavigation();
   const { sidebarChatId, hydrationStatus, chatEntries } = props;
+  useHostedReviewDelivery(sidebarChatId, props.threadId, props.lifecycleProjection?.terminal?.eventId,
+    !props.pendingWorkflow && !props.canStopPendingTurn && !props.outgoingMessage &&
+      (!props.lifecycleProjection || !!props.lifecycleProjection.terminal) &&
+      (hydrationStatus === "readable" || hydrationStatus === "empty"), props.retryHydration);
   useEffect(() => {
     if (!navigation || !sidebarChatId || hydrationStatus === "loading") return;
     const replies = navigation.replies;
