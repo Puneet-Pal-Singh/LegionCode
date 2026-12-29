@@ -1,5 +1,5 @@
 import { userIdFromExternalId } from "@repo/platform-protocol";
-import { CommitDetailSchema, ReviewedGitRequestSchema, ReviewedGitReceiptSchema, REVIEW_PAGE_SIZE,
+import { CommitDetailSchema, ReviewedGitRequestSchema, ReviewedGitReceiptSchema, ReviewedGitRefusalSchema, REVIEW_PAGE_SIZE,
   displayCommitReview, acknowledgeCommitReview, type ReviewedGitPort, type CommitReview } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "../../runtime/task-workspaces/TaskCheckoutIssuer";
@@ -113,7 +113,11 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
       const request = (kind: "publish" | "receipt") =>
         send(review.toolCallId, review.approvalId, intent, { kind, decidedBy, acknowledgment }, signal);
       try {
-        return ReviewedGitReceiptSchema.parse(await request("publish"));
+        const result = await request("publish");
+        const refusal = ReviewedGitRefusalSchema.safeParse(result);
+        if (refusal.success && refusal.data.acknowledgment === acknowledgment &&
+            !signal?.aborted && !attempt?.aborted) return refusal.data;
+        return ReviewedGitReceiptSchema.parse(result);
       } catch {
         // A lost response can only trigger a read of the original receipt.
         return ReviewedGitReceiptSchema.parse(await request("receipt"));

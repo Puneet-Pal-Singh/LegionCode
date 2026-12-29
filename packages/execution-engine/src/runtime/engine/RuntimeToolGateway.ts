@@ -37,6 +37,7 @@ export type RuntimeToolExecutionResult =
         | "invalid_tool_input"
         | "invalid_workspace_path"
         | "workspace_escape_denied"
+        | "git_review_refused"
         | "executor_failed";
       readonly retryable: boolean;
       readonly failure?: ProtocolError;
@@ -48,6 +49,9 @@ export type RuntimeToolExecutionResult =
 export function classifyToolFailure(
   result: Extract<RuntimeToolExecutionResult, { kind: "failed" }>,
 ): Extract<WorkerToolResult, { kind: "failed" }> {
+  if (result.code === "git_review_refused" && result.failure) {
+    return { kind: "failed", disposition: "recoverable", failure: result.failure };
+  }
   if (result.code !== "executor_failed") {
     const code = result.code === "workspace_escape_denied" ? "path_denied"
       : result.code === "tool_unavailable" || result.code === "tool_not_registered"
@@ -177,6 +181,13 @@ export class RuntimeToolGateway {
             try {
               const receipt = await this.input.reviewedGit.publish(review.data, payload, approval.decidedBy,
                 approval.reason, input.signal);
+              if ("kind" in receipt) {
+                if (receipt.kind !== "not_dispatched" || receipt.acknowledgment !== approval.reason)
+                  throw new Error("Commit refusal does not match the review");
+                return { metadata: { success: false, runtimeFailure: toPublicProtocolError({
+                  code: "command_failed", retryable: false, details: { reason: "git_review_unavailable" },
+                }) } };
+              }
               return { output: "Committed " + receipt.commitSha, metadata: { success: true, ...receipt } };
             } catch {
               return { metadata: { success: false, runtimeFailure: toPublicProtocolError({
@@ -253,7 +264,8 @@ export class RuntimeToolGateway {
         }
         return this.failure(
           input.taskId,
-          "executor_failed",
+          input.toolName === "git_commit" && runtimeFailure?.details?.reason === "git_review_unavailable"
+            ? "git_review_refused" : "executor_failed",
           runtimeFailure?.message ?? result.output,
           runtimeFailure?.retryable ?? isRetryable(result.metadata),
           runtimeFailure ?? undefined,

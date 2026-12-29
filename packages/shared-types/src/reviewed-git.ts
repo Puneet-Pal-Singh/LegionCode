@@ -91,6 +91,10 @@ export const ReviewedGitRequestSchema = z.object({
 }).strict();
 export type ReviewedGitRequest = z.infer<typeof ReviewedGitRequestSchema>;
 export const ReviewedGitReceiptSchema = z.object({ commitSha: oid, branchName: field }).strict();
+export const ReviewedGitRefusalSchema = z.object({
+  kind: z.literal("not_dispatched"),
+  acknowledgment: z.string().regex(/^git_commit:[a-f0-9]{64}$/),
+}).strict();
 
 // Lookup carries no intent or approval and cannot be converted into a publication.
 export const HostedReceiptLookupSchema = ReviewedGitRequestSchema.omit({ intent: true, action: true }).extend({
@@ -128,5 +132,5 @@ export interface ReviewedGitPort {
   discard(approvalId: string): void;
   prepare(toolCallId: string, approvalId: string, intent: unknown): Promise<CommitReview>;
   publish(review: CommitReview, intent: unknown, decidedBy: string, acknowledgment: string,
-    signal?: AbortSignal): Promise<z.infer<typeof ReviewedGitReceiptSchema>>;
+    signal?: AbortSignal): Promise<z.infer<typeof ReviewedGitReceiptSchema> | z.infer<typeof ReviewedGitRefusalSchema>>;
 }
