@@ -260,13 +260,15 @@ static int run_private_transaction(const char *path, int common_directory_fd) {
       char candidate[MAX_PATH_BYTES + 1];
       if (tx_string(candidate, MAX_PATH_BYTES)) { result = fail(1, "Invalid private executable inspection path"); break; }
       unsigned char answer[2] = {'H', (unsigned char)tx_executable(&state, candidate)};
-      if (write_exact(1, answer, 2)) break; continue;
+      if (write_exact(1, answer, 2)) break;
+      continue;
     }
     if (command == 'K') {
       char candidate[MAX_PATH_BYTES + 1];
       if (tx_string(candidate, MAX_PATH_BYTES)) { result = fail(1, "Invalid private entry inspection path"); break; }
       unsigned char answer[2] = {'K', (unsigned char)tx_entry(&state, candidate)};
-      if (write_exact(1, answer, 2)) break; continue;
+      if (write_exact(1, answer, 2)) break;
+      continue;
     }
     if (command == 'A') {
       result = tx_cleanup(&state, 1) ? fail(3, "Private transaction abort cleanup failed") : (write_exact(1, "A", 1) ? 1 : 0); break;
