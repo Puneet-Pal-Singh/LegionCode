@@ -1,5 +1,8 @@
 import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
-import type { HarnessTeamRead, HarnessTeamRequest, HarnessTeamResponse } from "@repo/platform-protocol";
+import type {
+  HarnessTeamRead, HarnessTeamRequest, HarnessTeamResponse,
+  HarnessTeamSnapshotRequest, HarnessTeamSnapshot, HarnessTeamDetailRequest, HarnessTeamDetail,
+} from "@repo/platform-protocol";
 import { decideHarnessTransition } from "@repo/harness-core/client";
 import { HarnessSelectionResponseSchema, type HarnessSelectRequest } from "@repo/platform-protocol";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
@@ -80,6 +83,8 @@ import type { EditArtifactDiffResponse, PromptArtifactReviewSource } from "@repo
 export type AppServerComposition = {
   localSkills?: (params: LocalSkillsParams) => Promise<LocalSkillsResult>;
   harnessTeam?: {
+    snapshot?(input: HarnessTeamSnapshotRequest): Promise<HarnessTeamSnapshot>;
+    detail?(input: HarnessTeamDetailRequest): Promise<HarnessTeamDetail>;
     read(scope: HarnessTeamRead): Promise<HarnessTeamResponse>;
     command(input: HarnessTeamRequest): Promise<HarnessTeamResponse>;
   };
@@ -477,9 +482,12 @@ async function dispatch(
     case "harness/team/command": {
       if (composition.environment !== "hosted" || !composition.harnessTeam)
         throw new AppServerOperationError(503, "server_unavailable", "Hosted harness teams are unavailable", undefined, false);
-      return request.method === "harness/team/read"
-        ? composition.harnessTeam.read(request.params)
-        : composition.harnessTeam.command(request.params);
+      const team = composition.harnessTeam;
+      if (request.method === "harness/team/command") return team.command(request.params);
+      if (!("view" in request.params)) return team.read(request.params);
+      if (request.params.view === "snapshot" && team.snapshot) return team.snapshot(request.params);
+      if (request.params.view === "detail" && team.detail) return team.detail(request.params);
+      throw new AppServerOperationError(503, "server_unavailable", "Team view unavailable", undefined, false);
     }
     case "harness/generate": {
       if (composition.environment !== "hosted" || !composition.harnessOperations?.generate)

@@ -4,7 +4,7 @@ import {
   createTurnId, createRunAttemptId,
   type ChatRequestBody, type HostedChatSubmissionResult, type HarnessNextSelection,
   type HarnessSelection, type Thread, type TurnId, type Run, type LeaseId,
-  type SubmitLifecycleApprovalRequest, type LifecycleEvent, type InterruptTurnResponse,
+  type SubmitLifecycleApprovalRequest, type SubmitUserInputResponseRequest, type LifecycleEvent, type InterruptTurnResponse,
   type GetTurnDiffRequest, type GetTurnDiffResponse, type TurnDiffPayload,
 } from "@repo/platform-protocol";
 import { TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
@@ -14,6 +14,7 @@ import { RuntimeKernel, RuntimeKernelError, RuntimeLifecycleCoordinator,
 import type { HarnessExecutionPort, HarnessInstanceScope, createHarnessHost } from "@repo/harness-core/server";
 import { LocalTurnStartParamsSchema, type LocalTurnStartParams, type LocalTurnInterruptParams } from "@legioncode/app-server/protocol";
 import { z } from "zod";
+import { LocalApprovalService } from "../local-approvals.js";
 import { AppServerOperationError } from "../server.js";
 import type { LocalThreadService } from "../local-threads.js";
 import type { LocalWorkspaceService } from "../local-workspace.js";
@@ -39,6 +40,7 @@ export interface LocalHarnessRuntimeBinding {
    * Preparation must not start a provider.
    */
   prepare(input: { readonly admission: TurnAdmission; readonly selection: HarnessSelection;
+    readonly physical: Awaited<ReturnType<LocalWorkspaceLease["acquireWriter"]>>;
     readonly grant: StoredLocalWorkspaceGrant; readonly leaseId: LeaseId; readonly signal: AbortSignal }): Promise<{
       readonly leaseId: LeaseId;
       readonly dependencies: Omit<RuntimeKernelDependencies, "lifecycleEvents" | "delegated">;
@@ -70,6 +72,9 @@ interface ActiveExecution {
 /** Local admission and task composition; the kernel is the sole lifecycle/approval/artifact owner. */
 export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = LocalHarnessRuntimeBinding> {
   private readonly active = new Map<TurnId, ActiveExecution>();
+  private stopping = false;
+  private readonly admissions = new Set<Promise<TurnAdmission>>();
+  private readonly approvals: LocalApprovalService;
   private startup: Promise<void> | undefined;
   constructor(private readonly options: {
     readonly persistence: LocalPersistence;
@@ -84,13 +89,38 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
     readonly composeRuntime: (binding: Binding,
       prepared: Awaited<ReturnType<LocalHarnessRuntimeBinding["prepare"]>>,
       selection: HarnessSelection) => RuntimeKernel;
-  }) {}
+  }) {
+    this.approvals = new LocalApprovalService({
+      lifecycleEvents: options.persistence.lifecycleEvents,
+      threads: options.threads,
+      resolveApproval: async (turnId, approvalId, resolution) => {
+        const execution = this.active.get(turnId);
+        if (!execution?.runtime || execution.controller.signal.aborted ||
+            execution.admission.run.userId !== resolution.decidedBy)
+          throw new AppServerOperationError(409, "conflict", "Local approval has no live runtime owner");
+        await execution.runtime.resolveApproval(turnId, approvalId, resolution);
+      },
+    });
+  }
 
   initialize(): Promise<void> {
     return this.startup ??= reconcileLocalHarnessRestart(this.options.persistence);
   }
 
   async startTurn(params: LocalTurnStartParams, captured?: NonNullable<ChatRequestBody["harnessSelection"]>): Promise<TurnAdmission> {
+    this.assertAccepting();
+    const pending = this.admit(params, captured);
+    this.admissions.add(pending);
+    try { return await pending; }
+    finally { this.admissions.delete(pending); }
+  }
+
+  private assertAccepting(): void {
+    if (this.stopping) throw new AppServerOperationError(503, "server_unavailable",
+      "Local runtime is shutting down", "local_runtime_stopping", false);
+  }
+
+  private async admit(params: LocalTurnStartParams, captured: ChatRequestBody["harnessSelection"]): Promise<TurnAdmission> {
     await this.initialize();
     params = LocalTurnStartParamsSchema.parse(params);
     captured ??= params.harnessSelection;
@@ -131,10 +161,12 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
         policyId: binding.permissionProfileId, policyRevision: binding.policyRevision, billingSource: binding.billingSource });
       // Revalidate after protected metadata resolution; writer independently validates Thread ownership.
       await this.authorizeThread(thread.id, thread.workspaceId);
+      this.assertAccepting();
       const stored = await this.options.leases.admit(admission);
       if (!stored.newlyAdmitted) return stored.admission;
       const execution: ActiveExecution = { admission: stored.admission, controller: new AbortController() };
       this.active.set(admission.turn.id, execution); // Immediate Stop owns this before preparation yields.
+      if (this.stopping) execution.controller.abort();
       execution.task = this.run(execution, binding, selection, grant);
       void execution.task.catch(() => undefined); // Failures are canonical events/recovery, never raw secret-bearing logs.
       return stored.admission;
@@ -199,34 +231,41 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
     }
     return { runId: params.runId, accepted: true, status: "interrupt_requested" };
   }
-  async submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent> {
-    if (params.backend && params.backend !== "execution-engine-v1") throw new AppServerOperationError(400, "invalid_request", "Hosted execution backends are unavailable locally");
-    const admission = await this.getTurn(params.turnId);
-    if (params.decidedBy !== null && params.decidedBy !== admission.run.userId) throw new AppServerOperationError(403, "unauthorized", "Approval actor does not own the local turn");
-    const runtime = this.active.get(params.turnId)?.runtime;
-    if (!runtime) throw new AppServerOperationError(409, "server_unavailable", "Local approval has no live runtime owner");
-    await runtime.resolveApproval(params.turnId, params.approvalId, {
-      decision: params.decision, decidedBy: admission.run.userId, reason: params.reason, grantScope: params.grantScope === "matching_in_chat" ? params.grantScope : undefined,
-    });
-    let afterSequence: number | null = null;
-    for (let page = 0; page < 100; page += 1) {
-      const replay = await this.options.persistence.lifecycleEvents.replay({ turnId: params.turnId, afterSequence, limit: 1000 });
-      const event = replay.events.find((value) => value.type === "approval.decided" && value.approvalId === params.approvalId);
-      if (event) return event;
-      if (replay.nextSequence === null || replay.nextSequence === afterSequence) break;
-      afterSequence = replay.nextSequence;
-    }
-    throw new AppServerOperationError(503, "server_unavailable", "Canonical approval decision could not be read");
+  questionOwner(turnId: TurnId, runAttemptId: TurnAdmission["runAttemptId"]) {
+    const execution = this.active.get(turnId);
+    const runtime = execution?.runtime;
+    if (!execution || !runtime || execution.admission.runAttemptId !== runAttemptId) return undefined;
+    return async (input: SubmitUserInputResponseRequest) => {
+      if (input.turnId !== turnId || input.respondedBy !== execution.admission.run.userId ||
+          this.active.get(turnId) !== execution || execution.controller.signal.aborted)
+        throw new AppServerOperationError(409, "conflict", "Local question owner changed");
+      await runtime.respondUserInput(input);
+    };
   }
-  get hasActiveExecutions(): boolean { return this.active.size > 0; }
+
+  async submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent> {
+    const admission = await this.getTurn(params.turnId);
+    if (params.grantScope && params.grantScope !== "once")
+      throw new AppServerOperationError(400, "invalid_request", "Local harness approvals are single-use");
+    return this.approvals.submitLifecycleApproval({
+      ...params, decidedBy: params.decidedBy ?? admission.run.userId,
+    });
+  }
+  get hasActiveExecutions(): boolean { return this.admissions.size > 0 || this.active.size > 0; }
   hasExecutionOwner(turnId: TurnId): boolean { return this.active.has(turnId); }
   async shutdown(): Promise<void> {
+    this.stopping = true;
     for (const execution of this.active.values()) execution.controller.abort();
-    await Promise.all([...this.active.values()].map((execution) => execution.task));
+    // An admission already inside the SQLite writer must publish and settle as
+    // interrupted. Joining preparation first prevents losing its execution.
+    await Promise.allSettled(this.admissions);
+    await Promise.allSettled([...this.active.values()].map((execution) => execution.task));
+    if (this.active.size) throw new AppServerOperationError(503, "server_unavailable",
+      "Local harness cleanup remains unconfirmed", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
   }
 
   private async run(execution: ActiveExecution, binding: Binding,
-    selection: HarnessSelection, grant: StoredLocalWorkspaceGrant): Promise<void> {
+    selection: HarnessSelection, grant: Awaited<ReturnType<LocalWorkspaceService["requireExecutionGrant"]>>): Promise<void> {
     let prepared: Awaited<ReturnType<LocalHarnessRuntimeBinding["prepare"]>> | undefined;
     try {
       const frozen = await this.options.persistence.harnessBindings.freezeAndClaim({
@@ -238,11 +277,15 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       if (frozen.status !== "claimed") throw new AppServerOperationError(409, "server_unavailable",
         "Local harness execution was already claimed or requires recovery", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
       const leaseId = this.options.leases.leaseId(execution.admission);
-      prepared = await binding.prepare({ admission: execution.admission, selection, grant, leaseId, signal: execution.controller.signal });
+      execution.controller.signal.throwIfAborted();
+      const physical = await this.options.leases.acquireWriter(execution.admission, grant);
+      const signal = AbortSignal.any([execution.controller.signal, physical.root.signal, physical.writer.signal]);
+      signal.throwIfAborted();
+      prepared = await binding.prepare({ admission: execution.admission, selection, grant, leaseId, physical, signal });
       if (prepared.leaseId !== leaseId) throw new Error("Prepared runtime returned a different local checkout lease");
-      if (execution.controller.signal.aborted) throw new DOMException("Local turn stopped before runtime start", "AbortError");
+      signal.throwIfAborted();
       const dependencies = { ...prepared.dependencies,
-        signal: prepared.dependencies.signal ? AbortSignal.any([prepared.dependencies.signal, execution.controller.signal]) : execution.controller.signal };
+        signal: prepared.dependencies.signal ? AbortSignal.any([prepared.dependencies.signal, signal]) : signal };
       execution.runtime = this.options.composeRuntime(binding, { ...prepared, dependencies }, selection);
       const history = await this.options.persistence.lifecycleEvents.replay({
         turnId: execution.admission.turn.id, afterSequence: null, limit: 1,

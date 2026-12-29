@@ -2,7 +2,11 @@ import type { LocalWorkspaceGitComparisonRefsResult } from "@legioncode/app-serv
 import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse, type HarnessModelsRequest, type HarnessModelsResponse, type HarnessSelectionReadRequest, type HarnessSelectionResponse, type HarnessSelectRequest } from "@repo/platform-protocol";
-import { HarnessTeamReadSchema, HarnessTeamRequestSchema, type HarnessTeamRead, type HarnessTeamRequest, type HarnessTeamResponse } from "@repo/platform-protocol";
+import {
+  HarnessTeamReadSchema, HarnessTeamRequestSchema, type HarnessTeamRead, type HarnessTeamRequest, type HarnessTeamResponse,
+  HarnessTeamSnapshotRequestSchema, HarnessTeamDetailRequestSchema,
+  type HarnessTeamSnapshotRequest, type HarnessTeamSnapshot, type HarnessTeamDetailRequest, type HarnessTeamDetail,
+} from "@repo/platform-protocol";
 import { HarnessGenerateRequestSchema, type HarnessGenerateRequest, type HarnessGenerateResponse } from "@repo/platform-protocol";
 import { HarnessOpenCodeGoQuotaRequestSchema, type HarnessOpenCodeGoQuotaRequest, type HarnessOpenCodeGoQuotaResponse } from "@repo/platform-protocol";
 import { InspectionParamsSchema, CheckoutListFilesParamsSchema, CheckoutReadParamsSchema } from "@legioncode/app-server/protocol";
@@ -238,6 +242,8 @@ export type AppServerClient = {
   checkOpenCodeGoQuota?(params: HarnessOpenCodeGoQuotaRequest, signal?: AbortSignal): Promise<HarnessOpenCodeGoQuotaResponse>;
   setupHarness(params: HarnessSetupRequest): Promise<HarnessSetupResponse>;
   getHarnessStatus(params: HarnessStatusRequest): Promise<HarnessStatusResponse>;
+  readHarnessTeamSnapshot?(input: HarnessTeamSnapshotRequest, signal?: AbortSignal): Promise<HarnessTeamSnapshot>;
+  readHarnessTeamDetail?(input: HarnessTeamDetailRequest, signal?: AbortSignal): Promise<HarnessTeamDetail>;
   readHarnessTeam?(scope: HarnessTeamRead, signal?: AbortSignal): Promise<HarnessTeamResponse>;
   commandHarnessTeam?(input: HarnessTeamRequest, signal?: AbortSignal): Promise<HarnessTeamResponse>;
   generateHarnessText?(params: HarnessGenerateRequest, signal?: AbortSignal): Promise<HarnessGenerateResponse>;
@@ -405,9 +411,34 @@ export function createAppServerClient(
     },
     setupHarness: (params) => request(options, { method: "harness/setup", params: HarnessSetupRequestSchema.parse(params) }, AppServerResultSchemas["harness/setup"]),
     getHarnessStatus: (params) => request(options, { method: "harness/status", params: HarnessStatusRequestSchema.parse(params) }, AppServerResultSchemas["harness/status"]),
-    readHarnessTeam: (scope, signal) => request(options, {
-      method: "harness/team/read", params: HarnessTeamReadSchema.parse(scope),
-    }, AppServerResultSchemas["harness/team/read"], signal),
+    readHarnessTeam: async (scope, signal) => {
+      const result = await readTeam(options, HarnessTeamReadSchema.parse(scope), signal);
+      if ("view" in result) throw invalidResponse("harness/team/read", "Expected team history");
+      return result;
+    },
+    readHarnessTeamSnapshot: async (input, signal) => {
+      const params = HarnessTeamSnapshotRequestSchema.parse(input);
+      const result = await readTeam(options, params, signal);
+      if (!("view" in result) || result.view !== "snapshot")
+        throw invalidResponse("harness/team/read", "Expected team snapshot");
+      const offset = result.reset ? 0 : params.cursor?.offset ?? 0;
+      const next = result.nextCursor;
+      if ((result.reset && !params.cursor) ||
+          (!result.reset && params.cursor && params.cursor.revision !== result.revision) ||
+          (params.limit && result.runs.length > params.limit) ||
+          (next && (!result.runs.length || next.revision !== result.revision ||
+            next.offset !== offset + result.runs.length)))
+        throw invalidResponse("harness/team/read", "Invalid team page");
+      return result;
+    },
+    readHarnessTeamDetail: async (input, signal) => {
+      const params = HarnessTeamDetailRequestSchema.parse(input);
+      const result = await readTeam(options, params, signal);
+      if (!("view" in result) || result.view !== "detail" || result.runs.length !== params.runIds.length ||
+          result.runs.some(({ run }, index) => run.id !== params.runIds[index]))
+        throw invalidResponse("harness/team/read", "Team detail changed");
+      return result;
+    },
     commandHarnessTeam: (input, signal) => request(options, {
       method: "harness/team/command", params: HarnessTeamRequestSchema.parse(input),
     }, AppServerResultSchemas["harness/team/command"], signal),
@@ -981,6 +1012,19 @@ async function requestGitMutation<Schema extends z.ZodTypeAny>(
       metadata.success ? metadata.data : undefined,
     );
   }
+}
+
+async function readTeam(
+  options: AppServerClientOptions,
+  params: HarnessTeamRead | HarnessTeamSnapshotRequest | HarnessTeamDetailRequest,
+  signal?: AbortSignal,
+) {
+  const method = "harness/team/read";
+  const result = await request(options, { method, params }, AppServerResultSchemas[method], signal);
+  if ("view" in result && (result.workspaceId !== params.workspaceId ||
+      result.environmentId !== params.environmentId || result.sessionId !== params.sessionId))
+    throw invalidResponse(method, "Team conversation changed");
+  return result;
 }
 
 async function request<Schema extends z.ZodTypeAny>(

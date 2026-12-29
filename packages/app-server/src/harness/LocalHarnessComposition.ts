@@ -64,6 +64,7 @@ export class LocalHarnessComposition {
       threadService: LocalThreadService;
       harnessOperations: LocalHarnessOperations;
       storageDirectory: string;
+      writerOwner?: import("../local-workspace-writer-lease.js").LocalWorkspaceWriterLeaseOwner;
     },
   ) {
     this.environmentId = persistence.environmentId;
@@ -71,7 +72,7 @@ export class LocalHarnessComposition {
     this.threadService = owners.threadService;
     this.harnessOperations = owners.harnessOperations;
     this.leases = new LocalWorkspaceLease(persistence, this.workspaceService,
-      (turnId) => this.turnService.hasExecutionOwner(turnId));
+      (turnId) => this.turnService.hasExecutionOwner(turnId), owners.writerOwner);
     this.artifacts = new LocalTurnArtifacts(persistence, owners.storageDirectory);
     this.turnService = new LocalTurnService<DriverBinding>({
       persistence, threads: this.threadService, workspace: this.workspaceService, leases: this.leases,
@@ -81,8 +82,8 @@ export class LocalHarnessComposition {
           admission, persistence: this.persistence, leases: this.leases,
           releaseAfterCanonicalSettlement: (session) => this.harnessExecution.releaseAfterCanonicalSettlement(session),
         });
-        // The exclusive workspace owner is still held here. Never reuse a prior
-        // attempt's host, policy or credential callbacks on the next admission.
+        await this.leases.releaseWriter(admission);
+        // Never reuse a prior attempt’s host, policy or credential callbacks.
         if (this.registrations.get(selection.instanceId) === selection) {
           this.registry.unregister(selection.instanceId);
           this.registrations.delete(selection.instanceId);
@@ -95,7 +96,7 @@ export class LocalHarnessComposition {
         if (input.selection.harness === "codex") {
           await this.harnessOperations.requireCodexEligibility(input.thread.workspaceId, input.selection, codexRuntime);
         }
-        if (!this.runtimeServices) throw new AppServerOperationError(503, "server_unavailable",
+        if (!this.runtimeServices || !owners.writerOwner) throw new AppServerOperationError(503, "server_unavailable",
           "The selected local harness execution is unavailable", "local_harness_execution_unavailable", false);
         const binding = await this.runtimeServices.resolveBinding(input);
         if (binding.scope.harness === "claude" && (binding.providerId !== "anthropic" ||
@@ -301,11 +302,14 @@ export class LocalHarnessComposition {
 
   private async assertLocalExecution(input: Parameters<DelegatedExecutionDependencies["assertActive"]>[0]) {
     const selection = input.selection;
+    const registered = this.registrations.get(selection.instanceId);
+    if (!registered || JSON.stringify(registered) !== JSON.stringify(HarnessSelectionSchema.parse(selection)))
+      throw new Error("Local harness registration belongs to a different attempt or account");
     const admission = await this.persistence.turnAdmissions.getByTurn(selection.turnId);
     if (!admission || admission.run.id !== selection.runId ||
         admission.run.threadId !== selection.threadId || admission.run.userId !== selection.userId ||
         admission.run.workspaceId !== selection.workspaceId || admission.run.modelId !== selection.modelId ||
-        admission.run.permissionProfileId !== selection.policyId || admission.run.executionCapability === "conversation" ||
+        admission.run.permissionProfileId !== selection.policyId || admission.run.executionCapability !== "repository" ||
         admission.runAttemptId !== selection.runAttemptId || admission.turn.id !== selection.turnId) {
       throw new Error("Harness execution does not match a canonical local Turn admission");
     }
@@ -368,13 +372,14 @@ export class LocalHarnessComposition {
           }
           await this.assertCurrentGrant(threadId, grant);
           // CORE repeats this check before dispatch, outside the ambiguous launch boundary.
-          if (command?.selection.harness === "codex") await this.leases.assertActive(command);
+          if (command) await this.leases.assertActive(command);
           return launchPolicy.assertEnforced(boundary);
         },
         launch: async (request) => {
           // A host may be prepared before its process starts. A later revoke,
           // workspace switch or grant replacement must fence that launch too.
           await this.assertCurrentGrant(threadId, grant);
+          if (command) await this.leases.assertActive(command);
           // Stop or connection revocation can fence CORE during the grant lookup.
           if (host.mutationsFenced) throw new Error("Local harness launch is fenced");
           return launchPolicy.launch(request);
