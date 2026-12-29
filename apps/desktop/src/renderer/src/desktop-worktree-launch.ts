@@ -100,9 +100,14 @@ export async function sendWorktree(input: Send): Promise<boolean> {
   }
   if (configuration.productMode !== "ask_always")
     throw new WorktreeBlocked("Select Ask Always to confirm the worktree task.");
-  await intent.claim(target(thread, grant, revision));
-  await verifyGrant(client, thread.workspaceId, grant);
-  current();
+  const restore = await intent.claim(target(thread, grant, revision));
+  try {
+    await verifyGrant(client, thread.workspaceId, grant);
+    current();
+  } catch (error) {
+    await restore();
+    throw error;
+  }
   // Never release a claim on a timeout or a missing/mismatched receipt.
   const accepted = await input.submit(task, { ...configuration, mode: "build", productMode: "ask_always", mcpTools: [] }, provider);
   if (!accepted) throw new WorktreeBlocked("Launch unconfirmed. Check this chat’s saved history before continuing.");

@@ -70,7 +70,8 @@ static inline int metadata_open_file(int base, const char *path) {
     directory = metadata_open_directory(base, *copy ? copy : "/");
   } else { name = copy; directory = dup(base); }
   if (directory < 0 || !*name || !strcmp(name, ".") || !strcmp(name, "..")) {
-    if (directory >= 0) close(directory); return -1;
+    if (directory >= 0) close(directory);
+    return -1;
   }
   int fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   if (close(directory)) { if (fd >= 0) close(fd); return -1; }

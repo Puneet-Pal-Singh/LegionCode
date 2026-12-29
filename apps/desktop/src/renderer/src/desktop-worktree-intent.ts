@@ -32,11 +32,17 @@ export async function worktreeIntent(parent: WorktreeOrigin, task: string, userI
   return {
     check: () => transact(key),
     prepare: async (target: readonly unknown[]) => transact(key, await fingerprint(target), "prepare"),
-    claim: async (target: readonly unknown[]) => transact(key, await fingerprint(target), "claim"),
+    async claim(target: readonly unknown[]) {
+      const reviewed = await fingerprint(target);
+      const claim = "claimed/" + crypto.randomUUID();
+      await transact(key, reviewed, "claim", claim);
+      // Only this claimant can restore its own unsubmitted reservation.
+      return () => transact(key, reviewed, "restore", claim);
+    },
   };
 }
 
-async function transact(key: string, target?: string, action: "check" | "prepare" | "claim" = "check") {
+async function transact(key: string, target?: string, action: "check" | "prepare" | "claim" | "restore" = "check", claim?: string) {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open("desktop-worktree-intents", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("requests");
@@ -50,13 +56,16 @@ async function transact(key: string, target?: string, action: "check" | "prepare
       const read = store.get(key);
       let reason: string | undefined;
       read.onsuccess = () => {
-        if (read.result === "claimed") {
+        if (action === "restore") {
+          if (claim && target && read.result === claim) store.put(target, key);
+          else reason = "Launch status changed. Check the linked chat before retrying.";
+        } else if (read.result === "claimed" || (typeof read.result === "string" && read.result.startsWith("claimed/"))) {
           reason = "This task may already have started. Check the worktree chat’s saved history.";
         } else if (action === "claim") {
-          if (read.result !== target) reason = "Task, worktree or model changed. Restore the reviewed command and target.";
-          else store.put("claimed", key);
+          if (!claim || !target || read.result !== target) reason = "Task, worktree or model changed. Restore the reviewed command and target.";
+          else store.put(claim, key);
         } else if (read.result !== undefined) {
-          reason = "This task already has a worktree. Open its linked chat to review it.";
+          reason = "Open the linked worktree chat. If its draft is empty, enter the same /worktree task in Build with the original model and Ask Always.";
         } else if (action === "prepare") {
           store.add(target, key);
         }
