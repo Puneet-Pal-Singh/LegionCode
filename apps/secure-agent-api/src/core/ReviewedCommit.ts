@@ -160,9 +160,11 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
     return prepared.detail;
   }
   // The request digest includes the owner, scope, lease generation and intent.
-  // Only a confirmed ordinary pre-dispatch refusal may persist this evidence.
+  // Bind locked parent refusals separately from confirmed non-dispatch.
   const refusalBinding = expectedBranch === undefined && !request.hostedOperationId && action.kind !== "cancel"
     ? await digest([binding, action.decidedBy, action.acknowledgment]) : undefined;
+  const parentBinding = refusalBinding && request.scope.root === "/home/sandbox/checkouts/" + request.checkoutId
+    ? await digest(["parent_changed", refusalBinding]) : undefined;
   const claimed = await storage.transaction(async tx => {
     const deadline = await verifySession(tx);
     const record = await tx.get<CommitRecord>(key);
@@ -206,15 +208,18 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
   });
   const { record, status } = claimed;
   if (action.kind === "cancel") return { cancelled: record.cancelled === true };
-  const refusal = () => ReviewedGitRefusalSchema.parse({
-    kind: "not_dispatched", acknowledgment: record.acknowledgment,
+  const refusal = (kind: "not_dispatched" | "parent_changed" = "not_dispatched") => ReviewedGitRefusalSchema.parse({
+    kind, acknowledgment: record.acknowledgment,
   });
   if (action.kind === "receipt") {
     if (record.consumedBy !== action.decidedBy) throw new Error("Commit unconfirmed");
     if (record.receipt && record.refusalBinding === undefined) return record.receipt;
-    if (refusalBinding && record.refusalBinding === refusalBinding && record.conflict === true &&
-        record.pendingDispatch === false && !record.cancelled && !record.lookupBinding && !record.receipt)
-      return refusal();
+    if (record.refusalBinding && record.conflict === true && record.pendingDispatch === false &&
+        !record.cancelled && !record.lookupBinding && !record.receipt) {
+      if (record.refusalBinding === refusalBinding) return refusal();
+      if (record.refusalBinding === parentBinding && record.selection.branchName === "task/" + request.checkoutId)
+        return refusal("parent_changed");
+    }
     throw new Error("Commit unconfirmed");
   }
   if (claimed.expired && !record.lookupBinding) return refusal();
@@ -243,29 +248,36 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
     });
     started = true;
   };
-  const settleRefusal = async (confirmPending = false) => {
+  const settleRefusal = async (proof?: "not_dispatched" | "parent_changed") => {
     await storage.transaction(async tx => {
       const current = await tx.get<CommitRecord>(key);
       if (!current || current.binding !== binding || current.acknowledgment !== action.acknowledgment ||
           current.consumedBy !== action.decidedBy || current.receipt)
         throw new Error("Commit unconfirmed");
-      if (confirmPending && (!current.pendingDispatch || current.cancelled || current.conflict ||
-          await verifySession(tx) < record.selection.expiresAt))
-        throw new Error("Commit unconfirmed");
+      if (proof) {
+        const deadline = await verifySession(tx);
+        if (current.pendingDispatch !== (proof === "not_dispatched") || current.cancelled || current.conflict ||
+            current.refusalBinding || current.lookupBinding || !(deadline >= record.selection.expiresAt && deadline > Date.now()) ||
+            current.selection.head !== record.selection.head || current.selection.branchName !== record.selection.branchName)
+          throw new Error("Commit unconfirmed");
+        signal?.throwIfAborted();
+      }
       if (!current.cancelled && !current.conflict)
         await tx.put(key, { ...current, pendingDispatch: false, conflict: true,
-          ...(confirmPending ? { refusalBinding } : {}) });
+          ...(proof ? { refusalBinding: proof === "parent_changed" ? parentBinding : refusalBinding } : {}) });
     });
     return { kind: "conflict" as const };
   };
   // Only this claim holder knows Git hasn't started. Once dispatched, an
   // abort alone cannot tell us whether the ref advanced.
+  const checkParent = !!parentBinding && !record.lookupBinding && record.selection.branchName === "task/" + request.checkoutId;
   let receipt: Receipt;
   try {
     signal?.throwIfAborted();
     const { commitSha, branchName } = await new DefaultGitService(executor(startDispatch)).commit({
       workspace: { runId: request.scope.runId, filesystemRoot: request.scope.root },
       paths: request.intent.files, message: request.intent.message, author: record.author,
+      ...(checkParent ? { confirmParentMismatch: true } : {}),
       expectedSelection: { ...record.selection, status },
     });
     if (!started) throw new Error("Commit dispatch unconfirmed");
@@ -278,12 +290,17 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
       const selectionRefused = error instanceof GitServiceError &&
         (error.code === "git_artifact_conflict" || error.code === "invalid_git_input");
       if (!record.lookupBinding && expectedBranch === undefined && (expiredBeforeDispatch || selectionRefused)) {
-        await settleRefusal(true);
+        await settleRefusal("not_dispatched");
         signal?.throwIfAborted();
         return refusal();
       }
       await settleRefusal();
       throw error;
+    }
+    if (checkParent && error instanceof GitServiceError && error.code === "git_commit_parent_changed") {
+      await settleRefusal("parent_changed");
+      signal?.throwIfAborted();
+      return refusal("parent_changed");
     }
     // Only a definitive pre-publication refusal permits fresh review.
     if (!record.lookupBinding || !(error instanceof GitServiceError) ||
