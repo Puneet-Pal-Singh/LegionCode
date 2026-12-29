@@ -1,3 +1,4 @@
+import type { SqlClient } from "@repo/persistence";
 import type { R2Bucket } from "@cloudflare/workers-types";
 import { parseFailedWorkspaceCapture, type FailedWorkspaceCapture } from "../secure-execution/SecureExecutionSessionClient";
 import { MAX_RUNTIME_TURN_ARTIFACT_BYTES } from "./EditArtifactObjectStore";
@@ -43,7 +44,7 @@ function unavailable() {
 export class FailedWorkspaceStore {
   constructor(private readonly bucket: R2Bucket) {}
 
-  async write(scope: FailedWorkspaceScope, capture: FailedWorkspaceCapture) {
+  async write(client: SqlClient, scope: FailedWorkspaceScope, capture: FailedWorkspaceCapture) {
     const { key, binding } = await slot(scope);
     if (scope.checkout.status !== "active" || capture.baseCommitSha !== scope.baseCommitSha ||
         capture.baseTreeSha !== scope.checkout.startTreeId) throw unavailable();
@@ -52,23 +53,49 @@ export class FailedWorkspaceStore {
     const body = JSON.stringify(record);
     if (encoder.encode(body).length > MAX_RUNTIME_TURN_ARTIFACT_BYTES) throw unavailable();
     const sha256 = await sha256Hex(body);
-    try {
-      await this.bucket.put(key, body, {
-        onlyIf: { etagDoesNotMatch: "*" },
-        sha256,
-        customMetadata: { binding, sha256, capturedAt },
-      });
-    } catch {
-      // An interrupted response is ambiguous. Require the identical durable object.
+    // deleteHostedAccount locks this same row FOR UPDATE before enqueueing
+    // prefix cleanup. Hold our share lock through the durable readback.
+    await client.transaction(async tx => {
+      const owner = await tx.query("SELECT id FROM users WHERE id = $1 FOR SHARE", [scope.userId]);
+      if (owner.rowCount !== 1) throw unavailable();
+      await this.putVerified(scope, record.capture, key, body, { binding, sha256, capturedAt });
+    });
+  }
+
+  private async putVerified(scope: FailedWorkspaceScope, capture: FailedWorkspaceCapture,
+    key: string, body: string, metadata: { binding: string; sha256: string; capturedAt: string }) {
+    // A timed-out PUT can finish even after the SQL transaction ends. Only a
+    // random, content-free reservation may create the key. Once cleanup removes
+    // it, an outstanding evidence PUT cannot recreate it or match a new slot.
+    const current = await this.bucket.put(key, crypto.randomUUID(), {
+      onlyIf: { etagDoesNotMatch: "*" },
+      customMetadata: { reservation: "v1" },
+    }) ?? await this.bucket.head(key);
+    if (!current) throw unavailable();
+    if (current.customMetadata?.reservation === "v1") {
+      if (!current.etag || current.uploaded.getTime() + lifetime <= Date.now()) throw unavailable();
+      try {
+        await this.bucket.put(key, body, {
+          onlyIf: { etagMatches: current.etag },
+          sha256: metadata.sha256,
+          customMetadata: metadata,
+        });
+      } catch {
+        // An interrupted response is ambiguous. Require the identical durable object.
+      }
     }
     const saved = await this.read(scope);
-    if (!saved || JSON.stringify(saved.capture) !== JSON.stringify(record.capture)) throw unavailable();
+    if (!saved || JSON.stringify(saved.capture) !== JSON.stringify(capture)) throw unavailable();
   }
 
   async read(scope: FailedWorkspaceScope) {
     const { key, binding } = await slot(scope);
     const object = await this.bucket.get(key);
     if (!object) return null;
+    if (object.customMetadata?.reservation === "v1") {
+      await object.body.cancel();
+      return null;
+    }
     const metadata = object.customMetadata;
     if (object.key !== key || metadata?.binding !== binding || object.size > MAX_RUNTIME_TURN_ARTIFACT_BYTES ||
         !metadata.capturedAt || !metadata.sha256 || object.checksums.toJSON().sha256 !== metadata.sha256) throw unavailable();

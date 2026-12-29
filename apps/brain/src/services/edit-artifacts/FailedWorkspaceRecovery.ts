@@ -1,6 +1,7 @@
 import type { LifecycleEventStore } from "@repo/persistence";
 import type { TaskCheckout, TurnId } from "@repo/platform-protocol";
 import type { FailedWorkspaceCapture } from "../secure-execution/SecureExecutionSessionClient";
+import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
 import type { Env } from "../../types/ai";
 import { sameCheckout } from "../../runtime/task-workspaces/CloudCheckout";
 import { readArtifactCheckout, readAuthorizedScope } from "./HostedTurnDiffReader";
@@ -51,7 +52,9 @@ export async function retainFailedWorkspace(env: Env, store: LifecycleEventStore
       scope.baseCommitSha !== original.baseCommitSha || !sameCheckout(scope.checkout, original.checkout) ||
       !env.EDIT_ARTIFACTS) throw new Error("Failed workspace scope unavailable");
   const evidence = await capture();
-  await new FailedWorkspaceStore(env.EDIT_ARTIFACTS).write(scope, evidence);
+  const storage = new FailedWorkspaceStore(env.EDIT_ARTIFACTS);
+  await withBrainPersistenceRepository(env, undefined, client => client,
+    client => storage.write(client, scope, evidence));
 }
 
 async function describe(edition: FailedWorkspaceCapture["editions"]["head"]) {
