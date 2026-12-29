@@ -92,8 +92,12 @@ export async function authorizeSnapshotRepositories(env: Env, owner: string, rep
   }
 }
 
-export async function buildEnvironment(env: Env, owner: string, draft: CloudEnvironmentDefinition, branch: string) {
+export async function buildEnvironment(env: Env, owner: string, draft: CloudEnvironmentDefinition, branch: string, expectedRevisions?: readonly string[]) {
   const { token, repositories } = await authorizeSnapshotRepositories(env, owner, draft.repositories, branch);
+  if (expectedRevisions && (repositories.length !== expectedRevisions.length ||
+      repositories.some((repo, index) => repo.commit !== expectedRevisions[index]))) {
+    throw new AppServerOperationError(409, "conflict", "A repository changed during setup. Retry setup to inspect the latest revision.");
+  }
   const result = await filesystemOperation(env, {
     action: "build", owner, gitToken: token, installScript: draft.installScript, repositories, variables: draft.access?.variables,
   });
