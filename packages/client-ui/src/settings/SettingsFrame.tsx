@@ -24,8 +24,8 @@ function findSettings(query: string, available: FrameProps["available"]) {
     for (const section of items) {
       const { title, terms } = sections[section];
       const hostTerms = section === "mcp"
-        ? available("skills") ? "gateway installed discover activity import stdio environment variables headers /mcp /prompts /webmcp" : "browser streamable https cors"
-        : section === "shortcuts" && available("skills") ? "slash commands /skill: $ /mcp /prompts /webmcp" : "";
+        ? available("browser") ? "gateway installed discover activity import stdio environment variables headers /mcp /prompts /webmcp" : "browser streamable https cors"
+        : section === "shortcuts" && available("browser") ? "/mcp /prompts /webmcp" : "";
       if (matches([title, terms, hostTerms].join(" "))) results.push({ section, label: title });
       if (section === "account" && matches("Delete account permanently advanced settings")) {
         results.push({ section, label: "Delete account", id: "delete-account" });

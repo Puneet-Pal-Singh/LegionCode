@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
 import { CloudComputerSettings } from "./CloudEnvironmentDetails.js";
+import { CloudSkills } from "./CloudSkills.js";
 import { EnvironmentSettings, type SettingsEnvironment } from "./EnvironmentSettings.js";
 import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountPanel } from "../account/AccountPanels.js";
@@ -56,7 +57,6 @@ const scopeHelp: Partial<Record<SettingsSection, string>> = {
   storage: "Open Settings → Storage in LegionCode Desktop to manage local caches, snapshots and exports.",
   browser: "Search, zoom and viewport preferences apply to the embedded browser in LegionCode Desktop.",
   terminal: "Open Settings → Terminal in LegionCode Desktop to configure terminal panes and local command access.",
-  skills: "Open a local project in LegionCode Desktop to manage its installed skills, commands and plugins.",
 };
 
 function OpenSettings({
@@ -113,7 +113,6 @@ function OpenSettings({
       case "agents": return Boolean(agentConnections);
       case "archived": return Boolean(archivedContent);
       case "mcp": return Boolean(mcpContent);
-      case "skills": return Boolean(skillsContent);
       case "hooks": return Boolean(hooksContent);
       case "git": return Boolean(gitAvailable || account || environment?.kind === "cloud");
       case "terminal": return Boolean(terminalAvailable);
@@ -154,7 +153,7 @@ function OpenSettings({
       {section === "chat" && <NewChatSettings key={provider.credentialScopeKey} provider={provider}
         localModels={localModels} isVisible={isProviderVisible} onConnect={() => handleSectionSelect("connect")}
         onModels={() => handleSectionSelect("models")} />}
-      {section === "shortcuts" && <Shortcuts skills={available("skills")} openChat={() => handleSectionSelect("chat")} />}
+      {section === "shortcuts" && <Shortcuts desktop={Boolean(skillsContent)} openChat={() => handleSectionSelect("chat")} />}
       {(section === "chat" || section === "handoffs" || section === "files" || section === "git" || section === "terminal" ||
         section === "appearance" || section === "notifications") &&
         <Preferences section={section} desktop={Boolean(browserContent)} composer={composerSettings} />}
@@ -184,7 +183,7 @@ function OpenSettings({
       {section === "agents" && agentConnections}
       {section === "archived" && archivedContent}
       {section === "mcp" && mcpContent}
-      {section === "skills" && skillsContent}
+      {section === "skills" && <><CloudSkills />{skillsContent}</>}
       {section === "hooks" && hooksContent}
       </>}
     </SettingsFrame>,
