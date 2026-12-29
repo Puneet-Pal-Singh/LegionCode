@@ -155,7 +155,7 @@ export const ChatInterfaceView = forwardRef<
   useHostedReviewDelivery(sidebarChatId, props.threadId, props.lifecycleProjection?.terminal?.eventId,
     !props.pendingWorkflow && !props.canStopPendingTurn && !props.outgoingMessage &&
       (!props.lifecycleProjection || !!props.lifecycleProjection.terminal) &&
-      (hydrationStatus === "readable" || hydrationStatus === "empty"), props.retryHydration);
+      (hydrationStatus === "readable" || hydrationStatus === "empty"), props.retryHydration, chatEntries);
   useEffect(() => {
     if (!navigation || !sidebarChatId || hydrationStatus === "loading") return;
     const replies = navigation.replies;
