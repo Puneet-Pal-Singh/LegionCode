@@ -122,6 +122,7 @@ import {
   type ChatRequestBody,
   type HostedChatSubmissionResult,
 } from "@repo/platform-protocol";
+import { matchesNativeReceiptSelection } from "./conversation-lifecycle.js";
 import type {
   BYOKDiscoveredProviderModelsResponse,
   BYOKDiscoveredProviderModelsQuery,
@@ -631,9 +632,7 @@ export function createAppServerClient(
         if (result.nativeReceiptError && !selection) {
           throw invalidResponse("turn/lifecycleEvents", "Unexpected native receipt error");
         }
-        if (summary && (!selection || summary.turnId !== verified.turnId ||
-            summary.threadId !== selection.threadId || summary.sessionId !== selection.sessionId ||
-            summary.runAttemptId !== selection.runAttemptId)) {
+        if (summary && !matchesNativeReceiptSelection(summary, verified.turnId, selection)) {
           throw invalidResponse("turn/lifecycleEvents", "Native receipts did not match the selected turn");
         }
         return result;

@@ -1,4 +1,4 @@
-import { ReplayLifecycleEventsRequestSchema, type NativeReceiptSummary, type ReplayLifecycleEventsResponse, type LifecycleEvent, type TurnId } from "@repo/platform-protocol";
+import { ReplayLifecycleEventsRequestSchema, type NativeReceiptSummary, type ReplayLifecycleEventsRequest, type ReplayLifecycleEventsResponse, type LifecycleEvent, type TurnId } from "@repo/platform-protocol";
 import {
   applyConversationLifecycleEvent,
   applyConversationLifecycleRecovery,
@@ -15,6 +15,15 @@ import type { PlatformClient, PlatformClientOperationOptions } from "./types.js"
 export type ConversationLifecycleContinuationStatus = Parameters<
   NonNullable<PlatformClientOperationOptions["onLifecycleContinuationStatus"]>
 >[0];
+
+export function matchesNativeReceiptSelection(
+  summary: NativeReceiptSummary,
+  turnId: TurnId,
+  selection: ReplayLifecycleEventsRequest["receiptSelection"],
+): boolean {
+  return selection !== undefined && summary.turnId === turnId && summary.sessionId === selection.sessionId &&
+    summary.threadId === selection.threadId && summary.runAttemptId === selection.runAttemptId;
+}
 
 /** Informational snapshot for one authenticated read. Never cached with lifecycle history. */
 export type HostedReceiptProjection = {
@@ -121,8 +130,7 @@ export async function followConversationLifecycleProjection(
           const summary = page.nativeReceipts;
           const key = { scope: receipts.scope, terminalEventId: terminal.eventId };
           if (page.nativeReceiptError) receipts.publish({ ...key, error: page.nativeReceiptError });
-          else if (summary && summary.sessionId === sessionId && summary.turnId === input.turnId &&
-              summary.threadId === threadId && summary.runAttemptId === runAttemptId) {
+          else if (summary && matchesNativeReceiptSelection(summary, input.turnId, selection.data)) {
             receipts.publish({ ...key, summary });
           }
         },
