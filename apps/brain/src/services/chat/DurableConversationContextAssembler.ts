@@ -1,6 +1,7 @@
+import { planHarnessTransition } from "@repo/harness-core/client";
 import type { CoreMessage } from "ai";
 import { TurnIdSchema, type LifecycleEvent } from "@repo/platform-protocol";
-import type { ReplayLifecycleEventsResult, TranscriptMessageRecord } from "@repo/persistence";
+import type { TurnAdmissionRecord, ReplayLifecycleEventsResult, TranscriptMessageRecord } from "@repo/persistence";
 import type { Env } from "../../types/ai";
 import {
   normalizeTaskToolSequence,
@@ -47,13 +48,19 @@ export class DurableConversationContextAssembler {
         const transcript = await this.readTranscript(readers, input.sessionId, input.userId);
         // Scope the unprojected snapshot first. Revising a handoff must not
         // erase the boundary or restore old attachments and tool results.
+        const admissions = await readers.contextAdmissions?.(input.sessionId, input.userId, input.currentTurnId);
+        const allowed = admissions ? nativeContextTurns(admissions, input.currentTurnId) : new Set([input.currentTurnId]);
         const { messages, excluded } = scopeNativeHistory(transcript.messages, input);
-        const lifecycleByTurn = await this.readLifecycleEvents(readers, messages, [
+        const scoped = messages.filter(record => {
+          const id = readCanonicalIdentityField(record, "turnId");
+          return id && allowed.has(id);
+        });
+        const lifecycleByTurn = await this.readLifecycleEvents(readers, scoped, [
           input.currentTurnId,
           ...(input.continuationOfTurnId ? [input.continuationOfTurnId] : []),
           ...(input.revisionOfTurnId ? [input.revisionOfTurnId] : []),
-        ], excluded);
-        return { ...transcript, messages, lifecycleByTurn };
+        ], excluded, allowed);
+        return { ...transcript, messages: scoped, lifecycleByTurn };
       });
     const lifecycleEvents = [...lifecycleByTurn.values()].flat();
     const acceptedInputs = readAcceptedInputReceipts(lifecycleEvents);
@@ -298,6 +305,7 @@ export class DurableConversationContextAssembler {
     transcript: readonly TranscriptMessageRecord[],
     additionalTurnIds: readonly string[],
     excluded: ReadonlySet<string>,
+    allowed: ReadonlySet<string>,
   ): Promise<Map<string, LifecycleEvent[]>> {
     const pendingTurnIds = new Set([
       ...transcript.flatMap(readCanonicalTurnIds),
@@ -306,7 +314,7 @@ export class DurableConversationContextAssembler {
     const byTurn = new Map<string, LifecycleEvent[]>();
     while (pendingTurnIds.size > 0) {
       const turnIds = [...pendingTurnIds].filter(
-        (turnId) => !excluded.has(turnId) && !byTurn.has(turnId),
+        (turnId) => allowed.has(turnId) && !excluded.has(turnId) && !byTurn.has(turnId),
       );
       pendingTurnIds.clear();
       const pages = new Map<string, LifecycleEvent[]>();
@@ -364,6 +372,25 @@ export class DurableConversationContextAssembler {
     }
     return byTurn;
   }
+}
+
+function nativeContextTurns(admissions: TurnAdmissionRecord[], turnId: string) {
+  const current = admissions[0];
+  if (!current || current.turnId !== turnId || current.harnessSelection?.selection)
+    throw new Error("Missing current Native admission");
+  const writer = ({ nativeProviderBinding: binding, harnessSelection }: TurnAdmissionRecord) => ({
+    harnessSelection, providerId: binding?.providerId, modelId: binding?.modelId,
+    account: binding?.kind === "byok" ? binding.credential : undefined,
+  });
+  const allowed = new Set([turnId]);
+  for (const prior of admissions.slice(1)) {
+    if (prior.threadId !== current.threadId || prior.workspaceId !== current.workspaceId ||
+        !current.nativeProviderBinding || !prior.nativeProviderBinding) break;
+    const transition = planHarnessTransition(writer(prior), writer(current), "hosted", "prompt");
+    if (transition === "handoff" || transition === "reject") break;
+    allowed.add(prior.turnId);
+  }
+  return allowed;
 }
 
 function scopeNativeHistory(

@@ -5,6 +5,7 @@ import {
   PostgresMigrationRunner,
   PostgresLifecycleEventStore,
   PostgresTranscriptRepository,
+  PostgresTurnAdmissionRepository,
   readWorkerDatabaseConfig,
   withPostgresSqlClient,
   type DatabaseMigrationsMode,
@@ -21,6 +22,7 @@ let autoMigrationRun: Promise<void> | null = null;
 export interface ContextReaders {
   readTranscriptPage: TranscriptRepository["listTranscript"];
   replayLifecyclePage: LifecycleEventStore["replay"];
+  contextAdmissions?: PostgresTurnAdmissionRepository["contextAdmissions"];
   replayStarts?: PostgresLifecycleEventStore["replayStarts"];
 }
 
@@ -36,12 +38,14 @@ export async function withContextReaders<T>(
   const readTranscriptPage = overrides.readTranscriptPage ?? transcript?.listTranscript.bind(transcript);
   const replayLifecyclePage = overrides.replayLifecyclePage ?? events?.replay.bind(events);
   if (readTranscriptPage && replayLifecyclePage) {
-    return read({ readTranscriptPage, replayLifecyclePage, replayStarts: overrides.replayStarts });
+    return read({ readTranscriptPage, replayLifecyclePage, contextAdmissions: overrides.contextAdmissions, replayStarts: overrides.replayStarts });
   }
   return withSharedPersistenceClient(env, (client) => {
     const repository = new PostgresTranscriptRepository(client);
     const store = new PostgresLifecycleEventStore(client);
+    const admissions = new PostgresTurnAdmissionRepository(client);
     return read({
+      contextAdmissions: overrides.contextAdmissions ?? admissions.contextAdmissions.bind(admissions),
       readTranscriptPage: readTranscriptPage ?? repository.listTranscript.bind(repository),
       replayLifecyclePage: replayLifecyclePage ?? store.replay.bind(store),
       replayStarts: replayLifecyclePage ? overrides.replayStarts : store.replayStarts.bind(store),
