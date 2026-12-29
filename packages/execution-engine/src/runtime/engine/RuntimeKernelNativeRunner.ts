@@ -576,7 +576,7 @@ export class RuntimeKernelNativeRunner {
     activeTurn.abortController.abort(new DOMException(reason, "AbortError"));
     this.interruptedTurns.add(turnId);
 
-    if (activeTurn.kernel?.isTurnReady(turnId)) {
+    if (activeTurn.kernel?.isTurnReady(turnId) || activeTurn.kernel?.hasInterruptedAnswer(turnId)) {
       const kernel = activeTurn.kernel;
       await kernel.interruptTurn(turnId, reason);
     } else if (activeTurn.kernel) {

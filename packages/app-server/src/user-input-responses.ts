@@ -1,4 +1,5 @@
 import type { LifecycleEventStore } from "@repo/event-store";
+import { UserInputConfirmationRequired, withAnswerPersistenceDeadline } from "@repo/runtime-kernel/errors";
 import {
   normalizeUserInputResponse,
   type LifecycleEvent,
@@ -22,6 +23,7 @@ const unavailable = { ok: false, status: 502, message: "The question response co
 export class UserInputResponses {
   private readonly owners = new Map<TurnId, ActiveOwner>();
   private readonly pending = new Map<string, Promise<void>>();
+  private readonly unconfirmed = new WeakMap<ActiveOwner, Map<string, UserInputConfirmationRequired>>();
 
   register(turnId: TurnId, owner: ActiveOwner): void {
     this.owners.set(turnId, owner);
@@ -33,7 +35,8 @@ export class UserInputResponses {
 
   async submit(input: Answer, scope: Scope, store: LifecycleEventStore,
     resolveOwner: () => ActiveOwner | undefined = () => this.owners.get(input.turnId)): Promise<Result> {
-    const state = await readQuestion(store, input, scope);
+    const state = await withAnswerPersistenceDeadline(readQuestion(store, input, scope)).catch(() => undefined);
+    if (!state) return unavailable;
     const question = state.question;
     if (!question) return conflict;
     let response: Answer["response"];
@@ -43,21 +46,35 @@ export class UserInputResponses {
       return { ok: false, status: 400, message: "The answer does not match the requested form." };
     }
 
+    const key = JSON.stringify([question.turnId, question.runAttemptId, question.threadId,
+      question.eventId, question.itemId, question.requestId, question.producer.id]);
+    const owner = resolveOwner();
     let receipt = state.receipt;
     if (!receipt) {
       if (state.closed) return conflict;
-      const key = question.eventId;
       let delivery = this.pending.get(key);
       if (!delivery) {
-        const owner = resolveOwner();
         if (!owner) return conflict;
-        delivery = Promise.resolve().then(() => owner({ ...input, response }));
+        delivery = Promise.resolve().then(async () => {
+          if (resolveOwner() !== owner) return;
+          const prior = this.unconfirmed.get(owner)?.get(key);
+          if (prior && await this.confirm(owner, key, prior, resolveOwner) !== "absent") return;
+          if (resolveOwner() !== owner) return;
+          await owner({ ...input, response });
+        }).catch(error => {
+          if (error instanceof UserInputConfirmationRequired) {
+            const outstanding = this.unconfirmed.get(owner) ?? new Map<string, UserInputConfirmationRequired>();
+            outstanding.set(key, error);
+            this.unconfirmed.set(owner, outstanding);
+          }
+        });
         this.pending.set(key, delivery);
       }
       try {
         // Delivery can reject after committing the event. Only replay proves the outcome.
-        await delivery.catch(() => undefined);
-        const settled = await readQuestion(store, input, scope, question);
+        await delivery;
+        const settled = await withAnswerPersistenceDeadline(readQuestion(store, input, scope, question)).catch(() => undefined);
+        if (!settled) return unavailable;
         receipt = settled.receipt;
         if (!receipt) return settled.closed ? conflict : unavailable;
       } finally {
@@ -70,7 +87,25 @@ export class UserInputResponses {
     if (JSON.stringify(recorded) !== JSON.stringify(response)) {
       return { ok: false, status: 409, message: "This question already has a different answer." };
     }
+    // A receipt can become visible before the original append returns.
+    await this.pending.get(key);
+    const outstanding = owner && this.unconfirmed.get(owner)?.get(key);
+    if (owner && outstanding && await this.confirm(owner, key, outstanding, resolveOwner) !== "committed")
+      return unavailable;
     return { ok: true, event: receipt };
+  }
+
+  private async confirm(owner: ActiveOwner, key: string, delivery: UserInputConfirmationRequired,
+    resolveOwner: () => ActiveOwner | undefined): Promise<"committed" | "absent" | "unknown"> {
+    if (resolveOwner() !== owner) return "unknown";
+    try {
+      const outcome = await delivery.confirm(() => resolveOwner() === owner);
+      const outstanding = this.unconfirmed.get(owner);
+      if (outstanding?.get(key) === delivery) outstanding.delete(key);
+      return outcome;
+    } catch {
+      return "unknown";
+    }
   }
 }
 
