@@ -1,5 +1,5 @@
 import type { NativeProviderBindingScope } from "@repo/persistence";
-import { RunIdSchema } from "@repo/platform-protocol";
+import { writerIdentity } from "./HostedWriterSession";
 import { hasUserCloudAccess } from "../../services/AuthService";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
 import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
@@ -30,11 +30,11 @@ export async function readWriterStatus(env: Env, claim: NativeProviderBindingSco
       child.userId !== userId || child.workspaceId !== workspaceId || !child.threadId ||
       child.repository !== repository) return unavailable;
   signal.throwIfAborted();
-  const runId = RunIdSchema.parse("run_" + childSessionId.replaceAll("-", ""));
+  const { runId, clientMessageId, turnId } = writerIdentity(childSessionId);
   const admission = await withTurnAdmissionRepository(env, repo => repo.getBySessionAndRunId(childSessionId, runId));
   if (!admission || admission.state !== "admitted" || admission.userId !== userId || admission.workspaceId !== workspaceId ||
       admission.sessionId !== childSessionId || admission.threadId !== child.threadId ||
-      admission.runId !== runId || admission.clientMessageId !== "writer_" + childSessionId) return unavailable;
+      admission.runId !== runId || admission.turnId !== turnId || admission.clientMessageId !== clientMessageId) return unavailable;
   const run = await withRunRepository(env, repo => repo.getRun(runId, userId));
   signal.throwIfAborted();
   if (!run || run.id !== runId || run.sessionId !== childSessionId || run.userId !== userId ||
