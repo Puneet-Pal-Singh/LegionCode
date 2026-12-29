@@ -37,7 +37,7 @@ The [agent selector](https://legioncode.dev/#integrations) covers LegionCode, Co
 
 ### Sign in
 
-Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. Desktop can reopen your local profile offline when your operating system supports protected storage.
+Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. Desktop can reopen your local profile offline when your operating system supports protected storage.
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 

@@ -9,8 +9,8 @@
     "#cloud-geometry": "./src/account/cloudGeometry.ts"
   },
   "exports": {
-    ".": "./src/index.ts",
     "./cloud-motion": "./src/account/CloudMotion.tsx",
+    ".": "./src/index.ts",
     "./styles.css": "./src/styles.css"
   },
   "scripts": {
