@@ -4,6 +4,7 @@ import { DocumentCards } from "./DocumentCards.js";
 import { replyBlock } from "./ReplyArtifact.js";
 import { memo, useMemo, type ReactNode } from "react";
 import { observeReplyText } from "../firstReplyTiming.js";
+import { SetupPrompt } from "../../workspace/SetupVerification.js";
 import { DeferredMarkdown } from "../../DeferredMarkdown.js";
 import { cn } from "../../classnames.js";
 import {
@@ -90,7 +91,9 @@ export function MessageContent({
   if (!content) return null;
   return isUser ? (
     <div className="inline-block max-w-full rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 text-left leading-relaxed text-[var(--lc-color-text-primary)]">
-      <MarkdownMessageContent content={content} isUser />
+      {content.startsWith("Cloud environment setup · ") ?
+        <SetupPrompt content={content}><MarkdownMessageContent content={content} isUser /></SetupPrompt> :
+        <MarkdownMessageContent content={content} isUser />}
     </div>
   ) : (
     <div className="space-y-3">

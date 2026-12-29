@@ -1,3 +1,5 @@
+import { Pencil } from "lucide-react";
+import type { CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { useRef, useState, type CSSProperties } from "react";
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
@@ -42,4 +44,31 @@ export function EnvironmentScript({ install, value, close, save }: {
       <span className={code.length > limit ? "text-rose-300" : ""}>{code.length}/{limit}</span>
     </div>
   </EnvironmentDialog>;
+}
+
+export function EnvironmentScripts({ draft, change, embedded }: {
+  draft: CloudEnvironmentDefinition;
+  change: (draft: CloudEnvironmentDefinition) => void;
+  embedded?: boolean;
+}) {
+  const [script, setScript] = useState<"installScript" | "startInstructions">();
+  return <>
+    {script && <EnvironmentScript install={script === "installScript"} value={draft[script]} close={() => setScript(undefined)}
+      save={value => { change({ ...draft, [script]: value }); setScript(undefined); }} />}
+    <div className="ui-surface-section divide-y divide-white/10 px-4">
+      {(["installScript", "startInstructions"] as const).map(key => {
+        const title = key === "installScript" ? "Install script" : "Start skill";
+        return <button key={key} type="button" aria-label={title} onClick={() => setScript(key)}
+          className="flex min-h-11 w-full items-center gap-3 py-3 text-left hover:text-white">
+          <span className="max-w-[65%] shrink-0">{title}
+            {!embedded && key === "installScript" && <small className="block text-xs text-zinc-400">Runs on the next environment build.</small>}
+          </span>
+          <span className={"min-w-0 flex-1 truncate text-zinc-400 " + (draft[key] ? "font-mono" : "text-right")}>
+            {draft[key] || "Not set"}
+          </span>
+          <Pencil size={15} className="shrink-0 text-zinc-400" />
+        </button>;
+      })}
+    </div>
+  </>;
 }

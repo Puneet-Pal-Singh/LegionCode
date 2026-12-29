@@ -4,6 +4,7 @@ import { Download, FileText } from "lucide-react";
 import { DEFAULT_CHAT_IMAGE_SETTINGS } from "@repo/chat-media/settings";
 import { decodeAndValidateImage, validateImageDimensions } from "@repo/chat-media/validation";
 import { useMarkdownLinkPreview } from "../../MarkdownLink.js";
+import { SetupCommands } from "../../workspace/SetupVerification.js";
 import { download } from "./DocumentCards.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { StoredOutput, useStoredOutput } from "../StoredOutput.js";
@@ -79,6 +80,7 @@ export function replyBlock(open?: ArtifactOpenHandler): NonNullable<Components["
     if (text?.type !== "text") return <pre>{children}</pre>;
     const kind = String(code.properties.className ?? "").replace(/^language-/, "");
     const source = text.value;
+    if (kind === "bash") return <SetupCommands source={source}>{children}</SetupCommands>;
     if (["image", "comparison", "video"].includes(kind) && source.trimStart().startsWith("data:")) {
       return <ReplyMedia kind={kind} source={source} />;
     }

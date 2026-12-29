@@ -42,6 +42,7 @@ import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { getVisibleMessageContent } from "../AssistantMessageParts.js";
 import type { LocalPeer } from "../hosted/cloudDispatch.js";
+import { SetupIntroduction, useSetupReply } from "../../workspace/SetupVerification.js";
 import { ConversationChats, StartedChats } from "../chat-message/StartedChats.js";
 import { ChatSources } from "../chat-message/ChatLink.js";
 import { AgentReport, reportSource } from "../chat-message/AgentReport.js";
@@ -310,13 +311,20 @@ function Transcript(props: ChatInterfaceViewProps) {
     () => showTimeMarkers ? conversationDateMarkers(props.chatEntries) : null,
     [showTimeMarkers, props.chatEntries],
   );
+  const setup = useSetupReply();
+  const first = props.chatEntries[0];
+  const setupReply = setup && first?.kind === "message" && first.message.role === "user" &&
+    first.message.content === setup.prompt ? setup.format : undefined;
   return (
     <>
-      {props.chatEntries.map((entry) => {
+      {setupReply && <SetupIntroduction />}
+      {props.chatEntries.map((entry, index) => {
+        const format = index === 1 ? setupReply : undefined;
         if (entry.kind === "workflow") {
           return (
             <TurnWorkflowEntry
               key={entry.key}
+              formatSetup={format}
               turnDisclosure={entry.activityStart === undefined ? undefined : disclosure(entry.projection, false)}
               entry={entry}
               props={props}
@@ -347,7 +355,8 @@ function Transcript(props: ChatInterfaceViewProps) {
             {sender ? <AgentReport sender={sender} text={getVisibleMessageContent(entry.message)} /> : <ChatMessage
               resolveHydratedImageSource={props.resolveHydratedImageSource}
               loadArtifactContent={hasArtifacts ? props.loadArtifactContent : undefined}
-              message={entry.message}
+              message={format && entry.message.role === "assistant"
+                ? { ...entry.message, content: format(entry.message.content) } : entry.message}
               metadata={props.messageMetadataById[entry.message.id]}
               onArtifactOpen={entry.message.role === "assistant" ? props.onArtifactOpen : undefined}
               onReviewOpen={changes ? props.onReviewOpen : undefined}
@@ -418,7 +427,9 @@ function TurnWorkflowEntry({
   entry,
   props,
   turnDisclosure,
+  formatSetup,
 }: {
+  formatSetup?: (content: string) => string;
   turnDisclosure?: TurnDisclosure;
   entry: Extract<ChatInterfaceEntry, { kind: "workflow" }>;
   props: ChatInterfaceViewProps;
@@ -538,6 +549,7 @@ function TurnWorkflowEntry({
           <TerminalMessage
             {...props}
             terminalViewModel={terminalViewModel}
+            formatSetup={formatSetup}
             savedAnswer={entry.assistantMessage}
             includeCurrentTurnReview={isCurrentTurn}
             projection={entry.projection}
@@ -588,6 +600,7 @@ function resolveMessageChangedFilesSummary(
 function TerminalMessage(
   props: ChatInterfaceViewProps & {
     terminalViewModel: LifecycleTerminalViewModel;
+    formatSetup?: (content: string) => string;
     savedAnswer?: ChatMessageProps["message"];
     includeCurrentTurnReview: boolean;
     projection: LifecycleProjection;
@@ -645,7 +658,7 @@ function TerminalMessage(
 
   return (
     <ChatMessage
-      message={message}
+      message={props.formatSetup ? { ...message, content: props.formatSetup(message.content) } : message}
       chatLinks={<StartedChats projection={props.projection} />}
       loadArtifactContent={props.loadArtifactContent}
       onArtifactOpen={props.onArtifactOpen}

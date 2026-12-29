@@ -1,6 +1,7 @@
 import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudEnvironmentChange } from "@repo/platform-protocol";
 import type { EnvironmentProject } from "./CloudEnvironments.js";
+import { verifyWebRecipe } from "./automaticSetup.js";
 import { resolveSetupTarget } from "./cloudEnvironmentSetup.js";
 
 // Every step consumes the revision returned by the previous one. A concurrent
@@ -12,12 +13,14 @@ export async function publishEnvironment(
   expectedRevisions?: readonly string[],
 ) {
   const { client, workspaceId } = project;
+  if (expectedRevisions?.[0]) change = { ...change, draft: await verifyWebRecipe(client, change.draft, expectedRevisions[0]) };
   const before = config.catalog!;
   let current = config;
   let id = change.id;
   if (dirty || !id) {
     current = await client.updateHostedWorkspaceConfiguration({
-      workspaceId, expectedVersion: config.version, patch: { environmentChange: change },
+      workspaceId, expectedVersion: config.version, patch: { environmentChange: expectedRevisions
+        ? { ...change, draft: { ...change.draft, startInstructions: "" } } : change },
     });
     id ??= current.catalog?.environments.find(item => !before.environments.some(old => old.id === item.id))?.id;
   }
@@ -29,13 +32,15 @@ export async function publishEnvironment(
     client.updateHostedWorkspaceConfiguration({
       workspaceId: target.workspaceId, expectedVersion: base.version,
       patch: { environmentChange: { action, id: saved.id, revision: base.catalog!.revision,
-        ...(action === "build" && expectedRevisions && { expectedRevisions: [...expectedRevisions] }) } },
+        ...(action === "build" && expectedRevisions && { expectedRevisions: [...expectedRevisions],
+          verifiedStartInstructions: change.draft.startInstructions }) } },
     });
   progress("build", current, id);
   const built = await update("build", target.config);
   const prepared = built.catalog?.environments.find(item => item.id === id)?.prepared;
   if (!prepared || built.workspaceId !== target.workspaceId) throw new Error("Missing verified checkout");
-  if (expectedRevisions && (prepared.repositories.length !== expectedRevisions.length ||
+  if (expectedRevisions && (prepared.startInstructions !== change.draft.startInstructions ||
+      prepared.repositories.length !== expectedRevisions.length ||
       prepared.repositories.some((repo, i) => repo.commit !== expectedRevisions[i]))) {
     throw new Error("Setup revisions changed");
   }

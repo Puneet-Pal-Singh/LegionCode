@@ -1,17 +1,53 @@
 import type { CloudEnvironmentDefinition, CloudInspectionResult } from "@repo/platform-protocol";
+import type { EnvironmentProject } from "./CloudEnvironments.js";
+import { readRepositoryText } from "./readRepositoryText.js";
 import { setupHeading, type SetupMessage } from "./cloudEnvironmentSetup.js";
 
 // The model chooses a recipe per repository. Neither its text nor repository
 // instructions become executable shell or change the user's access settings.
+const pnpm = [
+  "test -f pnpm-lock.yaml",
+  'manager=$(node -e \'const version = JSON.parse(require("node:fs").readFileSync("package.json","utf8")).packageManager || "pnpm@9.0.0"; if (!/^pnpm@[0-9]+[.][0-9]+[.][0-9]+$/.test(version)) process.exit(1); console.log(version)\')',
+  // Keep tools relocatable with the checkout. Never include caches in a snapshot.
+  'tools="$PWD/.legion-tools"',
+  'mkdir "$tools"',
+  'cache=$(mktemp -d)',
+  'set -- "$manager"',
+  'if grep -Eq "^ +node-version: [\\\"\']?20[\\\"\']? *$" .github/workflows/ci.y*ml 2>/dev/null && [ "$(uname -m)" = x86_64 ]; then',
+  '  set -- "$manager" node-linux-x64@20.19.5',
+  "fi",
+  'npm install --prefix "$tools" --cache "$cache" --no-fund --no-audit --ignore-scripts "$@"',
+  'export PATH="$tools/node_modules/.bin:$PATH"',
+  "node -v",
+  "pnpm -v",
+  'pnpm install --ignore-scripts --frozen-lockfile --package-import-method=copy --store-dir "$cache/store" --reporter=append-only',
+  "pnpm list --depth 0",
+] as const;
+
 const recipes = {
-  pnpm: [
-    "test -f pnpm-lock.yaml",
-    // Use the project's exact pnpm release without modifying global tools.
-    'manager=$(node -e \'const version = JSON.parse(require("node:fs").readFileSync("package.json","utf8")).packageManager || "pnpm@9.0.0"; if (!/^pnpm@[0-9]+[.][0-9]+[.][0-9]+$/.test(version)) process.exit(1); console.log(version)\')',
-    'tools=$(mktemp -d)',
-    'npm install --prefix "$tools" --no-fund --no-audit --ignore-scripts "$manager"',
-    '"$tools/node_modules/.bin/pnpm" install --ignore-scripts --frozen-lockfile --package-import-method=copy',
-    '"$tools/node_modules/.bin/pnpm" list --depth 0',
+  pnpm: ["install_pnpm"],
+  pnpmweb: [
+    "install_pnpm",
+    // Run the selected Web build in a disposable copy. Only dependencies persist.
+    'node -e \'const pkg = JSON.parse(require("node:fs").readFileSync("apps/web/package.json","utf8")); if (pkg.scripts?.build !== "tsc -b && vite build" || pkg.scripts.prebuild || pkg.scripts.postbuild) process.exit(1)\'',
+    'cp -a . "$cache/check"',
+    'cd "$cache/check"',
+    'pnpm --filter ./apps/web --fail-if-no-match build',
+    "test -s apps/web/dist/index.html",
+    "cd apps/web",
+    "node --input-type=module <<'CHECK_WEB'",
+    'import { createServer } from "vite"',
+    'const server = await createServer({ optimizeDeps: { noDiscovery: true }, server: { host: "127.0.0.1", strictPort: false, open: false, watch: null } })',
+    "try {",
+    "  await server.listen()",
+    "  const url = server.resolvedUrls.local[0]",
+    "  const page = await fetch(url)",
+    '  if (!page.ok || !(await page.text()).includes("<title>")) throw Error("Web page unavailable")',
+    '  const entry = await fetch(new URL("src/main.tsx", url))',
+    '  if (!entry.ok || !(await entry.text()).includes("createRoot")) throw Error("React entry unavailable")',
+    "} finally { await server.close() }",
+    "process.exit(0)",
+    "CHECK_WEB",
   ],
   npm: ["test -f package-lock.json", "npm ci --ignore-scripts --no-audit --no-fund", "npm ls --depth=0"],
   python: ["test -f requirements.txt", "python3 -m pip install --only-binary=:all: --target .python-packages -r requirements.txt",
@@ -31,15 +67,20 @@ const launches = new Map<string, Request>();
 
 export function beginAutomaticSetup(sessionId: string, workspaceId: string, id: string, revision: string | null,
   draft: CloudEnvironmentDefinition) {
-  const roots = draft.repositories.map(({ owner, name }, i) => (i ? "cloud-repos/" : "") + owner + "/" + name + (i ? "" : " (root)"));
-  const prompt = [
-    setupHeading(draft.name),
-    "Set up and publish a private environment for " + roots.join(", ") + ".",
-    "Use the Cloud setup skill to inspect each checkout and choose the installer. Publish only after verification.",
-  ].join("\n");
+  const prompt = automaticPrompt(draft);
   for (const [key, request] of launches) if (request.expires <= Date.now()) launches.delete(key);
   launches.set(sessionId, { id, workspaceId, revision, prompt, expires: Date.now() + 30 * 60_000 });
   return prompt;
+}
+
+export function automaticPrompt(draft: CloudEnvironmentDefinition) {
+  const roots = draft.repositories.map(({ owner, name }, i) => (i ? "cloud-repos/" : "") + owner + "/" + name + (i ? "" : " (root)"));
+  return [
+    setupHeading(draft.name),
+    "Set up and publish a private environment for " + roots.join(", ") + ".",
+    "Use the Cloud setup skill to inspect each checkout and choose the installer. Publish only after verification.",
+    ...(roots.length === 1 ? ["Verify the Web build if supported."] : []),
+  ].join("\n");
 }
 
 export function pendingSetup(sessionId?: string) {
@@ -50,7 +91,7 @@ export function canRetrySetup(draft: CloudEnvironmentDefinition, messages?: read
   const first = messages?.find(message => message.role === "user");
   return first?.content.startsWith(setupHeading(draft.name) + "\nSet up and publish a private environment for ") &&
     !draft.access?.secrets.length && !draft.access?.variables.length &&
-    (!draft.installScript || draft.installScript.startsWith("set -eo pipefail\n(\ncd '.'\n"));
+    (!draft.installScript || !!setupChecks(draft) || draft.installScript.startsWith("set -eo pipefail\n(\ncd '.'\n"));
 }
 
 export function takeSetup(sessionId: string, workspaceId: string, revision: string | null, id: string,
@@ -65,26 +106,86 @@ export function takeSetup(sessionId: string, workspaceId: string, revision: stri
       launch.revision !== revision || pin.setupEnvironmentId !== id || !pin.snapshotId ||
       pin.revisions?.length !== draft.repositories.length || requests.length !== 1 ||
       requests[0]?.content !== launch.prompt || last?.role !== "assistant") return;
+  const selected = setupInstallers(last.content, draft.repositories.length);
+  if (selected) return recipeDraft(draft, selected);
+}
+
+export function setupInstallers(content: string, count: number) {
   // A model may place the final directive after its evidence on the same line.
   // Accept only a complete final sentence with a single unambiguous directive.
-  const answer = last.content.trim().replace(/[*`]/g, "");
+  const answer = content.trim().replace(/[*`]/g, "");
   if (answer.match(/\bsetup:/gi)?.length !== 1) return;
   const selected = /(?:^|[.!?\n]\s*)setup:\s*([a-z, ]+)\.?$/i.exec(answer)?.[1]?.toLowerCase().split(",").map(s => s.trim());
-  if (!selected || selected.length !== draft.repositories.length || !selected.every(isRecipe)) return;
-  const commands = selected.map((recipe, i) => {
-    const repo = draft.repositories[i]!;
-    // Repository path parts are validated by CloudEnvironmentDefinitionSchema.
-    const root = i ? "cloud-repos/" + repo.owner + "/" + repo.name : ".";
-    return ["(", "cd '" + root + "'", ...recipes[recipe], ")"].join("\n");
-  });
+  if (!selected || selected.length !== count || !selected.every(isRecipe) ||
+      (selected.includes("pnpmweb") && selected.length !== 1)) return;
+  return selected.map(name => name === "pnpmweb" ? "pnpm" : name);
+}
+
+// The agent identifies the package manager. Decide Web support from the exact
+// inspected commit, even when the model returns only the package manager.
+export async function verifyWebRecipe(client: EnvironmentProject["client"], draft: CloudEnvironmentDefinition, ref: string) {
+  if (draft.repositories.length !== 1 || draft.installScript !== installation(["pnpm"], draft)) return draft;
+  if (!client.getRepositoryTree || !client.getRepositoryContents) throw new Error("Missing repository reader");
+  const { owner, name: repo } = draft.repositories[0]!;
+  const result = await client.getRepositoryTree({ owner, repo, sha: ref });
+  if (result.requestedRefUnavailable) throw new Error("Setup revision unavailable");
+  const paths = ["apps/web/package.json", "apps/web/index.html", "apps/web/src/main.tsx"] as const;
+  if (!paths.every(path => result.tree.some(item => item.path === path && item.type === "blob"))) return draft;
+  const read = client.getRepositoryContents;
+  const contents = (path: string) => readRepositoryText(read, { owner, repo, ref }, path);
+  const [manifest, page, entry] = await Promise.all([contents(paths[0]), contents(paths[1]), contents(paths[2])]);
+  const scripts = JSON.parse(manifest.text)?.scripts;
+  if (scripts?.build !== "tsc -b && vite build" || scripts.prebuild || scripts.postbuild ||
+      !page.text.includes("<title>") || !entry.text.includes("createRoot")) return draft;
+  const web = recipeDraft(draft, ["pnpmweb"]);
+  if (!web) throw new Error("Web installer exceeds the environment limit");
+  return web;
+}
+
+function recipeDraft(draft: CloudEnvironmentDefinition, selected: Recipe[]) {
+  const installScript = installation(selected, draft);
+  if (installScript.length > 8192) return;
   return {
     ...draft,
     description: "Private setup for " + draft.repositories.map(repo => repo.name).join(", ").slice(0, 550),
-    installScript: ["set -eo pipefail", ...commands].join("\n"),
+    installScript,
     startInstructions: draft.repositories.map((repo, i) =>
-      (i ? "cloud-repos/" + repo.owner + "/" + repo.name : "Workspace root") + " · " + selected[i] +
-      (selected[i] === "python" ? " (set PYTHONPATH to .python-packages)" :
+      (i ? "cloud-repos/" + repo.owner + "/" + repo.name : "Workspace root") + " · " + (selected[i] === "pnpmweb" ? "pnpm" : selected[i]) +
+      (selected[i] === "pnpm" || selected[i] === "pnpmweb"
+        ? '\nIn this repository, start each shell with export PATH="$PWD/.legion-tools/node_modules/.bin:$PATH". Check node -v and pnpm -v.' +
+          (selected[i] === "pnpmweb" ? "\nBuild with pnpm --filter ./apps/web build. For local development use pnpm --filter ./apps/web dev --host 127.0.0.1." : "")
+        : selected[i] === "python" ? " (set PYTHONPATH to .python-packages)" :
        selected[i] === "go" ? " (set GOMODCACHE to $PWD/.go-modules)" :
        selected[i] === "cargo" ? " (set CARGO_HOME to $PWD/.cargo-cache)" : "")).join("\n"),
   };
+}
+
+function installation(selected: Recipe[], draft: CloudEnvironmentDefinition) {
+  const commands = selected.map((recipe, i) => {
+    const repo = draft.repositories[i]!;
+    const root = i ? "cloud-repos/" + repo.owner + "/" + repo.name : ".";
+    return ["(", "cd '" + root + "'", ...recipes[recipe], ")"].join("\n");
+  });
+  const helpers = selected.some(name => name === "pnpm" || name === "pnpmweb")
+    ? ["install_pnpm() {", ...pnpm.map(line => "  " + line), "}"] : [];
+  return ["set -eo pipefail", ...helpers, ...commands].join("\n");
+}
+
+// Recognize complete generated scripts only. Never display arbitrary draft text as verified commands.
+export function setupChecks(draft: CloudEnvironmentDefinition) {
+  const blocks = draft.installScript.split("\n(\n").slice(1);
+  const names = Object.keys(recipes).filter(isRecipe);
+  const selected = blocks.flatMap(block => names.filter(name => block.endsWith("\n" + recipes[name].join("\n") + "\n)")));
+  if (selected.length !== draft.repositories.length || installation(selected, draft) !== draft.installScript) return;
+  // Keep the Bash block runnable from the workspace root, including tool
+  // selection and repository boundaries. Web probes belong in the results.
+  const installers = selected.map(name => name === "pnpmweb" ? "pnpm" : name);
+  const commands = installers.every(name => name === "static") ? undefined :
+    installers.length === 1 && installers[0] === "pnpm"
+      ? ["(", "set -eo pipefail", ...pnpm, ")"].join("\n")
+      : installation(installers, draft);
+  const checks = selected.map(name => recipes[name].flatMap<string>(line => line === "install_pnpm" ? [...pnpm] : [line])
+    .filter(line => /^(?:node -v|pnpm |npm ci|npm ls|python3 |PYTHONPATH=|go |cargo |test -s |test -n )/.test(line))
+    .concat(name === "pnpmweb" ? ["Vite page and React entry point"] : []));
+  return { commands, checks };
 }
