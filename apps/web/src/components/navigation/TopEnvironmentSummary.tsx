@@ -8,6 +8,7 @@ export interface TopEnvironmentSummaryProps {
   branch: string;
   cloudName?: string | null;
   pullRequestResult?: HostedSessionPullRequestsResponse;
+  onRetryPullRequests?: () => void;
   savedSources?: SavedChatSourcesProjection;
   onBranchChange?: (branch: string) => void;
   onOpenChanges?: () => void;
@@ -21,6 +22,7 @@ export function TopEnvironmentSummary({
   branch,
   cloudName,
   pullRequestResult,
+  onRetryPullRequests,
   savedSources,
   onBranchChange,
   onOpenChanges,
@@ -34,6 +36,7 @@ export function TopEnvironmentSummary({
       repo={repo}
       branch={branch || repo?.default_branch || "main"}
       pullRequestResult={pullRequestResult}
+      onRetryPullRequests={onRetryPullRequests}
       savedSources={savedSources}
       onBranchChange={onBranchChange}
       onOpenChanges={onOpenChanges}
