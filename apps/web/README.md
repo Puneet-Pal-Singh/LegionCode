@@ -33,7 +33,7 @@ contract.
 pnpm --filter @legioncode/web build
 ```
 
-For staging or production-like deploys, use the deploy build instead:
+Use the deploy build to validate endpoint settings before staging or production deployments:
 
 ```bash
 pnpm --filter @legioncode/web build:deploy
