@@ -2,12 +2,12 @@ import { execFile } from "node:child_process";
 import { lstat, readFile, realpath, stat, statfs } from "node:fs/promises";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import {
+import type {
   ProcessSupervisor,
-  type HarnessLaunchPolicy,
-  type ProcessLaunch,
-  type SupervisedProcess,
-} from "@repo/harness-core/server";
+  HarnessLaunchPolicy,
+  ProcessLaunch,
+  SupervisedProcess,
+} from "./composition";
 import { CloudHarnessUnavailableError } from "../src/harness/CloudHarnessAvailability";
 
 const execute = promisify(execFile);
@@ -41,16 +41,15 @@ export interface CodexPlacement {
   seal(input: Settlement): Promise<string | null>;
 }
 
-export class LinuxCodexPolicy implements HarnessLaunchPolicy {
+export class LinuxCodexLauncher implements HarnessLaunchPolicy {
   private generation?: string;
   private process?: SupervisedProcess;
   private dispatched = false;
-  private readonly supervisor = new ProcessSupervisor(1);
 
   private readonly cancelled = new AbortController();
   private readonly lifetime: AbortSignal;
 
-  constructor(readonly placement: CodexPlacement) {
+  constructor(readonly placement: CodexPlacement, private readonly supervisor: ProcessSupervisor) {
     const ttl = placement.expiresAt - Date.now();
     if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 3600000)
       throw new CloudHarnessUnavailableError();
@@ -98,7 +97,7 @@ export class LinuxCodexPolicy implements HarnessLaunchPolicy {
       p.expiresAt <= Date.now()
     )
       throw new CloudHarnessUnavailableError();
-    await LinuxCodexPolicy.assertPlatform();
+    await LinuxCodexLauncher.assertPlatform();
     for (const path of [
       root,
       p.workspaceRoot,

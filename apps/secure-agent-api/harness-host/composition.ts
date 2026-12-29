@@ -1,4 +1,4 @@
-import { LinuxCodexPolicy } from "./LinuxCodexPolicy";
+import { LinuxCodexLauncher, type CodexPlacement } from "./LinuxCodexLauncher";
 import {
   policyId,
   policyRevision,
@@ -7,6 +7,7 @@ import {
 import type { DelegatedHarnessPort } from "@repo/runtime-kernel";
 import {
   createHarnessHost,
+  ProcessSupervisor,
   HarnessExecutionPort,
   HarnessRegistry,
   HarnessSessionManager,
@@ -21,6 +22,7 @@ import type {
 } from "@repo/harness-claude/server";
 import type { OpenCodeV2Driver } from "@repo/harness-opencode/server";
 import type { HarnessStartCommand } from "@repo/worker-protocol";
+export type { ProcessSupervisor, HarnessLaunchPolicy, ProcessLaunch, SupervisedProcess } from "@repo/harness-core/server";
 import {
   isCloudHarnessCleanup,
   type CloudHarnessTarget,
@@ -31,6 +33,17 @@ import {
   CLOUD_HARNESS_AVAILABILITY,
   CloudHarnessUnavailableError,
 } from "../src/harness/CloudHarnessAvailability";
+
+export async function createCodexLauncher(
+  selection: HarnessStartCommand["selection"],
+  placement: CodexPlacement,
+  options: CloudCodexInstanceOptions,
+) {
+  const { CodexDriver } = await import("@repo/harness-codex/server");
+  if (!CodexDriver.supportsBinding(selection, placement.executable, options))
+    throw new CloudHarnessUnavailableError();
+  return new LinuxCodexLauncher(placement, new ProcessSupervisor(1));
+}
 
 type HostConfiguration = Omit<
   Parameters<typeof createHarnessHost>[0],
@@ -70,7 +83,7 @@ export class CloudHarnessComposition {
 
   constructor(
     private readonly authority: {
-      launchPolicy?: LinuxCodexPolicy;
+      launchPolicy?: LinuxCodexLauncher;
       openingAuthority: HarnessOpeningAuthority;
       assertActive(target: CloudHarnessActiveTarget): Promise<void>;
       /** Cleanup is authorized by durable lease/process ownership, not provider reauthentication. */

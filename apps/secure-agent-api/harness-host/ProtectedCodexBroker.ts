@@ -8,13 +8,13 @@ import {
   fingerprintHarnessCommand,
   type HarnessSession,
 } from "@repo/worker-protocol";
-import { CodexDriver } from "@repo/harness-codex/server";
 import { createCloudHarnessAuthenticator } from "./authentication";
 import {
   CloudHarnessComposition,
+  createCodexLauncher,
   type CloudCodexInstanceOptions,
 } from "./composition";
-import { LinuxCodexPolicy, type CodexPlacement } from "./LinuxCodexPolicy";
+import { LinuxCodexLauncher, type CodexPlacement } from "./LinuxCodexLauncher";
 import { evidence, grant } from "../src/harness/ProtectedHarnessEvidence";
 import { CloudHarnessUnavailableError } from "../src/harness/CloudHarnessAvailability";
 
@@ -87,7 +87,7 @@ export class ProtectedCodexBroker {
         input.productMode !== "ask_always"
       )
         throw new CloudHarnessUnavailableError();
-      await LinuxCodexPolicy.assertPlatform();
+      await LinuxCodexLauncher.assertPlatform();
       return evidence.parse({
         ...(await this.owner.probe(input)),
         challenge,
@@ -106,7 +106,6 @@ export class ProtectedCodexBroker {
     });
     const command = HarnessStartCommandSchema.parse(bound.command);
     const { placement, options, authority } = bound;
-    const launchPolicy = new LinuxCodexPolicy(placement);
     if (
       (await fingerprintHarnessCommand(command)) !== input.commandFingerprint ||
       command.selection.harness !== "codex" ||
@@ -125,12 +124,7 @@ export class ProtectedCodexBroker {
       JSON.stringify(command.startSnapshot) !==
         JSON.stringify(input.startSnapshot) ||
       command.filesystemRoot !== input.filesystemRoot ||
-      placement.expiresAt > input.expiresAt ||
-      !CodexDriver.supportsBinding(
-        command.selection,
-        placement.executable,
-        options,
-      )
+      placement.expiresAt > input.expiresAt
     )
       throw new CloudHarnessUnavailableError();
     let attached: HarnessSession | undefined;
@@ -140,7 +134,7 @@ export class ProtectedCodexBroker {
       configureHost: (command) => authority.configureHost(command),
       resolveObservationIntegrity: (input) =>
         authority.resolveObservationIntegrity(input),
-      launchPolicy,
+      launchPolicy: await createCodexLauncher(command.selection, placement, options),
       openingAuthority: {
         reserve: async (args) => {
           const opening = await authority.openingAuthority.reserve(args);
