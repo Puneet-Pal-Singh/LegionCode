@@ -9,13 +9,19 @@ import type { Env } from "../../types/ai";
 
 /** Authorize the persisted conversation/run workspace; current selection is only for unbound setup. */
 export async function resolveHostedResourceScope(
+  ...args: Parameters<typeof resolveHostedResourceProof>
+): Promise<AuthorizedProviderScope> {
+  return (await resolveHostedResourceProof(...args)).scope;
+}
+
+export async function resolveHostedResourceProof(
   request: Request,
   env: Env,
   userId: string,
   correlationId: string,
   runId: RunId | undefined,
   sessionId?: string,
-): Promise<AuthorizedProviderScope> {
+) {
   const parsed = parseProviderAuthScopeRequest(request, correlationId, runId);
   if (parsed.requestedUserId && parsed.requestedUserId !== userId) {
     throw unauthorized(correlationId);
@@ -36,7 +42,7 @@ export async function resolveHostedResourceScope(
 
   let boundWorkspaceId: string | null = null;
   if (run || sessionId) {
-    if (run && (run.userId !== userId || (sessionId && run.sessionId !== sessionId)))
+    if (run && (run.id !== parsed.runId || run.userId !== userId || (sessionId && run.sessionId !== sessionId)))
       throw unauthorized(correlationId);
     const ownedSessionId = sessionId ?? run!.sessionId;
 
@@ -99,11 +105,12 @@ export async function resolveHostedResourceScope(
   );
   if (!workspaceIsOwnedAndActive) throw unauthorized(correlationId);
 
-  return {
+  const scope: AuthorizedProviderScope = {
     ...(parsed.runId === undefined ? {} : { runId: parsed.runId }),
     userId,
     workspaceId,
   };
+  return { scope, run };
 }
 
 async function readCurrentWorkspaceSelection(
