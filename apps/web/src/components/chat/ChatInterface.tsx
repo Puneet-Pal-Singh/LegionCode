@@ -543,7 +543,9 @@ export function ChatInterface({
   } : undefined;
   const resumeNotice = resumeUnavailableMessage(activeTurn.projection, Boolean(conversationScope));
   const renderComposerControls = (layout: ComposerLayout) => (
-    <TurnControls client={questionClient} projection={lifecycleProjection ?? null} scope={acceptingFollowUps && !mutationUnavailableReason &&
+    <TurnControls client={questionClient} projection={lifecycleProjection ?? null}
+      cloudScope={acceptingFollowUps && !mutationUnavailableReason ? conversationScope : null}
+      scope={acceptingFollowUps && !mutationUnavailableReason &&
       mode !== "plan" ? conversationScope : null}>
     {questionVisible && <QuestionDock client={questionClient}
       onStop={activeRunLoading ? () => { if (isMutationAllowed()) stop(); } : undefined}

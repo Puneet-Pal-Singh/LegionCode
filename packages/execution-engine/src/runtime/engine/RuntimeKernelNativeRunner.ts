@@ -1,3 +1,4 @@
+import { cloudChildWorkspace, type CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { isPullRequestTool } from "../tools/PullRequestTools.js";
 import { searchWithExa } from "../mcp/ExaWebSearch.js";
 import { selectHostedBuildTools, type HostedBuildTools } from "../tools/HostedBuildTools.js";
@@ -173,6 +174,7 @@ export interface RuntimeKernelNativeRunnerInput {
 
 export class RuntimeKernelNativeRunner {
   private activeTurn: {
+    children?: CloudChildWorkspace;
     permissions?: { mode: ProductMode; revision: number };
     readonly turnId: Turn["id"];
     readonly abortController: AbortController;
@@ -376,7 +378,32 @@ export class RuntimeKernelNativeRunner {
       input.input.metadata,
       !input.workspace ? "answer" : repositoryPlan ? "inspect" : "build",
     );
+    const admittedMode = requirePersistedPermissionContext(run).state.productMode;
+    const permissions = { mode: admittedMode, revision: 0 };
+    if (!planMode && input.workspace && this.activeTurn?.turnId === protocol.turn.id) {
+      this.activeTurn.permissions = permissions;
+    }
+    const toolAuthorization = new RegistryToolAuthorization(
+      {
+        resolve: () => new NativePermissionPolicyResolver(permissions.mode).resolve(),
+        revision: () => permissions.revision,
+      },
+      this.dependencies.approvalGrants,
+      this.options.userId
+        ? toProtocolId("usr", this.options.userId)
+        : undefined,
+      availableToolIds,
+    );
+    const toolGateway = protocol.manifest
+      ? this.createRepositoryGateway(protocol.manifest, protocol.runAttemptId, protocol.turn,
+          buildTools?.manifestIds ?? [...availableToolIds], input.input, buildTools)
+      : undefined;
+    const children = toolGateway?.supportsWorkerCheckouts && executionBudget.maxToolCalls > 1
+      ? cloudChildWorkspace(protocol.run, runtimeTools, toolAuthorization, toolGateway, this.isRunCancelled.bind(this))
+      : undefined;
+    if (this.activeTurn?.turnId === protocol.turn.id) this.activeTurn.children = children;
     const agenticProvider = new KernelAgenticProvider({
+      cloudChildren: children,
       runId: run.id, conversationId: run.sessionId, agentType: run.agentType,
       workspaceHints: run.metadata,
       ...(buildTools && protocol.manifest ? {
@@ -420,9 +447,10 @@ export class RuntimeKernelNativeRunner {
           return { itemId: ItemIdSchema.parse(`itm_${protocol.turn.id.slice(4)}_plan`), output: capturedPlan.output };
         })
       : agenticProvider;
-    const repositoryWorker = protocol.manifest
-      ? this.createRepositoryWorker(protocol.manifest, protocol.runAttemptId, protocol.turn, agenticProvider, buildTools?.manifestIds ?? [...availableToolIds], input.input, buildTools)
-      : null;
+    const repositoryWorker = toolGateway ? new KernelToolWorker({
+      runEventRecorder: this.runEventRecorder, tracker: agenticProvider,
+      isRunCancelled: this.isRunCancelled.bind(this), toolGateway,
+    }) : null;
     const worker: WorkerProtocolPort = planMode
       ? {
           executionCapability: "read_only",
@@ -432,11 +460,6 @@ export class RuntimeKernelNativeRunner {
             : failed("policy_denied", "Plan requires a selected workspace and a read-only tool.", false, "recoverable"),
         }
       : repositoryWorker ?? { executeTool: async (): Promise<WorkerToolResult> => failed("policy_denied", "Select a project before using repository tools.", false, "recoverable"), awaitQuiescence: async () => true };
-    const admittedMode = requirePersistedPermissionContext(run).state.productMode;
-    const permissions = { mode: admittedMode, revision: 0 };
-    if (!planMode && input.workspace && this.activeTurn?.turnId === protocol.turn.id) {
-      this.activeTurn.permissions = permissions;
-    }
     const kernel = new RuntimeKernel({
       lifecycleEvents: input.lifecycleEvents,
       prepareWorkspaceOnFirstTool,
@@ -454,17 +477,7 @@ export class RuntimeKernelNativeRunner {
       ...createNativeContextPorts(input.input, agenticProvider),
       provider,
       worker,
-      toolAuthorization: new RegistryToolAuthorization(
-        {
-          resolve: () => new NativePermissionPolicyResolver(permissions.mode).resolve(),
-          revision: () => permissions.revision,
-        },
-        this.dependencies.approvalGrants,
-        this.options.userId
-          ? toProtocolId("usr", this.options.userId)
-          : undefined,
-        availableToolIds,
-      ),
+      toolAuthorization,
       approvals: new NativeApprovalWaitPort({
         env: this.options.env,
         runId: this.options.runId,
@@ -567,6 +580,19 @@ export class RuntimeKernelNativeRunner {
       clientInputId: input.clientInputId,
       transcriptMessageId: input.transcriptMessageId,
     });
+  }
+
+  private activeChildren(turnId: Turn["id"]) {
+    const active = this.activeTurn;
+    if (active?.turnId === turnId && !active.abortController.signal.aborted) return active.children;
+  }
+
+  interruptChild(turnId: Turn["id"], delegationId: string, childTurnId: string) {
+    return this.activeChildren(turnId)?.interrupt(delegationId, childTurnId) === true;
+  }
+
+  messageChild(turnId: Turn["id"], delegationId: string, childTurnId: string, messageId: string, text: string) {
+    return this.activeChildren(turnId)?.message(delegationId, childTurnId, messageId, text) === true;
   }
 
   turnPermissions(turnId: Turn["id"], change?: { mode: ProductMode; expectedRevision: number }) {
@@ -950,21 +976,18 @@ export class RuntimeKernelNativeRunner {
     return current?.status === "CANCELLED";
   }
 
-  private createRepositoryWorker(manifest: KernelWorkspaceManifest, runAttemptId: RunAttemptId, turn: Turn, provider: KernelAgenticProvider, availableToolIds: readonly string[], input: RunInput, buildTools?: HostedBuildTools): KernelToolWorker {
+  private createRepositoryGateway(manifest: KernelWorkspaceManifest, runAttemptId: RunAttemptId, turn: Turn, availableToolIds: readonly string[], input: RunInput, buildTools?: HostedBuildTools): RuntimeToolGateway {
     const capabilityManifest = createCloudSandboxRunCapabilityManifest({
       runId: manifest.runId, workspaceRoot: manifest.filesystemRoot,
       artifactRoot: `${manifest.filesystemRoot}/artifacts`, availableToolIds,
       providerId: input.providerId, modelId: input.runtimeModelId ?? input.modelId,
     });
-    return new KernelToolWorker({
-      runEventRecorder: this.runEventRecorder, tracker: provider, isRunCancelled: this.isRunCancelled.bind(this),
-      toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
+    return new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
         pullRequests: buildTools ? this.dependencies.pullRequests : undefined,
         webSearch: buildTools ? searchWithExa : undefined, buildTools,
         scope: new RuntimeWorkspaceScope({ runId: manifest.runId, threadId: turn.threadId, turnId: turn.id,
           runAttemptId, workspaceId: manifest.workspaceId, root: manifest.filesystemRoot }),
-      }),
-    });
+      });
   }
 
   private getDirectExecutionService(): RuntimeExecutionService {
@@ -1081,6 +1104,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     workspace: KernelWorkspaceManifest;
     toolCall: ToolCallItemContent;
     approval: WorkerToolApproval | null;
+    workerCheckout?: string;
     signal?: AbortSignal;
   }): Promise<WorkerToolResult> {
     const toolName = input.toolCall.toolName;
@@ -1108,6 +1132,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     let result: TaskResult;
     try {
       const operation = this.options.toolGateway.execute({
+          workerCheckout: input.workerCheckout,
           taskId: input.toolCall.toolCallId,
           toolName,
           approval: input.approval,

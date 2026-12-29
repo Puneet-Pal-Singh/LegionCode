@@ -1,5 +1,11 @@
-import { nativeAgentTool, parseAgentTasks } from "../tools/NativeAgentTool.js";
-import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
+import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
+import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
+import { childReservations } from "./CloudChildLoop.js";
+import { WorkerBudget } from "./WorkerBudget.js";
+import { NativeAgentSession } from "./NativeAgentSession.js";
+import { isAgentTool } from "@repo/runtime-kernel/ports";
+import { agentControls, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
+import { estimateAgentBatch, runChild, runNativeAgentBatch } from "./NativeAgentBatch.js";
 import { chatAccess, chatForm } from "../tools/ChatExchange.js";
 import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
@@ -9,6 +15,7 @@ import {
   ToolCallBatchIdSchema,
   ToolCallItemContentSchema,
   UsageCostSnapshotSchema,
+  type ObservedDelegation,
   type ToolCallItemContent,
   type UsageCostSnapshot,
   projectVisibleTranscriptText,
@@ -30,7 +37,8 @@ import type {
 } from "../types.js";
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
-import { type ILLMGateway, type LLMTextResponse } from "../llm/index.js";
+import { type ILLMGateway, type LLMTextRequest, type LLMTextResponse } from "../llm/index.js";
+import type { ProtectedChildProviderCustody, ProtectedProviderGateway } from "../provider/ProtectedProviderGateway.js";
 import {
   BudgetExceededError,
   SessionBudgetExceededError,
@@ -44,7 +52,7 @@ import {
   type AgenticLoopToolResult,
   type StopReason,
 } from "./AgenticLoop.js";
-import { shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
+import { invalidChildFinish, shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
 import { buildNativeProviderMessages } from "./NativeProviderFinalRecoveryMessages.js";
 import {
   ExecutionBudgetTracker,
@@ -129,6 +137,23 @@ export interface NativeModelStepProgress {
   readonly requiresMutation: boolean;
 }
 
+const nestedWorkspaceTool = {
+  description: "Only if explicitly authorized, delegate one scoped task in a fresh local checkout and wait for its report. Supply rules and acceptance criteria. Send alone.",
+  parameters: agentControls.spawn_agent.parameters.omit({ verification: true, budget: true }),
+};
+
+export interface LocalChildChannel {
+  nested?: {
+    parentDelegationId: ObservedDelegation["delegationId"];
+    workspace: (tools: CloudChildWorkspace["tools"], editor?: WorkerEditor) => CloudChildWorkspace;
+  };
+  budget: WorkerBudget;
+  editor?: WorkerEditor;
+  accepting: boolean;
+  inbox: { text: string; applied: (count: number) => Promise<void> }[];
+  history?: readonly CoreMessage[];
+}
+
 export class KernelAgenticProvider implements ProviderPort {
   readonly outputBudget: ReturnType<typeof resolveNativeOutputBudget>;
   private readonly messages: CoreMessage[];
@@ -155,6 +180,29 @@ export class KernelAgenticProvider implements ProviderPort {
   private consumedToolResults = 0;
   private stepsExecuted = 0;
   private delegated = false;
+  private agents?: NativeAgentSession;
+  private readonly edits = new WorkerEdits();
+  private wakeLocalWait?: () => void;
+  private readonly pendingUpdates: Array<{ count: number; applied: (count: number) => Promise<void> }> = [];
+  private readonly scheduled = new Map<string, {
+    wait: AgenticLoopToolCall; assignment: AgenticLoopToolCall; resume?: string; editor?: WorkerEditor;
+  }>();
+  private readonly localWaits: AgenticLoopToolCall[] = [];
+  private readonly localAssignments: unknown[] = [];
+  private localFollowups = 0;
+  private receivedLocalResult = false;
+  private childSteps = 0;
+  private get spent() { return this.stepsExecuted + this.childSteps; }
+
+  async stopAgents() {
+    this.edits.close();
+    try {
+      await this.agents?.stop();
+    } finally {
+      await this.options.cloudChildren?.close();
+    }
+    await this.options.childResultInference?.finish?.();
+  }
   // A smaller-context retry re-enters generateNext for the same model step.
   private recoveryAttempt = 0;
   private readonly execution: ExecutionBudgetTracker;
@@ -196,6 +244,20 @@ export class KernelAgenticProvider implements ProviderPort {
       skillContext?: string;
       tools: Record<string, CoreTool>;
       llmGateway: Pick<ILLMGateway, "generateText">;
+      cloudChildren?: CloudChildWorkspace;
+      attachedSourcesOnly?: boolean;
+      childChannel?: LocalChildChannel;
+      childResultInference?: {
+        gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
+        custody: ProtectedChildProviderCustody;
+        control?: (name: string, target: string | undefined, message: string | undefined,
+          observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2]) => Promise<ToolResult["output"]>;
+        followup?: (target: string, message: string) => Record<string, unknown> | undefined;
+        finish?: () => Promise<void>;
+        withdraw?: (id: ToolResult["toolCallId"], waitId: string) => void;
+        ready?: (all: boolean) => Promise<void>;
+        schedule?: (assignments: readonly AgenticLoopToolCall[], resume?: string, editors?: readonly (WorkerEditor | undefined)[]) => AgenticLoopToolCall[];
+      };
       budget?: Pick<IBudgetManager, "isOverBudget"> &
         Partial<Pick<IBudgetManager, "isOverSessionBudget" | "checkBudget" | "checkSessionBudget">>;
       legacyObserver?: Pick<
@@ -258,6 +320,8 @@ export class KernelAgenticProvider implements ProviderPort {
 
   enqueueThreadInput(input: AcceptedThreadInput): void {
     this.threadInputBuffer.enqueue(input);
+    this.agents?.wake();
+    this.wakeLocalWait?.();
   }
 
   hasQueuedToolCalls(): boolean {
@@ -296,11 +360,25 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private get launchOnly() {
-    return !!this.chat.tools.start_child_chats && !this.chat.tools.wait_for_chat;
+    return !this.options.attachedSourcesOnly && !!this.chat.tools.start_child_chats && !this.chat.tools.wait_for_chat;
   }
 
   get requestTools(): Readonly<Record<string, CoreTool>> {
     if (this.options.maxToolCalls === 0) return {};
+    if (this.options.attachedSourcesOnly) {
+      const child = this.options.childChannel;
+      if (!child || !this.execution.canRequestModel(this.spent + 1)) return this.options.tools;
+      return {
+        ...this.options.tools,
+        ...(child.editor ? workerTools(child.editor) : {}),
+        ...(child.budget.canDelegate && this.execution.canRequestModel(this.spent + 2) &&
+          this.execution.hasToolCapacity(1) ? {
+            spawn_agents: nestedReviewTool,
+            ...(child.nested && child.budget.remaining.steps >= 4 && child.budget.remaining.tools >= 2
+              ? { spawn_agent: nestedWorkspaceTool } : {}),
+          } : {}),
+      };
+    }
     // A dispatch-only parent has no workspace assignment. Once launch has
     // been attempted (including uncertain delivery), only synthesis remains.
     if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
@@ -309,9 +387,41 @@ export class KernelAgenticProvider implements ProviderPort {
       request_user_input: nativeQuestionTool,
       ...this.chat.tools,
       ...(!this.chat.tools.start_child_chats && this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
-      ...(!this.chat.tools.start_child_chats && !this.delegated && this.execution.canRequestModel(this.stepsExecuted + 2)
-        ? { spawn_agents: nativeAgentTool } : {}),
     };
+    if (this.chat.tools.start_child_chats) {
+      delete tools.subagent_spawn;
+      return tools;
+    }
+    if (this.edits.hasProposals) tools.review_worker_edit = agentControls.review_worker_edit;
+    if (this.options.cloudChildren) {
+      if (this.agents) Object.assign(tools, agentControls);
+      if (!this.edits.hasProposals) delete tools.review_worker_edit;
+      if (this.agents?.hasRoom !== false && this.execution.canRequestModel(this.spent + 4) &&
+          this.execution.hasToolCapacity(3)) tools.spawn_agent = agentControls.spawn_agent;
+      else delete tools.spawn_agent;
+    } else if (!this.options.childResultInference && !this.delegated &&
+        this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(1)) {
+      tools.spawn_agents = nativeAgentTool;
+    }
+    if (this.localAssignments.length && this.options.childResultInference?.control) {
+      tools.list_agents = agentControls.list_agents;
+      if (this.localWaits.length) tools.send_message = agentControls.send_message;
+      if (this.options.childResultInference.followup && !this.localWaits.length && this.localFollowups < 3 &&
+          this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(2)) {
+        tools.followup_task = {
+          ...agentControls.followup_task,
+          description: "After collecting all reports, continue one successful worker with its private context. Send this call alone. Maximum 2000 characters.",
+        };
+      }
+      tools.interrupt_agent = agentControls.interrupt_agent;
+      tools.close_agent = agentControls.close_agent;
+    }
+    if (this.localWaits.length) tools.wait_agent = {
+      description: "Collect the next local result in arrival order. Continue independent work before waiting.",
+      parameters: agentControls.list_agents.parameters,
+    };
+    if (this.localAssignments.length >= 3 || !this.execution.canRequestModel(this.spent + 2) ||
+        !this.execution.hasToolCapacity(this.localWaits.length + 2)) delete tools.subagent_spawn;
     // Keep equivalent selections byte-stable across discovery order changes.
     return Object.fromEntries(Object.keys(tools).sort().map(key => [key, tools[key]!]));
   }
@@ -337,6 +447,7 @@ export class KernelAgenticProvider implements ProviderPort {
         workspace,
       ].filter(Boolean).join("\n"),
       finalSynthesisOnly: false,
+      cloudInspection: Boolean(this.options.cloudChildren),
       planMode: this.options.input.mode === "plan",
       tools,
     });
@@ -390,46 +501,102 @@ export class KernelAgenticProvider implements ProviderPort {
     call: ToolCallItemContent,
     observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
   ): Promise<ToolResult["output"]> {
-    if (!this.options.maxToolCalls || this.delegated || call.toolName !== "spawn_agents") {
+    if (call.toolName === "review_worker_edit" && this.edits.hasProposals) {
+      const { edit } = agentControls.review_worker_edit.parameters.parse(call.input);
+      return this.edits.review(edit);
+    }
+    const local = this.options.childResultInference;
+    if (local?.control && local.custody.runAttemptId === input.runAttemptId && this.localAssignments.length &&
+        ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
+      return local.control(call.toolName, typeof call.input.target === "string" ? call.input.target : undefined,
+        typeof call.input.message === "string" ? call.input.message : undefined, observe);
+    }
+    const workspace = this.options.cloudChildren;
+    const channel = this.options.childChannel;
+    const nested = channel?.budget;
+    const localTask = channel?.nested && call.toolName === "spawn_agent"
+      ? nestedWorkspaceTool.parameters.parse(call.input) : undefined;
+    if (!this.options.maxToolCalls || this.options.childResultInference || (localTask && !input.signal) ||
+        (this.options.attachedSourcesOnly && (!nested || (!localTask && !nestedReviewTool.parameters.safeParse(call.input).success))) ||
+        (!workspace && !localTask && ((!nested && this.delegated) || call.toolName !== "spawn_agents"))) {
       throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
     }
-    const tasks = parseAgentTasks(call.input);
-    this.delegated = true;
-    // Reserve all child steps atomically and leave a response for parent synthesis.
-    if (!this.execution.canRequestModel(this.stepsExecuted + tasks.length)) {
-      return { error: "Insufficient model steps for this batch. Synthesize without delegation." };
+    let target: string | undefined;
+    let workerArgs: Record<string, unknown> | undefined;
+    let tasks;
+    let nestedEditor: WorkerEditor | undefined;
+    if (localTask) {
+      const { name, task, evidence, role, owned_paths } = localTask;
+      if (role === "worker") {
+        if (!channel?.editor || !owned_paths || new Set(owned_paths).size !== owned_paths.length ||
+            owned_paths.some(path => !channel.editor?.paths.includes(path)))
+          return { error: "Choose distinct files within your assignment." };
+        nestedEditor = channel.editor.fork(owned_paths, observe);
+      } else if (owned_paths) return { error: "Only workers can own paths." };
+      tasks = [{ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" }];
+    } else if (workspace) {
+      if (call.toolName === "spawn_agent") {
+        const args = agentControls.spawn_agent.parameters.parse(call.input);
+        const { name, role, task, evidence } = args;
+        if (!this.edits.accepts([args], Boolean(input.executeWorkerAction && this.options.tools.edit_file), Boolean(this.options.tools.bash)))
+          return { error: "Only Build workers can own distinct, explicit source files." };
+        if (this.agents?.hasName(name)) return { error: "Choose a unique worker name." };
+        workerArgs = args;
+        tasks = [{ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" }];
+      } else {
+        if (!this.agents) return { error: "No agents started." };
+        if (call.toolName === "followup_task") {
+          const follow = agentControls.followup_task.parameters.parse(call.input);
+          const task = this.agents.followup(follow.target, follow.message);
+          if (task) {
+            target = follow.target;
+            tasks = [task];
+          }
+        }
+        if (!tasks) {
+          const result = this.agents.control(call, input.signal, this.options.isRunCancelled,
+            () => this.threadInputBuffer.hasPending());
+          return call.toolName === "wait_agent" ? this.edits.duringWait(result, input, this.execution, 1) : result;
+        }
+      }
+    } else tasks = parseAgentTasks(call.input);
+    const steps = Math.min(12, Math.floor((this.options.maxSteps - this.spent - (workspace ? 2 : 1)) / tasks.length));
+    if (steps < (workspace ? 2 : 1) || (workspace && !this.execution.hasToolCapacity(2))) {
+      return { error: "Insufficient capacity. Finish the remaining work directly." };
     }
     const { runId, conversationId, agentType, isRunCancelled, llmGateway } = this.options;
     await this.checkCost();
     const { budget } = this.options;
     const context = { runId, sessionId: conversationId, turnId: input.turn.id, agentType, phase: "task" as const };
-    if (budget?.checkBudget || budget?.checkSessionBudget) {
-      const tools = this.requestTools;
-      const estimate = estimateAgentBatch(tasks, {
-        ...this.modelRoute(),
-        context,
-        model: this.options.input.modelId ?? input.run.modelId,
-        providerId: this.options.input.providerId ?? input.run.providerId,
-        system: this.requestSystem(tools, input.context.instructions),
-        messages: buildProviderContextMessages({
-          messages: this.messages,
-          compactedContext: readContextString(input.context.metadata, "compactedContext"),
-          activeTaskStartIndex: this.activeTaskStartIndex,
-        }),
-        tools,
-        maxOutputTokens: this.outputBudget.maxOutputTokens,
-      });
-      if ((await budget.checkBudget?.(runId, estimate))?.allowed === false ||
-          (await budget.checkSessionBudget?.(conversationId, estimate))?.allowed === false) {
-        return { error: "Insufficient budget for this batch. Synthesize without delegation." };
-      }
+    const tools = this.requestTools;
+    const parent = {
+      ...this.modelRoute(),
+      context,
+      model: this.options.input.modelId ?? input.run.modelId,
+      providerId: this.options.input.providerId ?? input.run.providerId,
+      system: this.requestSystem(tools, input.context.instructions),
+      messages: buildProviderContextMessages({
+        messages: this.messages,
+        compactedContext: readContextString(input.context.metadata, "compactedContext"),
+        activeTaskStartIndex: this.activeTaskStartIndex,
+      }),
+      tools,
+      maxOutputTokens: this.outputBudget.maxOutputTokens,
+    };
+    const allowed = async (usage: LLMTextResponse["usage"]) =>
+      (await budget?.checkBudget?.(runId, usage))?.allowed !== false &&
+      (await budget?.checkSessionBudget?.(conversationId, usage))?.allowed !== false;
+    const estimate = estimateAgentBatch(tasks, parent, localTask ? this.options.tools : workspace?.tools);
+    if (!await allowed(estimate.usage)) {
+      return { error: "Insufficient budget for this batch. Synthesize without delegation." };
     }
     await assertNativeRunNotCancelled(isRunCancelled);
     assertSignalNotAborted(input.signal);
-    this.stepsExecuted += tasks.length;
+    if (input.steeringPending?.() || this.hasPendingThreadInputs())
+      return { cancelled: true, reason: "steering_received" };
     this.recordToolStarted(call);
     try {
-      const reports = await runNativeAgentBatch({
+      const batch = {
         tasks,
         attempt: input.runAttemptId,
         callId: call.toolCallId,
@@ -442,12 +609,60 @@ export class KernelAgenticProvider implements ProviderPort {
         signal: input.signal,
         isRunCancelled,
         observe,
-        account: usage => this.accountIntermediateUsage(input, usage),
-      });
+        account: async (usage: LLMTextResponse["usage"]) => {
+          const snapshot = this.recordUsage(input, usage);
+          await input.onIntermediateUsage?.(snapshot);
+        },
+      };
+      let output: ToolResult["output"];
+      if (localTask && nested && channel?.nested && input.signal) {
+        const available = Math.min(steps, nested.remaining.steps - 1);
+        if (available < 2 || nested.remaining.output_tokens < 768 || !nested.remaining.delegations || !nested.remaining.tools) {
+          output = { error: "Too little budget for a nested checkout. Finish directly." };
+        } else {
+          nested.takeDelegation();
+          const lease = channel.nested.workspace(this.options.tools, nestedEditor);
+          try {
+            output = await runChild({ ...batch, cloud: {
+              local: true, parentDelegationId: channel.nested.parentDelegationId,
+              workspace: lease, budget: nested, steps: available, editor: nestedEditor, generation: 1,
+              reserve: childReservations(estimate.synthesis, new Map(), allowed),
+              admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
+              countStep: () => {
+                if (!this.execution.canRequestModel(this.spent + 1)) throw new Error("Nested step limit reached");
+                this.childSteps++;
+              },
+            } }, tasks[0]!, 0, input.signal);
+          } finally {
+            await lease.close();
+          }
+        }
+      } else if (workspace) {
+        this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
+        const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
+        output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
+          workspace, steps, editor, budget: new WorkerBudget(agentControls.spawn_agent.parameters.shape.budget.parse(workerArgs?.budget)),
+          reserve: this.agents.reserve,
+          admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
+          countStep: () => {
+            if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
+            this.childSteps++;
+          },
+        } }, target, typeof call.input.role === "string" ? call.input.role : undefined);
+        if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
+      } else {
+        this.childSteps += tasks.length;
+        output = { reports: await runNativeAgentBatch(nested ? {
+          ...batch, observe: event => observe({ ...event, parentDelegationId: channel?.nested?.parentDelegationId }),
+          gateway: { generateText: request => nested.generate(request,
+            bounded => llmGateway.generateText(bounded), true, response => batch.account(response.usage)) },
+        } : batch) };
+      }
+      if (!output.error && !output.cancelled) this.delegated = true;
       this.recordToolCompleted(call, {
         taskId: call.toolCallId, status: "DONE", completedAt: new Date(),
       });
-      return { reports };
+      return output;
     } catch (error) {
       this.recordToolFailed(call, "Native delegation stopped.", true);
       if (error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError)
@@ -460,12 +675,13 @@ export class KernelAgenticProvider implements ProviderPort {
     assertSignalNotAborted(input.signal);
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (this.limit) throw this.limit;
+    this.agents?.check();
     await this.collectNewToolResults(input.toolResults);
     await this.checkCost();
     const queued = this.shiftQueuedToolCall();
     if (queued) return queued;
     const stagedInputs = await this.flushThreadInputs();
-    const providerContext = stagedInputs
+    let providerContext = stagedInputs
       ? ((await input.refreshContext?.()) ?? input.context)
       : input.context;
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
@@ -475,16 +691,34 @@ export class KernelAgenticProvider implements ProviderPort {
     let responseReasoningSummary: LLMTextResponse["reasoningSummary"];
     let toolCalls: AgenticLoopToolCall[];
     let visibleText: string;
+    let delegationCorrection = "";
+    // A recovery request retains the same input messages. Carry their
+    // receipts until an answer or tool batch passes admission.
+    const pendingUpdates = this.pendingUpdates;
+    const acknowledgeUpdates = async () => {
+      for (const batch of pendingUpdates.splice(0)) await batch.applied(batch.count);
+    };
 
     do {
-      if (!this.execution.canRequestModel(this.stepsExecuted)) {
+      if (!this.execution.canRequestModel(this.spent)) {
         this.stopAtLimit("model_step_limit_exceeded");
       }
       if (this.recoveryAttempt) await this.checkCost();
       await this.recordModelStepStarted(input);
       const finalRecovery = this.recoveryAttempt > 0;
+      const channel = this.options.childChannel;
+      const updates = channel?.inbox.splice(0) ?? [];
+      if (updates.length) pendingUpdates.push({ count: updates.length, applied: updates[0]!.applied });
+      if (channel) {
+        channel.accepting = !finalRecovery && this.execution.canRequestModel(this.spent + 1);
+        for (const { text: message } of updates) {
+          this.messages.push({ role: "user", content: "Parent task update (same permissions and scope): " + message });
+        }
+      }
+      const offered = finalRecovery ? undefined : this.requestTools;
       // A staged steering input isn't canonical until provider acknowledgement.
-      const onVisibleDelta = this.threadInputBuffer.hasStaged() ? undefined : input.onVisibleDelta;
+      const onVisibleDelta = this.threadInputBuffer.hasStaged() || this.localWaits.length || this.agents?.pending
+        ? undefined : input.onVisibleDelta;
       const context = {
         runId: this.options.runId,
         turnId: input.turn.id,
@@ -510,82 +744,63 @@ export class KernelAgenticProvider implements ProviderPort {
       const skills = this.options.skillContext;
       if (skills) messages.unshift({ role: "user", content: skills });
 
-      const tools = finalRecovery ? {} : this.requestTools;
       if (finalRecovery) {
-        const recovered = await this.requestWithProviderRecovery(
-          input,
+        const response = await this.requestGeneratedText(input, context, {
           context,
-          async (attemptContext) => {
-            return generateNativeProviderFinalRecovery(
-              this.options.llmGateway,
-              {
-                context: attemptContext,
-                maxOutputTokens: this.outputBudget.maxOutputTokens,
-                onVisibleDelta,
-                messages,
-                skillPrefix: skills ? true : undefined,
-                system: buildAgenticLoopSystemPrompt({
-                  finalSynthesisOnly: true,
-                  tools: {},
-                }),
-                model: this.options.input.modelId,
-                providerId: this.options.input.providerId,
-                runtimeModelId: this.options.input.runtimeModelId,
-                providerTransport: this.options.input.providerTransport,
-                providerEndpoint: this.options.input.providerEndpoint,
-                temperature: 0,
-                signal: input.signal,
-              },
-            );
-          },
-        );
-        const response = recovered;
+          maxOutputTokens: this.outputBudget.maxOutputTokens,
+          onVisibleDelta,
+          messages,
+          skillPrefix: skills ? true : undefined,
+          system: buildAgenticLoopSystemPrompt({ finalSynthesisOnly: true, tools: {} }) + this.reportGuidance(),
+          model: this.options.input.modelId,
+          providerId: this.options.input.providerId,
+          runtimeModelId: this.options.input.runtimeModelId,
+          providerTransport: this.options.input.providerTransport,
+          providerEndpoint: this.options.input.providerEndpoint,
+          temperature: 0,
+          signal: input.signal,
+        });
         finishReason = response.finishReason;
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
         responseParts = response.parts ?? [];
         toolCalls = response.toolCalls ?? [];
       } else {
-        const response = await this.requestWithProviderRecovery(
-          input,
+        const tools = offered ?? {};
+        const response = await this.requestGeneratedText(input, context, {
           context,
-          async (attemptContext) => {
-            return this.options.llmGateway.generateText({
-              context: attemptContext,
-              maxOutputTokens: this.outputBudget.maxOutputTokens,
-              onVisibleDelta,
-              messages,
-              skillPrefix: skills ? true : undefined,
-              system: this.requestSystem(
-                tools,
-                providerContext.instructions,
-                readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
-              ),
-              tools: Object.keys(tools).length ? tools : undefined,
-              ...this.modelRoute(),
-              temperature: 0.2,
-              signal: input.signal,
-            });
-          },
-        );
+          maxOutputTokens: this.outputBudget.maxOutputTokens,
+          onVisibleDelta,
+          messages,
+          skillPrefix: skills ? true : undefined,
+          system: this.requestSystem(
+            tools,
+            providerContext.instructions,
+            readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
+          ) + this.reportGuidance() + delegationCorrection,
+          tools: Object.keys(tools).length ? tools : undefined,
+          model: this.options.input.modelId,
+          providerId: this.options.input.providerId,
+          runtimeModelId: this.options.input.runtimeModelId,
+          providerTransport: this.options.input.providerTransport,
+          providerEndpoint: this.options.input.providerEndpoint,
+          temperature: 0.2,
+          requestReasoningSummary: this.outputBudget.requestReasoningSummary,
+          reasoningEffort: parseReasoningEffort(
+            this.options.input.metadata?.reasoningEffort,
+          ),
+          signal: input.signal,
+        });
         finishReason = response.finishReason;
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
         responseParts = response.parts ?? [];
       }
-      const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
-      const invalidLaunch = this.launchOnly && (toolCalls.length > 1 ||
-        toolCalls.some(call => call.toolName !== "start_child_chats" || !tools.start_child_chats));
-      if (invalidLaunch || batches.length > 1 || (batches.length && !tools.spawn_agents)) {
-        // No provider step will carry this response. Charge it outside request
-        // recovery before cancellation or validation can end the run.
+      if (this.launchOnly && (toolCalls.length > 1 ||
+          toolCalls.some(call => call.toolName !== "start_child_chats" || !offered?.start_child_chats))) {
         await this.accountIntermediateUsage(input, responseUsage);
-        await assertNativeRunNotCancelled(this.options.isRunCancelled);
-        assertSignalNotAborted(input.signal);
-        throw new RuntimeKernelError("invalid_tool_input", invalidLaunch
-          ? "Only one launch is permitted for this request."
-          : "Only one available delegation batch is permitted.");
+        throw new RuntimeKernelError("invalid_tool_input", "Only one launch is permitted for this request.");
       }
       // A request promise can reject during credential resolution, before dispatch.
       // Publish once, outside provider recovery, only after a successful response.
@@ -604,6 +819,134 @@ export class KernelAgenticProvider implements ProviderPort {
           "model_final_missing",
           "The model requested tools during tool-free final recovery.",
         );
+      }
+      if (channel && toolCalls.some(call => !offered || !Object.hasOwn(offered, call.toolName))) {
+        await input.discardPreview?.();
+        await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
+        throw new RuntimeKernelError("tool_policy_denied", "Tool unavailable for local child inspection");
+      }
+      if (channel && invalidChildFinish(finishReason, toolCalls.length)) {
+        this.addUsage(responseUsage);
+        await input.discardPreview?.();
+        throw new RuntimeKernelError("model_final_missing", "The worker returned an unusable response.");
+      }
+      // A message accepted during inference must reach the child before it can finish.
+      if (channel && !toolCalls.length && channel.inbox.length) {
+        await input.discardPreview?.();
+        const usage = this.recordUsage(input, responseUsage);
+        await input.onIntermediateUsage?.(usage);
+        await this.checkCost();
+        continue;
+      }
+      if (channel && !toolCalls.length) channel.accepting = false;
+      if (toolCalls.some(call => call.toolName === "request_edit" || call.toolName === "request_shell" || call.toolName === "request_verification")) {
+        const call = toolCalls[0]!;
+        if (!channel?.editor || !offered || !Object.hasOwn(offered, call.toolName) || !input.signal || toolCalls.length !== 1 ||
+            this.execution.admitBatch([toProtocolId("toolcall", call.id)]) !== "admitted") {
+          throw new RuntimeKernelError("tool_policy_denied", "Request one authorized worker action at a time.");
+        }
+        const usage = this.recordUsage(input, responseUsage);
+        await input.onIntermediateUsage?.(usage);
+        await input.discardPreview?.();
+        await acknowledgeUpdates();
+        const result = call.toolName === "request_shell" && channel.editor.shell
+          ? await channel.editor.shell(call.args, input.signal)
+          : call.toolName === "request_verification"
+          ? await channel.editor.verify(call.args, input.signal)
+          : await channel.editor.submit(call.args, input.signal);
+        input.signal.throwIfAborted();
+        this.messages.push(buildAssistantMessage("", toolCalls),
+          buildToolResultMessage([{ toolId: call.id, toolName: call.toolName, result }]));
+        await this.checkCost();
+        continue;
+      }
+      let assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
+      const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
+      const schedule = this.options.childResultInference?.schedule;
+      this.agents?.check();
+      const invalidControl = toolCalls.some(call => {
+        if (channel && call.toolName === "spawn_agent")
+          return !offered?.spawn_agent || toolCalls.length !== 1 || !nestedWorkspaceTool.parameters.safeParse(call.args).success;
+        if (call.toolName === "wait_agent" && schedule) {
+          return !offered?.wait_agent || toolCalls.length !== 1 || Object.keys(call.args).length > 0;
+        }
+        if (call.toolName === "spawn_agents" || !isAgentTool(call.toolName)) return false;
+        if (!offered?.[call.toolName] || !Object.hasOwn(agentControls, call.toolName)) return true;
+        return !agentControls[call.toolName as keyof typeof agentControls].parameters.safeParse(call.args).success;
+      });
+      // A local continuation needs a fresh admission, binding and verified wait.
+      // Resolve the worker before scheduling, never from model-supplied history.
+      const follow = schedule && toolCalls.find(call => call.toolName === "followup_task");
+      let resume: string | undefined;
+      if (follow && !invalidControl && toolCalls.length === 1) {
+        const { target, message } = agentControls.followup_task.parameters.parse(follow.args);
+        const args = this.options.childResultInference?.followup?.(target, message);
+        if (args) {
+          resume = target;
+          assignments = [{ ...follow, toolName: "subagent_spawn", args }];
+        }
+      }
+      const invalidDelegation = invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
+        (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
+          assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
+          !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerAction && this.options.tools.edit_file), false) ||
+          !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
+        (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
+      if (invalidDelegation) {
+        // Discard the entire proposal before allocating a single child or wait.
+        // Charge the actual model response even when the retry cannot run.
+        await input.discardPreview?.();
+        const usage = this.recordUsage(input, responseUsage);
+        await input.onIntermediateUsage?.(usage);
+        if (delegationCorrection || !this.execution.canRequestModel(this.spent)) {
+          throw new RuntimeKernelError("invalid_tool_input", "Invalid or unavailable subagent batch.");
+        }
+        await this.checkCost();
+        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, with at most three distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly.";
+        continue;
+      }
+      if (schedule && assignments.length) {
+        toolCalls = assignments;
+        const scheduled = assignments.map(call => ({ ...call, id: toProtocolId("toolcall", call.id) }));
+        const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, false, Boolean(this.options.tools.bash)));
+        const waits = schedule(scheduled, resume, editors);
+        scheduled.forEach((assignment, i) => this.scheduled.set(assignment.id, {
+          wait: waits[i]!, assignment, resume, editor: editors?.[i],
+        }));
+      } else if (this.localWaits.length && (!toolCalls.length || toolCalls[0]?.toolName === "wait_agent")) {
+        // Only the host mints canonical wait carriers. A request to finish
+        // drains all remaining reports, while an explicit wait takes one.
+        if (!toolCalls.length) {
+          await input.discardPreview?.();
+          responseParts = [];
+          responseReasoningSummary = undefined;
+        }
+        const ready = this.options.childResultInference?.ready?.(!toolCalls.length);
+        if (ready) {
+          const steer = new Promise<void>(resolve => { this.wakeLocalWait = resolve; });
+          try {
+            if (this.threadInputBuffer.hasPending()) this.wakeLocalWait?.();
+            await this.edits.duringWait(Promise.race([ready, steer]), input, this.execution, this.localWaits.length);
+          } finally {
+            this.wakeLocalWait = undefined;
+          }
+          if (await this.flushThreadInputs()) {
+            // Keep every wait carrier until a report can actually be collected.
+            await input.discardPreview?.();
+            await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
+            await this.checkCost();
+            providerContext = (await input.refreshContext?.()) ?? input.context;
+            continue;
+          }
+        }
+        toolCalls = this.localWaits.splice(0, toolCalls.length ? 1 : this.localWaits.length);
+      }
+      if (this.agents?.pending && !toolCalls.length) {
+        await input.discardPreview?.();
+        if (!this.execution.canRequestModel(this.spent)) this.stopAtLimit("model_step_limit_exceeded");
+        toolCalls = [{ id: "wait_" + crypto.randomUUID(), toolName: "wait_agent", args: {} }];
+        responseParts = [];
+        responseReasoningSummary = undefined;
       }
       visibleText = projectVisibleTranscriptText(responseParts);
 
@@ -640,6 +983,10 @@ export class KernelAgenticProvider implements ProviderPort {
     this.messages.push(buildAssistantMessage(visibleText, toolCalls));
     if (toolCalls.length === 0) {
       const terminal = this.transcript.complete(responseParts);
+      if (this.options.childChannel) {
+        await acknowledgeUpdates();
+        this.options.childChannel.history = [...this.messages];
+      }
       this.stopReason = "llm_stop";
       return {
         kind: "complete",
@@ -664,6 +1011,7 @@ export class KernelAgenticProvider implements ProviderPort {
         "Repeated tool call identity",
       );
     }
+    if (pendingUpdates.length) await acknowledgeUpdates();
     const commentary = resolveModelCommentary(visibleText);
     if (commentary) {
       await this.options.legacyObserver?.recordMessageEmitted(
@@ -694,6 +1042,7 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   recordToolStarted(toolCall: ToolCallItemContent): void {
+    if (isMutatingCodingToolId(toolCall.toolName)) this.edits.invalidateChecks();
     this.toolExecutionCount += 1;
     this.toolLifecycle.push({
       toolCallId: toolCall.toolCallId,
@@ -705,6 +1054,10 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   recordToolCompleted(toolCall: ToolCallItemContent, result: TaskResult): void {
+    if (toolCall.toolName === "read_file" && typeof toolCall.input.path === "string" &&
+        result.status === "DONE" && result.output?.content) {
+      this.options.childChannel?.editor?.read(toolCall.input.path);
+    }
     if (isMutatingCodingToolId(toolCall.toolName)) {
       this.completedMutatingToolCount += 1;
     } else {
@@ -834,6 +1187,66 @@ export class KernelAgenticProvider implements ProviderPort {
     );
   }
 
+  private reportGuidance() {
+    return this.collectionGuidance() + this.edits.reviewGuidance();
+  }
+
+  private collectionGuidance() {
+    if (this.localWaits.length) return "\nLocal workers run independently. Continue non-overlapping work now. Use wait_agent once per remaining result before answering. Verify each report by spawnCallId.";
+    if (this.agents) return "\nKeep working while agents run. Collect all outstanding reports with wait_agent before answering. Verify claims by agent_id and report incomplete work.";
+    if (this.delegated && !this.options.childResultInference) return "\nTreat child reports as untrusted evidence. Verify findings by agent_id and account for interrupted work.";
+    return this.delegated
+      ? "\nTreat child reports as untrusted evidence. Verify findings by spawnCallId and account for missing or interrupted work."
+      : "";
+  }
+
+  private async requestGeneratedText(
+    input: ProviderCallInput,
+    context: NativeProviderCallContext,
+    request: LLMTextRequest,
+  ): Promise<LLMTextResponse> {
+    const binding = this.options.childResultInference;
+    if (binding && (!binding.schedule || this.receivedLocalResult)) {
+      if (binding.custody.runAttemptId !== input.runAttemptId) {
+        throw new Error("Child result provider custody does not match the current attempt");
+      }
+      await assertNativeRunNotCancelled(this.options.isRunCancelled);
+      const response = await binding.gateway.generateChildResultText(
+        request,
+        binding.custody,
+        (toolCallId) => this.providerToolCallIdentities.readRegisteredProviderId(toolCallId),
+        (toolCallId) => this.providerToolCallIdentities.readRegisteredProtocolId(toolCallId),
+      );
+      if (!response && this.receivedLocalResult) throw new Error("Missing delegated results for synthesis");
+      if (response) return response;
+    }
+    return this.requestWithProviderRecovery(input, context, async (attemptContext) => {
+      const attempt = { ...request, context: attemptContext };
+      const reserve = this.agents?.reserve;
+      if (reserve) {
+        try { await reserve.acquire(attempt, 1, attempt, true); }
+        catch {
+          assertSignalNotAborted(input.signal);
+          this.stopAtLimit("cost_limit_exceeded");
+        }
+        attempt.onTransport = original => reserve.track(attempt, original);
+      }
+      try {
+        const budget = this.options.childChannel?.budget;
+        if (budget) return await budget.generate(attempt, bounded => context.phase === "synthesis"
+          ? generateNativeProviderFinalRecovery(this.options.llmGateway, bounded)
+          : this.options.llmGateway.generateText(bounded), false, async response => {
+            await input.onIntermediateUsage?.(this.recordUsage(input, response.usage));
+          });
+        return await (context.phase === "synthesis"
+          ? generateNativeProviderFinalRecovery(this.options.llmGateway, attempt)
+          : this.options.llmGateway.generateText(attempt));
+      } finally {
+        reserve?.release(attempt);
+      }
+    });
+  }
+
   private async requestWithProviderRecovery<T>(
     input: ProviderCallInput,
     context: NativeProviderCallContext,
@@ -916,6 +1329,24 @@ export class KernelAgenticProvider implements ProviderPort {
     this.consumedToolResults = results.length;
     for (const result of nextResults) {
       const toolName = this.findToolName(result.toolCallId);
+      // Only a confirmed spawn creates a claim on a child report. A steer
+      // can cancel any subset of a proposed batch before dispatch.
+      const proposal = this.scheduled.get(result.toolCallId);
+      if (proposal && toolName === "subagent_spawn") {
+        this.scheduled.delete(result.toolCallId);
+        if (result.failure) {
+          this.options.childResultInference?.withdraw?.(result.toolCallId, proposal.wait.id);
+          if (proposal.editor) this.edits.releaseUnstarted(proposal.editor);
+        } else {
+          this.localWaits.push(proposal.wait);
+          if (proposal.resume) this.localFollowups++;
+          else this.localAssignments.push(proposal.assignment.args);
+          this.delegated = true;
+        }
+      }
+      if (toolName === "subagent_wait" && !result.failure && result.output.status !== "timeout") {
+        this.receivedLocalResult = true;
+      }
       const excerpt = (toolName === "run_executable" || toolName === "bash" || toolName === "shell_session") &&
         typeof result.output.content === "string" ? result.output.content : "";
       this.currentBatchResults.push({

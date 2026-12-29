@@ -1,8 +1,10 @@
-import { ChevronRight } from "lucide-react";
+import { useId, useState } from "react";
+import { ChevronRight, MessageCircle } from "lucide-react";
 import { SubagentMark } from "./SubagentMark.js";
 import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 
-export function outcome({ report }: Subagent) {
+export function outcome({ report, stopping }: Subagent) {
+  if (stopping) return "Stopping…";
   if (report.parentEnded) return "Parent ended";
   return {
     working: "Working", completed: "Completed", failed: "Failed",
@@ -10,30 +12,98 @@ export function outcome({ report }: Subagent) {
   }[report.status];
 }
 
+export function activityCounts(agents: readonly Subagent[]) {
+  const counts = { working: 0, completed: 0, failed: 0, interrupted: 0, unknown: 0 };
+  for (const agent of agents) counts[agent.report.status]++;
+  const summary = [
+    counts.working && counts.working + " working",
+    counts.completed && counts.completed + " done",
+    counts.failed && counts.failed + " failed",
+    counts.interrupted && counts.interrupted + " interrupted",
+    counts.unknown && counts.unknown + " unavailable",
+  ].filter(Boolean).join(" · ");
+  return { ...counts, summary };
+}
+
+const verbs = {
+  working: "started working", completed: "finished", interrupted: "was interrupted",
+  failed: "failed", unknown: "status unavailable",
+};
+
+function summaryFor(agents: readonly Subagent[]) {
+  if (agents.length > 3) return activityCounts(agents).summary;
+  const groups = new Map<string, string[]>();
+  for (const { name, report } of agents) {
+    const last = report.activity?.at(-1);
+    const verb = report.status === "working" && (last?.kind === "followup" || last?.kind === "message")
+      ? "updated" : verbs[report.status];
+    const names = groups.get(verb) ?? [];
+    names.push(name);
+    groups.set(verb, names);
+  }
+  return [...groups].map(([verb, names]) => {
+    const subject = names.length === 3 ? names[0] + ", " + names[1] + " and " + names[2] : names.join(" and ");
+    return subject + " " + (names.length > 1 && verb === verbs.interrupted ? "were interrupted" : verb);
+  }).join(", ");
+}
+
+type ActivityRow = {
+  agent: Subagent;
+  key: string;
+  label: string;
+  time: string | undefined;
+  sequence: number | undefined;
+  message: boolean;
+  failed: boolean;
+};
+
+function timeline(agents: readonly Subagent[]) {
+  return agents.flatMap<ActivityRow>(agent => {
+    const { report, name } = agent;
+    if (!report.activity?.length) return [{
+      agent, label: name + " · " + outcome(agent), time: report.lastObservedAt,
+      key: agent.id, message: false, failed: report.status === "failed", sequence: undefined,
+    }];
+    return report.activity.map(({ kind, at, sequence, count }, index) => ({
+      agent, time: at, key: JSON.stringify([agent.id, sequence ?? index]), sequence,
+      message: kind === "message" || kind === "followup", failed: kind === "failed",
+      label: kind === "message" ? (count && count > 1 ? "Sent " + count + " messages to " : "Sent message to ") + name
+        : kind === "followup" ? (report.provider === "native" ? "Sent message to " + name : name + " resumed working")
+        : name + " " + (kind === "started" ? verbs.working : verbs[kind]),
+    }));
+  }).sort((a, b) => a.sequence !== undefined && b.sequence !== undefined
+    ? a.sequence - b.sequence : (a.time ? Date.parse(a.time) : 0) - (b.time ? Date.parse(b.time) : 0));
+}
+
 export function SubagentActivity({ agents }: { agents: readonly Subagent[] }) {
   const workspace = useSubagentWorkspace();
-  const rows = agents.flatMap(agent => {
-    const { status, firstObservedAt, lastObservedAt } = agent.report;
-    const start = { agent, label: "Started", time: firstObservedAt };
-    const latest = { agent, label: outcome(agent), time: lastObservedAt };
-    if (status === "unknown") return [latest];
-    return status === "working" ? [start] : [start, latest];
-  }).sort((a, b) => a.time.localeCompare(b.time));
-
+  const [open, setOpen] = useState(false);
+  const listId = useId();
   return (
-    <ol aria-label="Subagent activity" className="my-1 min-w-0 space-y-0.5 text-sm">
-      {rows.map(({ agent, label, time }) => (
-        <li key={agent.id + label}>
-          <button type="button" onClick={() => workspace?.open(agent.id)} disabled={!workspace}
-            className="group flex min-h-8 max-w-full items-center gap-2 rounded-lg px-1.5 text-left hover:bg-white/5 focus-visible:outline-2"
-            title={agent.name + " · " + new Date(time).toLocaleString()}>
-            <SubagentMark name={agent.id} size={17} />
-            <span className={label === "Failed" ? "text-red-400" : "text-zinc-400"}>{label}</span>
-            <span className="min-w-0 truncate font-medium">{agent.name}</span>
-            {workspace && <ChevronRight size={14} aria-hidden className="shrink-0 text-zinc-500 group-hover:text-zinc-200" />}
-          </button>
-        </li>
-      ))}
-    </ol>
+    <div className="min-w-0">
+      <button type="button" aria-expanded={open} aria-controls={listId} onClick={() => setOpen(!open)}
+        className="group flex min-h-10 max-w-full items-center gap-2 rounded-lg px-1 text-[length:var(--lc-text-body)] text-zinc-400 hover:text-zinc-200 focus-visible:outline-2">
+        <span className="flex shrink-0 gap-0.5">{agents.slice(0, 3).map(agent =>
+          <SubagentMark key={agent.id} name={agent.id} size={15} />)}</span>
+        <span role="status" className="truncate">{summaryFor(agents)}</span>
+        <ChevronRight aria-hidden size={14} className={open ? "shrink-0 rotate-90" : "shrink-0 opacity-60 group-hover:opacity-100"} />
+      </button>
+      <ol id={listId} hidden={!open} aria-label="Subagent activity"
+        className="my-1 ml-3 min-w-0 border-l border-[var(--lc-color-border)] pl-3 text-sm">
+        {open && agents.some(agent => agent.report.activityTruncated) &&
+          <li className="px-1.5 text-xs text-zinc-400">Earlier activity omitted</li>}
+        {open && timeline(agents).map(({ agent, key, label, time, message, failed }) => (
+          <li key={key}>
+            <button type="button" aria-label={label + " · Open " + agent.name + " subagent"}
+              onClick={() => workspace?.open(agent.id)} disabled={!workspace}
+              className="flex min-h-8 max-w-full items-center gap-2 rounded-lg px-1.5 text-left text-zinc-400 hover:bg-white/5 hover:text-zinc-200 focus-visible:outline-2"
+              title={time ? label + " · " + new Date(time).toLocaleString() : label}>
+              {message ? <MessageCircle aria-hidden size={15} className="shrink-0" /> : <SubagentMark name={agent.id} size={15} />}
+              <span className={failed ? "truncate text-red-400" : "truncate"}>{label}</span>
+            </button>
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }

@@ -66,7 +66,6 @@ export function useWorkspaceState() {
     setState((current) => openWorkspaceTool(current, tool));
     setContentError(null);
   }, []);
-  useSubagentTab(open);
   const openContent = useCallback((content: SidebarContentTab) => {
     const kind = content.kind === "empty" ? "files" : content.kind;
     const title = kind === "files" ? "Files" : content.path.split("/").at(-1) || content.path;
@@ -99,6 +98,7 @@ export function useWorkspaceState() {
     const replacement = createLauncherTab();
     setState((current) => closeWorkspaceTool(current, id, replacement));
   };
+  useSubagentTab(open, closeTab);
 
   return {
     ...state, openTool: open, contentTabs, addTab, closeTab, selectTab, openChanges, openFilesTab, openFileTab,

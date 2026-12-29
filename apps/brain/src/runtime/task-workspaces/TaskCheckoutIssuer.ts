@@ -73,6 +73,7 @@ export type SecureExecutionSessionFactory = (input: {
   readonly persistedReference?: PersistedSecureExecutionSessionReference;
   readonly executionDomain?: ServerExecutionDomainBinding;
   readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
+  readonly requireRetirement?: boolean;
 }) => SecureExecutionSessionPort;
 
 export interface BeforeTaskCheckoutSessionAcquireInput {
@@ -105,6 +106,7 @@ type CheckoutIssuanceMode =
   | { readonly kind: "legacy" }
   | {
       readonly kind: "admitted";
+      readonly workerParent?: TaskCheckout;
       readonly beforeSessionAcquire: BeforeTaskCheckoutSessionAcquire | undefined;
       readonly beforeNewCheckout: BeforeNewTaskCheckout | undefined;
     };
@@ -127,6 +129,7 @@ export class TaskCheckoutIssuer {
         input.persistedReference,
         input.executionDomain,
         input.nativeCheckoutIntent,
+        input.requireRetirement,
       );
     },
   ) {}
@@ -148,6 +151,26 @@ export class TaskCheckoutIssuer {
       kind: "admitted",
       beforeSessionAcquire: options?.beforeSessionAcquire,
       beforeNewCheckout: options?.beforeNewCheckout,
+    });
+  }
+
+  /** A worker never resumes, recaptures a moving branch, or inherits progress. */
+  issueWorker(
+    payload: ExecuteRunPayload,
+    parent: TaskCheckout,
+    workerAttempt: TaskCheckout["runAttemptId"],
+    options: Pick<AdmittedTaskCheckoutIssueOptions, "beforeSessionAcquire" | "beforeNewCheckout" | "failureCleanup"> & { selection: CloudCheckoutPin },
+  ): Promise<IssuedTaskCheckout> {
+    const identity = payload.identity;
+    if (!identity || parent.status !== "active" || identity.runAttemptId !== parent.runAttemptId ||
+        identity.threadId !== parent.threadId || identity.turnId !== parent.turnId ||
+        workspaceIdFromExternalId(identity.workspaceId) !== parent.workspaceId || workerAttempt === parent.runAttemptId)
+      throw new Error("WORKER_PARENT_SCOPE_MISMATCH");
+    return this.issueSelected({
+      ...payload, identity: { ...identity, runAttemptId: RunAttemptIdSchema.parse(workerAttempt) },
+    }, { selection: options.selection, failureCleanup: options.failureCleanup }, {
+      kind: "admitted", workerParent: Object.freeze({ ...parent }),
+      beforeSessionAcquire: options.beforeSessionAcquire, beforeNewCheckout: options.beforeNewCheckout,
     });
   }
 
@@ -256,7 +279,9 @@ export class TaskCheckoutIssuer {
       identity.runAttemptId,
       payload.correlationId,
     );
+    const workerParent = mode.kind === "admitted" ? mode.workerParent : undefined;
     if (existing) {
+      if (workerParent) throw new Error("WORKER_ATTEMPT_ALREADY_ISSUED");
       expose(); // Existing physical ownership cannot be inferred clean from a failed resume.
       if (
         resumeSnapshot &&
@@ -283,7 +308,12 @@ export class TaskCheckoutIssuer {
 
     noExistingOwnership(); // Positive lookup absence, before any new secure acquire.
     const assertCanReserve = mode.kind === "admitted" ? await mode.beforeNewCheckout?.() : undefined;
-    const capturedSnapshot = resumeSnapshot
+    const owner = workerParent && await this.findExistingCheckout(workerParent.runAttemptId, payload.correlationId);
+    if (workerParent && (!owner || owner.checkout.status !== "active" ||
+        owner.checkout.checkoutId !== workerParent.checkoutId || owner.checkout.leaseId !== workerParent.leaseId ||
+        owner.snapshot.snapshotId !== workerParent.snapshotId || owner.snapshot.authorizedTreeId !== workerParent.startTreeId))
+      throw new Error("WORKER_PARENT_UNAVAILABLE");
+    const capturedSnapshot = owner ? owner.snapshot : resumeSnapshot
       ? await this.findResumeBaseSnapshot(payload, resumeSnapshot)
       : await this.capture.capture({
           pin: options?.selection,
@@ -344,6 +374,7 @@ export class TaskCheckoutIssuer {
             startTreeId: snapshot.authorizedTreeId,
             createdAt: new Date().toISOString(),
             issuanceToken: crypto.randomUUID(),
+            ...(workerParent ? { workerParent } : {}),
           }
         : undefined;
     assertCanReserve?.();
@@ -361,6 +392,9 @@ export class TaskCheckoutIssuer {
           reservationDispatched = true;
           return repository.reserveIssuance(snapshot, reservation);
         });
+        // Only an acknowledged unique reservation excludes competing ownership.
+        // No worker session can exist until we reach the session factory.
+        if (workerParent) noExistingOwnership();
         await this.withIssuance((repository) =>
           repository.beginIssuanceCallback(checkoutId, reservation.issuanceToken),
         );
@@ -385,7 +419,11 @@ export class TaskCheckoutIssuer {
       }
       const bootstrapIntent = executionDomain?.domain === "legioncode_native"
         ? nativeCheckoutBootstrapIntent(snapshot, checkoutId, filesystemRoot, options?.selection?.snapshot) : undefined;
+      if (workerParent && !bootstrapIntent) throw new Error("WORKER_SIGNED_CHECKOUT_REQUIRED");
+      assertCanReserve?.();
+      if (workerParent) expose();
       executionSession = this.sessionFactory({
+        requireRetirement: !!workerParent,
         nativeCheckoutIntent: bootstrapIntent,
         sessionId: payload.sessionId,
         runId: payload.runId,
@@ -436,7 +474,17 @@ export class TaskCheckoutIssuer {
         ? {
             checkout: await this.withIssuance((repository) =>
               repository.completeIssuance(checkout, reservation.issuanceToken),
-            ),
+            ).catch(error => {
+              // Reuse only this still-held session, with the original one-shot
+              // token and an exact ready receipt. Never bootstrap a second time.
+              if (!workerParent || !executionDomain || !digest) throw error;
+              const domain = { digest, value: JSON.parse(serializeExecutionDomain(executionDomain)) as JsonValue };
+              const original = JSON.parse(JSON.stringify(toPersistedReference(session))) as JsonValue;
+              return this.withIssuance(repository => {
+                if (!repository.confirmWorkerIssuance) throw error;
+                return repository.confirmWorkerIssuance(checkout, reservation.issuanceToken, domain, original);
+              });
+            }),
           }
         : await withBrainPersistenceRepository(
             this.env,

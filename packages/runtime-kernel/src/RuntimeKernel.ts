@@ -1,3 +1,4 @@
+import { isAgentTool } from "./ports.js";
 import { NativeUserInput } from "./NativeUserInput.js";
 import { bootstrapDelegatedRecovery } from "./harness/DelegatedRecoveryBootstrap.js";
 import { HarnessSelectionSchema } from "@repo/platform-protocol";
@@ -6,12 +7,15 @@ import { DelegatedTurnCoordinator, type DelegatedExecutionDependencies } from ".
 import { omitsReadOnlyArtifacts } from "./ReadOnlyArtifactPolicy.js";
 import {
   ItemIdSchema,
+  LocalSubagentAssignmentSchema, WorkerShellCommandSchema,
   ObservedDelegationSchema,
   RunAttemptIdSchema,
   RunSchema,
   TurnSchema,
   LifecycleEventSchema,
   LifecycleTransitionError,
+  type ObservedDelegation,
+  type ToolCallItemContent,
   type LifecycleEvent,
   type UsageCostSnapshot,
   type Run,
@@ -44,7 +48,7 @@ import type {
 } from "./ports.js";
 import { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.js";
 import { readCompletedTurnReplay } from "./RuntimeTerminalReplay.js";
-import type { AcceptedThreadInput, StartTurnInput, StartTurnResult, ToolResult } from "./types.js";
+import type { ProviderCallInput, AcceptedThreadInput, StartTurnInput, StartTurnResult, ToolResult } from "./types.js";
 import { ToolExecutionCoordinator } from "./ToolExecutionCoordinator.js";
 import { reconcileProviderContextBudget } from "./ProviderContextBudget.js";
 import {
@@ -515,7 +519,11 @@ export class RuntimeKernel {
   private async executeNativePreparedTurn(prepared: PreparedTurn) {
     const { run, turn, runAttemptId, workspace, tools } = prepared;
     if (!tools) throw new RuntimeKernelError("worker_failed", "Native tool ports are unavailable for this strategy");
-    return this.executeLoop(prepared, run, runAttemptId, turn, workspace, tools);
+    try {
+      return await this.executeLoop(prepared, run, runAttemptId, turn, workspace, tools);
+    } finally {
+      await this.requireNativePorts().provider.stopAgents?.();
+    }
   }
 
   private async runHooks(prepared: PreparedTurn): Promise<void> {
@@ -685,11 +693,10 @@ export class RuntimeKernel {
     const dispatched = new Set<string>();
     const toolResults: ToolResult[] = [];
     let previewNumber = 0;
-    for (
-      let toolCallCount = 0;
-      toolCallCount <= this.maxToolCalls;
-      toolCallCount += 1
-    ) {
+    // A child may report a dispatched tool in a subsequent iteration.
+    // All callbacks must share one counter rather than a per-iteration binding.
+    let toolCallCount = 0;
+    for (; toolCallCount <= this.maxToolCalls; toolCallCount += 1) {
       prepared.executionSignal.throwIfAborted();
       const refreshContext = async (): ReturnType<ContextAssemblyPort["assemble"]> => {
         // A manual compaction may finish while assembly reads the transcript.
@@ -713,6 +720,57 @@ export class RuntimeKernel {
       let dispatchedContext = queuedContext ?? await refreshContext();
       let previewId: ProviderStepItemId | undefined;
       const providerInput = {
+        steeringPending: () => prepared.lifecycle.hasPendingThreadInputs(),
+        executeWorkerAction: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
+          ? async (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation,
+              options?: Parameters<NonNullable<ProviderCallInput["executeWorkerAction"]>>[3]) => {
+            prepared.executionSignal.throwIfAborted();
+            const shell = Boolean(options?.onShellOutput) && workspace.executionLocation === "desktop_local" &&
+              call.toolName === "bash" && WorkerShellCommandSchema.safeParse(call.input).success;
+            const verification = !options?.onShellOutput && call.toolName === "bash" && Object.keys(call.input).length === 1 &&
+              LocalSubagentAssignmentSchema.shape.verification.unwrap().safeParse(call.input.command).success;
+            if (signal.aborted || (call.toolName !== "edit_file" && !verification && !shell) || dispatched.has(call.toolCallId) ||
+                toolCallCount + 1 >= this.maxToolCalls) return false;
+            dispatched.add(call.toolCallId);
+            toolCallCount++;
+            const record = (state: "running" | "completed" | "interrupted" | "failed") =>
+              (options?.observe ?? (event => prepared.lifecycle.recordObservedDelegation(event)))(ObservedDelegationSchema.parse({
+                ...owner, workerAction: {
+                  checkout: "private",
+                  id: call.toolCallId, tool: shell ? "request_shell" : verification ? "request_verification" : "request_edit", state,
+                },
+              }));
+            await record("running");
+            let result: ToolResult;
+            try {
+              result = await tools.execute(run, runAttemptId, turn, workspace,
+                ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
+                prepared.executionSignal, { signal, checkout: owner.delegationId });
+            } catch (error) {
+              if (!prepared.executionSignal.aborted && !prepared.lifecycle.isTerminalDecided) {
+                try {
+                  await record(isTurnCancelled(error) ? "interrupted" : "failed");
+                } catch (receiptError) {
+                  // Keep the worker's protocol cause intact. A second failure
+                  // writing the observation must not become a provider error.
+                  if (error instanceof RuntimeKernelError) {
+                    throw new RuntimeKernelError(error.code, error.message, error.causeError,
+                      error.providerProgress, { cause: receiptError });
+                  }
+                  throw new AggregateError([error, receiptError], "Worker action and receipt both failed");
+                }
+              }
+              throw error;
+            }
+            const metadata = result.output.metadata;
+            const unfinished = (verification || shell) && metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+              "sessionId" in metadata && metadata.status !== "exited";
+            const completed = !result.failure && !unfinished;
+            await record(completed ? "completed" : result.failure?.code === "command_cancelled" ? "interrupted" : "failed");
+            if (completed && shell && typeof result.output.content === "string")
+              options?.onShellOutput?.(result.output.content.slice(0, 16384));
+            return completed;
+          } : undefined,
         onIntermediateUsage: async (usage: UsageCostSnapshot) => {
           prepared.executionSignal.throwIfAborted();
           await prepared.lifecycle.updateUsage(usage);
@@ -768,6 +826,9 @@ export class RuntimeKernel {
         prepared.executionSignal.throwIfAborted();
       } catch (error) {
         if (error instanceof RuntimeKernelError) throw error;
+        if (prepared.executionSignal.aborted) {
+          throw new RuntimeKernelError("turn_cancelled", "Turn stopped during provider execution", error);
+        }
         throw new RuntimeKernelError(
           "provider_failed",
           error instanceof Error && error.message.trim()
@@ -839,7 +900,7 @@ export class RuntimeKernel {
           finalItemId: step.itemId,
         };
       }
-      if (toolCallCount === this.maxToolCalls) {
+      if (toolCallCount >= this.maxToolCalls) {
         throw new RuntimeKernelError(
           "tool_loop_limit_exceeded",
           `Turn ${turn.id} exceeded ${this.maxToolCalls} tool calls`,
@@ -896,14 +957,35 @@ export class RuntimeKernel {
         toolResults.push({ toolCallId, output });
         continue;
       }
-      if (step.content.toolName === "spawn_agents") {
+      if (isAgentTool(step.content.toolName)) {
         const { provider } = this.requireNativePorts();
         if (!provider.spawnAgents) {
           throw new RuntimeKernelError("tool_policy_denied", "Provider delegation is unavailable.");
         }
-        const output = await provider.spawnAgents(providerInput, step.content, event =>
-          prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse(event)),
-        );
+        if (providerInput.steeringPending() && step.content.toolName !== "list_agents" &&
+            step.content.toolName !== "wait_agent") {
+          toolResults.push({ toolCallId: step.content.toolCallId, output: {
+            cancelled: true, reason: "steering_received",
+          } });
+          continue;
+        }
+        const output = await provider.spawnAgents(providerInput, step.content, event => {
+          const payload = ObservedDelegationSchema.parse(event);
+          const read = payload.inspection;
+          // The batch itself consumes the loop increment. Count each distinct
+          // child request once, before dispatch, including denied requests.
+          if (read && (read.state === "running" || read.state === "denied")) {
+            if (dispatched.has(read.id)) {
+              throw new RuntimeKernelError("invalid_tool_input", "Repeated inspection identity");
+            }
+            if (toolCallCount + 1 >= this.maxToolCalls) {
+              throw new RuntimeKernelError("tool_loop_limit_exceeded", "Inspection exceeds turn limit");
+            }
+            dispatched.add(read.id);
+            toolCallCount++;
+          }
+          return prepared.lifecycle.recordObservedDelegation(payload);
+        });
         prepared.executionSignal.throwIfAborted();
         toolResults.push({ toolCallId: step.content.toolCallId, output });
         continue;

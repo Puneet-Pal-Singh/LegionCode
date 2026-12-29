@@ -36,6 +36,7 @@ import { workspaceGrantFailure, type LocalWorkspaceGrantStage } from "./local-wo
 
 export type LocalWorkspaceServiceOptions = {
   profileAnchor?: LocalFilesystemWorkspaceIdentity;
+  workerCheckout?: Readonly<{ storageDirectory: string; helperPath: string }>;
   workspaceGrants: LocalPersistence["workspaceGrants"];
   /** Trusted host storage/app/helper locations; never workspace request fields. */
   protectedHostRoots?: readonly string[];
@@ -57,6 +58,10 @@ export interface LocalWorkspaceExecutionBinding {
   readonly rootDirectory: FileHandle;
   /** Original held-root observer; file-browsing bindings require this port. */
   readonly observeNativeExecution?: LocalWorkspaceRootPin["observeNativeExecution"];
+  /** Host composition only. Never accept a destination or helper from a tool. */
+  readonly workerCheckout?: NonNullable<LocalWorkspaceServiceOptions["workerCheckout"]> & {
+    readonly anchor: LocalFilesystemWorkspaceIdentity;
+  };
   readonly metadataIdentity: NativeGitMetadataIdentity;
   /** Same original pin, private layout only. Call inside its writer lease loan.
    * Settlement supplies its retained signal and actual native-resource observer. */
@@ -110,6 +115,7 @@ export class LocalWorkspaceService {
   private readonly revokedAt = new Map<WorkspaceId, number>();
   private acquisition: WorkspaceGeneration = { value: 0, controller: new AbortController(), current: true };
   private readonly profileAnchor?: LocalFilesystemWorkspaceIdentity;
+  private readonly workerCheckout: LocalWorkspaceExecutionBinding["workerCheckout"];
   private readonly metadataResolver: LocalWorkspaceMetadataResolver;
   private readonly workspaceGrants: LocalWorkspaceServiceOptions["workspaceGrants"];
   private readonly gitService: LocalWorkspaceServiceOptions["gitService"];
@@ -126,6 +132,8 @@ export class LocalWorkspaceService {
   constructor(options: LocalWorkspaceServiceOptions) {
     this.workspaceGrants = options.workspaceGrants;
     this.profileAnchor = options.profileAnchor;
+    if (options.workerCheckout && options.profileAnchor)
+      this.workerCheckout = Object.freeze({ ...options.workerCheckout, anchor: options.profileAnchor });
     this.metadataResolver = new LocalWorkspaceMetadataResolver({
       protectedHostRoots: options.protectedHostRoots ?? [],
       reservedStorageRoots: options.reservedStorageRoots,
@@ -148,6 +156,38 @@ export class LocalWorkspaceService {
 
   async getAuthorized(workspaceId: WorkspaceId): Promise<LocalWorkspaceGrant | null> {
     return this.getGrant(WorkspaceIdSchema.parse(workspaceId), "physical");
+  }
+
+  /** Private request-scoped physical grant check for Local subagent reads. */
+  async openSubagentReadGrant(workspaceId: WorkspaceId) {
+    const id = WorkspaceIdSchema.parse(workspaceId);
+    const generation = this.generationFor(id);
+    const signal = generation.controller.signal;
+    const isCurrent = () => this.generations.get(id) === generation && generation.current && !signal.aborted;
+    const read = async () => {
+      if (!isCurrent()) return null;
+      try {
+        const grant = await this.getAuthorized(id);
+        return isCurrent() && grant?.workspaceId === id && grant.readiness === "ready" ? grant : null;
+      } catch (error) {
+        // An invalidation can reject from getGrant after its final storage await.
+        if (!isCurrent() && ((signal.aborted && error === signal.reason) ||
+            (!generation.current && error instanceof Error &&
+              error.message === "Local workspace grant changed during the operation"))) return null;
+        throw error;
+      }
+    };
+    const grant = await read();
+    if (!grant || !isCurrent()) return null;
+    const { repositoryIdentity, grantedAt } = grant;
+    return {
+      isCurrent,
+      recheck: async () => {
+        const current = await read();
+        return isCurrent() && current !== null &&
+          current.repositoryIdentity === repositoryIdentity && current.grantedAt === grantedAt;
+      },
+    };
   }
 
   async list(): Promise<readonly LocalWorkspaceGrant[]> {
@@ -435,6 +475,7 @@ export class LocalWorkspaceService {
         rootDirectory: pin.rootDirectory,
         observeNativeExecution: pin.observeNativeExecution,
         metadataIdentity,
+        workerCheckout: this.workerCheckout,
         inspectMetadataLayout,
         withRootAuthority: pin.withRootAuthority,
         ...(process.platform === "darwin" ? { withCommonGitDirectory } : {}),

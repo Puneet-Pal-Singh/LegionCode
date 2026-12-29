@@ -1,3 +1,4 @@
+import type { HostedWorkerLeases } from "../runtime/task-workspaces/HostedWorkerLeases";
 import type { PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import { Env } from "../types/ai";
 import { decryptToken, GitHubAPIClient, PullRequestStateError, runPullRequestAction } from "@legioncode/github-bridge";
@@ -98,6 +99,7 @@ export class ExecutionService {
     private readonly userId?: string,
     workspaceScope?: SecureExecutionWorkspaceScope,
     executionSession?: SecureExecutionSessionPort,
+    readonly openWorker?: HostedWorkerLeases["openWorker"],
   ) {
     if (!workspaceScope) {
       throw new Error("workspaceScope is required for secure execution");
@@ -395,6 +397,7 @@ export class ExecutionService {
     try {
       // Acquisition/auth may have crossed the final drain seal. Recheck at
       // the actual creator boundary, with no await before the original fetch.
+      options?.signal?.throwIfAborted();
       this.nativeExecutionLifetime.assertDispatchAllowed(operation);
       const original = this.env.SECURE_API.fetch(
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
@@ -838,7 +841,7 @@ function createSecureExecutionFailureContext(
   };
 }
 
-function sameWorkspaceScope(
+export function sameWorkspaceScope(
   left: SecureExecutionWorkspaceScope,
   right: SecureExecutionWorkspaceScope,
 ): boolean {

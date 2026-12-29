@@ -46,8 +46,9 @@ export class RuntimeKernelError extends Error {
     message: string,
     readonly causeError?: unknown,
     readonly providerProgress?: ProviderProgress,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "RuntimeKernelError";
   }
 }

@@ -1,14 +1,41 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
-import type { WorkflowDelegation } from "@legioncode/sdk";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
+import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
+import type { ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
+
 export interface Subagent {
   id: string;
   name: string;
-  report: WorkflowDelegation;
+  report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
+    "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
+    firstObservedAt?: string;
+    lastObservedAt?: string;
+  };
+  activeRequest?: "approval" | "user_input";
+  attemptId?: string;
+  turnId?: string;
+  delegationId?: string;
+  localTurns?: readonly string[];
+  detail?: ReactNode;
+  stop?: () => void;
+  stopping?: boolean;
 }
 
-export interface Directory {
+const ChildCommands = createContext<((owner: ChildOwner) => () => void) | null>(null);
+
+export function useCloudChildOwner(client: ChildOwner["client"], scope?: ConversationScope | null) {
+  const register = useContext(ChildCommands);
+  const { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } = scope ?? {};
+  useLayoutEffect(() => {
+    if (workspaceId && sessionId && threadId && turnId && runId && runAttemptId) {
+      return register?.({ client, scope: { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } });
+    }
+  }, [register, client, workspaceId, sessionId, threadId, turnId, runId, runAttemptId]);
+}
+
+interface Directory {
+  commands: ReturnType<typeof useCloudChildCommands>;
   agents: readonly Subagent[];
   selected: string | null;
   request: number;
@@ -21,25 +48,30 @@ const Registrations = createContext<Register | null>(null);
 const Workspace = createContext<Directory | null>(null);
 export const useSubagentWorkspace = () => useContext(Workspace);
 
-export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[]) {
+export function usePublishSubagents(agents?: readonly Subagent[]) {
   const register = useContext(Registrations);
+  useLayoutEffect(() => {
+    if (agents?.length) return register?.(agents);
+  }, [register, agents]);
+}
+
+export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[]) {
   const agents = useMemo(() => {
     const counts = new Map<string, number>();
     return reports?.map(report => {
       const path = report.reportedAgentPath?.split("/").at(-1);
-      const title = path ? path.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()) : report.title;
+      const title = report.reportedAgentNickname ?? (path ? path.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()) : report.title);
       const count = (counts.get(title) ?? 0) + 1;
       counts.set(title, count);
       return {
+        turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
         id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
         name: count === 1 ? title : title + " " + count,
         report,
       };
     });
   }, [reports, turnId]);
-  useLayoutEffect(() => {
-    if (agents?.length) return register?.(agents);
-  }, [register, agents]);
+  usePublishSubagents(agents);
   return agents;
 }
 
@@ -50,6 +82,11 @@ export function SubagentWorkspace({ scope, show, children }: {
   show: () => void;
   children: ReactNode;
 }) {
+  const [owner, setOwner] = useState<ChildOwner>();
+  const registerOwner = useCallback((next: ChildOwner) => {
+    setOwner(next);
+    return () => setOwner(last => last === next ? undefined : last);
+  }, []);
   const [groups, setGroups] = useState(new Map<readonly Subagent[], string>());
   const [selection, setSelection] = useState({ scope, id: null as string | null, request: 0 });
   if (selection.scope !== scope) setSelection({ scope, id: null, request: 0 });
@@ -68,9 +105,12 @@ export function SubagentWorkspace({ scope, show, children }: {
       for (const agent of group) unique.set(agent.id, agent);
     }
     return [...unique.values()].sort((a, b) =>
-      b.report.firstObservedAt.localeCompare(a.report.firstObservedAt));
+      Number(b.report.status === "working") - Number(a.report.status === "working") ||
+      (b.report.lastObservedAt ?? "").localeCompare(a.report.lastObservedAt ?? "") || a.id.localeCompare(b.id));
   }, [scope, groups]);
+  const commands = useCloudChildCommands(scope, owner, agents.find(agent => agent.id === selection.id));
   const value: Directory = {
+    commands,
     agents, selected: selection.id, request: selection.request,
     open(id) {
       setSelection(last => ({ scope, id, request: last.request + 1 }));
@@ -80,11 +120,13 @@ export function SubagentWorkspace({ scope, show, children }: {
   };
   return (
     <Registrations.Provider value={register}>
-      <Workspace.Provider value={value}>
-        <StartedChatDirectory scope={scope}>
-          <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
-        </StartedChatDirectory>
-      </Workspace.Provider>
+      <ChildCommands.Provider value={registerOwner}>
+        <Workspace.Provider value={value}>
+          <StartedChatDirectory scope={scope}>
+            <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+          </StartedChatDirectory>
+        </Workspace.Provider>
+      </ChildCommands.Provider>
     </Registrations.Provider>
   );
 }

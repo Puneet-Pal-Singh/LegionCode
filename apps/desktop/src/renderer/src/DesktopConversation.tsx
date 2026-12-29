@@ -12,6 +12,7 @@ import {
   hasPendingQuestion,
   ConversationContinuationNotice,
   ChatInterfaceView,
+  LocalSubagentInspector,
   useCompletedTurnReview,
   type ChatImageAttachmentDraftBinding,
   type ModelPickerHarness,
@@ -666,6 +667,42 @@ function SelectedConversation({
       loadCompletedTurnFileDiff={review.loadFileDiff}
       completedTurnReview={review}
       lifecycleProjection={projection ?? null}
+      renderSubagents={(saved, showActivity) => {
+        const parent = conversation.admissions.find((item) => item.turn.id === saved.turnId);
+        if (!active || !parent || saved.nativeSubagentSpawnWorkerId !== parent.run.workerId ||
+            saved.runtimeAttempt?.runAttemptId !== parent.runAttemptId ||
+            saved.runtimeAttempt.threadId !== parent.turn.threadId ||
+            parent.run.harnessSelection?.selection != null ||
+            parent.userMessage.type !== "user_message" || parent.userMessage.content.harnessSelection !== undefined)
+          return null;
+        return (
+          <LocalSubagentInspector
+            key={parent.runAttemptId}
+            showActivity={showActivity}
+            messages={saved.localAgentMessages}
+            actions={saved.localWorkerActions}
+            parentEnded={Boolean(saved.terminal)}
+            client={client}
+            scope={{
+              workspaceId: parent.run.workspaceId, threadId: parent.turn.threadId,
+              runId: parent.run.id, turnId: parent.turn.id, runAttemptId: parent.runAttemptId,
+            }}
+            renderApproval={({ scope, projection, refresh, stop }) => (
+              <DesktopApproval
+                client={client}
+                admission={{
+                  turn: { id: scope.turnId, threadId: scope.threadId },
+                  run: { userId: parent.run.userId }, runAttemptId: scope.runAttemptId,
+                }}
+                projection={projection}
+                refresh={refresh}
+                onStop={stop}
+                canStop
+              />
+            )}
+          />
+        );
+      }}
       pendingWorkflow={conversation.awaitingActiveReplay}
     /></CloudWorkerHost.Provider>
   );
