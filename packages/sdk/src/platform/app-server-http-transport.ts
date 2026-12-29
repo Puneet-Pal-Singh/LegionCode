@@ -89,6 +89,7 @@ export function createAppServerHttpTransport(
       } = {},
     ): Promise<{ payload: unknown; metadata: AppServerHttpResponseMetadata }> => {
       const controller = new AbortController();
+      const recovery = envelope.method === "checkout/inspect" && envelope.params.operation.kind === "recovery";
       let timedOut = false;
       const abort = () => controller.abort();
       options.signal?.addEventListener("abort", abort, { once: true });
@@ -144,15 +145,21 @@ export function createAppServerHttpTransport(
           headers,
           body,
           redirect: "error",
+          ...(recovery && { cache: "no-store" as const }),
           credentials: options.credentials,
           signal: controller.signal,
         });
         const responseMetadata = { status: response.status, headers: response.headers };
         onResponse?.(responseMetadata);
+        const isJson = response.headers.get("content-type")?.toLowerCase().includes("application/json") ?? false;
+        if (recovery && (!response.ok || !isJson)) {
+          await response.body?.cancel();
+          throw new AppServerTransportError("server_error", "Recovery unavailable", response.status);
+        }
         const result = await readBoundedJson(
           response,
           options.maxResponseBytes === undefined ? APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES : options.maxResponseBytes,
-          envelope.method === "git/commit" ? 0 : options.responsePreviewLimit ?? 120,
+          recovery || envelope.method === "git/commit" ? 0 : options.responsePreviewLimit ?? 120,
         );
         if (result === undefined) {
           throw new AppServerTransportError(
@@ -162,7 +169,6 @@ export function createAppServerHttpTransport(
           );
         }
         const { payload, preview } = result;
-        const isJson = response.headers.get("content-type")?.toLowerCase().includes("application/json") ?? false;
         if (!isJson && (envelope.method === "git/commit" || isHostedLifecycleMethod(envelope.method) || isThreadInputMethod(envelope.method))) {
           throw new AppServerTransportError(
             "invalid_response",
@@ -223,6 +229,7 @@ export function createAppServerHttpTransport(
         }
         return { payload, metadata: responseMetadata };
       } catch (error) {
+        if (recovery) throw new AppServerTransportError("transport", "Recovery unavailable");
         if (error instanceof AppServerTransportError) throw error;
         if (timedOut) {
           throw new AppServerTransportError("timeout", "App Server request timed out");
