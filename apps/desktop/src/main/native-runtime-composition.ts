@@ -83,7 +83,7 @@ export async function createDesktopNativeComposition(
   return {
     ...discovery,
     createHarnessTurns: createDesktopHarnessTurns(credentials, {
-      writerFence: Boolean(leases),
+      writerOwner: leases,
       codexProbe: hostBroker?.codexProbeAvailable === true,
     }),
     createWorktreeSourceObservation: leases

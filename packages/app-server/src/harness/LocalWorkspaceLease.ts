@@ -5,7 +5,8 @@ import type { TurnAdmission } from "@repo/platform-protocol/conversation";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { localAdmissions } from "./LocalHarnessRestart.js";
 import { readLocalTurnArtifactPublication } from "../local-turn-artifact-publication.js";
-import type { LocalWorkspaceService } from "../local-workspace.js";
+import { LocalWorkspaceWriterLeaseError, type LocalWorkspaceWriterLease, type LocalWorkspaceWriterLeaseOwner } from "../local-workspace-writer-lease.js";
+import type { LocalWorkspaceExecutionBinding, LocalWorkspaceService } from "../local-workspace.js";
 
 /** The exclusive SQLite writer admits local work. Its canonical admission is the
  * durable checkout owner; release is derived from canonical terminal + immutable
@@ -13,8 +14,53 @@ import type { LocalWorkspaceService } from "../local-workspace.js";
  */
 export class LocalWorkspaceLease {
   private queue: Promise<void> = Promise.resolve();
+  private readonly writers = new Map<TurnId, {
+    root: LocalWorkspaceExecutionBinding;
+    writer?: LocalWorkspaceWriterLease;
+  }>();
   constructor(private readonly persistence: LocalPersistence, private readonly workspace: LocalWorkspaceService,
-    private readonly hasExecutionOwner: (turnId: TurnId) => boolean) {}
+    private readonly hasExecutionOwner: (turnId: TurnId) => boolean,
+    private readonly owner?: LocalWorkspaceWriterLeaseOwner) {}
+
+  async acquireWriter(admission: TurnAdmission, grant: Awaited<ReturnType<LocalWorkspaceService["requireExecutionGrant"]>>) {
+    const { run, turn, runAttemptId } = admission;
+    if (!this.owner || this.writers.has(turn.id)) throw new Error("Local harness writer unavailable");
+    const root = await this.workspace.bindForExecution(run.workspaceId);
+    if (root.filesystemRoot !== grant.path || root.metadataIdentity !== grant.gitMetadataIdentity ||
+        root.workspace.grantedAt !== grant.grant.grantedAt || root.workspace.workspaceId !== grant.grant.workspaceId) {
+      await root.close();
+      throw new Error("Local workspace changed before writer acquisition");
+    }
+    const attempt = { workspaceId: run.workspaceId, threadId: run.threadId, runId: run.id, turnId: turn.id, runAttemptId };
+    this.writers.set(turn.id, { root });
+    try {
+      const writer = await this.owner.acquire({ binding: root, attempt });
+      this.writers.set(turn.id, { root, writer });
+      return { root, writer };
+    } catch (error) {
+      // Keep the original pin when acquisition may have exposed a physical resource.
+      if (error instanceof LocalWorkspaceWriterLeaseError && await error.awaitAcquisitionQuiescence?.(attempt)) {
+        await root.close();
+        this.writers.delete(turn.id);
+      }
+      throw error;
+    }
+  }
+
+  /** Called only after CORE and SQLite retire this opening. The physical owner
+   * separately drains loans and tracked resources before releasing its fence. */
+  async releaseWriter(admission: TurnAdmission): Promise<void> {
+    const held = this.writers.get(admission.turn.id);
+    if (!held) return;
+    if (!held.writer || !await held.writer.release(async (turnId) => {
+      if (turnId !== admission.turn.id || held.writer?.attempt.runAttemptId !== admission.runAttemptId) return false;
+      await this.assertSettled(admission);
+      return true;
+    })) throw new Error("Local harness physical writer closure is unconfirmed");
+    await held.root.close();
+    this.writers.delete(admission.turn.id);
+  }
+
   leaseId(admission: TurnAdmission): LeaseId {
     const key = `${admission.run.workspaceId}:${admission.runAttemptId}`;
     return LeaseIdSchema.parse(`lease_${createHash("sha256").update(key).digest("hex").slice(0, 32)}`);
@@ -46,6 +92,12 @@ export class LocalWorkspaceLease {
         this.leaseId(admission) !== input.leaseId) throw new Error("Local checkout lease does not match canonical admission");
     const grant = await this.workspace.requireExecutionGrant(admission.run.workspaceId);
     if (grant.path !== input.filesystemRoot) throw new Error("Local checkout lease root is no longer granted");
+    const held = this.writers.get(admission.turn.id);
+    if (!held?.writer || held.writer.attempt.runAttemptId !== input.selection.runAttemptId ||
+        held.root.filesystemRoot !== grant.path || held.root.metadataIdentity !== grant.gitMetadataIdentity ||
+        held.root.workspace.grantedAt !== grant.grant.grantedAt)
+      throw new Error("The admitted harness writer no longer owns this grant");
+    await held.writer.assertCurrent();
     const history = await this.history(admission);
     if (history.some((event) => ["turn.completed", "turn.failed", "turn.interrupted"].includes(event.type))) {
       throw new Error("Local checkout lease belongs to a terminal turn");

@@ -5,7 +5,7 @@ import { ProviderIdSchema } from "@repo/shared-types";
 import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID } from "../shared/desktop-api";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
 
-type HostSupport = { writerFence: boolean; codexProbe: boolean };
+type HostSupport = { writerOwner?: import("@legioncode/app-server/local-workspace-writer-lease").LocalWorkspaceWriterLeaseOwner; codexProbe: boolean };
 
 /** A qualified initialize/EOF probe cannot carry an interactive app-server
  * session. Keep recovery, saved review and discovery independent of launch.
@@ -15,7 +15,7 @@ export function createDesktopHarnessTurns(
   support?: HostSupport,
 ): NonNullable<LocalAppServerCompositionOptions["createHarnessTurns"]> {
   return (persistence, owners) => {
-    const composition = new LocalHarnessComposition(persistence, owners);
+    const composition = new LocalHarnessComposition(persistence, { ...owners, writerOwner: support?.writerOwner });
     owners.harnessOperations.bindServices({
       async status(_params, configured) {
         const needsReference = configured.some(isCodexKey);
@@ -39,7 +39,7 @@ export function createDesktopHarnessTurns(
             return unavailable("Codex cannot verify this API key against a protected app-server session.");
           }
           if (!instance.connectionId) return unavailable("A Codex connection is required.");
-          if (!support?.writerFence) return unavailable("Protected workspace writes are unavailable on this host.");
+          if (!support?.writerOwner) return unavailable("Protected workspace writes are unavailable on this host.");
           if (!support.codexProbe) return unavailable("The protected Codex runtime has not been qualified.");
           return unavailable("This host supports only a Codex startup probe. Protected account binding and interactive execution are unavailable.");
         });

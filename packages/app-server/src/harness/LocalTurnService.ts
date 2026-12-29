@@ -40,6 +40,7 @@ export interface LocalHarnessRuntimeBinding {
    * Preparation must not start a provider.
    */
   prepare(input: { readonly admission: TurnAdmission; readonly selection: HarnessSelection;
+    readonly physical: Awaited<ReturnType<LocalWorkspaceLease["acquireWriter"]>>;
     readonly grant: StoredLocalWorkspaceGrant; readonly leaseId: LeaseId; readonly signal: AbortSignal }): Promise<{
       readonly leaseId: LeaseId;
       readonly dependencies: Omit<RuntimeKernelDependencies, "lifecycleEvents" | "delegated">;
@@ -241,7 +242,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
   }
 
   private async run(execution: ActiveExecution, binding: Binding,
-    selection: HarnessSelection, grant: StoredLocalWorkspaceGrant): Promise<void> {
+    selection: HarnessSelection, grant: Awaited<ReturnType<LocalWorkspaceService["requireExecutionGrant"]>>): Promise<void> {
     let prepared: Awaited<ReturnType<LocalHarnessRuntimeBinding["prepare"]>> | undefined;
     try {
       const frozen = await this.options.persistence.harnessBindings.freezeAndClaim({
@@ -253,11 +254,15 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       if (frozen.status !== "claimed") throw new AppServerOperationError(409, "server_unavailable",
         "Local harness execution was already claimed or requires recovery", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
       const leaseId = this.options.leases.leaseId(execution.admission);
-      prepared = await binding.prepare({ admission: execution.admission, selection, grant, leaseId, signal: execution.controller.signal });
+      execution.controller.signal.throwIfAborted();
+      const physical = await this.options.leases.acquireWriter(execution.admission, grant);
+      const signal = AbortSignal.any([execution.controller.signal, physical.root.signal, physical.writer.signal]);
+      signal.throwIfAborted();
+      prepared = await binding.prepare({ admission: execution.admission, selection, grant, leaseId, physical, signal });
       if (prepared.leaseId !== leaseId) throw new Error("Prepared runtime returned a different local checkout lease");
-      if (execution.controller.signal.aborted) throw new DOMException("Local turn stopped before runtime start", "AbortError");
+      signal.throwIfAborted();
       const dependencies = { ...prepared.dependencies,
-        signal: prepared.dependencies.signal ? AbortSignal.any([prepared.dependencies.signal, execution.controller.signal]) : execution.controller.signal };
+        signal: prepared.dependencies.signal ? AbortSignal.any([prepared.dependencies.signal, signal]) : signal };
       execution.runtime = this.options.composeRuntime(binding, { ...prepared, dependencies }, selection);
       const history = await this.options.persistence.lifecycleEvents.replay({
         turnId: execution.admission.turn.id, afterSequence: null, limit: 1,
