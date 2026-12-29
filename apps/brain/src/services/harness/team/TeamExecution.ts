@@ -144,6 +144,26 @@ export async function executeTeamPhase(
   if (!deadline || entry.lease?.owner !== owner) throw new Error("Missing team execution lease.");
   const budget = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
   const children = entry.run.children.filter(child => child.state === "running");
+
+  // Combine outcomes ready in the same turn without waiting for a slower
+  // sibling. Each CAS retries against the current owner and durable stops.
+  const outcomes = new Map<string, Outcome>();
+  let pending: Promise<Entry | undefined> | undefined;
+  function applyOutcomes(current: Entry) {
+    for (const child of current.run.children) {
+      const outcome = outcomes.get(child.id);
+      if (outcome && child.state === "running") Object.assign(child, outcome);
+    }
+  }
+  function settle(id: string, result: Outcome) {
+    outcomes.set(id, result);
+    pending ??= Promise.resolve().then(() => {
+      pending = undefined;
+      return store.owned(owner, applyOutcomes);
+    });
+    return pending;
+  }
+
   schedule();
   try {
     const results = await Promise.allSettled(children.map(async child => {
@@ -159,19 +179,23 @@ export async function executeTeamPhase(
           else signal.addEventListener("abort", interrupt, { once: true });
         });
         const result = await Promise.race([generate(entry, child, signal), cancelled]);
-        await store.owned(owner, item => {
-          const current = item.run.children.find(candidate => candidate.id === child.id);
-          if (current?.state === "running") Object.assign(current, result);
-        });
+        await settle(child.id, result);
       } finally {
         controllers.delete(child.id);
       }
     }));
     for (const result of results) if (result.status === "rejected") throw result.reason;
+  } catch (error) {
+    // Successful settlement already releases the last running child's lease
+    // in TeamStore.reconcile. On failure preserve known results on release.
+    await store.owned(owner, current => {
+      applyOutcomes(current);
+      delete current.lease;
+    });
+    throw error;
   } finally {
     finished = true;
     clearTimeout(timer!);
     await polling;
-    await store.owned(owner, entry => { delete entry.lease; });
   }
 }
