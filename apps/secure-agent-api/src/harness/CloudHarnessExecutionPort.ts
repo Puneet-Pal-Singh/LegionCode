@@ -1,5 +1,6 @@
 import type { DelegatedHarnessPort } from "@repo/runtime-kernel";
 import {
+  fingerprintHarnessCommand,
   HarnessSessionSchema,
   HarnessStartCommandSchema,
   type HarnessSession,
@@ -47,7 +48,7 @@ export class CloudHarnessExecutionPort implements DelegatedHarnessPort {
       );
     const command = HarnessStartCommandSchema.parse(input.command);
     const executionLease = await this.supervisor.openingLease(command);
-    const startCommandFingerprint = await fingerprintCommand(command);
+    const startCommandFingerprint = await fingerprintHarnessCommand(command);
     const request = CloudHarnessRequestSchema.parse({
       type: "request",
       requestId: crypto.randomUUID(),
@@ -108,7 +109,7 @@ export class CloudHarnessExecutionPort implements DelegatedHarnessPort {
       session,
     });
     encodeCloudHarnessBridgeFrame(request);
-    const startCommandFingerprint = await fingerprintCommand(command);
+    const startCommandFingerprint = await fingerprintHarnessCommand(command);
     const owned = this.clients.get(JSON.stringify(session));
     if (
       !owned ||
@@ -340,16 +341,3 @@ export class CloudHarnessExecutionPort implements DelegatedHarnessPort {
 }
 
 class CleanupTimeout extends Error {}
-
-// Retain only a digest, not another lifetime copy of the admitted prompt.
-async function fingerprintCommand(
-  command: Parameters<DelegatedHarnessPort["open"]>[0]["command"],
-): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(JSON.stringify(command)),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
