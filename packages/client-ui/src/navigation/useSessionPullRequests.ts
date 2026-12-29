@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HostedSessionPullRequestsResponse } from "@legioncode/sdk";
 
 type Session = { id: string; updatedAt: string };
@@ -56,19 +56,21 @@ export function useSessionPullRequests(
     }
   }, []);
 
+  // A cached absence cannot authorize Create PR while its replacement is pending.
+  const invalidateResult = useCallback((sessionId: string) => {
+    if (cacheRef.current.delete(sessionId)) setCacheRevision(revision => revision + 1);
+  }, []);
+
   useLayoutEffect(() => {
     currentAccount.current = accountScope;
+    cacheRef.current.clear();
+    setCacheRevision((revision) => revision + 1);
     return () => {
       currentAccount.current = null;
     };
   }, [accountScope]);
 
-  useEffect(() => {
-    cacheRef.current.clear();
-    setCacheRevision((revision) => revision + 1);
-  }, [accountId]);
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!accountId || currentAccount.current !== accountScope) return;
     const controller = new AbortController();
     let generationCurrent = true;
@@ -86,6 +88,7 @@ export function useSessionPullRequests(
       const cached = cacheRef.current.get(id);
       const requestedRefresh = refresh?.sessionId === id ? refresh : null;
       if (!requestedRefresh && cached?.key === key && now - cached.fetchedAt < CACHE_TTL_MS) return [];
+      if (cached?.key === key) invalidateResult(id);
       return [{ id, key, requestedRefresh }];
     });
     let nextIndex = 0;
@@ -110,25 +113,27 @@ export function useSessionPullRequests(
         setCacheRevision((revision) => revision + 1);
       }
     };
-    void Promise.all(Array.from({ length: Math.min(REQUEST_CONCURRENCY, pending.length) }, () => worker()));
+    // Let a menu-open refresh in this layout pass supersede the expired batch before dispatch.
+    if (pending.length) queueMicrotask(() => {
+      for (let i = 0; i < Math.min(REQUEST_CONCURRENCY, pending.length); i++) void worker();
+    });
     return () => {
       generationCurrent = false;
       controller.abort();
     };
-  }, [accountId, accountScope, priority, saveResult, sessionsById, visibleKey, getSessionPullRequests]);
+  }, [accountId, accountScope, priority, invalidateResult, saveResult, sessionsById, visibleKey, getSessionPullRequests]);
 
   const prioritizeSession = useCallback((sessionId: string | null, refresh = false) => {
     if (!accountScope.accountId || currentAccount.current !== accountScope) return;
     const next = { scope: accountScope, sessionId };
     if (refresh && sessionId) {
-      // A cached absence cannot authorize showing Create PR during a new lookup.
-      if (cacheRef.current.delete(sessionId)) setCacheRevision(revision => revision + 1);
+      invalidateResult(sessionId);
       refreshRequest.current = next;
       setPriority(next);
       return;
     }
     setPriority((current) => current?.scope === accountScope && current.sessionId === sessionId ? current : next);
-  }, [accountScope]);
+  }, [accountScope, invalidateResult]);
 
   const pullRequestsBySessionId = useMemo(() => {
     const results = new Map<string, PullRequestResult>();
