@@ -70,6 +70,9 @@ export class SandboxGitCommandExecutor implements GitCommandExecutor {
       if (inspectIndex && (result.exitCode !== 0 || result.stderr || result.status !== "completed"))
         throw new Error("Restore index probe failed");
       const decoded = parseGitIndexTransactionResult(result.stdout);
+      if (decoded.lockedParentMismatch && (result.exitCode !== 0 || result.status !== "completed" ||
+          result.stderr || decoded.lockedParentMismatch !== input.indexTransaction?.parentCheckId))
+        throw new Error("Unconfirmed Git parent check");
       if (decoded.exitCode === 126)
         throw new GitServiceError(
           "git_process_containment_unavailable",

@@ -2,6 +2,7 @@ export type GitServiceErrorCode =
   | "git_process_containment_unavailable"
   | "git_artifact_conflict"
   | "git_commit_indeterminate"
+  | "git_commit_parent_changed"
   | "git_commit_hook_rejected"
   | "git_command_failed"
   | "invalid_branch_ref"

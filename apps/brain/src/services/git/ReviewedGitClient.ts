@@ -145,25 +145,32 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
             !(original.lease.expiresAt > now)) throw new Error("Review unavailable");
         return ReviewedGitRefusalSchema.parse({ kind: "not_dispatched", acknowledgment });
       }
+      const confirmReservation = async () => {
+        if (!buildGuard) throw new Error("Commit unconfirmed");
+        stop.throwIfAborted();
+        await buildGuard.assertActive();
+        stop.throwIfAborted();
+      };
       let received = false;
       try {
         const result = await send();
         received = true;
         const refusal = ReviewedGitRefusalSchema.safeParse(result);
         if (refusal.success && refusal.data.acknowledgment === acknowledgment &&
-            !signal?.aborted && !attempt?.aborted) return refusal.data;
+            !signal?.aborted && !attempt?.aborted) {
+          if (refusal.data.kind === "parent_changed") await confirmReservation();
+          return refusal.data;
+        }
         return ReviewedGitReceiptSchema.parse(result);
       } catch {
         // A lost response can only trigger a read of the original receipt.
         const lookup = await bind("receipt");
         const result = ReviewedGitLookupResultSchema.parse(await lookup.send());
         if (!("kind" in result)) return result;
-        if (received || !buildGuard || result.acknowledgment !== acknowledgment ||
+        if (received || result.acknowledgment !== acknowledgment ||
             lookup.original.token !== original.token || lookup.original.expiresAt !== original.expiresAt)
           throw new Error("Commit unconfirmed");
-        lookup.stop.throwIfAborted();
-        await buildGuard.assertActive();
-        lookup.stop.throwIfAborted();
+        await confirmReservation();
         return result;
       }
     },

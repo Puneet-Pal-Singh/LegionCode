@@ -278,7 +278,20 @@ if (!input.indexTransaction) {
     const beforeHead = await headState();
     let beforeTree = beforeHead;
     const branchName = await required(["branch", "--show-current"]);
-    if (!branchName) throw new Error("Git commit requires a named branch");
+    if (!branchName) throw new Error("Git commit requires a named branch");${selection ? String.raw`
+    // Check before write-tree, hook setup or commit. Only the branch OID may
+    // differ from the exact reviewed selection in the locked index copy.
+    if (direct && guard.parentCheckId && selection && selection.head !== beforeHead &&
+        selection.runId === input.runId && selection.filesystemRoot === input.cwd &&
+        selection.branchName === branchName && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(beforeHead) &&
+        selection.head.length === beforeHead.length && selection.status.startsWith("# branch.oid " + selection.head + "\0")) {
+      const selected = await run(probe, privateIndex);
+      if (selected.exitCode === 0 && !selected.stderr &&
+          selected.stdout === selection.status.replace("# branch.oid " + selection.head, "# branch.oid " + beforeHead) &&
+          await headState() === beforeHead && await required(["symbolic-ref", "--no-recurse", "HEAD"]) === "refs/heads/" + branchName &&
+          Date.now() < Math.min(deadline, selection.expiresAt) && quiescenceProven && ownsLock())
+        return { exitCode: 1, stdout: "", stderr: "", lockedParentMismatch: guard.parentCheckId };
+    }` : ""}
     const commitIndex = path.join(directory, "commit-index");
     const hooks = path.join(directory, "guarded-hooks");
     const hookFailed = () => fs.existsSync(path.join(hooks, "failure"));
@@ -643,6 +656,9 @@ export function parseGitIndexTransactionResult(
     typeof value.stdout !== "string" ||
     !("stderr" in value) ||
     typeof value.stderr !== "string" ||
+    ("lockedParentMismatch" in value && (typeof value.lockedParentMismatch !== "string" ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.lockedParentMismatch) ||
+      Object.keys(value).length !== 4 || value.exitCode !== 1 || value.stdout !== "" || value.stderr !== "")) ||
     ("artifactConflict" in value && value.artifactConflict !== true) ||
     ("commitRefusal" in value && (value.commitRefusal !== "hook" ||
       !Number.isInteger(value.exitCode) || value.exitCode <= 0 || value.exitCode > 255 ||

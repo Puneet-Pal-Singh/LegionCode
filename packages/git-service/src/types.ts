@@ -231,6 +231,8 @@ export interface GitStagedSelection extends GitFilesystemContext {
 }
 
 export interface GitCommitInput {
+  /** Request positive evidence of a changed parent before direct publication. */
+  readonly confirmParentMismatch?: true;
   /** Captured by the direct Git owner before resolving author identity. */
   readonly expectedSelection?: GitStagedSelection;
   /** Trusted immutable artifact guard, resolved by the host rather than the client. */
