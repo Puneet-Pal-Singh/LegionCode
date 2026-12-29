@@ -1,3 +1,4 @@
+import { publishDelegatedWorktree, worktreeDigest, worktreeIdentity, type DelegatedWorktree } from "./local-worktree-provenance.js";
 import { spawn } from "node:child_process";
 import { constants, fstatSync } from "node:fs";
 import { lstat, open, readFile, realpath, rename, type FileHandle } from "node:fs/promises";
@@ -65,7 +66,7 @@ export async function createManagedWorktree(binding: LocalWorkspaceExecutionBind
   signal: AbortSignal, check: () => void) {
   const { parent, operationId } = request;
   const source = binding.filesystemRoot;
-  const target = join(parent, "legioncode-worktree-" + operationId);
+  const target = join(parent, (request.purpose === "delegate" ? "legioncode-delegate-" : "legioncode-worktree-") + operationId);
   const pending = join(parent, ".creation-pending");
   const executable = resolveTrustedMacGitExecutable();
   const pins = new Map<string, FileHandle>();
@@ -103,10 +104,15 @@ export async function createManagedWorktree(binding: LocalWorkspaceExecutionBind
       throw error;
     });
     let success = false;
+    let receipt: DelegatedWorktree | undefined;
     try {
       const closure = await lease.withCommonGitWriterFence(async (fence, authority) => {
         const layout = await authority.readMetadataLayout({ signal, purpose: "mutation" });
         const common = await pin(layout.commonDirectory);
+        const namespace = await pin(lease.trustedFenceDirectory);
+        const held = await authority.namespaceDirectory.stat({ bigint: true });
+        if (namespace.dev !== held.dev || namespace.ino !== held.ino) throw new Error("Writer namespace changed");
+        let targetGit: string | undefined;
         const original = fstatSync(fence.directoryFd, { bigint: true });
         if (layout.identity !== binding.metadataIdentity || common.dev !== original.dev || common.ino !== original.ino)
           throw new Error("Common Git directory changed");
@@ -149,6 +155,7 @@ export async function createManagedWorktree(binding: LocalWorkspaceExecutionBind
                   if (paths.gitDirectory !== layout.gitDirectory || paths.backlinkPath !== layout.backlinkPath)
                     throw new Error("Unexpected checkout");
                 } else if (paths.workspaceRoot !== target || !dispatched) throw new Error("Unexpected worktree");
+                if (paths.workspaceRoot === target) targetGit = paths.gitDirectory;
                 await pin(paths.workspaceRoot);
                 await pin(paths.gitDirectory);
                 if (paths.backlinkRecordPath) {
@@ -162,9 +169,20 @@ export async function createManagedWorktree(binding: LocalWorkspaceExecutionBind
           },
         });
         try {
+          const branchName = "legioncode/worktree-" + operationId;
           await git.createWorktree({ workspaceRoot: source, destinationRoot: target, baseCommitSha: operation.baseCommitSha,
             ...(request.purpose === "delegate" ? { delegatedSourceBranch: binding.workspace.branch } : {}),
-            branchName: "legioncode/worktree-" + operationId, detached: request.purpose !== "delegate" });
+            branchName, detached: request.purpose !== "delegate" });
+          if (request.purpose === "delegate") {
+            if (!targetGit || await head() !== operation.baseCommitSha) throw new Error("Delegation source changed");
+            const { repositoryIdentity, ...scope } = operation;
+            receipt = {
+              version: 1, ...scope, branchName, sourceBranch: binding.workspace.branch,
+              sourceMetadata: binding.metadataIdentity, repositoryDigest: worktreeDigest(repositoryIdentity),
+              targetDigest: worktreeDigest(target), root: worktreeIdentity(await pin(target)),
+              gitDirectory: worktreeIdentity(await pin(targetGit)), commonDirectory: worktreeIdentity(common),
+            };
+          }
           await assertCurrent();
           await rename(pending, join(parent, "." + operationId + ".json"));
           return { result: true, resourcesClosed: true };
@@ -177,6 +195,14 @@ export async function createManagedWorktree(binding: LocalWorkspaceExecutionBind
       success = closure.result;
     } finally {
       if (!await lease.release(async identity => identity === lease.operation && !uncertain)) uncertain = true;
+    }
+    if (success && !uncertain && receipt) {
+      // No admission record until both physical writers have confirmed closure.
+      uncertain = true;
+      check();
+      await pin(lease.trustedFenceDirectory);
+      await publishDelegatedWorktree(lease.trustedFenceDirectory, receipt);
+      uncertain = false;
     }
     return { success: success && !uncertain, uncertain };
   } catch {

@@ -105,6 +105,7 @@ export type LocalManagedWorktreeOperationIdentity = Readonly<{
 
 /** Dedicated once to the original source and common store. No Turn authority. */
 export interface LocalManagedWorktreeWriterLease {
+  readonly trustedFenceDirectory: string;
   readonly operation: LocalManagedWorktreeOperationIdentity;
   withCommonGitWriterFence<T>(
     use: (fence: CommonGitWriterFence, authority: LocalPhysicalWriterAuthority) => Promise<CommonGitWriterResult<T>>,
@@ -293,6 +294,7 @@ export class LocalWorkspaceWriterLeaseOwner {
     const { withCommonGitWriterFence } = this.loanAuthority(entry, (authority) => authority);
     return Object.freeze({
       operation,
+      trustedFenceDirectory: this.options.trustedFenceDirectory,
       withCommonGitWriterFence,
       release: (proof: (identity: LocalManagedWorktreeOperationIdentity) => Promise<boolean>) =>
         this.release(entry, () => proof(operation)),
