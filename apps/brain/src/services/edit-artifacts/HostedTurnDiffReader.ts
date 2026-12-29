@@ -52,7 +52,6 @@ export async function readAuthorizedScope(env: Env, userId: string, turnId: Turn
       sessionId: run.sessionId,
       settledAdmission: admission.executionState === "settled",
       completedRun: run.status === "completed",
-      failedRun: run.status === "failed",
     },
     scope: {
       userId: userIdFromExternalId(run.userId),

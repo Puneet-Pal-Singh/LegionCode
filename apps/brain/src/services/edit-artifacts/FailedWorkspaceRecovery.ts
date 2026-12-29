@@ -8,38 +8,39 @@ import { readArtifactCheckout, readAuthorizedScope } from "./HostedTurnDiffReade
 import { FailedWorkspaceStore, type FailedWorkspaceScope } from "./FailedWorkspaceStore";
 import { sha256Hex } from "./EditArtifactStorageBackend";
 
-async function failureEvent(store: LifecycleEventStore, checkout: TaskCheckout) {
-  let sequence = 0;
-  let failure: string | undefined;
-  for (let page = 0; page < 128; page++) {
-    const { events } = await store.replay({
-      turnId: checkout.turnId, afterSequence: sequence || null, limit: 128, maxBytes: 12_000_000,
-    });
-    if (!events.length) return failure;
-    for (const event of events) {
-      sequence += 1;
-      if (event.sequence !== sequence || event.turnId !== checkout.turnId ||
-          event.threadId !== checkout.threadId || event.runAttemptId !== checkout.runAttemptId)
-        throw new Error("Failure history identity mismatch");
-      if (event.type === "turn.completed" || event.type === "turn.interrupted") return;
-      if (event.type === "turn.failed") {
-        if (failure || event.producer.kind !== "runtime_kernel" || event.producer.id !== "runtime-kernel-native")
-          throw new Error("Invalid failure history");
-        failure = event.eventId;
-      }
-    }
-  }
-  throw new Error("Failure history exceeded the replay limit");
+async function failureEvent(env: Env, store: LifecycleEventStore, checkout: TaskCheckout) {
+  // The canonical writer rejects appends after a terminal event. Seek the
+  // indexed tail, then verify that exact row through the lifecycle decoder.
+  const tail = await withBrainPersistenceRepository(env, undefined, client => client,
+    async client => (await client.query(
+      `SELECT sequence, event_id, event_type, thread_id, run_attempt_id
+         FROM canonical_lifecycle_events WHERE turn_id = $1 ORDER BY sequence DESC LIMIT 1`,
+      [checkout.turnId],
+    )).rows[0]);
+  if (!tail || tail.event_type !== "turn.failed") return;
+  const sequence = Number(tail.sequence);
+  if (!Number.isSafeInteger(sequence) || sequence < 1 || tail.thread_id !== checkout.threadId ||
+      tail.run_attempt_id !== checkout.runAttemptId) throw new Error("Failure history identity mismatch");
+  const { events } = await store.replay({
+    turnId: checkout.turnId, afterSequence: sequence - 1, limit: 1, maxBytes: 12_000_000,
+  });
+  const event = events[0];
+  if (!event || event.type !== "turn.failed" || event.eventId !== tail.event_id ||
+      event.sequence !== sequence || event.turnId !== checkout.turnId ||
+      event.threadId !== checkout.threadId || event.runAttemptId !== checkout.runAttemptId ||
+      event.producer.kind !== "runtime_kernel" || event.producer.id !== "runtime-kernel-native")
+    throw new Error("Invalid failure history");
+  return event.eventId;
 }
 
 async function resolveFailure(env: Env, store: LifecycleEventStore, userId: string, turnId: TurnId,
   state: "active" | "failed"): Promise<FailedWorkspaceScope | null> {
   const authority = await readAuthorizedScope(env, userId, turnId);
   if (authority?.kind !== "admitted" || !authority.scope.workspaceId ||
-      (state === "failed" && (!authority.owner.settledAdmission || !authority.owner.failedRun))) return null;
+      !authority.owner.settledAdmission) return null;
   const { checkout, snapshot } = await readArtifactCheckout(env, authority.scope);
   if (checkout.status !== state) return null;
-  const failureEventId = await failureEvent(store, checkout);
+  const failureEventId = await failureEvent(env, store, checkout);
   if (!failureEventId) return null;
   return { userId, sessionId: authority.owner.sessionId, runId: authority.scope.runId,
     checkout, failureEventId, baseCommitSha: snapshot.authorizedCommitId };
