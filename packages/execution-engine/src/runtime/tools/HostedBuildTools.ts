@@ -20,6 +20,7 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>, reque
   const selected = (id: string) => !requested?.length || requested.includes(id);
   const savedChanges = supportsReviews && savedReviewStatus === "available" && selected("task_review_changes");
   for (const [id, tool] of Object.entries(eligible)) {
+    if (id === "task_writer_status" && (!supportsWriters || !selected(id))) continue;
     const definition = getCodingToolDefinition(id);
     if ((id === "task_writer_models" || id === "task_write") &&
         (!supportsWriters || savedReviewStatus !== "available" || !selected("task_write"))) continue;

@@ -2,11 +2,12 @@ import type { RunEngineDependencies } from "@legioncode/execution-engine/runtime
 import type { NativeProviderBindingScope } from "@repo/persistence";
 import { RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema, runIdFromTurnId } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
+import { readWriterStatus } from "./HostedWriterStatus";
 import { dispatchHostedWriter } from "./HostedWriterDispatch";
 import { writerOptions, type WriterOption, type WriterProject } from "./HostedWriterCatalog";
 
 type Request = Extract<Parameters<NonNullable<RunEngineDependencies["hostedTeam"]>>[0],
-  { type: "task_writer_models" | "task_write" }>;
+  { type: "task_writer_models" | "task_write" | "task_writer_status" }>;
 
 async function digest(parts: readonly unknown[]) {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(parts)));
@@ -23,6 +24,7 @@ export function createWriterTools(env: Env, claim: NativeProviderBindingScope, p
   const routes = new Map<string, WriterOption>();
   const started = new Set<string>();
   let discoveries = 0;
+  let reads = 0;
   const handle = (option: WriterOption) => digest(["writer/v1", claim, project, option]);
   const destination = (route: string) => {
     const option = routes.get(route);
@@ -32,6 +34,10 @@ export function createWriterTools(env: Env, claim: NativeProviderBindingScope, p
 
   async function execute(request: Request, signal: AbortSignal) {
     signal.throwIfAborted();
+    if (request.type === "task_writer_status") {
+      if (++reads > 8) return JSON.stringify({ state: "read_limit" });
+      return JSON.stringify(await readWriterStatus(env, claim, project, request.childSessionId, signal));
+    }
     if (request.type === "task_writer_models") {
       if (++discoveries > 8 || started.size >= 4) return JSON.stringify({ unavailable: "writer_limit" });
       const options = await writerOptions(env, claim, project, request, signal);
@@ -70,7 +76,7 @@ export function createWriterTools(env: Env, claim: NativeProviderBindingScope, p
           runIdFromTurnId(turnId) !== result.runId) throw new Error("Wrong writer receipt.");
       return JSON.stringify({ state: "admitted", childSessionId, runId: result.runId, turnId,
         threadId: ThreadIdSchema.parse(result.threadId), runAttemptId: RunAttemptIdSchema.parse(result.runAttemptId),
-        instruction: "This is not completion. Check the child chat for approvals, changes and final status." });
+        instruction: "Admission only. Use task_writer_status for progress. Review approvals and changes in the child chat." });
     } catch {
       signal.throwIfAborted();
       return JSON.stringify({ state: "unconfirmed", childSessionId, instruction: "Check this child before doing anything else. Do not relaunch." });

@@ -144,6 +144,7 @@ const TOOL_PRESENTERS: Record<
   bash: (input) => presentBash(validateToolPresentationInput("bash", input)),
   task_models: () => presentDefaultTool("task_models"),
   task_writer_models: () => presentDefaultTool("task_writer_models"),
+  task_writer_status: () => presentDefaultTool("task_writer_status"),
   task_write: () => presentDefaultTool("task_write"),
   task_review_changes: () => presentDefaultTool("task_review_changes"),
   task_delegate: () => presentDefaultTool("task_delegate"),

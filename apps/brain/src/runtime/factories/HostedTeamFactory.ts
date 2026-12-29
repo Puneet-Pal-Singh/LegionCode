@@ -126,7 +126,7 @@ export function createHostedTeamPort(
   const execute: Port = async (request, cancellation) => {
     const parent = attemptSignal ? AbortSignal.any([attemptSignal, cancellation]) : cancellation;
     parent.throwIfAborted();
-    if (request.type === "task_writer_models" || request.type === "task_write") {
+    if (request.type === "task_writer_models" || request.type === "task_write" || request.type === "task_writer_status") {
       if (!writers) throw new Error("Writer unavailable.");
       return writers.execute(request, parent);
     }

@@ -3,6 +3,7 @@ import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
 import { z } from "zod";
 
 const id = z.string().uuid();
+const writerStatus = z.object({ childSessionId: id }).strict();
 const child = z.object({ runId: id, childId: id }).strict();
 const status = z.object({ runId: id.optional(), waitSeconds: z.number().int().min(1).max(12).optional() }).strict();
 
@@ -60,6 +61,7 @@ export const reviewInstructions = [
 ].join(" ");
 
 export type TeamInputs = {
+  task_writer_status: z.infer<typeof writerStatus>;
   task_writer_models: z.infer<typeof writerModels>;
   task_write: z.infer<typeof write>;
   task_models: z.infer<typeof models>;
@@ -76,6 +78,7 @@ export interface HostedTeamPort {
   readonly allowsReview?: (route: string, modelId: string, savedChanges: boolean) => boolean;
   (
     request: { type: "task_models" } |
+      { type: "task_writer_status" } & TeamInputs["task_writer_status"] |
       { type: "task_writer_models" } & TeamInputs["task_writer_models"] |
       { type: "task_write"; toolCallId: ToolCallId } & TeamInputs["task_write"] |
       { type: "task_review_changes"; toolCallId: ToolCallId } & TeamInputs["task_review_changes"] |
@@ -97,6 +100,16 @@ const gated = {
 } as const;
 
 export const teamTools = [
+  {
+    id: "task_writer_status", title: "Check isolated writer",
+    description: "Check the original writer run by childSessionId from task_write. No polling. Approval and recovery stay in the child chat.",
+    inputSchema: writerStatus,
+    sandboxClass: "read",
+    permission: { mode: "allow", scope: "workspace" },
+    requiredBackendCapabilities: ["hosted_team"],
+    outputRenderer: "json",
+    tokenPolicy: { maxOutputBytes: 2048 },
+  },
   {
     id: "task_writer_models", title: "Find isolated writers",
     description: "Only for an explicit request to delegate coding. Find an authorized writer in this repository. For native specify the connected providerId. Supply the exact modelId when known. Text reviewers cannot write.",
@@ -154,7 +167,7 @@ export const teamTools = [
 ] as const;
 
 export function isTeamRead(name: string) {
-  return name === "task_status" || name === "task_models" || name === "task_writer_models";
+  return name === "task_status" || name === "task_models" || name === "task_writer_models" || name === "task_writer_status";
 }
 
 export function isTeamTool(name: string): name is keyof TeamInputs {
@@ -162,6 +175,7 @@ export function isTeamTool(name: string): name is keyof TeamInputs {
 }
 
 export function parseTeamRequest(type: keyof TeamInputs, input: unknown, approvedCallId?: string) {
+  if (type === "task_writer_status") return { type, ...writerStatus.parse(input) };
   if (type === "task_writer_models") return { type, ...writerModels.parse(input) };
   if (type === "task_write")
     return { type, ...write.parse(input), toolCallId: ToolCallIdSchema.parse(approvedCallId) };
