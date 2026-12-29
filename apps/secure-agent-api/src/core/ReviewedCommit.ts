@@ -9,6 +9,7 @@ export interface CommitRecord {
   binding: string;
   lookupBinding?: string;
   conflict?: true;
+  refusalBinding?: string;
   acknowledgment: string;
   author: { name: string; email: string };
   selection: Omit<Selection, "status">;
@@ -158,6 +159,10 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
     });
     return prepared.detail;
   }
+  // The request digest includes the owner, scope, lease generation and intent.
+  // Only a confirmed ordinary pre-dispatch refusal may persist this evidence.
+  const refusalBinding = expectedBranch === undefined && !request.hostedOperationId && action.kind !== "cancel"
+    ? await digest([binding, action.decidedBy, action.acknowledgment]) : undefined;
   const claimed = await storage.transaction(async tx => {
     const deadline = await verifySession(tx);
     const record = await tx.get<CommitRecord>(key);
@@ -169,7 +174,11 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
       await tx.put(key, cancelled);
       return { record: cancelled, status: "" };
     }
-    if (action.kind !== "publish") return { record, status: "" };
+    if (action.kind !== "publish") {
+      if (record.refusalBinding !== undefined && !(deadline >= record.selection.expiresAt && deadline > Date.now()))
+        throw new Error("Commit unconfirmed");
+      return { record, status: "" };
+    }
     if (record.cancelled || record.consumedBy)
       throw new Error("Review expired or already used");
     if (record.selection.expiresAt <= Date.now() || deadline < record.selection.expiresAt) {
@@ -179,7 +188,8 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
           throw new Error("Review expired");
         signal?.throwIfAborted();
       }
-      const expired = { ...record, consumedBy: action.decidedBy, conflict: true as const };
+      const expired = { ...record, consumedBy: action.decidedBy, conflict: true as const,
+        ...(refusalBinding ? { refusalBinding, pendingDispatch: false } : {}) };
       await tx.put(key, expired);
       return { record: expired, status: "", expired: true };
     }
@@ -196,15 +206,17 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
   });
   const { record, status } = claimed;
   if (action.kind === "cancel") return { cancelled: record.cancelled === true };
-  if (action.kind === "receipt") {
-    if (!record.receipt || record.consumedBy !== action.decidedBy) throw new Error("Commit unconfirmed");
-    return record.receipt;
-  }
-  // Only the original publish response can attest non-dispatch. Receipt
-  // lookup remains success-only, including after a lost refusal response.
   const refusal = () => ReviewedGitRefusalSchema.parse({
     kind: "not_dispatched", acknowledgment: record.acknowledgment,
   });
+  if (action.kind === "receipt") {
+    if (record.consumedBy !== action.decidedBy) throw new Error("Commit unconfirmed");
+    if (record.receipt && record.refusalBinding === undefined) return record.receipt;
+    if (refusalBinding && record.refusalBinding === refusalBinding && record.conflict === true &&
+        record.pendingDispatch === false && !record.cancelled && !record.lookupBinding && !record.receipt)
+      return refusal();
+    throw new Error("Commit unconfirmed");
+  }
   if (claimed.expired && !record.lookupBinding) return refusal();
   if (record.conflict) return { kind: "conflict" as const };
   // Both review owners use SQLite. Compete with authenticated cancellation
@@ -241,7 +253,8 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
           await verifySession(tx) < record.selection.expiresAt))
         throw new Error("Commit unconfirmed");
       if (!current.cancelled && !current.conflict)
-        await tx.put(key, { ...current, pendingDispatch: false, conflict: true });
+        await tx.put(key, { ...current, pendingDispatch: false, conflict: true,
+          ...(confirmPending ? { refusalBinding } : {}) });
     });
     return { kind: "conflict" as const };
   };
