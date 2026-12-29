@@ -1,3 +1,4 @@
+import { compareHarnessBinding } from "../HarnessTransition.js";
 import { HarnessSelectionSchema, type HarnessSelection } from "@repo/platform-protocol";
 import type { HarnessStartCommand } from "@repo/worker-protocol";
 import { HarnessHostError } from "./errors.js";
@@ -18,13 +19,13 @@ export function assertCompatibleResume(
     session.instanceId !== prior.instanceId ||
     session.processGeneration === generation ||
     next.runAttemptId === prior.runAttemptId || next.turnId === prior.turnId ||
-    next.selectionRevision < prior.selectionRevision ||
+    next.selectionRevision !== prior.selectionRevision ||
     next.userId !== prior.userId || next.workspaceId !== prior.workspaceId ||
     next.workspaceGrantId !== prior.workspaceGrantId || next.threadId !== prior.threadId ||
-    next.environmentId !== prior.environmentId || next.harness !== prior.harness ||
-    next.instanceId !== prior.instanceId || next.connectionId !== prior.connectionId ||
+    next.environmentId !== prior.environmentId ||
+    compareHarnessBinding(prior, next) !== "reuse" ||
     next.authOwnerGeneration !== prior.authOwnerGeneration ||
-    next.billingSource !== prior.billingSource || next.modelId !== prior.modelId ||
+    next.billingSource !== prior.billingSource ||
     next.policyId !== prior.policyId || next.policyRevision !== prior.policyRevision ||
     next.transport !== prior.transport || next.runtimeVersion !== prior.runtimeVersion ||
     next.protocolVersion !== prior.protocolVersion
