@@ -27,7 +27,7 @@ export default function CloudPage() {
               href="#access"
               className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-white px-3 py-3 sm:px-5 text-black hover:bg-zinc-200"
             >
-              Request access <ArrowRight size={15} />
+              Request an invite <ArrowRight size={15} />
             </a>
             <a
               href={site.agentsUrl}
@@ -59,7 +59,7 @@ export default function CloudPage() {
                 Desktop setup →
               </a>
               <a href="/pricing/" className="hover:underline">
-                Compare costs →
+                Compare Desktop and Cloud →
               </a>
             </div>
           </div>

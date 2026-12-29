@@ -7,8 +7,8 @@ import ByokSection from "./byok-section";
 
 const questions = [
   {
-    title: "Why use LegionCode with Claude Code or Codex?",
-    copy: "Run both agents side by side, each on its own branch. Follow their progress, approve commands and compare changes across projects without switching apps.",
+    title: "Why use LegionCode?",
+    copy: "Run Claude Code and Codex in parallel on separate branches, or use LegionCode’s own agent with a model you choose. Follow their progress, approve commands and compare changes across projects without switching apps.",
     href: "#integrations",
     label: "Explore coding agents",
     order: "max-lg:-order-2",
@@ -21,13 +21,13 @@ const questions = [
   },
   {
     title: "Which coding agents does LegionCode support?",
-    copy: "Use LegionCode’s built-in agent or connect Claude Code, Codex, OpenCode or Antigravity. Available connections depend on your build and where you run the agent.",
+    copy: "Desktop supports LegionCode’s built-in agent and connections to Claude Code, Codex, OpenCode and Antigravity. Check Coding agents in Settings for the connections available in your version.",
     href: "/docs/providers/#connect-a-coding-agent",
     label: "Connect a coding agent",
   },
   {
     title: "Can I use my ChatGPT or Claude subscription?",
-    copy: "Yes, where your plan supports it. Sign in to Codex with ChatGPT or use your Claude Code login. Your plan’s limits apply. Providers bill API key usage separately.",
+    copy: "If your plan includes Codex or Claude Code, sign in with the account you already use for that agent. Your plan’s limits still apply. Providers bill API usage separately.",
     href: "/docs/providers/#supported-providers",
     label: "See supported providers",
   },
@@ -38,13 +38,13 @@ const questions = [
     label: "Choose a model",
   },
   {
-    title: "Can two agents edit the same files?",
-    copy: "Yes. Give each chat a separate Git worktree on your Mac. In Cloud, each task gets its own sandbox. You can review both versions and resolve any conflicts when you merge.",
+    title: "How do agents work on the same project in parallel?",
+    copy: "Give each chat a separate Git worktree on your Mac. In Cloud, each task gets its own sandbox. You can review both versions and resolve any conflicts when you merge.",
     href: "/docs/parallel-tasks/#use-git-worktrees-on-your-mac",
     label: "Set up Git worktrees",
   },
   {
-    title: "Should I run tasks on my Mac or in Cloud?",
+    title: "Should I run tasks on my Mac or in the cloud?",
     copy: "Use Desktop to work with local files and tools on your Mac. Choose Cloud for tasks that need to keep running with your laptop closed. A task can still pause for approval or stop at a usage limit.",
     href: "/cloud/",
     label: "Explore Cloud",
