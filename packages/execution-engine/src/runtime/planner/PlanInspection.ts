@@ -231,7 +231,7 @@ function observationSource(call: ToolCallItemContent, result: ToolResult, conten
 interface PlanObservation {
   index: number;
   path: string;
-  status: string;
+  named: boolean;
   score: number;
   text: string;
 }
@@ -242,9 +242,13 @@ function selectPlanEvidence(
 ): string[] {
   const query = input.context.instructions.toLowerCase();
   const terms = [...new Set(query.match(/[\p{L}\p{N}_-]{4,}/gu))].slice(0, 64);
-  const distinct = new Map<string, PlanObservation>();
-  const lastKey = new Map<string, string>();
-  let strongest: PlanObservation | undefined;
+  const transitions: PlanObservation[] = [];
+  const paths = new Map<string, {
+    key: string;
+    latest: PlanObservation;
+    failure?: PlanObservation;
+    partial?: PlanObservation;
+  }>();
   for (const [index, result] of input.toolResults.entries()) {
     const call = calls.get(result.toolCallId);
     // Questions and child reports never count as checkout evidence.
@@ -255,33 +259,39 @@ function selectPlanEvidence(
     const path = "path" in source ? source.path : source.requestedPath;
     const key = JSON.stringify([source, content]);
     // Collapse unchanged retries, but keep a return to a previous outcome.
-    if (lastKey.get(path) === key) continue;
-    lastKey.set(path, key);
+    const previous = paths.get(path);
+    if (previous?.key === key) continue;
     const excerpt = content.slice(0, Math.max(160, 1460 - JSON.stringify(source).length - result.toolCallId.length));
     const lower = (path + "\n" + excerpt).toLowerCase();
     const named = path.length > 1 && query.includes(path.toLowerCase());
     const score = (named ? 100 : 0) + terms.filter(term => lower.includes(term)).length;
     const observation = {
-      index, score, path, status: source.status,
+      index, score, path, named,
       text: JSON.stringify({ toolCallId: result.toolCallId, ...source, excerpt, excerptClipped: content.length > excerpt.length }),
     };
-    if (!strongest || score > strongest.score) strongest = observation;
-    distinct.set(key, observation);
+    transitions.push(observation);
+    paths.set(path, {
+      key, latest: observation,
+      failure: result.failure ? observation : previous?.failure,
+      partial: source.status === "partial" ? observation : previous?.partial,
+    });
   }
-  if (!strongest) return [];
-  // Keep the original best call and the last two distinct states, even
-  // when a file changes back and both reads have the same status.
-  const recent = [...distinct.values()].sort((a, b) => b.index - a.index);
-  const related = recent.filter(item => item.path === strongest.path);
-  const latest = new Map<string, PlanObservation>();
-  for (const item of related) {
-    if (!latest.has(item.status)) latest.set(item.status, item);
+  const ranked = [...transitions].sort((a, b) => b.score - a.score || a.index - b.index);
+  // Reserve the latest state, best match and last failure for requested paths
+  // before filling remaining slots with history and incidental matches.
+  const requested = new Set<PlanObservation>();
+  const remaining = new Set<PlanObservation>();
+  for (const item of ranked) {
+    const { latest, failure, partial } = paths.get(item.path)!;
+    const group = item.named && !requested.has(latest) ? requested : remaining;
+    group.add(latest);
+    group.add(item);
+    if (failure) group.add(failure);
+    if (partial) remaining.add(partial);
   }
-  const ranked = recent.sort((a, b) => b.score - a.score || a.index - b.index);
-  const candidates = new Set([strongest, ...related.slice(0, 2), ...latest.values(), ...ranked]);
-  const selected = [...candidates].slice(0, 6);
+  const selected = [...new Set([...requested, ...remaining])].slice(0, 6);
   const evidence = selected.sort((a, b) => a.index - b.index).map(item => item.text);
-  if (candidates.size > selected.length)
-    evidence.push(`[${candidates.size - selected.length} additional observations omitted]`);
+  if (transitions.length > selected.length)
+    evidence.push(`[${transitions.length - selected.length} additional observations omitted]`);
   return evidence;
 }
