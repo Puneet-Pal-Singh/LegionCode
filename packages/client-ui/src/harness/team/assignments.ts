@@ -286,6 +286,9 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
     const focus = requests.get(word.index);
     const token = normalize(raw);
     if (token === builder || token.length < 2 || ignore.has(token) || seen.has(token)) continue;
+    // Counts qualify the requested group. Explicit @mentions still name profiles.
+    if (/^(?:one|two|three|four|eligible)$/u.test(raw) &&
+        /^\s+(?:eligible\s+)?(?:free\s+)?(?:models?|agents?|reviewers?)\b/u.test(value.slice(word.index + raw.length))) continue;
     const profile = findProfile(token, profiles);
     if (freeReview && !profile && !raw.startsWith("@") && /^(?:free|models?|tier|only|version)$/u.test(token)) continue;
     reviewIntents.push(focus ? { token, focus } : { token });
