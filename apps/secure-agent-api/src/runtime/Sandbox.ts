@@ -1,3 +1,5 @@
+import { failedWorkspaceRunnerArgs } from "@repo/git-service/executor";
+import { FailedWorkspaceCaptureSchema } from "@repo/worker-protocol/private/failed-workspace";
 import { lookupHostedReceipt, reviewedCommit } from "../core/ReviewedCommit";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
 import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";
@@ -197,6 +199,33 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   get #workspaceRestore() {
     return this.ctx.storage.kv.get<{ binding: string; state: "pending" | "verified"; index?: string }>("workspace:restore");
+  }
+
+  // Borrow the same inspection fence as read-only restore verification.
+  // No workspace object is started, restored or released by this operation.
+  async captureFailedBuild(secret: string, sandboxId: string, generation: string, checkoutId: string,
+    baseCommitSha: string, baseTreeSha: string, deadline: number) {
+    if (!secret || secret !== this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() ||
+        !/^checkout_[A-Za-z0-9_-]{1,128}$/.test(checkoutId)) throw new Error("Capture denied");
+    const check = () => {
+      if (this.reservation?.generation !== generation || !(deadline > Date.now()))
+        throw new Error("Capture reservation unavailable");
+    };
+    await this.withLifecycleLock(async () => {
+      if (this.#workspaceUsers || this.observeBuildReservation(sandboxId) !== generation)
+        throw new Error("Build checkout busy");
+      check();
+      this.#inspectingRestore = true;
+    });
+    try {
+      const result = await this.#executeRunning(["node", ...failedWorkspaceRunnerArgs(baseCommitSha, baseTreeSha)],
+        { cwd: "/home/sandbox/checkouts/" + checkoutId, timeoutMs: 27000 }, undefined, undefined, undefined, check);
+      check();
+      if (result.exitCode !== 0 || result.stderr) throw new Error("Build capture failed");
+      return FailedWorkspaceCaptureSchema.parse(JSON.parse(result.stdout));
+    } finally {
+      this.#inspectingRestore = false;
+    }
   }
 
   async stopWorkspaceRestore(secret: string, proof: string) {

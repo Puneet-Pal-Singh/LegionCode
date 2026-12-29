@@ -1,5 +1,5 @@
 import { savedPlanLeaseId, SavedPlanReceiptSchema, type SavedPlanReceipt } from "@repo/worker-protocol/private/native-checkout-bootstrap";
-import { type PreparedEnvironment, WorkspaceRestoreSchema, SavedPlanRequestSchema, validateSavedPlan, type SavedPlanRequest } from "../schemas/http-api";
+import { type PreparedEnvironment, FailedBuildRequestSchema, WorkspaceRestoreSchema, SavedPlanRequestSchema, validateSavedPlan, type SavedPlanRequest } from "../schemas/http-api";
 import { prepareSavedPlan, publishedSandbox, restoreOperation } from "../plugins/git/SavedPlan";
 import { BuildReviewBindingSchema, type BuildReviewBinding, type PlanAccess } from "../runtime/Sandbox";
 import { isEmergencyModeActive } from "../services/LaunchSafetyService";
@@ -1632,6 +1632,23 @@ export class AgentRuntime extends DurableObject<Env> {
   async observeBuildReservation(sessionId: string, lease: SandboxExecutionLease,
     token: string, expiresAt: number, prepared?: PreparedEnvironment): Promise<string> {
     return (await this.#buildReservation(sessionId, lease, token, expiresAt, prepared)).proof;
+  }
+
+  async captureFailedBuild(sessionId: string, lease: SandboxExecutionLease, token: string,
+    expiresAt: number, expected: string, params: unknown) {
+    this.assertProductPlane();
+    const secret = this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
+    const input = FailedBuildRequestSchema.parse(params);
+    if (!secret || isEmergencyModeActive(this.env) || !sameWorkspaceScope(input.workspaceScope, lease.workspaceScope))
+      throw new Error("Capture unavailable");
+    const { proof, generation, assertOwner } = await this.#buildReservation(sessionId, lease, token, expiresAt);
+    if (proof !== expected) throw new Error("Capture reservation changed");
+    await assertOwner();
+    const result = await this.env.Sandbox.getByName(lease.sandboxId).captureFailedBuild(secret,
+      lease.sandboxId, generation, input.checkoutId, input.baseCommitSha, input.baseTreeSha,
+      Math.min(lease.expiresAt, expiresAt));
+    await assertOwner();
+    return result;
   }
 
   async restoreWorkspace(sessionId: string, lease: SandboxExecutionLease, token: string,
