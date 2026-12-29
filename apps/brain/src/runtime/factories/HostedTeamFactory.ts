@@ -133,7 +133,7 @@ export function createHostedTeamPort(
     const delegation = request.type === "task_delegate" ? delegationSchema.parse({
       turnId: claimed.turnId, threadId, runAttemptId: claimed.runAttemptId,
     }) : undefined;
-    const parentScope = request.type === "task_review_changes" ? { threadId, reviewedBuild: true } : { threadId, delegation };
+    const parentScope = request.type === "task_review_changes" ? { threadId, reviewedBuild: true as const } : { threadId, delegation };
     const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal, parentScope);
     const read = () => observeUntil(signal, () => team.read(scope));
     let runs: ReturnType<typeof ownedRuns>;
