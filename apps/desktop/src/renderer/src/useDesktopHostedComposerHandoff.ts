@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isCloudDestinationError, hasSubmissionReceipt, RunIdSchema, type ConversationScope, type HostedWorkspaceSelection } from "@legioncode/sdk";
+import { findSubmissionAttempt, hasSubmissionReceipt, isCloudDestinationError, RunIdSchema,
+  sameConversationScope, type ConversationScope, type HostedWorkspaceSelection } from "@legioncode/sdk";
 import { captureHostedNativeDraft, HostedFirstTurnRepositoryMismatchError, type HostedNativeDraft } from "@legioncode/client-ui";
 import { HostedSessionSchema, type HostedSession } from "@repo/platform-protocol";
 import { BYOKResolutionSchema, type BYOKResolution } from "@repo/shared-types";
@@ -18,6 +19,7 @@ export interface HostedComposerCapture {
   readonly error: string | null;
   readonly locked: boolean;
   readonly retryable: boolean;
+  readonly awaitingMessage: boolean;
   readonly canStopStartup: boolean;
 }
 interface Options {
@@ -49,6 +51,7 @@ interface Capture {
   automatic: boolean;
   started: boolean;
   accepted: boolean;
+  admissionObserved: boolean;
   expectedScope: ConversationScope | null;
   original: Promise<Outcome> | null;
   operation: Promise<boolean> | null;
@@ -67,9 +70,10 @@ const locked = (capture: Capture) => capture.original !== null || capture.creati
 const view = (capture: Capture): HostedComposerCapture => Object.freeze({
   draft: capture.draft, selection: capture.selection, workspaceId: capture.workspaceId,
   session: capture.session, runId: capture.runId, phase: capture.phase,
-  error: capture.error, locked: locked(capture),
+  error: capture.admissionObserved ? null : capture.error, locked: locked(capture),
+  awaitingMessage: capture.admissionObserved && !capture.accepted,
   canStopStartup: capture.automatic && !capture.started && (capture.phase === "creating" || capture.phase === "waiting"),
-  retryable: !capture.accepted && !capture.original && !capture.creation &&
+  retryable: !capture.accepted && !capture.admissionObserved && !capture.original && !capture.creation &&
     (capture.phase === "unconfirmed" || capture.phase === "creation-unconfirmed" ||
       (capture.phase === "waiting" && !capture.automatic)),
 });
@@ -117,7 +121,7 @@ export function useDesktopHostedComposerHandoff(options: Options) {
       retryCreator: options.retrySessionCreation,
       creationInput: Object.freeze({ title: frozen.prompt.trim().replace(/\s+/gu, " ").slice(0, 160), mode: configuration.mode!, workspace, destination }),
       navigation: owner.navigation, session: null, runId: null, phase: project !== undefined ? "creating" : "waiting",
-      error: null, automatic: project !== undefined, started: false, accepted: false, expectedScope: null,
+      error: null, automatic: project !== undefined, started: false, accepted: false, admissionObserved: false, expectedScope: null,
       original: null, operation: null, creation: null };
   };
   const accept = (capture: Capture) => {
@@ -142,12 +146,32 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     scope.sessionId === capture.session.id && scope.runId === capture.runId && (capture.workspaceId === null || scope.workspaceId === capture.workspaceId) &&
     (capture.session.threadId === null || scope.threadId === capture.session.threadId));
 
+  // The previous turn can still be visible while this draft is being reserved.
+  // Bind only to its own reservation. Replay can rule out resend before the
+  // saved user message arrives, but cannot clear the draft.
+  const observeAdmission = (capture: Capture, controller: DesktopHostedConversationController) => {
+    if (capture.accepted || capture.admissionObserved || !capture.session) return;
+    if (!capture.expectedScope && controller.pendingDraft?.id === capture.draft.id) {
+      const reserved = findSubmissionAttempt(capture.session.id, capture.draft.id)?.scope;
+      if (reserved && scopeMatches(capture, reserved)) capture.expectedScope = reserved;
+    }
+    const expected = capture.expectedScope;
+    const projection = controller.activeProjection;
+    if (!expected || !sameConversationScope(expected, controller.scope) ||
+        !projection?.lastSequence || projection.turnId !== expected.turnId ||
+        projection.runtimeAttempt?.threadId !== expected.threadId ||
+        projection.runtimeAttempt.runAttemptId !== expected.runAttemptId) return;
+    capture.admissionObserved = true;
+    publish();
+  };
+
   const execute = (capture: Capture, controller: DesktopHostedConversationController, session: HostedSession): Promise<boolean> => {
     requireCurrent();
     if (!sameTask(capture, session)) return Promise.reject(new Error("The kept prompt belongs to another cloud task or repository."));
     if (capture.operation) return capture.operation;
     if (capture.accepted) return Promise.resolve(true);
-    if (capture.phase === "repository-mismatch") return Promise.resolve(false);
+    observeAdmission(capture, controller);
+    if (capture.admissionObserved || capture.phase === "repository-mismatch") return Promise.resolve(false);
     if (controller.pendingDraft && controller.pendingDraft.id !== capture.draft.id) {
       return Promise.reject(new Error("Confirm this task's earlier prompt before sending another."));
     }
@@ -164,7 +188,7 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     capture.original = original;
     const operation = original.then((outcome) => {
       if (!isCurrent()) return false;
-      if (outcome.scope && scopeMatches(capture, outcome.scope)) capture.expectedScope = outcome.scope;
+      if (outcome.scope && scopeMatches(capture, outcome.scope)) capture.expectedScope ??= outcome.scope;
       if (outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission === "accepted")) {
         accept(capture);
       } else if (!capture.accepted) {
@@ -292,11 +316,9 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     observe: (controller: DesktopHostedConversationController, session: HostedSession): void => {
       if (!isCurrent()) return;
       const capture = owner.sessions.get(session.id);
-      if (!capture || !sameTask(capture, session) || controller.workspaceContext?.sessionId !== session.id ||
-          controller.workspaceContext.workspaceId !== capture.workspaceId) return;
-      if (controller.pendingDraft?.id === capture.draft.id && scopeMatches(capture, controller.scope)) {
-        capture.expectedScope ??= controller.scope;
-      }
+      if (!capture || !sameTask(capture, session)) return;
+      observeAdmission(capture, controller);
+      if (controller.workspaceContext?.sessionId !== session.id || controller.workspaceContext.workspaceId !== capture.workspaceId) return;
       if (!capture.accepted && capture.expectedScope &&
           hasSubmissionReceipt(controller.canonicalMessages, capture.draft.id, capture.expectedScope)) {
         accept(capture);
@@ -318,10 +340,10 @@ export function useDesktopHostedComposerHandoff(options: Options) {
       capture.error = "Stopped before sending. Your draft has been kept.";
       publish();
     },
-    retryUnchanged: (controller: DesktopHostedConversationController, session: HostedSession): Promise<boolean> => {
+    retryUnchanged: (controller: DesktopHostedConversationController, session: HostedSession, draftId: string): Promise<boolean> => {
       requireCurrent();
       const capture = owner.sessions.get(session.id);
-      return capture ? execute(capture, controller, session) : Promise.resolve(false);
+      return capture?.draft.id === draftId ? execute(capture, controller, session) : Promise.resolve(false);
     },
     retryCreation: (): Promise<boolean> => {
       requireCurrent();

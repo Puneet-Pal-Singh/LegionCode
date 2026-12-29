@@ -456,10 +456,13 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
               onLatestSavedReview={rememberLatestReview}
               renderComposer={({ layout, controller, composerHidden, queuePanel, pendingDelivery, onFollowUpSubmit, canFollowUp }) => <>
                 {queuePanel}
+                {!controller.isSubmitting && captured?.awaitingMessage ? <ChatErrorNotice
+                  message="The turn started. Your draft is kept until its message appears in saved history."
+                  actionLabel="Reload saved history" onOpen={controller.reload} /> : null}
                 {!controller.isSubmitting && captured?.retryable ? <ChatErrorNotice message={captured.phase === "waiting"
                   ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
                   remediation="Retry only the unchanged message, or reload its saved status."
-                  actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
+                  actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session, captured.draft.id)} /> : null}
                 {layout === "hero" && !composerHidden && !controller.canonicalMessages.length && !draft.input && workspaceId &&
                   session.title?.startsWith("Set up ") && <ResumeCloudSetup title={session.title} sessionId={session.id}
                     project={{ client: workspaceClient, workspaceId, scopeKey: viewKey }}
