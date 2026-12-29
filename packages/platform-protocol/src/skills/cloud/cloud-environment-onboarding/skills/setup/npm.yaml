@@ -1,0 +1,7 @@
+kind: install
+match: package-lock.json
+start: Use npm scripts declared by the project.
+script: |-
+  test -f package-lock.json
+  npm ci --ignore-scripts --no-audit --no-fund
+  npm ls --depth=0

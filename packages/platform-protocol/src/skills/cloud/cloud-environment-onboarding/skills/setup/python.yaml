@@ -1,0 +1,7 @@
+kind: install
+match: requirements.txt with wheels
+start: Set PYTHONPATH to $PWD/.python-packages.
+script: |-
+  test -f requirements.txt
+  python3 -m pip install --only-binary=:all: --target .python-packages -r requirements.txt
+  PYTHONPATH=.python-packages python3 -m pip check

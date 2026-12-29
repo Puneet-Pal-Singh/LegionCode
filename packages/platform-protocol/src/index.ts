@@ -680,6 +680,7 @@ export {
   CloudEnvironmentCatalogSchema,
   CloudFilesystemSnapshotSchema,
   type CloudFilesystemSnapshot,
+  CloudEnvironmentDefinitionSchema,
   type CloudEnvironmentDefinition,
   type CloudEnvironmentCatalog,
   type CloudEnvironmentChange,

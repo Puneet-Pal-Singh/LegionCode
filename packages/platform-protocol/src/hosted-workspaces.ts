@@ -39,7 +39,7 @@ export type HostedWorkspaceListResponse = z.infer<typeof HostedWorkspaceListResp
 const repositoryPart = z.string().min(1).max(100).regex(/^[a-zA-Z0-9_.-]+$/).refine(
   (part) => part !== "." && part !== "..",
 );
-const CloudEnvironmentDefinitionSchema = z.object({
+export const CloudEnvironmentDefinitionSchema = z.object({
   access: CloudAccessSchema.optional(),
   description: z.string().max(600).optional(),
   name: z.string().trim().min(1).max(80).regex(/^[^\r\n]+$/),

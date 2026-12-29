@@ -1,0 +1,38 @@
+kind: install
+match: pnpm-lock.yaml and a declared or installed pnpm version
+start: Start each shell here with export PATH="$PWD/.legion-tools/node_modules/.bin:$PATH". Check node -v and pnpm -v.
+script: |-
+  test -f pnpm-lock.yaml
+  manager=$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json","utf8")).packageManager ?? ""')
+  if [ -z "$manager" ] && command -v pnpm >/dev/null; then manager="pnpm@$(pnpm -v)"; fi
+  [[ "$manager" =~ ^pnpm@[0-9]+[.][0-9]+[.][0-9]+([+]sha(224|256|384|512)[.][a-fA-F0-9]+)?$ ]] || { echo "Expected a pinned pnpm version" >&2; exit 1; }
+  set -- "${manager%%+*}"
+  version=$(node -e '
+    const fs = require("node:fs"), read = file => fs.readFileSync(file,"utf8")
+    const pin = [".node-version",".nvmrc"].find(file => fs.existsSync(file))
+    const numeric = /^v?([0-9]+(?:[.][0-9]+){0,2})(?:[.]x)?$/
+    const engine = JSON.parse(read("package.json")).engines?.node
+    if (pin || numeric.test(engine)) console.log((pin ? read(pin).trim() : engine).match(numeric)?.[1] ?? "")
+    else if (fs.existsSync(".github/workflows")) {
+      const versions = new Set()
+      for (const file of fs.readdirSync(".github/workflows").filter(f => /[.]ya?ml$/.test(f))) {
+        const path = ".github/workflows/" + file, stat = fs.lstatSync(path)
+        if (!stat.isFile() || stat.size > 128000) continue
+        for (const match of read(path).matchAll(/^ +node-version: +["\x27]?([^"\x27\s]+)["\x27]? *$/gm)) versions.add(match[1])
+      }
+      if (versions.size === 1) console.log([...versions][0].match(numeric)?.[1] ?? "")
+    }
+  ')
+  if [ -n "$version" ]; then
+    platform=$(node -p '"node-" + process.platform + "-" + process.arch')
+    set -- "$@" "$platform@$version"
+  fi
+  tools="$PWD/.legion-tools"
+  mkdir "$tools"
+  cache=$(mktemp -d)
+  npm install --prefix "$tools" --cache "$cache" --no-fund --no-audit --ignore-scripts "$@"
+  export PATH="$tools/node_modules/.bin:$PATH"
+  node -v
+  pnpm -v
+  pnpm install --ignore-scripts --frozen-lockfile --package-import-method=copy --store-dir "$cache/store" --reporter=append-only
+  pnpm list --depth 0
