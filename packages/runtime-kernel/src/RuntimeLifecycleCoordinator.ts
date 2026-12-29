@@ -157,6 +157,7 @@ export class RuntimeLifecycleCoordinator {
   private settlingHooks = false;
   private operationQueue: Promise<void> = Promise.resolve();
   private pendingAnswer?: PendingAnswer;
+  private pendingCancellation?: LifecycleEvent;
 
   constructor(private readonly options: RuntimeLifecycleCoordinatorOptions) {
     this.sequence = options.initialSequence ?? 0;
@@ -1941,7 +1942,29 @@ export class RuntimeLifecycleCoordinator {
       assertTurnAcceptsLifecycleEvent(this.status, field.type);
       return this.createEvent(field, index + 1);
     });
-    await this.options.sink.appendBatch(events);
+    const pending = this.pendingCancellation;
+    if (pending) {
+      // A later Stop can only confirm the original write, including its timestamp.
+      if (
+        events.length !== 1 ||
+        !sameBatch([pending], [{ ...events[0]!, createdAt: pending.createdAt }]) ||
+        await this.readBatch([pending]) !== "committed"
+      )
+        throw new Error("Pending question cancellation could not be confirmed");
+      events[0] = pending;
+      this.pendingCancellation = undefined;
+    } else if (events.length === 1 && events[0]?.type === "request.resolved" && events[0].payload.status === "cancelled") {
+      try {
+        const saved = await this.options.sink.appendBatch(events);
+        if (!sameBatch(events, saved)) throw new Error("Question cancellation returned different events");
+      } catch (error) {
+        const outcome = await this.readBatch(events);
+        if (outcome === "unknown") this.pendingCancellation = events[0];
+        if (outcome !== "committed") throw error;
+      }
+    } else {
+      await this.options.sink.appendBatch(events);
+    }
     this.sequence = events[events.length - 1]!.sequence;
     await this.notifyCommitted(events);
   }
