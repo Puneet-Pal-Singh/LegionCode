@@ -89,10 +89,11 @@ export async function createManagedWorktree(binding: LocalWorkspaceExecutionBind
     if (root.dev !== actual.dev || root.ino !== actual.ino) throw new Error("Project changed");
     const head = async () => {
       check();
-      const result = await runGit(executable, source, ["--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"], signal, 5000);
-      if (result.exitCode || result.stderr || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?\n$/.test(result.stdout))
-        throw new Error("A committed HEAD is required");
-      return result.stdout.trim();
+      const probe = await binding.inspectWorktree?.();
+      if (!probe?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(probe.headSha) ||
+          (request.purpose === "delegate" && probe.isDirty))
+        throw new Error("A committed base and clean delegation source are required");
+      return probe.headSha;
     };
     const operation = { workspaceId: request.workspaceId, grantedAt: request.grantedAt, operationId,
       grantGeneration: binding.generation, repositoryIdentity: binding.workspace.repositoryIdentity!, baseCommitSha: await head() };

@@ -157,6 +157,8 @@ export interface GitWorktreeExecutionOwner {
 }
 
 export interface GitRepositoryProbeResult {
+  /** From the same porcelain observation as branch and dirty state. */
+  readonly headSha?: string | null;
   readonly repositoryRoot: string;
   readonly repositoryIdentity: string | null;
   readonly githubRepository?: string | null;

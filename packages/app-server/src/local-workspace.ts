@@ -26,7 +26,7 @@ import {
   type LocalWorkspaceProject,
   type WorkspaceId,
 } from "@repo/platform-protocol";
-import type { DefaultGitService } from "@repo/git-service";
+import type { DefaultGitService, GitRepositoryProbeResult } from "@repo/git-service";
 import type { VerifiedMacGitOptions } from "./local-mac-git-execution.js";
 import { LocalWorkspaceRootPin, type WithCommonGitDirectory } from "./local-workspace-root-pin.js";
 import { isRemountedGitIdentity, LocalWorkspaceMetadataResolver } from "./local-workspace-metadata-resolver.js";
@@ -75,6 +75,8 @@ export interface LocalWorkspaceExecutionBinding {
   readonly signal: AbortSignal;
   assertCurrent(): void;
   assertReadCurrent(): Promise<void>;
+  /** Fresh Git observation bracketed by the original retained grant and metadata. */
+  readonly inspectWorktree?: () => Promise<GitRepositoryProbeResult>;
   /** Retained authority only for authorized final settlement of the same admitted scope. */
   assertSettlementCurrent(): void;
 }
@@ -436,6 +438,16 @@ export class LocalWorkspaceService {
         observeNativeExecution: pin.observeNativeExecution,
         metadataIdentity,
         inspectMetadataLayout,
+        inspectWorktree: async () => {
+          await this.assertStoredGrantCurrent(stored, generation, signal);
+          await this.assertIdentity(pin, metadataIdentity);
+          const { repoRoot, probe } = await this.readRepository(stored.path, generation, signal, pin);
+          await this.assertIdentity(pin, metadataIdentity);
+          await this.assertStoredGrantCurrent(stored, generation, signal);
+          if (repoRoot !== stored.path || probe.repositoryIdentity !== workspace.repositoryIdentity ||
+              probe.branch !== workspace.branch) throw new Error("Worktree grant changed");
+          return probe;
+        },
         withRootAuthority: pin.withRootAuthority,
         ...(process.platform === "darwin" ? { withCommonGitDirectory } : {}),
         generation: generation.value,
