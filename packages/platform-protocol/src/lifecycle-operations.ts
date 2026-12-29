@@ -79,7 +79,10 @@ export const ReplayLifecycleEventsRequestSchema = z.object({
   turnId: TurnIdSchema,
   afterSequence: EventSequenceSchema.nullable().optional(),
   /** Only settled native turns return receipts. Other authorized turns replay normally. */
-  receiptSelection: ReceiptSelectionSchema.optional(),
+  receiptSelection: ReceiptSelectionSchema.extend({
+    /** Only an already projected terminal may wait for its original provider requests. */
+    terminalEventId: EventIdSchema.optional(),
+  }).optional(),
   /** Opt in to bounded runtime failure metadata. Never changes execution. */
   includeDiagnostics: z.literal(true).optional(),
   /** Hold only an empty live tail for a bounded server-side wait. */
@@ -120,16 +123,19 @@ export const ReplayLifecycleEventsResponseSchema = z.object({
   events: z.array(LifecycleEventSchema),
   nextSequence: EventSequenceSchema.nullable(),
   nativeReceipts: NativeReceiptSummarySchema.optional(),
+  nativeReceiptsPending: z.literal(true).optional(),
   nativeReceiptError: z.enum(["read_failed", "limit_exceeded", "invalid_measurement"]).optional(),
   recovery: NativeExecutionRecoveryProjectionSchema.optional(),
   diagnostic: RuntimeDiagnosticSchema.optional(),
   runCache: RunCacheSizeSchema.optional(),
-}).strict().refine(page => !(page.nativeReceipts && page.nativeReceiptError),
-  "Unavailable receipts cannot include a partial summary");
+}).strict().refine(page =>
+  [page.nativeReceipts, page.nativeReceiptError, page.nativeReceiptsPending].filter(Boolean).length <= 1,
+  "A receipt page cannot combine pending, measured and unavailable results");
 export interface ReplayLifecycleEventsResponse {
   readonly events: readonly LifecycleEvent[];
   readonly nextSequence: EventSequence | null;
   readonly nativeReceipts?: NativeReceiptSummary;
+  readonly nativeReceiptsPending?: true;
   readonly nativeReceiptError?: z.infer<typeof ReplayLifecycleEventsResponseSchema>["nativeReceiptError"];
   readonly recovery?: NativeExecutionRecoveryProjection;
   readonly diagnostic?: RuntimeDiagnostic;
