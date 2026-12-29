@@ -1,4 +1,4 @@
-import { containsTeamCredential, ModelIdSchema, type ToolCallId, ToolCallIdSchema } from "@repo/platform-protocol";
+import { containsTeamCredential, HarnessReviewFocusSchema, ModelIdSchema, type ToolCallId, ToolCallIdSchema } from "@repo/platform-protocol";
 import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
 import { z } from "zod";
 
@@ -17,8 +17,40 @@ const delegate = z.object({
     !/(?:authorization|cookie|api[-_]?key|password|secret|token)["']?\s*[:=]|:\/\/[^/\s:@]+:[^/\s@]+@|\bAKIA[A-Z0-9]{16}\b/iu.test(value)),
 }).strict();
 
+const reviewer = z.object({
+  modelId: delegate.shape.modelId,
+  focus: HarnessReviewFocusSchema.optional(),
+}).strict();
+export const reviewChanges = z.object({
+  route: delegate.shape.route,
+  reviewers: z.array(reviewer).min(1).max(4).refine(items =>
+    new Set(items.map(item => item.modelId)).size === items.length),
+  synthesisModelId: delegate.shape.modelId.optional(),
+}).strict();
+
+export function isReviewRequest(name: string) {
+  return name === "task_delegate" || name === "task_review_changes";
+}
+
+export function reviewApproval(input: unknown) {
+  const { route, reviewers, synthesisModelId } = reviewChanges.parse(input);
+  const targets = reviewers.map(({ modelId, focus }) => focus ? `${modelId} (${focus})` : modelId);
+  const delivery = synthesisModelId
+    ? `Send the same material and reviewer reports to ${synthesisModelId} for synthesis.`
+    : "Deliver reports automatically without a synthesis model.";
+  return `After this build completes, send its saved diff and answer to verified free OpenCode Zen reviewers ${targets.join(", ")} on workspace route ${route}? ${delivery} No conversation history.`;
+}
+
+export const reviewInstructions = [
+  "Only when the user requests independent review of this build, finish edits and checks first, then before ending the turn call task_models and tool_discover with tool task_review_changes.",
+  "Schedule one grouped task_review_changes with 1–4 distinct verified free OpenCode Zen reviewers. Respect requested models and focuses. Add synthesisModelId only on explicit request.",
+  "Never substitute unavailable targets, use paid fallback, or request reviews for mere comparisons. Report unavailable selections.",
+  "task_delegate is for public text only. Both routes share one request per attempt. After scheduling saved changes, finish the turn without polling or claiming findings. Delivery follows settlement automatically.",
+].join(" ");
+
 export type TeamInputs = {
   task_models: z.infer<typeof models>;
+  task_review_changes: z.infer<typeof reviewChanges>;
   task_delegate: z.infer<typeof delegate>;
   task_status: z.infer<typeof status>;
   task_report: z.infer<typeof child>;
@@ -26,9 +58,11 @@ export type TeamInputs = {
 };
 
 export interface HostedTeamPort {
-  readonly allowsReview?: (route: string, modelId: string) => boolean;
+  readonly savedReviewStatus?: "available" | "already_scheduled" | "runtime_unavailable";
+  readonly allowsReview?: (route: string, modelId: string, savedChanges: boolean) => boolean;
   (
     request: { type: "task_models" } |
+      { type: "task_review_changes"; toolCallId: ToolCallId } & TeamInputs["task_review_changes"] |
       { type: "task_delegate"; toolCallId: ToolCallId } & TeamInputs["task_delegate"] |
       { type: "task_status" } & TeamInputs["task_status"] |
       { type: "task_report" | "task_stop" } & TeamInputs["task_report"],
@@ -59,13 +93,18 @@ export const teamTools = [
   },
   {
     id: "task_models", title: "Discover free review models",
-    description: "Find the unique saved OpenCode Zen route and verified public free models for this workspace. Use tool_discover for task_delegate. No account credentials are shared.",
+    description: "Find the unique saved OpenCode Zen route and verified public free models for this workspace. Use tool_discover for task_review_changes (saved build) or task_delegate (public text) when available. No account credentials are shared.",
     inputSchema: models,
     sandboxClass: "read",
     permission: { mode: "allow", scope: "workspace" },
     requiredBackendCapabilities: ["hosted_team"],
     outputRenderer: "json",
     tokenPolicy: { maxOutputBytes: 16 * 1024 },
+  },
+  {
+    ...gated, id: "task_review_changes", title: "Schedule saved change review",
+    description: "After building, schedule one approved review of this turn’s completed saved diff and answer. Copy route and 1–4 distinct reviewer modelIds from task_models. Optional focus per reviewer. Only add a verified free synthesisModelId if explicitly requested. End the turn without polling for automatic delivery.",
+    inputSchema: reviewChanges,
   },
   {
     ...gated, id: "task_delegate", title: "Request a public free review",
@@ -92,6 +131,8 @@ export function isTeamTool(name: string): name is keyof TeamInputs {
 }
 
 export function parseTeamRequest(type: keyof TeamInputs, input: unknown, approvedCallId?: string) {
+  if (type === "task_review_changes")
+    return { type, ...reviewChanges.parse(input), toolCallId: ToolCallIdSchema.parse(approvedCallId) };
   if (type === "task_delegate")
     return { type, ...delegate.parse(input), toolCallId: ToolCallIdSchema.parse(approvedCallId) };
   if (type === "task_models") return { type, ...models.parse(input) };
