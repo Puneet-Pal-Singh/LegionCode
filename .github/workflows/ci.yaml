@@ -61,7 +61,77 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run type checks
+        if: github.event_name != 'pull_request' || github.base_ref != 'dev-harness-arch'
         run: pnpm check-types --concurrency=4
+
+      - name: Run type checks with job-local compiler state
+        if: github.event_name == 'pull_request' && github.base_ref == 'dev-harness-arch'
+        shell: python -I {0}
+        run: |
+          import json, os, stat, subprocess, tempfile
+          from contextlib import ExitStack
+          from pathlib import Path
+
+          root = Path.cwd()
+          temp = Path(os.environ["RUNNER_TEMP"])
+          if temp.resolve(strict=True) != temp or temp.is_relative_to(root):
+              raise ValueError("Expected an absolute runner temp directory outside the checkout")
+
+          def read_config(path):
+              if path.resolve(strict=True) != path or not path.is_file():
+                  raise ValueError(f"Expected a regular file without symlinks at {path}")
+              return json.loads(path.read_text())
+
+          def write_config(file, data):
+              file.seek(0)
+              file.write(data)
+              file.truncate()
+              file.flush()
+
+          turbo = read_config(root / "turbo.json")
+          tasks = turbo["tasks"]
+          check = tasks["check-types"]
+          base = read_config(root / "packages/typescript-config/base.json")["compilerOptions"]
+          if base.get("incremental") is not False or "tsBuildInfoFile" in base:
+              raise ValueError("Review shared compiler state settings")
+          projects = ("platform-protocol", "contract-conformance", "artifact-store",
+                      "worker-protocol", "event-store", "runtime-kernel")
+
+          # Each build starts cold. Only its own no-emit check reads the resulting state.
+          with tempfile.TemporaryDirectory(dir=temp) as directory, ExitStack() as restore:
+              state = Path(directory)
+              for name in projects:
+                  package = root / "packages" / name
+                  manifest = read_config(package / "package.json")
+                  scripts = manifest["scripts"]
+                  task = f"@repo/{name}#check-types"
+                  if (manifest["name"] != f"@repo/{name}" or task in tasks
+                          or (package / "turbo.json").exists()
+                          or scripts["build"] != "tsc" or scripts["check-types"] != "tsc --noEmit"):
+                      raise ValueError(f"Unexpected type-check tasks for {name}")
+                  tasks[task] = {**check, "dependsOn": [*check["dependsOn"], "build"]}
+
+                  path = package / "tsconfig.json"
+                  fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+                  file = restore.enter_context(os.fdopen(fd, "r+b"))
+                  info = os.fstat(fd)
+                  if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                          or Path(f"/proc/self/fd/{fd}").resolve() != path):
+                      raise ValueError(f"Unsafe compiler config at {path}")
+                  original = file.read()
+                  config = json.loads(original)
+                  options = config["compilerOptions"]
+                  if (config.get("extends") != "@repo/typescript-config/base.json"
+                          or options.keys() & {"incremental", "tsBuildInfoFile"}):
+                      raise ValueError(f"Review compiler state settings for {name}")
+                  options.update(incremental=True, tsBuildInfoFile=str(state / f"{name}.tsbuildinfo"))
+                  restore.callback(write_config, file, original)
+                  write_config(file, json.dumps(config).encode())
+
+              override = state / "turbo.json"
+              override.write_text(json.dumps(turbo))
+              command = ["pnpm", "check-types", "--concurrency=4", f"--root-turbo-json={override}"]
+              raise SystemExit(subprocess.call(command))
 
   boundaries:
     name: Boundary Checks
