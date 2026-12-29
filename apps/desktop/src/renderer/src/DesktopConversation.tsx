@@ -368,9 +368,10 @@ function SelectedConversation({
   const lastEntry = entries.at(-1);
   const [sendError, setSendError] = useState<string | null>(null);
   useChatAutoScroll({ activeRun: conversation.executionActive,
+    followOnMessageChange: conversation.outgoing !== null,
     latestMessageKey: conversation.outgoing ? conversation.outgoing.clientRequestId : lastEntry ? lastEntry.kind === "message" ? lastEntry.message.id : lastEntry.key : null,
     lifecycleSequence: conversation.activeProjection?.lastSequence ?? 0,
-    placeholderVisible: conversation.loading,
+    placeholderVisible: conversation.initialLoading,
     scopeKey: `${thread.workspaceId}:${workspaceGrantAt}:${thread.id}`,
     scrollRef, historyNavigation: conversation.historyNavigation });
   const showHeroComposer = !conversation.outgoing && !conversation.initialLoading &&
