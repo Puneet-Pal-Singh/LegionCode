@@ -12,6 +12,7 @@ import type {
   LocalTurnAttemptIdentity,
   LocalTurnExecutor,
 } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
+import { validateDelegatedWorktree, type DelegatedWorktree } from "./local-worktree-provenance.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { CommonGitPreparationClosedError, type CommonGitClosure, type CommonGitDirectoryIdentity } from "./local-workspace-root-pin.js";
 
@@ -40,6 +41,8 @@ export interface LocalWorkspaceWriterAuthority extends LocalPhysicalWriterAuthor
 }
 
 export interface LocalWorkspaceWriterLease extends LocalWorkspaceWriterAuthority {
+  /** Host-only provenance for this exact fenced checkout. */
+  readonly delegation?: DelegatedWorktree;
   /** Prove that this original acquisition never loaned effect-capable authority. */
   proveUnusedPreparation(): Promise<boolean>;
   /** Metadata-only loan: never exposes FileHandles or execution authority. */
@@ -149,6 +152,7 @@ type Entry = {
   readonly binding: LocalWorkspaceExecutionBinding;
   readonly owner: WriterOwner;
   readonly rootIdentity: BigIntStats;
+  delegation?: DelegatedWorktree;
   readonly active: AbortController;
   readonly retained: AbortController;
   readonly loans: Set<Promise<unknown>>;
@@ -371,6 +375,12 @@ export class LocalWorkspaceWriterLeaseOwner {
         throw new LocalWorkspaceWriterLeaseError("workspace_writer_busy");
       }
       await this.assertEntry(entry, false);
+      // Acquisition is confirmed. A refused admission can close this unused
+      // physical writer without quarantining it as an unknown acquisition.
+      attempted = false;
+      entry.delegation = await validateDelegatedWorktree(binding, this.options.trustedFenceDirectory);
+      attempted = true;
+      await this.assertEntry(entry, false);
       return entry;
     } catch (error) {
       if (attempted) {
@@ -386,6 +396,8 @@ export class LocalWorkspaceWriterLeaseOwner {
         } catch {
           this.markUnknown(entry);
         }
+        if (closed && owner.kind === "turn")
+          throw knownUnusedAcquisition(owner, busy ? "workspace_writer_busy" : "workspace_writer_unavailable");
         if (busy && closed) throw knownUnusedAcquisition(owner, "workspace_writer_busy");
         // A rejected managed acquisition can close its original grant once the
         // local descriptor is gone and no native writer acquisition began.
@@ -683,6 +695,10 @@ export class LocalWorkspaceWriterLeaseOwner {
             "workspace_writer_unavailable",
           );
         await this.assertEntry(entry, settlement);
+        if (!settlement && entry.delegation) {
+          await validateDelegatedWorktree(entry.binding, this.options.trustedFenceDirectory, entry.delegation);
+          await this.assertEntry(entry, false);
+        }
         if (!settlement) mutationLoans += 1;
         try { return await operation(authority); }
         finally { if (!settlement) mutationLoans -= 1; }
@@ -716,6 +732,7 @@ export class LocalWorkspaceWriterLeaseOwner {
     );
     return Object.freeze({
       ...authority,
+      delegation: entry.delegation,
       assertCurrent: async () => {
         assertOrdinaryAdmission();
         await authority.assertCurrent();
