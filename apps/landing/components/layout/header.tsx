@@ -5,9 +5,9 @@ import Link from "next/link";
 
 import { Github, Menu, X, ArrowUpRight } from "lucide-react";
 import { site } from "@/lib/site";
+import DesktopDownload from "@/components/desktop-download";
 import LegionCodeMark from "@/components/logo/legioncode-mark";
 
-const desktop = ["Desktop", "/download/"];
 const agents = ["Agents", "/#integrations"];
 const cloud = ["Cloud", "/cloud/"];
 const resources = [
@@ -20,8 +20,8 @@ const resources = [
 export default function Header() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigation = mobileMenuOpen
-    ? [cloud, agents, desktop, ...resources]
-    : [desktop, agents, cloud, ...resources];
+    ? [cloud, agents, ...resources]
+    : [agents, cloud, ...resources];
 
   return (
     <header className="sticky top-0 z-50 border-b border-white/10 bg-black px-4 min-[365px]:px-5">
@@ -38,6 +38,7 @@ export default function Header() {
           aria-label="Primary"
           className={`${mobileMenuOpen ? "flex" : "hidden"} absolute inset-x-0 top-full max-lg:max-h-[calc(100dvh-4rem)] max-lg:overflow-y-auto flex-col gap-1 border-b border-white/15 bg-black px-5 py-3 text-base lg:text-sm text-zinc-300 lg:static lg:flex lg:flex-row lg:items-center lg:gap-4 xl:gap-7 lg:border-0 lg:p-0`}
         >
+          <DesktopDownload variant="navigation" />
           {navigation.map(([name, href]) => (
             <a
               key={href}
@@ -48,6 +49,13 @@ export default function Header() {
               {name}
             </a>
           ))}
+          <a
+            href="/download/"
+            onClick={() => setMobileMenuOpen(false)}
+            className="flex min-h-11 items-center hover:text-white lg:hidden"
+          >
+            Mac install guide
+          </a>
           <a
             href={site.githubUrl}
             className="flex min-h-11 items-center gap-2 hover:text-white lg:min-h-0"
