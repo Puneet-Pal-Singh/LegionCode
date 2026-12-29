@@ -214,9 +214,10 @@ export function requiresFreeReview(text: string): boolean {
 // not select a model or dispatch a job.
 function reviewPriceOnly(value: string, builder: string | undefined) {
   if (/\b(?:only|every|all|both|exclusively|entirely|everything)\b/u.test(value)) return false;
-  const review = value.match(/\b(?:and then|then|and) (?:review|audit|verify) (?:it |the changes )?(?:with|using) (?:(?:a|one|two|three|four|[1-4]) )?free (?:models?|agents?|reviewers?)[.!?]?\s*$/u);
-  if (review) {
-    const request = value.slice(0, review.index);
+  const step = value.split(/\b(?:and then|then|and) /u).at(-1)?.trim().replace(/[.!?]$/u, "");
+  if (step && (/^(?:review|audit|verify) (?:(?:it|the (?:saved )?changes) )?(?:with|using) (?:(?:a|one|two|three|four|[1-4]) )?free (?:models?|agents?|reviewers?)$/u.test(step) ||
+      /^(?:have|ask) (?:(?:a|the|one|two|three|four|[1-4]) )?(?:eligible )?free (?:reviewers?|models?|agents?) (?:to )?(?:review|audit|verify) (?:it|the (?:saved )?changes)$/u.test(step))) {
+    const request = value.slice(0, value.lastIndexOf(step));
     return /\b(?:build|implement|fix|edit|write|refactor)\b/u.test(request) &&
       !/\bfree\b/u.test(request) && !hasFreeRequirement(request);
   }
