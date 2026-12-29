@@ -1,3 +1,4 @@
+export * from "./codex-inventory.js";
 import {
   UserInputRequestSchema,
   UserInputResponseSchema,

@@ -1,3 +1,4 @@
+import { createPostgresHostedHarnessControlPlane } from "../../services/harness/PostgresHostedHarnessControlPlane";
 import { decideHarnessTransition } from "@legioncode/app-server/server";
 import { requireHostedHarnessRuntime } from "../../services/harness/HostedHarnessConnectionService";
 import { requireAdmittedHarnessSelection, assertHostedChatEnvironment } from "../../services/chat/ChatExecutionStrategy";
@@ -66,7 +67,10 @@ export async function verifyHostedHarnessAdmission(input: {
     throw new DomainError("HARNESS_SELECTION_CHANGED", "Harness selection changed; capture the current selection before submitting", 409, false, correlationId);
   }
   if (selected) {
-    await requireHostedHarnessRuntime(operations, scope, selected, correlationId);
+    const plane = createPostgresHostedHarnessControlPlane(input.env, input.env.APP_SERVER_ENVIRONMENT_ID ?? null);
+    await requireHostedHarnessRuntime(plane, {
+      ...scope, userId: input.userId, signal: input.request.signal,
+    }, selected, correlationId);
   }
   return HarnessAdmissionSelectionSchema.parse({ environmentId: saved.environmentId, selectionRevision: saved.revision, selection: selected });
 }

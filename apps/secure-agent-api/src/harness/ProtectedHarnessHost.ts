@@ -2,11 +2,14 @@ import {
   policyId,
   policyRevision,
   evidence,
+  inventoryEvidence,
   grant,
 } from "./ProtectedHarnessEvidence";
 
 import { z } from "zod";
 import {
+  matchesCodexInventory,
+  type CodexInventoryRequest,
   fingerprintHarnessCommand,
   HarnessServiceCapabilityRequestSchema,
   HarnessServiceCapabilitySchema,
@@ -23,7 +26,7 @@ type Opening = Extract<HarnessServiceRequest, { operation: "open" }>;
 // accept a URL, host credential or isolation assertion from a checkout.
 async function exchange(
   host: Fetcher,
-  operation: "probe" | "reserve",
+  operation: "inventory" | "probe" | "reserve",
   payload: unknown,
   signal: AbortSignal,
 ) {
@@ -45,10 +48,23 @@ async function exchange(
   });
   if (response.status !== 200) throw new CloudHarnessUnavailableError();
   const raw: unknown = await response.json();
-  const proof = operation === "probe" ? evidence.parse(raw) : grant.parse(raw);
+  const proof = operation === "inventory" ? inventoryEvidence.parse(raw)
+    : operation === "probe" ? evidence.parse(raw) : grant.parse(raw);
   if (proof.challenge !== challenge || proof.requestDigest !== expected)
     throw new CloudHarnessUnavailableError();
   return proof;
+}
+
+export async function protectedInventory(
+  host: Fetcher,
+  request: CodexInventoryRequest,
+) {
+  const proof = inventoryEvidence.parse(
+    await exchange(host, "inventory", request, AbortSignal.timeout(5000)),
+  );
+  if (!matchesCodexInventory(request, proof.result))
+    throw new CloudHarnessUnavailableError();
+  return proof.result;
 }
 
 export async function protectedCapability(

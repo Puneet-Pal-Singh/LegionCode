@@ -7,6 +7,11 @@ import type {
 } from "@repo/platform-protocol";
 import {
   HarnessOpeningCloudLeaseSchema,
+  CodexInventoryRequestSchema,
+  CodexInventoryResponseSchema,
+  HARNESS_SERVICE_INVENTORY_PATH,
+  matchesCodexInventory,
+  type CodexInventory,
   HarnessStartCommandSchema,
   type HarnessStartCommand,
   type HarnessSession,
@@ -31,6 +36,22 @@ import type { Env } from "../types/ai";
 
 const MAX_FRAME = 16 * 1024 * 1024;
 const MAX_PENDING_BYTES = 32 * 1024 * 1024;
+
+export type VerifiedCodexInventory = CodexInventory;
+
+/** Inventory probes do not allocate a session or require a turn identity. */
+export function inventoryProbe(scope: CodexInventory["scope"]) {
+  const request = CodexInventoryRequestSchema.parse({ challenge: crypto.randomUUID(), scope });
+  return {
+    path: HARNESS_SERVICE_INVENTORY_PATH,
+    body: JSON.stringify(request),
+    verify(payload: unknown) {
+      const result = CodexInventoryResponseSchema.parse(payload);
+      return matchesCodexInventory(request, result) ? result.inventory : null;
+    },
+  };
+}
+
 /** Worker-safe service-binding proxy; durable observations are ACKed only after
  * the kernel callback commits. Lost/ambiguous commands are never retransmitted. */
 export class SecureHarnessExecutionPort implements DelegatedHarnessPort {

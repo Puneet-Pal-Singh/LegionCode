@@ -1,5 +1,6 @@
 import { CloudHarnessSupervisor } from "./CloudHarnessSupervisor";
 import {
+  CodexInventoryRequestSchema,
   HarnessServiceCapabilityRequestSchema,
   HarnessServiceConnectSchema,
   HarnessServiceWorkerFrameSchema,
@@ -8,7 +9,7 @@ import {
   type HarnessServiceRequest,
 } from "@repo/worker-protocol";
 import { SessionCreateResponseSchema } from "../schemas/http-api";
-import { protectedCapability } from "./ProtectedHarnessHost";
+import { protectedCapability, protectedInventory } from "./ProtectedHarnessHost";
 import { ProtectedHarnessSession } from "./ProtectedHarnessSession";
 import {
   CLOUD_HARNESS_BRIDGE_LIMITS,
@@ -121,6 +122,24 @@ export async function handleCloudHarnessStatus(
     return Response.json(status, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return Response.json({ code: "unavailable" }, { status: 503 });
+  }
+}
+
+export async function handleCloudHarnessInventory(
+  request: Request,
+  host?: Fetcher,
+): Promise<Response> {
+  const headers = { "Cache-Control": "no-store" };
+  const parsed = CodexInventoryRequestSchema.safeParse(
+    await readBody(request).catch(() => null),
+  );
+  if (!parsed.success)
+    return Response.json({ code: "invalid_request" }, { status: 400, headers });
+  try {
+    if (!host) throw new Error("Protected inventory unavailable");
+    return Response.json(await protectedInventory(host, parsed.data), { headers });
+  } catch {
+    return Response.json({ code: "unavailable" }, { status: 503, headers });
   }
 }
 

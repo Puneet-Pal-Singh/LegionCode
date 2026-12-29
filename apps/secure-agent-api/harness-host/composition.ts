@@ -15,7 +15,7 @@ import {
   type HarnessInstanceScope,
   type HarnessRecoveryInput,
 } from "@repo/harness-core/server";
-import type { CodexDriver } from "@repo/harness-codex/server";
+import { codexRuntime, type CodexDriver } from "@repo/harness-codex/server";
 import type {
   ClaudeDriver,
   ClaudeDriverOptions,
@@ -33,6 +33,10 @@ import {
   CLOUD_HARNESS_AVAILABILITY,
   CloudHarnessUnavailableError,
 } from "../src/harness/CloudHarnessAvailability";
+
+export function matchesCodexRuntime(measured: { runtimeVersion: string; protocolVersion: string }) {
+  return measured.runtimeVersion === codexRuntime.version && measured.protocolVersion === codexRuntime.schemaSha256;
+}
 
 export async function createCodexLauncher(
   selection: HarnessStartCommand["selection"],

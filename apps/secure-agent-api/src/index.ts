@@ -1,5 +1,5 @@
-import { handleCloudHarnessCapability, handleCloudHarnessBridge, handleCloudHarnessStatus } from "./harness/CloudHarnessService";
-import { HARNESS_SERVICE_CAPABILITY_PATH, HARNESS_SERVICE_BRIDGE_PATH } from "@repo/worker-protocol";
+import { handleCloudHarnessInventory, handleCloudHarnessCapability, handleCloudHarnessBridge, handleCloudHarnessStatus } from "./harness/CloudHarnessService";
+import { HARNESS_SERVICE_INVENTORY_PATH, HARNESS_SERVICE_CAPABILITY_PATH, HARNESS_SERVICE_BRIDGE_PATH } from "@repo/worker-protocol";
 export { EnvironmentOutbound } from "./runtime/EnvironmentOutbound";
 export { DirectoryBackupGateway } from "@cloudflare/sandbox";
 import { CLOUD_FILESYSTEM_PATH } from "@repo/worker-protocol/private/cloud-filesystem";
@@ -155,6 +155,13 @@ export default {
       const result = await handleNativeCheckoutPreflight(request, env);
       logger.info("http.request.completed", { status: result.status });
       return result;
+    }
+
+    // Inventory has no turn or session and must never allocate a runtime.
+    if (url.pathname === HARNESS_SERVICE_INVENTORY_PATH && request.method === "POST") {
+      return enforceInternalServiceBinding(request, env)
+        ?? await enforceLaunchSafetyForRoute(request, env, "execute_task")
+        ?? await handleCloudHarnessInventory(request, env.PROTECTED_HARNESS_HOST);
     }
 
     // 2. Identify the Session (Multi-Agent Support)

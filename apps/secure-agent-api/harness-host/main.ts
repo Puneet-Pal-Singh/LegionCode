@@ -20,7 +20,7 @@ export function startCloudHarnessHost(owner?: ProtectedCodexOwner) {
     if (
       broker &&
       request.method === "POST" &&
-      (request.url === "/probe" || request.url === "/reserve")
+      (request.url === "/inventory" || request.url === "/probe" || request.url === "/reserve")
     ) {
       void broker
         .exchange(request)
