@@ -1,6 +1,6 @@
 import { DesktopCheckoutFiles, type HostedCheckout } from "./DesktopCheckoutFiles";
 import { createDiffContentReader } from "@repo/shared-types";
-import { useCloudReviewSources, useEnvironmentTab, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
+import { PrivateRecovery, useCloudReviewSources, useEnvironmentTab, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
@@ -102,6 +102,7 @@ export function DesktopHostedRightPanel({
   const content = (
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
     {savedCommit}
+    {controls.isReviewVisible && review && <PrivateRecovery turnId={review.turnId} />}
     <DesktopReviewPresentation
       key={review?.turnId}
       controls={controls}

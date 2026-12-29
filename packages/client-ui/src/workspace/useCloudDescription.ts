@@ -1,11 +1,13 @@
 import { createContext, useEffect, useState } from "react";
 import type { CloudInspection, CloudInspectionResult } from "@repo/platform-protocol";
 import type { DesktopStatus } from "./useCloudDesktop.js";
+import type { RecoveryTarget } from "./privateRecoveryReader.js";
 
 export type Inspect = (operation: CloudInspection) => Promise<CloudInspectionResult>;
 export type Changes = Extract<CloudInspectionResult, { kind: "changes" }>;
 export type Stats = Pick<Changes, "additions" | "deletions" | "branch" | "truncated">;
 export type Controller = {
+  recoveryTarget?: RecoveryTarget;
   sessionId?: string;
   turnId?: string | null;
   reviewDraft?: () => void;
