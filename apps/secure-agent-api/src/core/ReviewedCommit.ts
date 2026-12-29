@@ -1,4 +1,5 @@
 import { DefaultGitService, GitServiceError, parsePorcelainV2Status, type GitCommandExecutor } from "@repo/git-service";
+import { buildTipKey, type BuildTip } from "./BuildTip";
 import { HostedReceiptLookupSchema, type HostedReceiptLookup } from "@repo/shared-types";
 import { acknowledgeCommitReview, CommitDetailSchema, displayCommitReview, MAX_REVIEW_BYTES, type ReviewedGitRequest } from "@repo/shared-types";
 
@@ -7,6 +8,7 @@ type Receipt = { commitSha: string; branchName: string };
 type ReviewExecutor = (startDispatch?: () => void) => GitCommandExecutor;
 export interface CommitRecord {
   binding: string;
+  buildProof?: string;
   lookupBinding?: string;
   conflict?: true;
   acknowledgment: string;
@@ -128,11 +130,19 @@ export async function lookupHostedReceipt(tx: DurableObjectTransaction, request:
 // callback that can be retried, or reconstruct a selection on publication.
 export async function reviewedCommit(storage: DurableObjectStorage, executor: ReviewExecutor,
   request: ReviewedGitRequest, verifySession: (tx: DurableObjectTransaction) => Promise<number>, signal?: AbortSignal,
-  expectedBranch?: string) {
+  expectedBranch?: string, tip?: BuildTip) {
   const { action, ...bindingFields } = request;
   if (action.kind === "publish") assertReviewablePaths(request.intent.files);
   const binding = await digest(bindingFields);
   const key = reviewKey(request);
+  const tipKey = buildTipKey(request.sessionId);
+  const checkParent = (selection: CommitRecord["selection"]) => {
+    const current = storage.kv.get<BuildTip>(tipKey);
+    if (!tip && !current) return;
+    if (!tip || !current || current.proof !== tip.proof || current.base !== tip.base ||
+        current.branch !== tip.branch || current.branch !== selection.branchName || current.head !== selection.head)
+      throw new Error("Build commit parent is not approved");
+  };
   if (action.kind === "prepare") {
     const { intent: _intent, ...identity } = bindingFields;
     const lookupBinding = identity.hostedOperationId
@@ -141,6 +151,7 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
     const deadline = await storage.transaction(verifySession);
     const expiresAt = Math.min(deadline, Date.now() + 300000);
     const prepared = await prepareCommit(executor(), request, expiresAt);
+    checkParent(prepared.selection);
     if (expectedBranch !== undefined && prepared.selection.branchName !== expectedBranch)
       throw new Error("Checkout branch changed");
     await storage.transaction(async tx => {
@@ -153,6 +164,7 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
       const parts = status.match(/[\s\S]{1,16384}/gu) ?? [];
       for (const [i, part] of parts.entries()) await tx.put(key + ":" + i, part);
       await tx.put<CommitRecord>(key, { binding, acknowledgment: prepared.acknowledgment,
+        ...(tip ? { buildProof: tip.proof } : {}),
         ...(lookupBinding ? { lookupBinding } : {}),
         author: prepared.detail.author, selection, chunks: parts.length });
     });
@@ -170,6 +182,7 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
       return { record: cancelled, status: "" };
     }
     if (action.kind !== "publish") return { record, status: "" };
+    if (record.buildProof !== tip?.proof) throw new Error("Build reservation changed");
     if (record.cancelled || record.consumedBy)
       throw new Error("Review expired or already used");
     if (record.selection.expiresAt <= Date.now() || deadline < record.selection.expiresAt) {
@@ -210,6 +223,7 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
       if (!current?.pendingDispatch || current.cancelled || current.consumedBy !== action.decidedBy ||
           current.binding !== binding || current.acknowledgment !== action.acknowledgment)
         throw new Error("Review no longer available");
+      checkParent(record.selection);
       storage.kv.put(key, { ...current, pendingDispatch: false });
     });
     started = true;
@@ -251,6 +265,17 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Re
       throw error;
     return settleRefusal();
   }
-  await storage.put(key, { ...record, pendingDispatch: false, receipt });
+  // Git's reference hook verifies the single parent under the ref lock and
+  // the executor checks the published HEAD. Never advance on a lost result.
+  if (!tip) {
+    await storage.put(key, { ...record, pendingDispatch: false, receipt });
+    return receipt;
+  }
+  storage.transactionSync(() => {
+    checkParent(record.selection);
+    if (receipt.branchName !== tip.branch) throw new Error("Build commit branch changed");
+    storage.kv.put(tipKey, { ...tip, head: receipt.commitSha });
+    storage.kv.put(key, { ...record, pendingDispatch: false, receipt });
+  });
   return receipt;
 }

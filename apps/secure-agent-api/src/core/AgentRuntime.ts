@@ -12,6 +12,7 @@ import type { RestoreOperation } from "../plugins/git/OriginalRestore";
 import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
 import { lookupHostedReceipt, reviewedCommit } from "./ReviewedCommit";
+import { buildTipKey, observeBuildTip, type BuildTip } from "./BuildTip";
 import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { selectNativeSandboxBinding, resolveNativeSandbox } from "./OriginalSandboxResolver";
 import { CloudflareArtifactStoreAdapter } from "../adapters/CloudflareArtifactStoreAdapter";
@@ -1596,20 +1597,32 @@ export class AgentRuntime extends DurableObject<Env> {
     }
     const runtime = await this.ensureWorkspaceRuntime(lease, false, binding?.access.accessId);
     if (!sameSandboxExecutionLease(runtime.lease, lease)) throw new Error("Original checkout unavailable");
+    const tip = binding ? undefined : this.ctx.storage.kv.get<BuildTip>(buildTipKey(sessionId));
+    const reservation = async () => {
+      if (!tip) return;
+      const current = await this.#buildReservation(sessionId, lease, session.token, session.expiresAt);
+      if (current.proof !== tip.proof || tip.branch !== "task/" + request.checkoutId)
+        throw new Error("Build review reservation changed");
+      return current.generation;
+    };
+    if (request.action.kind === "prepare") await reservation();
     const execute = (signal?: AbortSignal) => binding ? onBuild(binding, signal) :
       reviewedCommit(this.ctx.storage, startDispatch => {
         const deny = async () => { throw new Error("Reviewed Git only"); };
         const sandbox: Sandbox = startDispatch ? {
           exec: deny, readFile: deny, writeFile: deny, destroy: deny,
           execIfRunning: async (argv, options) => {
+            const generation = await reservation();
             await this.ctx.storage.transaction(verify);
             startDispatch();
+            if (generation) return this.env.Sandbox.getByName(lease.sandboxId)
+              .execIfRunning(argv, options, undefined, { sandboxId: lease.sandboxId, generation });
             return runtime.sandbox.execIfRunning(argv, options);
           },
         } : runtime.sandbox;
         return new SandboxGitCommandExecutor(sandbox,
           { runId: scope.runId, callId: request.toolCallId, borrowedLease: true }, "git.commit");
-      }, request, verify, signal);
+      }, request, verify, signal, undefined, tip);
     if (request.action.kind === "receipt" || request.action.kind === "cancel") return execute();
     let originalOperation: ReturnType<typeof execute> | undefined;
     const outcome = await runtime.composed.executionPort.executeTask(lease.leaseId, {
@@ -1874,6 +1887,15 @@ export class AgentRuntime extends DurableObject<Env> {
     if (nativeCommands) this.nativeCommands.delete(commandKey);
     if (result.status === "sandbox_unavailable" && !input.borrowedLease) {
       await this.releaseLease(input.lease.leaseId);
+    }
+    if (buildObservation && result.status === "success") {
+      if (!result.output || result.error || result.taskId !== input.taskId ||
+          result.leaseId !== lease.leaseId || result.correlationId !== lease.correlationId ||
+          buildObservation.proof !== await this.observeBuildReservation(sessionId, lease,
+            buildObservation.token, buildObservation.expiresAt))
+        throw new Error("Build observation changed");
+      return { ...result, output: observeBuildTip(this.ctx.storage, sessionId, buildObservation.proof,
+        lease.workspaceScope.root, input.params.baseCommitSha, result.output) };
     }
     return { ...result, ...(nativeCommandClosure ? { nativeCommandClosure } : {}) };
   }

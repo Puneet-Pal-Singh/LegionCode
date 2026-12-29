@@ -781,9 +781,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     argv: string[],
     options: ToolboxCommandExecutionOptions = {},
     access?: PlanAccess,
+    build?: { sandboxId: string; generation: string },
   ) {
     if (access) this.verifyPlan(access);
     else if (this.originalOnly) throw new Error("Original lease required");
+    if (build && this.observeBuildReservation(build.sandboxId) !== build.generation)
+      throw new Error("Build reservation changed before dispatch");
     return this.#useWorkspace(() => this.#executeRunning(argv, options));
   }
 
