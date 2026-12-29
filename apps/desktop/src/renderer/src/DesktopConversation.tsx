@@ -1,3 +1,5 @@
+import { isWorktreeCommand, WorktreeBlocked } from "./desktop-worktree-intent";
+import { sendWorktree, type WorktreeLaunch } from "./desktop-worktree-launch";
 import { DesktopLocalDelegation, type LocalDelegationControls } from "./DesktopLocalDelegation";
 import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
@@ -26,7 +28,7 @@ import {
 } from "@legioncode/sdk";
 import { DesktopAgentPicker } from "./DesktopAgentPicker";
 import type { Thread, TurnAdmission } from "@repo/platform-protocol";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer, type DesktopComposerProps } from "./DesktopComposer";
 import { useQueueSideChat } from "./useQueueSideChat";
@@ -46,6 +48,7 @@ export type DesktopExecutionAvailability =
 
 interface Props {
   delegation?: LocalDelegationControls;
+  worktreeLaunch?: WorktreeLaunch;
   active?: boolean;
   onThreadsChanged?: () => void;
   openSideChat?: OpenSideChat;
@@ -135,7 +138,7 @@ function ConversationPair(props: Props) {
               The original stays queued until this chat accepts your message. It may start there first.
             </p>
           )}
-          <SelectedConversation {...props} sideMove={side.source ? { source: side.source, setMoving } : undefined} delegation={undefined} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
+          <SelectedConversation {...props} sideMove={side.source ? { source: side.source, setMoving } : undefined} delegation={undefined} worktreeLaunch={undefined} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
             draftHandoff={side.handoff} browserDraft={undefined}
             onPlacementChange={undefined} onProjectClick={undefined} onReviewTurn={undefined}
             onLatestReviewTurn={undefined} onAdmissionConfirmed={onAdmitted} />
@@ -147,6 +150,7 @@ function ConversationPair(props: Props) {
 
 function SelectedConversation({
   delegation,
+  worktreeLaunch,
   active = true,
   openSideChat,
   sideMove,
@@ -285,6 +289,14 @@ function SelectedConversation({
           : conversation.loading || !conversation.historyReady || conversation.historyError || conversation.hasNewerPages
             ? "Load the latest saved conversation before changing projects."
             : undefined);
+  const worktreeCommand = isWorktreeCommand(draft.value.input);
+  const readyForWorktree = active && !composerHidden && !workspaceControlsReason && !unavailableReason &&
+    !sideMove && !imageDraft.isReading && !imageDraft.attachments.length && !browserDraft?.entries.length;
+  const worktreeView = useRef({ draft: draft.value, readyForWorktree, providerRevision, selection: agent.selection });
+  useLayoutEffect(() => {
+    worktreeView.current = { draft: draft.value, readyForWorktree, providerRevision, selection: agent.selection };
+    return () => { worktreeView.current.readyForWorktree = false; };
+  }, [draft.value, readyForWorktree, providerRevision, agent.selection]);
   const projectChangeReason = workspaceControlsReason ??
     (draft.value.input.length > 0 || draft.value.mcpTools !== undefined || draft.value.configuration.contextAction || draft.value.goal || imageDraft.attachments.length > 0 || imageDraft.isReading
       ? "Send or clear your draft before changing projects."
@@ -396,6 +408,11 @@ function SelectedConversation({
             />
           ) : null}
           {conversation.loading && !conversation.outgoing ? <span className="sr-only" role="status">Reading saved conversation</span> : null}
+          {worktreeCommand && worktreeLaunch && <p role="status" className="px-3 py-1 text-xs text-zinc-400">
+            {worktreeLaunch.parent
+              ? "Review this task and the selected model. Send starts a Native Build here with Ask Always. It can edit this worktree and incur provider charges."
+              : "Send creates a separate worktree from the current commit. Review the task there and press Send to start a Build."}
+          </p>}
           {sendError && <ChatErrorNotice message={sendError} remediation="Your draft has been kept." actionLabel="" />}
           {!showHeroComposer && conversation.deliveryError ? (
             <ChatErrorNotice
@@ -491,6 +508,31 @@ function SelectedConversation({
               submissionUnavailableReason={unavailableReason}
               onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
+                if (worktreeCommand || isWorktreeCommand(prompt)) {
+                  setSendError(null);
+                  const agentScope = agent.selection;
+                  const launch = worktreeLaunch;
+                  return sendWorktree({
+                    client, thread, draft: draft.value, readDraft: () => worktreeView.current.draft,
+                    prompt, configuration, provider, agent: agentScope, options: configurationOptions,
+                    textOnly: !images?.length && !draftImageIds?.length && !delivery,
+                    launch: readyForWorktree && launch ? {
+                      ...launch,
+                      current: () => launch.current() && worktreeView.current.readyForWorktree &&
+                        worktreeView.current.providerRevision === providerRevision && worktreeView.current.selection === agentScope,
+                    } : undefined,
+                    submit: (task, build, route) => {
+                      if (draft.outstanding) draft.outstanding.current = { sent: task, raw: prompt, annotationIds: [] };
+                      return conversation.submit(task, build, route, {
+                        environmentId: agentScope.environmentId, selectionRevision: agentScope.revision, selection: null,
+                      });
+                    },
+                  }).catch((error: unknown) => {
+                    setSendError(error instanceof WorktreeBlocked
+                      ? error.message : "Could not verify the launch. Check project access and saved history.");
+                    return false;
+                  });
+                }
                 if (delivery) return provider && !selectedHarness
                   ? inputs.submit(delivery, prompt, configuration, provider, images)
                   : Promise.resolve(false);
