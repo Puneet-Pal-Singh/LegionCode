@@ -119,7 +119,7 @@ export function useConversationTurnLifecycle(
       setStatusState({ ...scope, status: "stopped" });
     });
     return () => controller.abort();
-  }, [canonicalTurnId, lifecycleClient, revision, shouldFollow]);
+  }, [canonicalTurnId, lifecycleClient, receiptOwner, shouldFollow]);
 
   return {
     hostedReceipt: receipt?.owner === receiptOwner ? receipt.value : null,
