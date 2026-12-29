@@ -65,16 +65,20 @@ const launches = new Map<string, Request>();
 
 export function beginAutomaticSetup(sessionId: string, workspaceId: string, id: string, revision: string | null,
   draft: CloudEnvironmentDefinition) {
+  const prompt = automaticPrompt(draft);
+  for (const [key, request] of launches) if (request.expires <= Date.now()) launches.delete(key);
+  launches.set(sessionId, { id, workspaceId, revision, prompt, expires: Date.now() + 30 * 60_000 });
+  return prompt;
+}
+
+export function automaticPrompt(draft: CloudEnvironmentDefinition) {
   const roots = draft.repositories.map(({ owner, name }, i) => (i ? "cloud-repos/" : "") + owner + "/" + name + (i ? "" : " (root)"));
-  const prompt = [
+  return [
     setupHeading(draft.name),
     "Set up and publish a private environment for " + roots.join(", ") + ".",
     "Use the Cloud setup skill to inspect each checkout and choose the installer. Publish only after verification.",
     ...(roots.length === 1 ? ["Verify the Web build if supported."] : []),
   ].join("\n");
-  for (const [key, request] of launches) if (request.expires <= Date.now()) launches.delete(key);
-  launches.set(sessionId, { id, workspaceId, revision, prompt, expires: Date.now() + 30 * 60_000 });
-  return prompt;
 }
 
 export function pendingSetup(sessionId?: string) {
@@ -141,7 +145,7 @@ export function setupChecks(draft: CloudEnvironmentDefinition) {
   const names = Object.keys(recipes).filter(isRecipe);
   const selected = blocks.flatMap(block => names.filter(name => block.endsWith("\n" + recipes[name].join("\n") + "\n)")));
   if (selected.length !== draft.repositories.length || installation(selected, draft) !== draft.installScript) return;
-  return selected.map(name => recipes[name].flatMap(line => line === "install_pnpm" ? [...pnpm] : [line])
+  return selected.map(name => recipes[name].flatMap<string>(line => line === "install_pnpm" ? [...pnpm] : [line])
     .filter(line => /^(?:node -v|pnpm |npm ci|npm ls|python3 |PYTHONPATH=|go |cargo |test -s |test -n )/.test(line))
     .concat(name === "pnpmweb" ? ["Vite page and React entry point"] : []));
 }

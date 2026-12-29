@@ -179,7 +179,7 @@ function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onC
   const automatic = pendingSetup(sessionId);
   const terminal = environmentTab?.project.terminal;
   useLiveSetup(environmentTab, project, sessionId, setup?.id, config,
-    operation, checkout?.snapshotId, automatic);
+    operation, checkout?.snapshotId, checkout?.revisions, automatic);
   useEffect(() => {
     const messages = composer?.messages;
     if (!automatic || !sessionId || !setup || !catalog || !checkout || !messages ||

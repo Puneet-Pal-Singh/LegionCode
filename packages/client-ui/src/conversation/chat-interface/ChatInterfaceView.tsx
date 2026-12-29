@@ -42,6 +42,7 @@ import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { getVisibleMessageContent } from "../AssistantMessageParts.js";
 import type { LocalPeer } from "../hosted/cloudDispatch.js";
+import { SetupVerification } from "../../workspace/SetupVerification.js";
 import { ConversationChats, StartedChats } from "../chat-message/StartedChats.js";
 import { ChatSources } from "../chat-message/ChatLink.js";
 import { AgentReport, reportSource } from "../chat-message/AgentReport.js";
@@ -359,6 +360,7 @@ function Transcript(props: ChatInterfaceViewProps) {
           </Fragment>
         );
       })}
+      <SetupVerification />
       <ConversationChats entries={props.chatEntries} />
       {props.outgoingMessage ? (
         <OutgoingMessage key={props.outgoingMessage.clientRequestId} message={props.outgoingMessage} host={props} />

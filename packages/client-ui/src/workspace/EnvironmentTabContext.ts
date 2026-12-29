@@ -5,7 +5,7 @@ import type { EnvironmentProject, EnvironmentTabOptions } from "./CloudEnvironme
 export type Target = NonNullable<EnvironmentTabOptions["initial"]>;
 type Open = (target: Target) => boolean;
 type Panel = { scope: string; id: string; dirty: boolean; operation?: string };
-type Setup = { scope: string; id: string; config: HostedWorkspaceConfiguration; phase?: string };
+type Setup = { scope: string; id: string; config: HostedWorkspaceConfiguration; revisions?: readonly string[]; phase?: string };
 type Controller = {
   setup?: Setup;
   setSetup: (value?: Setup) => void;
@@ -44,7 +44,8 @@ export function useEnvironmentController(project: EnvironmentProject | undefined
 
 export function useLiveSetup(environmentTab: Controller | null, project: EnvironmentProject,
   sessionId: string | undefined, setupId: string | undefined, config: HostedWorkspaceConfiguration | undefined,
-  operation: string | undefined, snapshotId: string | null | undefined, automatic?: { id: string; workspaceId: string }) {
+  operation: string | undefined, snapshotId: string | null | undefined, revisions: readonly string[] | undefined,
+  automatic?: { id: string; workspaceId: string }) {
   // Follow only the setup initiated here. A historical chat must never take
   // focus, and closing the tab during a build should keep it closed.
   const opened = useRef<string | undefined>(undefined);
@@ -53,9 +54,9 @@ export function useLiveSetup(environmentTab: Controller | null, project: Environ
   const phase = operation ?? (automatic ? "inspect" : undefined);
   useLayoutEffect(() => {
     if (!setSetup || !config || !setupId || !sessionId) return;
-    setSetup({ scope: project.scopeKey, id: setupId, config, phase });
+    setSetup({ scope: project.scopeKey, id: setupId, config, revisions, phase });
     return () => setSetup(undefined);
-  }, [setSetup, config, setupId, sessionId, project.scopeKey, phase]);
+  }, [setSetup, config, revisions, setupId, sessionId, project.scopeKey, phase]);
   useEffect(() => {
     if (!automatic || !environmentTab || !sessionId || opened.current === sessionId ||
         automatic.workspaceId !== project.workspaceId || automatic.id !== setupId || panel?.dirty ||
