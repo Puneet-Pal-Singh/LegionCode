@@ -106,15 +106,19 @@ export function takeSetup(sessionId: string, workspaceId: string, revision: stri
       launch.revision !== revision || pin.setupEnvironmentId !== id || !pin.snapshotId ||
       pin.revisions?.length !== draft.repositories.length || requests.length !== 1 ||
       requests[0]?.content !== launch.prompt || last?.role !== "assistant") return;
+  const selected = setupInstallers(last.content, draft.repositories.length);
+  if (selected) return recipeDraft(draft, selected);
+}
+
+export function setupInstallers(content: string, count: number) {
   // A model may place the final directive after its evidence on the same line.
   // Accept only a complete final sentence with a single unambiguous directive.
-  const answer = last.content.trim().replace(/[*`]/g, "");
+  const answer = content.trim().replace(/[*`]/g, "");
   if (answer.match(/\bsetup:/gi)?.length !== 1) return;
   const selected = /(?:^|[.!?\n]\s*)setup:\s*([a-z, ]+)\.?$/i.exec(answer)?.[1]?.toLowerCase().split(",").map(s => s.trim());
-  if (!selected || selected.length !== draft.repositories.length || !selected.every(isRecipe) ||
+  if (!selected || selected.length !== count || !selected.every(isRecipe) ||
       (selected.includes("pnpmweb") && selected.length !== 1)) return;
-  if (selected[0] === "pnpmweb") return recipeDraft(draft, ["pnpm"]);
-  return recipeDraft(draft, selected);
+  return selected.map(name => name === "pnpmweb" ? "pnpm" : name);
 }
 
 // The agent identifies the package manager. Decide Web support from the exact
