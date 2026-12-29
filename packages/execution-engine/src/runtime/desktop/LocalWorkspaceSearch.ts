@@ -10,6 +10,7 @@ import {
 } from "./NativeFilesystemBridge.js";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { formatLocalDirectory } from "./LocalDirectoryOutput.js";
+import { StaleDirectoryPageError } from "./LocalReadOnlyDirectory.js";
 
 type Directory = Parameters<typeof formatLocalDirectory>[0];
 
@@ -64,10 +65,10 @@ function wildcard(pattern: string, name: string): boolean {
 }
 
 type SearchRead = string | { readonly skippedBytes: number };
-type DirectoryPage = { path: string; cursor?: string };
-type Progress = {
+type DirectoryPage<C> = { path: string; cursor?: C };
+type Progress<C> = {
   query: string;
-  pending: DirectoryPage[];
+  pending: DirectoryPage<C>[];
   index: number;
   line: number;
   skipped: number;
@@ -81,9 +82,9 @@ function digest(value: string) {
 
 // Each grant-bound reader owns its resumptions. Never accept a path or an
 // offset supplied by the model as a substitute for a verified directory page.
-export function createLocalWorkspaceSearch() {
-  const cursors = new Map<string, Progress>();
-  return scan.bind(null, cursors);
+export function createLocalWorkspaceSearch<C = string>() {
+  const cursors = new Map<string, Progress<C>>();
+  return (scan<C>).bind(null, cursors);
 }
 
 function stale() {
@@ -93,11 +94,11 @@ function stale() {
   };
 }
 
-async function scan(
-  cursors: Map<string, Progress>,
+async function scan<C>(
+  cursors: Map<string, Progress<C>>,
   action: "glob" | "grep",
   payload: Record<string, unknown>,
-  list: (path: string, cursor?: string) => Promise<Directory & { nextCursor?: string | null }>,
+  list: (path: string, cursor?: C) => Promise<Directory & { currentCursor?: C; nextCursor?: C | null }>,
   read: (path: string) => Promise<SearchRead>,
 ) {
   const grep =
@@ -109,7 +110,7 @@ async function scan(
   const needle = normalize(input.pattern);
   const root = input.path || ".";
   const query = JSON.stringify([action, input.pattern, root, glob, grep?.caseSensitive ?? false]);
-  const state: Progress | undefined = input.cursor ? cursors.get(input.cursor) : {
+  const state: Progress<C> | undefined = input.cursor ? cursors.get(input.cursor) : {
     query, pending: [{ path: root }], index: 0, line: 0, skipped: 0,
   };
   if (!state || state.query !== query) return stale();
@@ -134,9 +135,17 @@ async function scan(
   // Breadth first so one deep package cannot consume the whole scan.
   scan: while (pending.length && pages++ < 64) {
     const directory = pending[0]!;
-    const page = await list(directory.path, directory.cursor);
+    let page;
+    try {
+      page = await list(directory.path, directory.cursor);
+    } catch (error) {
+      if (error instanceof StaleDirectoryPageError) return stale();
+      throw error;
+    }
     if (page.path !== directory.path)
       throw new Error("Search directory receipt mismatch");
+    // A result limit can pause mid-page, including on the first page.
+    if (page.currentCursor) directory.cursor = page.currentCursor;
     const signature = digest(JSON.stringify(page.entries));
     if (state.directoryDigest && state.directoryDigest !== signature) return stale();
     state.directoryDigest = signature;
