@@ -1,41 +1,42 @@
 export { createCloudHarnessAuthenticator } from "./authentication";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
-import type { CloudHarnessAuthenticatedContext } from "./authentication";
-import { attachCloudHarnessBridge } from "./bridge";
-import { CloudHarnessComposition } from "./composition";
-import { CLOUD_HARNESS_BRIDGE_LIMITS } from "../src/harness/CloudHarnessBridgeLimits";
 import {
-  assertCloudHarnessLaunchAvailable,
-  CLOUD_HARNESS_AVAILABILITY,
-  CloudHarnessUnavailableError,
-} from "../src/harness/CloudHarnessAvailability";
+  ProtectedCodexBroker,
+  type ProtectedCodexOwner,
+} from "./ProtectedCodexBroker";
+import { attachCloudHarnessBridge } from "./bridge";
+import { CLOUD_HARNESS_BRIDGE_LIMITS } from "../src/harness/CloudHarnessBridgeLimits";
+import { CLOUD_HARNESS_AVAILABILITY } from "../src/harness/CloudHarnessAvailability";
 
 /** Trusted Node entry. No environment variable, HTTP payload or CLI argument can
  * enable execution or inject a driver/credential. A reviewed composition root
  * must supply the existing durable authority; current launch still fails closed.
  */
-export function startCloudHarnessHost(options?: {
-  authenticate(
-    request: IncomingMessage,
-  ): Promise<CloudHarnessAuthenticatedContext>;
-}) {
-  const disabled = new CloudHarnessComposition({
-    openingAuthority: { reserve: async () => { throw new CloudHarnessUnavailableError(); } },
-    assertActive: async () => assertCloudHarnessLaunchAvailable(),
-    assertCleanup: async () => {
-      throw new CloudHarnessUnavailableError();
-    },
-    configureHost: async () => {
-      throw new CloudHarnessUnavailableError();
-    },
-    // Disabled status composition cannot acknowledge or retire a damaged stream.
-    resolveObservationIntegrity: async () => {
-      throw new CloudHarnessUnavailableError();
-    },
-  });
+export function startCloudHarnessHost(owner?: ProtectedCodexOwner) {
+  const broker = owner && new ProtectedCodexBroker(owner);
   const server = createServer((request, response) => {
+    if (
+      broker &&
+      request.method === "POST" &&
+      (request.url === "/probe" || request.url === "/reserve")
+    ) {
+      void broker
+        .exchange(request)
+        .then((receipt) => {
+          response.writeHead(200, {
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+          });
+          response.end(JSON.stringify(receipt));
+        })
+        .catch(() => {
+          response.writeHead(503);
+          response.end();
+        });
+      return;
+    }
     if (
       request.method === "GET" &&
       (request.url === "/healthz" || request.url === "/status")
@@ -44,7 +45,7 @@ export function startCloudHarnessHost(options?: {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
       });
-      response.end(JSON.stringify(disabled.status()));
+      response.end(JSON.stringify(CLOUD_HARNESS_AVAILABILITY));
     } else {
       response.writeHead(404, { "Content-Type": "application/json" });
       response.end(JSON.stringify({ code: "not_found" }));
@@ -75,9 +76,8 @@ export function startCloudHarnessHost(options?: {
       // execution connection. The status-only entry never boots provider state.
       const cleanupOnly =
         request.headers["x-legion-harness-intent"] === "cleanup";
-      if (!cleanupOnly) assertCloudHarnessLaunchAvailable();
-      if (!options) throw new Error("Cloud harness authority unavailable");
-      const context = await options.authenticate(request);
+      if (!broker) throw new Error("Cloud harness authority unavailable");
+      const context = await broker.authenticate(request);
       if (context.cleanupOnly !== cleanupOnly)
         throw new Error("Cloud harness capability intent mismatch");
       sockets.handleUpgrade(request, socket, head, (connection) =>
@@ -104,7 +104,8 @@ export function startCloudHarnessHost(options?: {
         upgrading--;
       });
   });
-  server.listen(4319, "0.0.0.0");
+  if (broker) server.listen("/run/legioncode/protected-harness.sock");
+  else server.listen(4319, "0.0.0.0");
   return { server, sockets, status: CLOUD_HARNESS_AVAILABILITY };
 }
 

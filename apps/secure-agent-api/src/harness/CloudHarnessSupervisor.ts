@@ -13,7 +13,7 @@ import {
   type HarnessStartCommand,
 } from "@repo/worker-protocol";
 import {
-  assertCloudHarnessLaunchAvailable,
+  CloudHarnessUnavailableError,
   CLOUD_HARNESS_AVAILABILITY,
 } from "./CloudHarnessAvailability";
 import {
@@ -34,6 +34,7 @@ export interface HarnessSandbox {
 }
 
 export interface CloudHarnessSupervisorAuthority {
+  readonly protectedHost?: import("./ProtectedHarnessHost").ProtectedHarnessHost;
   /** Existing durable admission, lease, credential-generation and workspace owners.
    * Must validate the immutable selection and learned process/session separately.
    */
@@ -53,7 +54,7 @@ export class CloudHarnessSupervisor {
 
   async openingLease(command: HarnessStartCommand) {
     await this.authorize({ operation: "open", command });
-    assertCloudHarnessLaunchAvailable();
+    this.requireProtectedHost();
     const lease = HarnessOpeningCloudLeaseSchema.parse(
       await this.authority.openingLease?.(command),
     );
@@ -120,10 +121,9 @@ export class CloudHarnessSupervisor {
     callbacks.signal.throwIfAborted();
     await this.authorize(target);
     callbacks.signal.throwIfAborted();
-    // Gate BEFORE bridge/provider credential resolution or any execution bootstrap.
-    // The current backend has no reviewed enforcing launch policy.
-    if (!isCloudHarnessCleanup(target)) assertCloudHarnessLaunchAvailable();
-    const sandbox = await this.authority.sandbox(target);
+    const sandbox = isCloudHarnessCleanup(target)
+      ? await this.authority.sandbox(target)
+      : this.requireProtectedHost();
     callbacks.signal.throwIfAborted();
     const credential = isCloudHarnessCleanup(target)
       ? await this.authority.cleanupBridgeCredential(target)
@@ -134,6 +134,13 @@ export class CloudHarnessSupervisor {
       cleanupOnly: isCloudHarnessCleanup(target),
       authorize: () => this.authorize(target),
     });
+  }
+
+  private requireProtectedHost() {
+    const host = this.authority.protectedHost;
+    if (!host) throw new CloudHarnessUnavailableError();
+    host.assertLive();
+    return host;
   }
 
   async authorize(target: CloudHarnessTarget): Promise<void> {

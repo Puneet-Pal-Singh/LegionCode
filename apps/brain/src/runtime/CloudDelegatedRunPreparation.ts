@@ -402,17 +402,29 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
         return observations;
       };
       const port = runtime;
+      const initialLease = (await issued.executionSession.acquire()).lease;
+      if (!initialLease.executionDomainDigest)
+        throw new Error("Delegated checkout domain unavailable");
+      port.pinAttempt({
+        selection, filesystemRoot: checkout.filesystemRoot,
+        headSha: issued.authorizedCommitId, leaseId: checkout.leaseId,
+        sandboxId: checkout.sandboxId, generation: checkout.generation,
+        executionDomainDigest: initialLease.executionDomainDigest,
+        assertActive,
+      });
       const open = port.open.bind(port);
       const harness = {
         open: async (input: Parameters<typeof open>[0]) => {
           await assertActive();
           const attached = await open(input);
+          await assertActive();
           await bindings.attach({ principal, selection, session: attached });
           const { events } = await this.lifecycleEvents.replay({ turnId: principal.turnId, afterSequence: null, limit: 1 });
           const start = events[0];
           const { lease } = await issued.executionSession.acquire();
           if (start?.type !== "turn.started" || start.runAttemptId !== principal.runAttemptId ||
-              start.producer.id !== "brain-delegated-run" || !lease.executionDomainDigest)
+              start.producer.id !== "brain-delegated-run" ||
+              !lease.executionDomainDigest || lease.executionDomainDigest !== initialLease.executionDomainDigest)
             throw new Error("Missing delegated execution identity");
           observations = bindings.observationsForAttempt(principal, selection, {
             claimId, checkoutId: checkout.checkoutId, snapshotId: checkout.snapshotId, filesystemRoot: checkout.filesystemRoot,

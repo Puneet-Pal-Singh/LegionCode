@@ -66,6 +66,7 @@ export class WorkspaceSandbox extends Sandbox {}
  * SRP: Separate Environment definition
  */
 export interface Env {
+  PROTECTED_HARNESS_HOST?: Fetcher;
   AGENT_RUNTIME: DurableObjectNamespace<AgentRuntime>;
   Sandbox: DurableObjectNamespace<Sandbox>;
   SANDBOX_CAPACITY: DurableObjectNamespace<SandboxCapacity>;
@@ -167,14 +168,17 @@ export default {
 
       if (url.pathname === HARNESS_SERVICE_CAPABILITY_PATH && request.method === "POST") {
         const authResponse = enforceInternalServiceBinding(request, env);
-        response = authResponse ?? await handleCloudHarnessCapability(request);
+        response = authResponse
+          ?? await enforceLaunchSafetyForRoute(request, env, "execute_task")
+          ?? await handleCloudHarnessCapability(request, env.PROTECTED_HARNESS_HOST);
       } else if (url.pathname === `${HARNESS_SERVICE_BRIDGE_PATH}/status` && request.method === "POST") {
         response = enforceInternalServiceBinding(request, env)
           ?? await enforceLaunchSafetyForRoute(request, env, "execute_task")
           ?? await handleCloudHarnessStatus(request, env);
       } else if (url.pathname === HARNESS_SERVICE_BRIDGE_PATH && request.method === "GET") {
         const authResponse = enforceInternalServiceBinding(request, env);
-        if (authResponse) response = authResponse;
+        const denied = authResponse ?? await enforceLaunchSafetyForRoute(request, env, "execute_task");
+        if (denied) response = denied;
         else return handleCloudHarnessBridge(request, env);
       } else if (url.pathname === "/api/debug/runtime" && request.method === "GET") {
         response = Response.json(buildSecureRuntimeDebugPayload(env));
