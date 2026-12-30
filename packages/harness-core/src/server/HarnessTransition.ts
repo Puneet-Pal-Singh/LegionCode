@@ -13,17 +13,19 @@ export function assertCompatibleResume(
   const prior = HarnessSelectionSchema.parse(predecessor);
   const next = command.selection;
   const session = command.resumeSession;
+  const binding = compareHarnessBinding(prior, next);
+  const localCodex = command.selection.harness === "codex" && next.policyId === "perm_localagentedit";
   if (
     command.mode !== "start" || !session ||
     session.runAttemptId !== prior.runAttemptId ||
     session.instanceId !== prior.instanceId ||
     session.processGeneration === generation ||
     next.runAttemptId === prior.runAttemptId || next.turnId === prior.turnId ||
-    next.selectionRevision !== prior.selectionRevision ||
+    (localCodex ? next.selectionRevision < prior.selectionRevision : next.selectionRevision !== prior.selectionRevision) ||
     next.userId !== prior.userId || next.workspaceId !== prior.workspaceId ||
     next.workspaceGrantId !== prior.workspaceGrantId || next.threadId !== prior.threadId ||
     next.environmentId !== prior.environmentId ||
-    compareHarnessBinding(prior, next) !== "reuse" ||
+    !(binding === "reuse" || (localCodex && binding === "restart")) ||
     next.authOwnerGeneration !== prior.authOwnerGeneration ||
     next.billingSource !== prior.billingSource ||
     next.policyId !== prior.policyId || next.policyRevision !== prior.policyRevision ||
