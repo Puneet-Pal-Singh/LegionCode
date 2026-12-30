@@ -267,7 +267,7 @@ export class KernelAgenticProvider implements ProviderPort {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
         control?: (name: string, target: string | undefined, message: string | undefined,
-          observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2]) => Promise<ToolResult["output"]>;
+          observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2], id: ToolResult["toolCallId"]) => Promise<ToolResult["output"]>;
         followup?: (target: string, message: string) => Record<string, unknown> | undefined;
         finish?: () => Promise<void>;
         withdraw?: (id: ToolResult["toolCallId"], waitId: string) => void;
@@ -548,7 +548,7 @@ export class KernelAgenticProvider implements ProviderPort {
     if (local?.control && local.custody.runAttemptId === input.runAttemptId && this.localAssignments.length &&
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
       return local.control(call.toolName, typeof call.input.target === "string" ? call.input.target : undefined,
-        typeof call.input.message === "string" ? call.input.message : undefined, observe);
+        typeof call.input.message === "string" ? call.input.message : undefined, observe, call.toolCallId);
     }
     const workspace = this.options.cloudChildren;
     const channel = this.options.childChannel;
@@ -966,7 +966,7 @@ export class KernelAgenticProvider implements ProviderPort {
               await input.onLocalWorkerMessage?.({
                 delegationId: owner, childTurnId: input.turn.id, title: "Local worker", messageTarget,
               });
-            }) : undefined;
+            }, { childTurnId: input.turn.id, callId: call.id }) : undefined;
         const result = call.toolName === "interrupt_agent" && workers
           ? workers.interrupt(call.args)
           : reply ?? await channel.contact.handle(call.toolName, call.args, input.turn.id, call.id);

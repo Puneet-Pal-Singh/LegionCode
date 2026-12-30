@@ -141,18 +141,16 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     const effort = batch.route.reasoningEffort;
     if (effort && /^[a-z0-9_-]{1,48}$/u.test(effort)) child.reportedReasoningEffort = effort;
   }
-  const inbox = batch.cloud && !batch.cloud.local
-    ? batch.cloud.workspace.mailbox.inbox(child.delegationId, receipt, signal,
-        inboxReceipt => batch.observe({ ...child, inboxReceipt }))
-    : undefined;
+  if (generation) child.childTurnId = receipt;
+  const workspace = batch.cloud?.workspace;
+  const createInbox = batch.cloud?.local ? workspace?.localInbox : workspace?.mailbox.inbox.bind(workspace.mailbox);
+  if (workspace && !createInbox) throw new Error("Missing worker inbox authority");
+  const inbox = createInbox?.(child.delegationId, receipt, signal,
+    inboxReceipt => batch.observe({ ...child, inboxReceipt }));
   if (batch.cloud) batch.cloud.directed = inbox;
-  const unregister = batch.cloud?.workspace.register(child.delegationId, receipt, controller, (messageId, text) => {
-    if (inbox) return inbox.enqueue(messageId, text);
-    const cloud = batch.cloud;
-    if (!cloud || cloud.sealed || cloud.inbox.length >= 4 || signal.aborted) return false;
-    cloud.inbox.push(text);
-    return true;
-  }, parentDelegationId ? { name: child.title, parent: parentDelegationId } : undefined);
+  const unregister = inbox && workspace?.register(child.delegationId, receipt, controller,
+    (messageId, text) => inbox.enqueue(messageId, text),
+    parentDelegationId ? { name: child.title, parent: parentDelegationId } : undefined);
   // Terminal children return directly to their caller, bypassing NativeAgentSession.
   // Account for accepted messages on both paths, even on Stop or failed admission.
   let outstanding = 0;
@@ -180,7 +178,6 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
       return response;
     };
     assertSignalNotAborted(signal);
-    if (generation) child.childTurnId = receipt;
     await observe(generation ? { ...child, childTurnStarted: true } : child);
     const request = {
       ...batch.route, signal, ...childRequest(task, batch.maxOutputTokens),
@@ -188,15 +185,10 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
         idempotencyKey: `runtime-kernel-native:child:${receipt}` },
     };
     const cloud = batch.cloud;
-    if (cloud) {
+    if (cloud && inbox) {
       cloud.contact = cloud.workspace.mailbox.connect(child.delegationId, {
         name: child.title,
-        receive(text, messageId) {
-          if (inbox) return inbox.enqueue(messageId, text);
-          if (cloud.sealed || signal.aborted || cloud.inbox.length >= 4) return false;
-          cloud.inbox.push({ peer: text });
-          return true;
-        },
+        receive: (text, messageId) => inbox.enqueue(messageId, text),
       }, messageTarget => observe({ ...child, messageTarget }), parentDelegationId);
       openingCheckout = true;
       await cloud.workspace.open(child.delegationId, signal);
@@ -233,7 +225,7 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     if (batch.cloud) batch.cloud.sealed = true;
     // Only a root abort settles the entire journal. A nested owner's signal
     // can be cancelled while the root still needs its completion barrier.
-    if (inbox && !batch.signal?.aborted) outstanding = await inbox.close();
+    if (inbox && (batch.cloud?.local || !batch.signal?.aborted)) outstanding = await inbox.close();
     if (fatal) throw error;
     const status = signal.aborted || error instanceof NativeRunCancelledError ? "interrupted" : "failed";
     await batch.observe({ ...child, status, ...undelivered() });
