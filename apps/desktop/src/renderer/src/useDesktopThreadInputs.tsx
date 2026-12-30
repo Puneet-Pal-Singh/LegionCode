@@ -121,6 +121,12 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
         onUseSelectedModel={async (item) => {
           const selection = await client.getProviderSelection();
           if (!selection) throw new Error("Select a provider and model before updating this message.");
+          const grant = await client.getWorkspaceGrant();
+          if (grant?.readiness !== "ready" || grant.workspaceId !== thread.workspaceId)
+            throw new Error("Reopen this project before updating the selected model.");
+          const visible = await client.getLocalModelVisibility({ workspaceId: grant.workspaceId, grantedAt: grant.grantedAt });
+          if (visible[selection.providerId]?.includes(selection.modelId) === false)
+            throw new Error("Choose a visible model before updating this message.");
           const { mode, productMode } = item.configuration;
           return queue.update(item.itemId, item.version, item.text, {
             mode, productMode, providerId: selection.providerId, modelId: ModelIdSchema.parse(selection.modelId),
