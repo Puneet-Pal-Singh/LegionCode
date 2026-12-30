@@ -29,6 +29,40 @@ export class WorkerBudget {
     return this.canDelegate && this.steps >= 4 && this.tools >= 2 && this.output >= 1024;
   }
 
+  private reservedChild = false;
+  get isolated() { return this.reservedChild; }
+
+  // The spawn call has already spent its step and tool. Partition the free
+  // balance synchronously, protecting synthesis and, when possible, a reply.
+  reserveWorkspace(steps: number, limits?: LocalSubagentAssignment["budget"]) {
+    const room = Math.min(steps, this.steps);
+    if (!this.delegations || room < 3 || this.output < 768 || !this.tools) return;
+    const child = new WorkerBudget({
+      max_steps: Math.min(limits?.max_steps ?? Math.ceil(room / 2), room - (room >= 4 ? 2 : 1)),
+      max_output_tokens: Math.min(limits?.max_output_tokens ?? Math.max(512, Math.floor(this.output / 2)),
+        this.output - (this.output >= 1024 ? 512 : 256)),
+      max_tools: Math.min(limits?.max_tools ?? Math.ceil(this.tools / 2), Math.max(1, this.tools - 1)),
+    });
+    if (!child.canContinue) return;
+    child.reservedChild = true;
+    this.takeDelegation();
+    this.steps -= child.steps;
+    this.tools -= child.tools;
+    this.output -= child.output;
+    let settled = false;
+    return {
+      budget: child,
+      settle: () => {
+        if (settled) return;
+        settled = true;
+        this.steps += child.steps;
+        this.tools += child.tools;
+        this.output += child.output;
+        child.steps = child.tools = child.output = 0;
+      },
+    };
+  }
+
   takeDelegation() {
     // The delegating request has already been charged. Keep a synthesis turn.
     if (this.delegations < 1 || this.steps < 2 || this.output < 512)
