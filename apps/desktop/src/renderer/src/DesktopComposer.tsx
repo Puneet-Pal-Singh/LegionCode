@@ -1,4 +1,4 @@
-import { useDevicePatchReview } from "./useDevicePatchReview";
+import { devicePatchReviewTargets } from "./devicePatchReviewTargets";
 import type { useDesktopHarnessSelection } from "./useDesktopHarnessSelection";
 import { DesktopBuildReview } from "./DesktopBuildReview";
 import { useDesktopCloudWorkers } from "./useDesktopCloudWorkers";
@@ -274,9 +274,6 @@ function ThreadComposer({
   const showNativeRoute = pickerReady && !externalAgent;
   const pickerLocked = !viewActive || submitting || deliveryPending || pendingConfiguration !== null ||
     Boolean(agent?.changing) || (busy && (externalAgent || !!localChoice));
-  const agentStatus = !pickerReady ? submissionUnavailableReason
-    : agent?.changing ? "Saving agent…"
-    : agent?.catalogError ?? (agent?.discovering && !externalAgent ? "Checking local agents…" : undefined);
   const vision = resolveImageInputSupport(selectedModel);
   // A welcome draft moves to the newly created task. Only delivery requires a route.
   const attachmentsAvailable = !localChoice && (!threadId || Boolean(
@@ -386,10 +383,6 @@ function ThreadComposer({
         : "The selected model opens in the CLI. Approve changes in its terminal."
       : "Open Coding agents to check the installed CLI."
     : undefined;
-  const reviews = useDevicePatchReview(
-    build && !busy && threadId && showNativeRoute ? input : "", harnesses,
-    JSON.stringify([workspaceId, grantedAt, threadId, providerRevision, selectedRoute?.providerId, selectedRoute?.modelId, input]),
-  );
   const unavailable =
     (devicePair ? undefined : localExecutionNotice) ??
     submissionUnavailableReason ??
@@ -460,7 +453,7 @@ function ThreadComposer({
         delivery,
         attachments?.imageAttachments.map((item) => item.id),
         device,
-        reviews.targets,
+        build && threadId && showNativeRoute && !delivery ? devicePatchReviewTargets(input, harnesses) : undefined,
       );
       if (accepted) {
         if (outstanding) outstanding.current = null;
@@ -497,7 +490,6 @@ function ThreadComposer({
           onOpen={!externalAgent && modelPicker.error ? onConnectProvider : undefined}
         />
       ) : null}
-      {reviews.panel}
       {buildReview && !localChoice && viewActive && !isHidden && scopeReady && showNativeRoute &&
         !busy && !submitting && !deliveryPending && !submissionUnavailableReason &&
         (buildReview.retry || (!pendingConfiguration && !input && !goal && !selection && !contextAction &&
@@ -524,16 +516,7 @@ function ThreadComposer({
           onOpenToolSettings("mcp");
         } : undefined}
       />}
-      {agent && (
-        <section aria-label="Chat agent" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-          <button type="button" className="hover:underline"
-            disabled={pickerLocked || busy || agent.state === "loading" || modelPicker.saving}
-            onClick={agent.refresh}>Refresh agents</button>
-          {onManageAgents && <button type="button" className="hover:underline" onClick={onManageAgents}>Coding agents</button>}
-          {agentStatus && <span role="status">{agentStatus}</span>}
-          {agent.changeError && <span role="alert">{agent.changeError}</span>}
-        </section>
-      )}
+      {agent?.changeError && <p role="alert">{agent.changeError}</p>}
       {workers.panel}
       <ChatInputBar
         composerCommands={commands}
@@ -679,13 +662,6 @@ function ThreadComposer({
                 : current)}>
               Use Default
             </button>
-          </div>
-        ) : workspaceId && grantedAt && harnesses?.some(item => item.openTerminal) ? (
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-            <span>CLI handoff opens a separate terminal session.</span>
-            {harnesses.filter(item => item.openTerminal).map(item => (
-              <LocalAgentButton key={item.id} agent={item} disabled={pickerLocked || busy} />
-            ))}
           </div>
         ) : undefined}
         isLoading={busy}
