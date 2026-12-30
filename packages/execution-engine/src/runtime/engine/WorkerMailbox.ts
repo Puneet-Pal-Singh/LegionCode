@@ -48,6 +48,22 @@ export class WorkerInbox {
   private tail = Promise.resolve();
   private waiting = 0;
   private pending = false;
+  private notify?: () => void;
+
+  get hasPending() { return this.pending; }
+
+  // Only the owner loop waits here. Clear its subscription when a nested
+  // completion wins, so later messages cannot wake a stale scheduler wait.
+  async waitWhileEmpty(wait: () => Promise<void>, wake: () => void) {
+    if (this.pending) return;
+    this.notify = wake;
+    try {
+      await wait();
+    } finally {
+      this.notify = undefined;
+    }
+  }
+
   private sealed = false;
 
   constructor(
@@ -76,6 +92,7 @@ export class WorkerInbox {
         } });
         if (inserted.length) {
           this.pending = true;
+          this.notify?.();
           await this.record({ messageId, state: "queued" });
         }
         return true;

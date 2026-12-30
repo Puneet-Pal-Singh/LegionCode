@@ -175,7 +175,13 @@ async function runInspection(workers: HostedNestedWorkers,
       // No more coordination turns. Release senders before joining them.
       await workers.drain();
     } else if (workers.running && !controls.inbox.length && (waiting || steps === 2 || toolsLeft === 1 || outputLeft < 768)) {
-      await workers.wait();
+      if (controls.directed) {
+        // A directed arrival is progress too. The scheduler releases the
+        // wake-up at the same model boundary as paused nested senders.
+        await controls.directed.waitWhileEmpty(() => workers.wait(), () => { void workers.progress(signal); });
+      } else {
+        await workers.wait();
+      }
     }
     waiting = false;
     const reports = workers.take();
@@ -259,7 +265,7 @@ async function runInspection(workers: HostedNestedWorkers,
       const result = reply ?? await controls.contact.handle(
         first.toolName, first.args, child.childTurnId ?? child.delegationId, id,
       );
-      if (result.queued && result.target === "parent" && !controls.inbox.length)
+      if (result.queued && result.target === "parent" && !controls.inbox.length && !controls.directed?.hasPending)
         await controls.progress?.(signal);
       messages.push(buildAssistantMessage("", calls), buildToolResultMessage([
         { toolId: first.id, toolName: first.toolName, result: JSON.stringify(result) },
