@@ -197,6 +197,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     const interactive = live && member.executionEvidence === "started" && !stopping.has(member.scope.turnId);
     return {
       id, name: member.name, attemptId: scope.runAttemptId,
+      replyPreview: member.replyPreview,
       reportUnconfirmed,
       localTurns: [...previous, member].map(task => task.scope.turnId),
       activeRequest: interactive && requests?.revision === graph?.revision
