@@ -99,7 +99,6 @@ export function useDesktopConversation(
     setHistoryReady(false);
     setLoading(enabled);
     setHistoryError(null);
-    setUnconfirmedReview(null);
     setReplayError(null);
     if (!scopeMatches || !enabled) {
       setAdmittedTurnId(null);
