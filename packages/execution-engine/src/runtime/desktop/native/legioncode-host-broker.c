@@ -61,6 +61,8 @@ static xpc_object_t scope_reply(lc_host_scope *scope) {
   lc_host_put_number(reply, "signal", scope->reaped && WIFSIGNALED(scope->wait_status) ? (uint64_t)WTERMSIG(scope->wait_status) : 0);
   if (scope->bootstrap.mode > LC_HOST_CODEX_PROBE) {
     lc_host_put_number(reply, "nativePid", scope->codex_pid);
+    if (scope->released && scope->reaped && scope->codex_pid > 1)
+      lc_host_put(reply, "groupAbsent", kill(-scope->codex_pid, 0) < 0 && errno == ESRCH ? "true" : "false");
     lc_host_put(reply, "truncated", scope->truncated ? "true" : "false");
     return reply;
   }
@@ -146,6 +148,7 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
       !lc_host_writer_supported() ? "writerABIUnavailable" : "okay");
     lc_host_put(reply, "generation", approval.generation); lc_host_put(reply, "policy", approval.policy);
     lc_host_put(reply, "policyGeneration", approval.policy_generation);
+    lc_host_put(reply, "codexStdio", ready && approval.codex_qualified ? "true" : "false");
     lc_host_put(reply, "codexProbe", ready && approval.codex_qualified ? "true" : "false"); return reply;
   }
   if (!strcmp(operation, "setupReauthorizationSeal"))

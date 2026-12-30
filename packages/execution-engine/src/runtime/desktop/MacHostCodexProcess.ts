@@ -61,7 +61,7 @@ async function within<T>(operation: Promise<T>, milliseconds: number): Promise<T
 export function superviseCodex(processGeneration: string, nativePid: number, exchange: Exchange,
   seal: () => Promise<void>, stopping: () => boolean, markUnknown: () => void) {
   let stderr = Buffer.alloc(0);
-  let finished = false;
+  let finished = false, groupAbsent = false;
   const stdout = new Readable({ read() {} });
   const write = async (bytes: Buffer) => {
     for (let at = 0; at < bytes.length;) {
@@ -95,6 +95,10 @@ export function superviseCodex(processGeneration: string, nativePid: number, exc
     finished = true;
     resolveExit(exit);
   };
+  const confirmClosure = (reply: Reply) => {
+    confirmExit(reply);
+    groupAbsent = reply.get("groupAbsent")?.equals(Buffer.from("true")) === true;
+  };
   const drain = (async () => {
     for (;;) {
       const reply = await exchange("readCodex");
@@ -113,7 +117,12 @@ export function superviseCodex(processGeneration: string, nativePid: number, exc
         stdout.push(null);
         return;
       }
-      while (stdout.readableLength >= stdout.readableHighWaterMark && !stopping() && !stdout.destroyed) await delay(10);
+      // A stalled consumer must not strand the original scope past its native deadline.
+      const blocked = performance.now();
+      while (stdout.readableLength >= stdout.readableHighWaterMark && !stopping() && !stdout.destroyed) {
+        if (performance.now() - blocked >= 60000) throw new MacHostBrokerError("codex_output_stalled", true);
+        await delay(10);
+      }
       if (!out.length && !err.length) await delay(20);
     }
   })().catch((error: unknown) => {
@@ -130,12 +139,13 @@ export function superviseCodex(processGeneration: string, nativePid: number, exc
     }
     try {
       if (!await within(seal().then(() => true), input.killWaitMs)) return unknown("timeout");
+      if (!groupAbsent) return unknown("inspection_failed");
       return { kind: "process_group_quiesced" as const, verification: "group_absent" as const,
         processGeneration, checkedAt: new Date().toISOString() };
     } catch { return unknown("inspection_failed"); }
   }
   let termination: ReturnType<typeof terminate> | undefined;
-  return { drain, confirmExit, process: {
+  return { drain, confirmClosure, process: {
     processGeneration, nativePid, stdin, stdout, ready: Promise.resolve(), exited,
     readStderr: (redact: (tail: string) => string) => redact(stderr.toString("utf8")),
     terminate: (input: Parameters<typeof terminate>[0]) => termination ??= terminate(input),

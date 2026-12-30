@@ -414,7 +414,7 @@ export class MacHostBrokerSetupClient {
  * observational: no account, UID, file ACL, workspace or command is created. */
 export class MacHostBrokerClient {
   private constructor(private readonly options: MacHostBrokerOptions, readonly generation: string,
-    readonly codexProbeAvailable: boolean) {}
+    readonly codexProbeAvailable: boolean, readonly codexStdioAvailable: boolean) {}
   /** Installed setup only; never relaxes the normal ready-required connect. */
   static setup(input: MacHostBrokerOptions): MacHostBrokerSetupClient { return MacHostBrokerSetupClient.create(input); }
   static async connect(input: MacHostBrokerOptions): Promise<MacHostBrokerClient> {
@@ -426,7 +426,8 @@ export class MacHostBrokerClient {
         throw new MacHostBrokerError("host_setup_required", false);
       }
       const generation = macHostDigest(reply, "generation");
-      return new MacHostBrokerClient(options, generation, reply.get("codexProbe")?.equals(Buffer.from("true")) === true);
+      return new MacHostBrokerClient(options, generation, reply.get("codexProbe")?.equals(Buffer.from("true")) === true,
+        reply.get("codexStdio")?.equals(Buffer.from("true")) === true);
     } finally { await bridge.end(); }
   }
   /** Fresh cleanup transport. No original promise or execution handle is reused. */
@@ -536,6 +537,7 @@ export class MacHostBrokerClient {
   /** Keep the original mutation loan through seal, including an abandoned launch.
    * The private UID home is allocated by prepareScope, never supplied by a renderer. */
   async prepareProtectedCodex(authority: LocalHostCommandAuthority, access: CodexWorkspaceAccess) {
+    if (!this.codexStdioAvailable) throw new MacHostBrokerError("codex_stdio_unavailable", false);
     if (access !== "read-only" && access !== "workspace-write") throw new MacHostBrokerError("invalid_workspace_access", false);
     const { resource } = await this.borrowCodex(authority);
     try {
@@ -921,7 +923,7 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
               if (macHostText(reply, "commandId", 256) !== this.codex.process.processGeneration ||
                   macHostNumber(reply, "nativePid") !== BigInt(this.codex.process.nativePid))
                 throw new MacHostBrokerError("codex_identity_changed", true);
-              this.codex.confirmExit(reply);
+              this.codex.confirmClosure(reply);
               await Promise.allSettled([this.codex.drain]);
             }
             this.closedProof = Object.freeze({ kind: "broker_closed", generation: this.generation,
@@ -993,7 +995,7 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
       response(reply); this.capability = macHostDigest(reply, "capability");
       this.resourceId = macHostDigest(reply, "resourceId"); this.resourceGeneration = macHostDigest(reply, "resourceGeneration");
       this.readScope(reply);
-      if (this.codexSession) this.codexHome = macHostText(reply, "codexHome");
+      if (this.codexSession && reply.has("codexHome")) this.codexHome = macHostText(reply, "codexHome");
     })();
     return this.preparation;
   }

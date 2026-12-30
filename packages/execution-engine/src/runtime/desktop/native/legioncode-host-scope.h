@@ -288,6 +288,8 @@ static inline bool lc_host_release_command_internal(int state, const lc_host_app
   scope->stdout_size = scope->stderr_size = 0; scope->stdout_closed = scope->stderr_closed = false;
   pid_t child = fork();
   if (child == 0) {
+    /* UID cleanup still covers descendants that leave this process group. */
+    if (mode > LC_HOST_CODEX_PROBE && setpgid(0, 0)) _exit(126);
     int null = codex ? codex_input[0] : open("/dev/null", O_RDONLY | O_CLOEXEC); long maximum = sysconf(_SC_OPEN_MAX);
     if (null < 0 || maximum < 21 || maximum > INT_MAX || dup2(null, 0) < 0 || fcntl(0, F_SETFD, 0) || dup2(out, 1) < 0 || dup2(err, 2) < 0 ||
         dup2(root, 5) < 0 || dup2(fence, 6) < 0 || dup2(input, 8) < 0) _exit(126);
