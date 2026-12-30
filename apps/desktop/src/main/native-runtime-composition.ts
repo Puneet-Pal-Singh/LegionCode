@@ -160,7 +160,7 @@ export async function createDesktopNativeComposition(
         }, readSignal),
       }) : undefined;
       return createLocalNativeRuntime({
-        runDeviceChat: deviceChatRunner(config.storageDirectory),
+        runDeviceChat: deviceChatRunner(config.storageDirectory, credentials),
         connectBuildHooks: connectEntireHooks,
         connectCommandHooks: commandHookConnection(observers),
         loadBuildObservers: workspace => observers.load(workspace),

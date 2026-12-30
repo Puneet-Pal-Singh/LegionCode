@@ -1,3 +1,4 @@
+import { recoverDeviceChat } from "../device-chat.js";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { usesHarnessBinding, type EventCursor } from "@repo/platform-protocol";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
@@ -20,6 +21,12 @@ export async function* localAdmissions(persistence: LocalPersistence) {
 export async function reconcileLocalHarnessRestart(persistence: LocalPersistence): Promise<void> {
   for await (const admission of localAdmissions(persistence)) {
     if (!usesHarnessBinding(admission.run.harnessSelection?.selection)) continue;
+    if (admission.run.mode === "plan" && admission.clientRequestId.startsWith("review-") &&
+        admission.userMessage.type === "user_message" && admission.userMessage.content.reviewSource) {
+      // Patch reviewers have no reusable process binding or checkout lease.
+      await recoverDeviceChat(admission, persistence.lifecycleEvents);
+      continue;
+    }
     const binding = await persistence.harnessBindings.read({
       userId: admission.run.userId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
     });

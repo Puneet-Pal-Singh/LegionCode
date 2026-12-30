@@ -97,6 +97,7 @@ export type LocalTurnServiceOptions = {
   onResourcesReleased?(admission: TurnAdmission): Promise<void>;
   runtime?: {
     readonly runDeviceChat?: DeviceChatRunner;
+    interruptReview?(id: TurnId): boolean;
     readonly configurationOptions: LocalTurnConfigurationOptions;
     readonly folderPlanAvailable?: true;
     /** Private metadata captured once and persisted by the sole admission owner. */
@@ -156,8 +157,9 @@ export class LocalTurnService {
       turnAdmissions: options.persistence.turnAdmissions,
       lifecycleEvents: options.persistence.lifecycleEvents,
       executor: {
-        interrupt: (turnId, reason) =>
-          this.requireControl(turnId).interrupt(turnId, reason),
+        interrupt: async (turnId, reason) => {
+          if (!options.runtime?.interruptReview?.(turnId)) await this.requireControl(turnId).interrupt(turnId, reason);
+        },
       },
     });
     this.resources = new LocalTurnResources({
@@ -391,6 +393,7 @@ export class LocalTurnService {
         "server_unavailable",
         "Local turn execution is not configured",
       );
+    if (params.reviewTargets && (!runtime.runDeviceChat || queued)) throw localHarnessExecutionUnavailable();
     await this.initializeTitles();
     const configuration = LocalTurnConfigurationSchema.parse({
       mode: params.mode,
@@ -462,6 +465,12 @@ export class LocalTurnService {
         if (!preparedMedia) throw error;
         // Candidate preparation has not called the sole atomic admission owner.
         throw new AppServerOperationError(503, "server_unavailable", "Image attachments are unavailable", "local_image_unavailable", false);
+      }
+      if (params.reviewTargets) {
+        candidate = TurnAdmissionSchema.parse({
+          ...candidate, userMessage: { ...candidate.userMessage,
+            content: { ...candidate.userMessage.content, reviewTargets: params.reviewTargets } },
+        });
       }
       if (params.harnessSelection && !isDeepStrictEqual(candidate.run.harnessSelection, params.harnessSelection)) {
         throw localHarnessExecutionUnavailable();

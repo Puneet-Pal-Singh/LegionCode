@@ -49,6 +49,7 @@ export function createLocalNativeProviderPorts(options: {
   readonly repositoryContext?: RunInput["repositoryContext"];
   readonly childInspection?: boolean;
   readonly childChannel?: KernelAgenticProviderOptions["childChannel"];
+  readonly patchReview?: KernelAgenticProviderOptions["patchReview"];
   readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
   readonly maxSteps?: number;
   readonly budget?: KernelAgenticProviderOptions["budget"];
@@ -159,6 +160,7 @@ export function createLocalNativeProviderPorts(options: {
     attachedSourcesOnly: options.childInspection,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
+    patchReview: options.patchReview,
     childResultInference: options.childResultInference,
     ...executionBudget,
     maxToolCalls,

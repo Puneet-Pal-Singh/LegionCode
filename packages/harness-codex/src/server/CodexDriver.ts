@@ -108,6 +108,8 @@ export class CodexDriver implements HarnessDriver {
             reviews: Object.freeze({
               list: reviews.list.bind(reviews),
               request: reviews.request.bind(reviews),
+              ...(reviews.status && { status: reviews.status.bind(reviews) }),
+              ...(reviews.cancel && { cancel: reviews.cancel.bind(reviews) }),
             }),
           }
         : {}),
@@ -225,9 +227,8 @@ export class CodexDriver implements HarnessDriver {
       // API-key login sends the bound key over private stdio after initialization.
       omitEnvironment: ["OPENAI_API_KEY"],
     });
-    const review = this.options.reviews && command.mode === "start"
-      ? createReviewHandler(this.options.reviews)
-      : null;
+    const reviews = command.mode === "start" ? this.options.reviews : undefined;
+    const review = reviews ? createReviewHandler(reviews) : null;
     let stopped = false;
     const stopRequest = new AbortController();
     let externalTurnId: string | null = null;
@@ -859,7 +860,7 @@ export class CodexDriver implements HarnessDriver {
         : await native.open({
             ...common,
             ephemeral: false,
-            ...(review ? { dynamicTools: reviewTools } : {}),
+            ...(reviews ? { dynamicTools: reviewTools(reviews) } : {}),
           });
       session = HarnessSessionSchema.parse({
         runAttemptId: selection.runAttemptId,

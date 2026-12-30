@@ -30,7 +30,7 @@ import {
   APP_SERVER_PROTOCOL_VERSION,
   ChatRequestBodySchema,
   ChatImageAttachmentRefSchema,
-  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema,
+  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema, isDeviceChat, matchesReviewRequest, requestedReviews,
   LocalTurnConfigurationSchema,
   HostedChatSubmissionResultSchema,
   ConversationHistoryRequestSchema,
@@ -412,6 +412,25 @@ export function assertLocalAppServerRequestBudget(request: AppServerRequest, ser
 }
 
 
+const ReviewTargetsSchema = z.array(HarnessNextSelectionSchema).min(1).max(3)
+  .refine(targets => new Set(targets.map(target => target.harness)).size === targets.length,
+    "Choose one model per reviewer.");
+export const NativeReviewTargetsSchema = ReviewTargetsSchema.refine(targets =>
+  targets.every(target => isDeviceChat(target) && (target.harness === "codex" || target.harness === "claude" ||
+    (target.harness === "opencode" && /^opencode\/[a-z0-9][a-z0-9._-]*-free$/.test(target.modelId)))),
+  "Choose a Codex, Claude or free OpenCode reviewer.");
+
+// Verify each route against the same explicit request used to populate the composer.
+function matchesReviewPrompt(prompt: string, targets: z.infer<typeof ReviewTargetsSchema>) {
+  const requests = requestedReviews(prompt);
+  return requests.length === targets.length && targets.every((target, index) => {
+    const requested = requests[index]!;
+    return requested.kind === target.harness &&
+      (requested.query.length > 0 || target.harness === "opencode") &&
+      matchesReviewRequest(requested, target.modelId);
+  });
+}
+
 /** Local operations carry intent; the runtime supplies canonical admission records. */
 export const LocalTurnStartParamsSchema = z.object({
   workspaceId: WorkspaceIdSchema,
@@ -423,7 +442,7 @@ export const LocalTurnStartParamsSchema = z.object({
   mode: LocalTurnConfigurationSchema.shape.mode.optional(),
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
   harnessSelection: HarnessAdmissionSelectionSchema.optional(),
-  reviewTargets: z.array(HarnessNextSelectionSchema).min(1).max(2).optional(),
+  reviewTargets: ReviewTargetsSchema.optional(),
   reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
   contextAction: LocalTurnConfigurationSchema.shape.contextAction,
   personalSkills: LocalTurnConfigurationSchema.shape.personalSkills,
@@ -433,11 +452,16 @@ export const LocalTurnStartParamsSchema = z.object({
     modelId: ModelIdSchema,
   }).strict().optional(),
 }).strict().superRefine((value, context) => {
-  if (value.reviewTargets && (value.harnessSelection?.selection?.harness !== "codex" ||
-      value.reviewTargets.some(target => target.harness !== "opencode" && target.harness !== "claude") ||
-      new Set(value.reviewTargets.map(target => target.harness)).size !== value.reviewTargets.length)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ["reviewTargets"],
-      message: "Choose one model per reviewer for a Codex turn." });
+  if (value.reviewTargets) {
+    const lead = value.harnessSelection?.selection;
+    const codex = lead?.harness === "codex" &&
+      value.reviewTargets.every(target => target.harness === "opencode" || target.harness === "claude");
+    const native = lead === null && value.expectedSelection && value.mode === "build" && !value.queuedSource &&
+      NativeReviewTargetsSchema.safeParse(value.reviewTargets).success;
+    if (!(codex || native) || !matchesReviewPrompt(value.prompt, value.reviewTargets)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["reviewTargets"],
+        message: "Choose one model per supported reviewer for this turn." });
+    }
   }
   if (value.mcpTools !== undefined && value.mode !== "build") {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["mcpTools"],

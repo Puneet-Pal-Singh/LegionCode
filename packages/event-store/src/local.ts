@@ -133,6 +133,7 @@ export class LocalPersistence {
   readonly readThreadUserHistory: (input: LocalThreadUserHistoryInput) => Promise<LocalThreadUserHistoryPage>;
   readonly turnArtifacts: ReturnType<typeof createLocalTurnArtifactStore>;
   readonly turnAdmissions: {
+    admitReviewChild(...args: Parameters<LocalTurnAdmissions["admitReviewChild"]>): Promise<ReturnType<LocalTurnAdmissions["admitReviewChild"]>>;
     admit(candidate: TurnAdmission, credentialAcquisition?: Parameters<LocalTurnAdmissions["admit"]>[1], folderAnchor?: LocalFolderAnchor): Promise<{ admission: TurnAdmission; newlyAdmitted: boolean }>;
     readFolderAnchor(turnId: TurnAdmission["turn"]["id"]): Promise<LocalFolderAnchor | null>;
     hasFolderClosure(turnId: TurnAdmission["turn"]["id"]): Promise<boolean>;
@@ -306,6 +307,7 @@ export class LocalPersistence {
         listAcceptedForTurn: (input) => this.guardThreadInputStorage(() => inputs.listAcceptedForTurn(input)),
       };
       this.turnAdmissions = {
+        admitReviewChild: async (...args) => this.guardStorage(() => admissions.admitReviewChild(...args)),
         admit: async (candidate, credentialAcquisition, folderAnchor) => this.guardStorage(() => admissions.admit(candidate, credentialAcquisition, folderAnchor)),
         readFolderAnchor: async (turnId) => this.guardStorage(() => admissions.readFolderAnchor(turnId)),
         hasFolderClosure: async (turnId) => this.guardStorage(() => admissions.hasFolderClosure(turnId)),
