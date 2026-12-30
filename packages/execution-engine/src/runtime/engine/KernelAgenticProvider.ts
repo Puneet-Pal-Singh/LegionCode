@@ -536,6 +536,8 @@ export class KernelAgenticProvider implements ProviderPort {
       ].filter(Boolean).join("\n"),
       finalSynthesisOnly: false,
       cloudInspection: Boolean(this.options.cloudChildren),
+      proactiveDelegation: !this.options.attachedSourcesOnly && !this.options.childChannel &&
+        this.options.input.metadata?.proactiveDelegation === true,
       planMode: this.options.input.mode === "plan",
       tools,
     });

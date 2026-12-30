@@ -17,7 +17,7 @@ export const agentControls = {
     parameters: z.object({ edit: z.number().int().min(1).max(36) }).strict(),
   },
   spawn_agent: {
-    description: "Only if explicitly requested, start an independent agent. Include scope, applicable rules and acceptance criteria. Returns immediately.",
+    description: "Under the system delegation policy, start an independent agent. Include scope, applicable rules and acceptance criteria. Returns immediately.",
     parameters: assignment.extend({
       evidence: assignment.shape.evidence.optional(),
       budget: LocalSubagentAssignmentSchema.shape.budget,
@@ -46,7 +46,7 @@ export const agentControls = {
 export type NativeAssignment = z.infer<typeof assignment>;
 
 export const nativeAgentTool = {
-  description: "Request one batch of 1-3 independent read-only analyses only when explicitly requested by the user or applicable trusted project instructions. Give each a unique short name, distinct task and only the necessary non-sensitive evidence. Children have no tools or conversation history.",
+  description: "Request one batch of 1-3 independent read-only analyses when authorized by the system delegation policy. Give each a unique short name, distinct task and only the necessary non-sensitive evidence. Children have no tools or conversation history.",
   parameters: z.object({ tasks: z.array(assignment).min(1).max(3) }).strict(),
 };
 

@@ -1,5 +1,6 @@
 import type {
   LifecycleEventStore,
+  TurnAdmissionRecord,
   ReplayLifecycleEventsInput,
   ReplayLifecycleEventsResult,
 } from "@repo/persistence";
@@ -10,6 +11,13 @@ import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceR
 
 export class BrainLifecycleEventStore implements LifecycleEventStore {
   constructor(private readonly env: Env) {}
+
+  readFencedWorkerResults(admission: TurnAdmissionRecord, claimId?: string) {
+    return this.withStore(store => {
+      if (!(store instanceof PostgresLifecycleEventStore)) throw new Error("Worker recovery custody unavailable");
+      return store.readFencedWorkerResults(admission, claimId);
+    });
+  }
 
   readonly workerDelivery: NonNullable<LifecycleEventStore["workerDelivery"]> = (parent, command) =>
     this.withStore(store => {

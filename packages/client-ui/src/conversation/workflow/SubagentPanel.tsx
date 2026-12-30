@@ -1,5 +1,7 @@
 import { SectionHeading, summaryActionClass, summaryRowClass } from "../../workspace/SummaryRows.js";
 import { cn } from "../../classnames.js";
+import { MessageActions } from "../chat-message/MessageActions.js";
+import { useWorkerReplies } from "./useWorkerReplies.js";
 import { WorkerUpdates, SubagentReply } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
@@ -122,18 +124,38 @@ function Report({ report, replies, nested, current = false, turn }: {
   );
 }
 
+function PrivateReply({ text, truncated, unconfirmed }: { text: string; truncated: boolean; unconfirmed: boolean }) {
+  return <article className="mb-4 last:mb-0">
+    {unconfirmed && <p className="text-xs text-amber-200">Report delivery unconfirmed</p>}
+    <p className="whitespace-pre-wrap">{text}</p>
+    {truncated && <p className="text-xs text-zinc-400">Reply truncated</p>}
+    <MessageActions content={text} isUser={false} />
+  </article>;
+}
+
 function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagent[] }) {
   const { report } = agent;
+  const uncertain = report.inboxReceipts?.filter(receipt => receipt.state === "uncertain").length ?? 0;
+  const cancelled = report.inboxReceipts?.filter(receipt => receipt.state === "cancelled").length ?? 0;
+  const remaining = Math.max(0, (report.undeliveredMessages ?? 0) - uncertain - cancelled);
+  const { saved, issue, retry, loading } = useWorkerReplies(agent);
+  const answer = report.childTurnId && saved?.get(report.childTurnId);
   const current = report.replies.filter(reply => reply.childTurnId === report.childTurnId);
   const earlier = report.replies.filter(reply => reply.childTurnId !== report.childTurnId);
-  const previousTurns = new Set([...(earlier.some(reply => !reply.childTurnId) ? [undefined] : []),
-    ...(report.retiredChildTurnIds?.slice(-32) ?? []), ...(report.unsuccessfulTasks ?? []).map(item => item.childTurnId), ...earlier.map(reply => reply.childTurnId)]);
+  const previousTurns = new Set<string | undefined>([
+    ...(earlier.some(reply => !reply.childTurnId) ? [undefined] : []),
+    ...(report.retiredChildTurnIds?.slice(-32) ?? []),
+    ...(report.completedTasks ?? []).map(item => item.childTurnId),
+    ...(report.unsuccessfulTasks ?? []).map(item => item.childTurnId),
+    ...earlier.map(reply => reply.childTurnId),
+  ]);
+  previousTurns.delete(report.childTurnId);
   const container = useRef<HTMLDivElement>(null);
   const follow = useRef(report.status === "working");
   useLayoutEffect(() => {
     const node = container.current;
     if (node && follow.current) node.scrollTop = node.scrollHeight;
-  }, [report.replies, report.sentMessages, report.inspections, report.cloudPreview, report.childTurnId]);
+  }, [report.replies, report.sentMessages, report.inspections, report.cloudPreview, report.childTurnId, saved]);
   return (
     <div ref={container} tabIndex={0} role="region" aria-label="Subagent replies"
       className="min-h-0 flex-1 overflow-y-auto px-[16px] pb-4 pt-3 text-[length:var(--lc-text-body)] leading-relaxed [overflow-wrap:anywhere]"
@@ -147,8 +169,9 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
         const task = report.unsuccessfulTasks?.find(item => item.childTurnId === turn);
         const replies = earlier.filter(reply => reply.childTurnId === turn);
         const completed = report.completedTasks?.find(item => item.childTurnId === turn);
-        if (!task && !completed && !replies.length) return null;
-        return <div key={turn ?? "unscoped"} className="mb-5">
+        const text = turn && saved?.get(turn);
+        if (!task && !completed && !text && !replies.length) return null;
+        return <div key={JSON.stringify([turn])} className="mb-5">
           {completed && <details className="text-zinc-400">
             <summary className="cursor-pointer">Completed</summary>
             <WorkspaceActivity inspections={completed.inspections} />
@@ -156,22 +179,36 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
           {task && <details className="text-zinc-400">
             <summary className="cursor-pointer">{task.status === "failed" ? "Failed" : "Interrupted"}</summary>
             <p className="whitespace-pre-wrap">{task.task}</p>
-            {task.undeliveredMessages && <p>Queued messages left unapplied · {task.undeliveredMessages}</p>}
+            {task.undeliveredMessages && <p>Message application unconfirmed · {task.undeliveredMessages}</p>}
             <WorkspaceActivity inspections={task.inspections} />
           </details>}
           <Report report={report} replies={replies} turn={turn} />
+          {text && <PrivateReply {...text} />}
         </div>;
       })}
       <Report report={report} replies={current} nested={nested} current />
-      {report.undeliveredMessages && (
+      {answer && <PrivateReply {...answer} />}
+      {loading && <p role="status" className="text-zinc-400">Loading worker replies…</p>}
+      {issue && <p role="status" className="text-zinc-400">{issue}{" "}
+        <button type="button" className="underline" onClick={retry}>Retry</button>
+      </p>}
+      {uncertain > 0 && (
+        <p role="status" className="mb-3 text-xs text-amber-200">
+          Message application unconfirmed · {uncertain}. Do not resend.
+        </p>
+      )}
+      {cancelled > 0 && <p role="status" className="mb-3 text-xs text-zinc-400">
+        Cancelled before dispatch · {cancelled}
+      </p>}
+      {remaining > 0 && (
         <p role="status" className="mb-3 text-xs text-zinc-400">
-          {report.undeliveredMessages === 1 ? "One queued message was" : `${report.undeliveredMessages} queued messages were`} not applied before this worker stopped.
+          {remaining === 1 ? "One queued message was" : `${remaining} queued messages were`} not applied before this worker stopped.
         </p>
       )}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
       {report.cloudPreview ? (
         <p aria-busy="true" className="whitespace-pre-wrap">{report.cloudPreview}<span aria-hidden className="motion-safe:animate-pulse"> ▍</span></p>
-      ) : !current.length && report.status !== "working" && !report.parentEnded && (
+      ) : !loading && !answer && !current.length && report.status !== "working" && !report.parentEnded && (
         <p role="status" className="text-zinc-400">{outcome(agent)}</p>
       )}
     </div>

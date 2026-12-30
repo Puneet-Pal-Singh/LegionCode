@@ -109,6 +109,10 @@ export class RunEngineRuntime extends DurableObject {
     const env = this.env as Env;
     await this.ready;
     const requestHandler = this.requestHandler;
+    if (url.pathname === "/lifecycle-events" && request.method === "GET") {
+      return requestHandler.handleLifecycleEventsRequest(request);
+    }
+
     // Retry an exact reconciliation if an older PG request committed after
     // the initial wake read. Live owners are fenced out by their registry.
     await requestHandler.reconcileRuntimeClaims();
@@ -151,10 +155,6 @@ export class RunEngineRuntime extends DurableObject {
 
     if (url.pathname === "/events" && request.method === "GET") {
       return requestHandler.handleEventsRequest(request);
-    }
-
-    if (url.pathname === "/lifecycle-events" && request.method === "GET") {
-      return requestHandler.handleLifecycleEventsRequest(request);
     }
 
     if (url.pathname === "/turn-diff" && request.method === "GET") {

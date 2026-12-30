@@ -41,7 +41,7 @@ const member = z.object({
   scope: selector,
   sequence,
   latestEventId: EventIdSchema.nullable(),
-  executionEvidence: z.enum(["bound", "started", "attempt_terminal", "completed", "failed", "interrupted"]),
+  executionEvidence: z.enum(["bound", "started", "evicted", "attempt_terminal", "completed", "failed", "interrupted"]),
 }).strict();
 const stale = z.object({ status: z.literal("stale") }).strict();
 const unavailable = z.object({ status: z.literal("unavailable") }).strict();

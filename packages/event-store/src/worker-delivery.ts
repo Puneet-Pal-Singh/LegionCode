@@ -4,60 +4,95 @@ import { LocalTurnArtifactScopeSchema } from "./local-turn-artifact-scope.js";
 
 export const WorkerParentSchema = LocalTurnArtifactScopeSchema;
 const key = z.string().min(1).max(512);
+const Recipient = z.object({ workerId: DelegationIdSchema, childTurnId: key }).strict();
 const Message = z.object({
   workerId: DelegationIdSchema, childTurnId: key, messageId: key,
-  kind: z.enum(["progress", "result"]), content: z.string().min(1).max(16384),
+  truncated: z.boolean().optional(),
+  kind: z.enum(["progress", "result", "inbox"]), content: z.string().min(1).max(16384),
 }).strict();
 const Entry = Message.extend({
-  state: z.enum(["pending", "claimed", "dispatched", "accepted", "retryable", "uncertain", "cancelled"]),
+  state: z.enum(["retained", "pending", "claimed", "dispatched", "accepted", "retryable", "uncertain", "cancelled"]),
   claim: key.optional(),
   priorClaims: z.array(key).max(32).optional(),
 });
 const Journal = z.array(Entry).max(128);
 const Command = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("enqueue"), message: Message }).strict(),
-  ...(["claim", "dispatch", "accept", "release", "uncertain"] as const).map(type =>
+  // Nested replies are carried by their immediate owner. Retain a private
+  // copy for authorized replay without enqueueing it to the root model.
+  z.object({ type: z.literal("retain"), message: Message.extend({
+    kind: z.literal("result"), messageId: z.literal("final"),
+  }) }).strict(),
+  z.object({ type: z.literal("enqueue"), message: Message, existingOnly: z.boolean().optional() }).strict(),
+  z.object({ type: z.literal("claim"), claim: key, recipient: Recipient.optional() }).strict(),
+  z.object({ type: z.literal("closeInbox"), recipient: Recipient }).strict(),
+  ...(["dispatch", "accept", "release", "uncertain"] as const).map(type =>
     z.object({ type: z.literal(type), claim: key }).strict()),
 ]);
 export type DeliveryCommand = z.infer<typeof Command>;
-export type WorkerDelivery = (command: DeliveryCommand) => Promise<readonly z.infer<typeof Message>[]>;
+type DeliveryMessage = z.infer<typeof Message> & { disposition?: "cancelled" | "uncertain" };
+export type WorkerDelivery = (command: DeliveryCommand) => Promise<readonly DeliveryMessage[]>;
 export type WorkerDeliveryStore = (parent: z.infer<typeof WorkerParentSchema>, command: DeliveryCommand) => ReturnType<WorkerDelivery>;
 
 // Called under the same writer lock as terminal settlement. A replacement
 // claim fences an abandoned claimant, but can never reclaim a dispatched batch.
 export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand | null) {
   const entries = Journal.parse(saved);
-  const messages: z.infer<typeof Message>[] = [];
-  const result = { entries, messages };
+  const messages: DeliveryMessage[] = [];
+  const result = { entries, messages, canComplete: !input && entries.every(entry =>
+    entry.state === "accepted" || entry.state === "retained" || (entry.kind === "inbox" && entry.state === "cancelled")) };
   if (!input) {
     for (const entry of entries) {
-      if (entry.state === "accepted") continue;
+      if (entry.state === "accepted" || entry.state === "retained") continue;
       entry.state = entry.state === "dispatched" || entry.state === "uncertain" ? "uncertain" : "cancelled";
     }
     return result;
   }
   const command = Command.parse(input);
-  if (command.type === "enqueue") {
+  if (command.type === "enqueue" || command.type === "retain") {
     const m = command.message;
-    const prior = entries.find(e => e.workerId === m.workerId && e.childTurnId === m.childTurnId && e.messageId === m.messageId);
+    const prior = entries.find(e => (e.kind === "inbox") === (m.kind === "inbox") &&
+      e.workerId === m.workerId && e.childTurnId === m.childTurnId && e.messageId === m.messageId);
     if (prior) {
-      if (prior.kind !== m.kind || prior.content !== m.content) throw new Error("Conflicting worker delivery identity");
+      if (prior.state === "cancelled" || prior.state === "uncertain") throw new Error("Delivery not confirmed");
+      if (prior.kind !== m.kind || prior.content !== m.content ||
+          prior.truncated !== m.truncated || (prior.state === "retained") !== (command.type === "retain")) throw new Error("Conflicting worker delivery identity");
       return result;
     }
-    const outstanding = entries.filter(e => e.state !== "accepted");
-    if (entries.length >= (m.kind === "progress" ? 96 : 128) ||
+    if (command.type === "retain") {
+      if (entries.length >= 112) throw new Error("Worker report capacity exhausted");
+      entries.push({ ...m, state: "retained" });
+      return result;
+    }
+    if (command.existingOnly) throw new Error("Worker inbox sealed");
+    const outstanding = entries.filter(e => e.state !== "accepted" && e.state !== "cancelled" && e.state !== "retained");
+    if (entries.length >= (m.kind === "result" ? 128 : 96) ||
         (m.kind === "progress" && outstanding.filter(e => e.kind === "progress").length >= 8) ||
+        (m.kind === "inbox" && (outstanding.filter(e => e.kind === "inbox").length >= 16 ||
+          outstanding.filter(e => e.kind === "inbox" && e.workerId === m.workerId && e.childTurnId === m.childTurnId).length >= 4)) ||
         outstanding.length >= 32) throw new Error("Worker delivery capacity exhausted");
     entries.push({ ...m, state: "pending" });
     messages.push(m);
     return result;
   }
-  if (command.type === "claim") {
+  if (command.type === "claim" || command.type === "closeInbox") {
+    const { recipient } = command;
+    const scoped = entries.filter(e => recipient
+      ? e.kind === "inbox" && e.workerId === recipient.workerId && e.childTurnId === recipient.childTurnId
+      : e.kind !== "inbox");
+    if (command.type === "closeInbox") {
+      for (const entry of scoped) {
+        if (entry.state === "accepted") continue;
+        entry.state = entry.state === "dispatched" || entry.state === "uncertain" ? "uncertain" : "cancelled";
+        messages.push({ workerId: entry.workerId, childTurnId: entry.childTurnId, disposition: entry.state,
+          messageId: entry.messageId, kind: entry.kind, content: entry.content });
+      }
+      return result;
+    }
     if (entries.some(e => e.claim === command.claim || e.priorClaims?.includes(command.claim))) throw new Error("Worker claim already used");
-    if (entries.some(e => ["uncertain", "dispatched", "cancelled"].includes(e.state)))
+    if (scoped.some(e => ["uncertain", "dispatched", "cancelled"].includes(e.state)))
       throw new Error("Worker delivery requires reconciliation");
-    for (const entry of entries) {
-      if (entry.state === "accepted") continue;
+    for (const entry of scoped) {
+      if (entry.state === "accepted" || entry.state === "retained") continue;
       // A superseded or released claimant must never regain authority over
       // a later request by replaying its old dispatch callback.
       if (entry.claim) {

@@ -608,6 +608,7 @@ export function useDesktopConversation(
       ? LocalTurnConfigurationSchema.parse({
           mode: pendingRequest.current.mode,
           productMode: pendingRequest.current.productMode,
+          proactiveDelegation: pendingRequest.current.proactiveDelegation,
           reasoningEffort: pendingRequest.current.reasoningEffort,
           contextAction: pendingRequest.current.contextAction,
           mcpTools: pendingRequest.current.mcpTools,
@@ -622,10 +623,11 @@ export function useDesktopConversation(
 }
 
 export function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurnStartParams): void {
+  const configuration = admission.userMessage.type === "user_message" && admission.userMessage.content.configuration !== undefined
+    ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration)
+    : undefined;
   if (request.clientRequestId.startsWith("agent-report-")) {
-    const configuration = admission.userMessage.type === "user_message" &&
-      LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration);
-    if (admission.run.mode !== "plan" || !configuration || configuration.mode !== "plan" || configuration.productMode !== "ask_always") {
+    if (admission.run.mode !== "plan" || !configuration || configuration.proactiveDelegation || configuration.mode !== "plan" || configuration.productMode !== "ask_always") {
       throw new Error("The local chat did not confirm read-only delivery.");
     }
   }
@@ -638,8 +640,9 @@ export function assertReceiptMatchesPrompt(admission: TurnAdmission, request: Lo
       admission.clientRequestId !== request.clientRequestId ||
       admission.userMessage.type !== "user_message" ||
       admission.userMessage.content.text !== request.prompt ||
-      LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).contextAction !== request.contextAction ||
-      JSON.stringify(LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools)
+      configuration?.proactiveDelegation !== request.proactiveDelegation ||
+      configuration?.contextAction !== request.contextAction ||
+      JSON.stringify(configuration?.mcpTools)
         !== JSON.stringify(request.mcpTools) ||
       admission.run.providerId !== request.expectedSelection?.providerId ||
       admission.run.modelId !== request.expectedSelection?.modelId) {

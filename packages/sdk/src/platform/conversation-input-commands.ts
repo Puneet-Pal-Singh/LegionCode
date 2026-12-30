@@ -23,12 +23,22 @@ type InputClient = Pick<
 
 /** Translate shared composer modes at the existing thread-input protocol boundary. */
 export function createChatThreadInputConfiguration(input: Pick<ChatRequestBody,
-  "mode" | "providerId" | "modelId" | "productMode" | "reasoningEffort" | "harnessId"
+  "mode" | "providerId" | "modelId" | "productMode" | "reasoningEffort" | "proactiveDelegation" | "harnessId"
 >): ThreadInputConfiguration {
   return ThreadInputConfigurationSchema.parse({
     ...input,
     mode: input.mode === "build" ? "auto_edit" : input.mode,
   });
+}
+
+/**
+ * Fingerprint the user's draft selections, excluding the device preference.
+ * The retained SDK command owns the full configuration until its receipt matches.
+ */
+export function threadInputRetryConfiguration(configuration: ThreadInputConfiguration) {
+  const identity = { ...configuration };
+  delete identity.proactiveDelegation;
+  return identity;
 }
 
 /** Reconnection may show an older terminal while a new attempt is loading.

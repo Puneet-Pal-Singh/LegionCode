@@ -16,7 +16,7 @@ export async function acknowledgePersistedNativeStop(input: {
   readonly admission: TurnAdmissionRecord;
   readonly hasActiveOriginal: () => boolean;
   readonly requestOriginalStop: () => Promise<boolean>;
-  readonly hasQueuedOrActiveRun: () => boolean;
+  readonly hasQueuedOrActiveExecution: () => boolean;
   readonly underRunLock: (operation: () => Promise<Reconciliation>) => Promise<Reconciliation>;
   readonly readAdmission: () => Promise<TurnAdmissionRecord | null>;
   readonly readTerminal: () => Promise<LifecycleEvent | undefined>;
@@ -31,8 +31,9 @@ export async function acknowledgePersistedNativeStop(input: {
   try {
     if (input.hasActiveOriginal() && await input.requestOriginalStop())
       return { status: "interrupt_requested" };
-    // The actual queued startup observes the saved Stop before any effects.
-    if (input.hasQueuedOrActiveRun()) return { status: "interrupt_requested" };
+    // A queued startup observes Stop before any effects. Recovery can yield
+    // to this command, so in that case queue settlement behind its lock.
+    if (input.hasQueuedOrActiveExecution()) return { status: "interrupt_requested" };
     const observation = await input.underRunLock(async () => {
       const current = await input.readAdmission();
       if (!sameAdmissionIdentity(input.admission, current)) return { status: "superseded" };

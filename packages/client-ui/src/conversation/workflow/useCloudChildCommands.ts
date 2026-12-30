@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { AppServerClient, ConversationScope } from "@legioncode/sdk";
 import {
   InterruptSubagentParamsSchema, MessageSubagentParamsSchema, workspaceIdFromExternalId,
@@ -13,7 +13,7 @@ export type ChildOwner = {
 type CommandState = {
   draft: string;
   stopping?: "pending" | "error";
-  delivery?: "pending" | "error" | "accepted";
+  delivery?: "pending" | "error" | "queued";
   messageId?: string;
 };
 
@@ -27,6 +27,7 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
   // The workspace includes the account and conversation. Transport ownership
   // disappears during recovery and only gates access to commands.
   const scope = workspace;
+  const sending = useRef(new Map<symbol, Set<string>>());
   const [state, setState] = useState(() => initial(scope));
   if (state.scope !== scope) {
     setState(initial(scope));
@@ -53,23 +54,34 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
     });
   }
 
-  const busy = entry.stopping === "pending" || entry.delivery === "pending";
+  const receipts = agent.report.inboxReceipts;
+  const receipt = entry.messageId
+    ? receipts?.find(item => item.messageId === entry.messageId)
+    : entry.draft ? undefined : receipts?.filter(item => !item.messageId.startsWith("toolcall_")).at(-1);
+  const delivery = entry.delivery === "pending" ? entry.delivery : receipt?.state ?? entry.delivery;
+  const busy = entry.stopping === "pending" || delivery === "pending";
   return {
-    id, ...entry, busy,
+    id, ...entry, delivery, busy, draft: receipt && entry.delivery === "error" ? "" : entry.draft,
     edit(draft: string) {
       if (!busy) update({ draft, delivery: undefined, messageId: undefined });
     },
     async send() {
-      if (busy || !entry.draft.trim()) return;
+      if (busy || sending.current.get(state.generation)?.has(key) || receipt || !entry.draft.trim()) return;
+      const active = sending.current.get(state.generation) ?? new Set<string>();
+      active.add(key);
+      sending.current.set(state.generation, active);
       const messageId = entry.messageId ?? crypto.randomUUID();
       update({ delivery: "pending", messageId });
       try {
         await client.messageSubagent(MessageSubagentParamsSchema.parse({
           ...target, messageId, text: entry.draft,
         }));
-        update({ delivery: "accepted", draft: "", messageId: undefined });
+        update({ delivery: "queued", draft: "", messageId });
       } catch {
         update({ delivery: "error" });
+      } finally {
+        active.delete(key);
+        if (!active.size) sending.current.delete(state.generation);
       }
     },
     async stop() {

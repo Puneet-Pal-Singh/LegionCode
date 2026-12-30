@@ -111,6 +111,7 @@ export const ExecuteRunPayloadSchema = z.object({
           pricing: BYOKModelPricingSchema.optional(),
           modelCapabilities: BYOKModelCapabilitySchema.optional(),
           reasoningEffort: ReasoningEffortSchema.optional(),
+          proactiveDelegation: z.boolean().optional(),
           featureFlags: z
             .object({
               agenticLoopMaxSteps: z.number().int().min(1).max(128).optional(),

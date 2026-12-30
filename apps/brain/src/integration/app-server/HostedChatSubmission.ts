@@ -168,6 +168,7 @@ export async function submitHostedChat(
         modelCapabilities: trustedModelMetadata.capabilities,
         modelInputModalities: trustedModelMetadata.inputModalities,
         reasoningEffort: body.reasoningEffort,
+        proactiveDelegation: body.proactiveDelegation,
         tools: body.tools,
         identity,
         backgroundTaskOwner,

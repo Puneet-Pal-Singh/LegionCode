@@ -289,6 +289,10 @@ export class LocalTurnService {
         "Local thread was not found in the granted workspace",
       );
     }
+    // Direct sends and queued starts both use the canonical thread, including receipt retries.
+    if (thread.parentThreadId && params.proactiveDelegation === true) {
+      params = { ...params, proactiveDelegation: undefined };
+    }
     const previous =
       await this.options.persistence.turnAdmissions.findByRequest(
         thread.id,
@@ -342,7 +346,7 @@ export class LocalTurnService {
     if (!runtime?.runDeviceChat || !isDeviceChat(route) ||
         params.expectedSelection?.providerId !== route.harness || params.expectedSelection.modelId !== route.modelId ||
         params.mode !== "plan" || params.productMode !== "ask_always" || params.contextAction || params.images?.length ||
-        params.queuedSource || params.personalSkills || params.mcpTools || params.reasoningEffort ||
+        params.queuedSource || params.personalSkills || params.mcpTools || params.reasoningEffort || params.proactiveDelegation !== undefined ||
         (!report && (thread.parentThreadId ? assignment : !assignment))) throw localHarnessExecutionUnavailable();
 
     const binding = await this.options.workspaces.bindForExecution(params.workspaceId);
@@ -388,6 +392,7 @@ export class LocalTurnService {
     const configuration = LocalTurnConfigurationSchema.parse({
       mode: params.mode,
       productMode: params.productMode,
+      ...(params.proactiveDelegation !== undefined ? { proactiveDelegation: params.proactiveDelegation } : {}),
       ...(params.contextAction ? { contextAction: params.contextAction } : {}),
       ...(params.personalSkills ? { personalSkills: params.personalSkills } : {}),
       ...(params.mcpTools !== undefined ? { mcpTools: params.mcpTools } : {}),
@@ -749,6 +754,7 @@ function validateSavedAdmission(
 ): TurnAdmission {
   const configuration = LocalTurnConfigurationSchema.parse({
     mode: params.mode, productMode: params.productMode, reasoningEffort: params.reasoningEffort,
+    proactiveDelegation: params.proactiveDelegation,
     personalSkills: params.personalSkills, mcpTools: params.mcpTools, contextAction: params.contextAction,
   });
   const saved = admission.userMessage.type === "user_message"
@@ -761,6 +767,7 @@ function validateSavedAdmission(
     admission.userMessage.type !== "user_message" ||
     admission.userMessage.content.text !== params.prompt ||
     admission.userMessage.content.imageFingerprint !== imageFingerprint ||
+    savedConfiguration?.proactiveDelegation !== configuration.proactiveDelegation ||
     savedConfiguration?.contextAction !== configuration.contextAction ||
     !isDeepStrictEqual(savedConfiguration?.personalSkills, configuration.personalSkills) ||
     !isDeepStrictEqual(savedConfiguration?.mcpTools, configuration.mcpTools) ||

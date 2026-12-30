@@ -7,7 +7,8 @@ interface WorkerActivity {
   readonly count?: number;
 }
 
-export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply" | "inspection" | "messagesApplied" | "messageTarget" | "workerAction">> {
+export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply" | "inspection" | "messagesApplied" | "messageTarget" | "inboxReceipt" | "workerAction">> {
+  readonly inboxReceipts?: readonly NonNullable<ObservedDelegation["inboxReceipt"]>[];
   readonly sentMessages?: readonly {
     readonly id: string;
     readonly createdAt: string;
@@ -74,7 +75,7 @@ export function observeDelegation(
   reports: readonly WorkflowDelegation[] = [],
   event: Extract<LifecycleEvent, { type: "delegation.observed" }>,
 ): readonly WorkflowDelegation[] {
-  const { reportedReply, inspection: read, workerAction, messagesApplied, messageTarget, ...data } = event.payload;
+  const { reportedReply, inspection: read, workerAction, messagesApplied, messageTarget, inboxReceipt, ...data } = event.payload;
   const inspection = workerAction ?? read;
   const previous = reports.find(report => report.runAttemptId === event.runAttemptId &&
     report.delegationId === data.delegationId);
@@ -99,6 +100,14 @@ export function observeDelegation(
     if (!unfinished(previous.status) && previous.status !== data.status) return reports;
   }
 
+  let inboxReceipts = childTurnStarted ? [] : previous?.inboxReceipts;
+  if (inboxReceipt) {
+    const prior = inboxReceipts?.find(item => item.messageId === inboxReceipt.messageId);
+    if (prior && (prior.state !== "queued" || inboxReceipt.state === "queued")) return reports;
+    inboxReceipts = [...(inboxReceipts ?? []).filter(item => item.messageId !== inboxReceipt.messageId), inboxReceipt].slice(-96);
+  }
+  if (!unfinished(data.status)) inboxReceipts = reconcileInbox(inboxReceipts);
+
   const replies = previous?.replies ?? [];
   // Providers can reuse an item ID across turns (native uses the worker ID).
   // Scope only the projected key, keeping the canonical payload intact.
@@ -122,8 +131,8 @@ export function observeDelegation(
   // Record accepted transitions only. Previews, inspection updates and
   // duplicate provider snapshots must never create another start or finish.
   let historyUpdate = { activity: previous?.activity, activityTruncated: previous?.activityTruncated };
-  if (messagesApplied) {
-    historyUpdate = appendActivity(previous, event, "message", messagesApplied);
+  if (messagesApplied || inboxReceipt?.state === "applied") {
+    historyUpdate = appendActivity(previous, event, "message", messagesApplied ?? 1);
   } else if (childTurnStarted && (previous?.childTurnId || (previous && !unfinished(previous.status)))) {
     historyUpdate = appendActivity(previous, event, "followup");
   } else if (status !== "unknown" && status !== previous?.status) {
@@ -154,6 +163,7 @@ export function observeDelegation(
     )?.title ?? "another worker",
   }].slice(-activityLimit) : previous?.sentMessages;
   const report: WorkflowDelegation = {
+    inboxReceipts,
     sentMessages,
     completedTasks,
     unsuccessfulTasks,
@@ -188,6 +198,10 @@ export function observeDelegation(
   return previous ? reports.map(item => item === previous ? report : item) : [...reports, report];
 }
 
+function reconcileInbox(receipts: WorkflowDelegation["inboxReceipts"]) {
+  return receipts?.map(item => item.state === "queued" ? { ...item, state: "uncertain" as const } : item);
+}
+
 export function endDelegations(
   reports: readonly WorkflowDelegation[] | undefined,
   event: LifecycleEvent,
@@ -197,6 +211,7 @@ export function endDelegations(
     if (report.attemptEnded || (attemptOnly && report.runAttemptId !== event.runAttemptId)) return report;
     if (!unfinished(report.status)) return { ...report, attemptEnded: true };
     return { ...report, ...appendActivity(report, event, "interrupted"), cloudPreview: undefined, status: "interrupted", parentEnded: true, attemptEnded: true,
+      inboxReceipts: reconcileInbox(report.inboxReceipts),
       inspections: closeInspections(report.inspections),
       lastObservedAt: event.createdAt, lastSequence: event.sequence };
   });

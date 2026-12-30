@@ -95,7 +95,7 @@ import {
   InMemoryRunInterruptRegistry,
   type RunInterruptRegistry,
 } from "./RunInterruptRegistry";
-import { settleEmptyRuntimeLifecycle, settleFencedNativeStop, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
+import { settleEmptyRuntimeLifecycle, settleFencedNativeLifecycle, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
 import { acknowledgePersistedNativeStop } from "./PersistedNativeStop";
 import {
   InMemoryRunContextCompactionRegistry,
@@ -228,6 +228,8 @@ function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmi
 
 export class RunEngineRequestHandler {
   private readonly lifecycleStore: LifecycleEventStore;
+  private readonly durableStore: LifecycleEventStore;
+  private readonly reconcilingRuns = new Set<string>();
   private readonly turnToRunMap = new Map<string, string>();
   private readonly turnRuntimeIdentities = new Map<
     string,
@@ -252,9 +254,8 @@ export class RunEngineRequestHandler {
     private readonly dependencies: RunEngineRequestHandlerDependencies = {},
   ) {
     // Interleaved reads and execution in this run share commit notifications.
-    this.lifecycleStore = withLiveLifecycleReads(
-      dependencies.lifecycleEventStore ?? new BrainLifecycleEventStore(env),
-    );
+    this.durableStore = dependencies.lifecycleEventStore ?? new BrainLifecycleEventStore(env);
+    this.lifecycleStore = withLiveLifecycleReads(this.durableStore);
     this.interruptRegistry =
       dependencies.interruptRegistry ?? new InMemoryRunInterruptRegistry();
     this.approvalResolutionRegistry =
@@ -286,28 +287,67 @@ export class RunEngineRequestHandler {
     }
   }
 
+  private readWorkerResults(admission: TurnAdmissionRecord, claimId?: string) {
+    if (!(this.durableStore instanceof BrainLifecycleEventStore))
+      throw new Error("Missing hosted worker recovery store");
+    return this.durableStore.readFencedWorkerResults(admission, claimId);
+  }
+
+  private async withReconciliationLock(runId: string, operation: () => Promise<void>): Promise<void> {
+    // Cover the full interval from lock reservation through release.
+    this.reconcilingRuns.add(runId);
+    try {
+      await this.withExecutionLock(runId, operation);
+    } finally {
+      this.reconcilingRuns.delete(runId);
+    }
+  }
+
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
-  async reconcileRuntimeClaims(): Promise<void> {
+  async reconcileRuntimeClaims(replayTurnId?: TurnId): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
       if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
       // Replay, Stop and Steer must not wait behind a running continuation
       // for a previous turn sharing its run ID. Revisit it on the next wake.
-      if (this.withExecutionLock.hasQueuedOrActiveRun(identity.runId)) continue;
-      await this.withExecutionLock(identity.runId, async () => {
-        if (this.interruptRegistry.hasActiveOwner(identity.turnId)) return;
+      if (this.reconcilingRuns.has(identity.runId) || this.withExecutionLock.hasQueuedOrActiveRun(identity.runId)) continue;
+      await this.withReconciliationLock(identity.runId, async () => {
+        if (this.interruptRegistry.hasActiveOwner(identity.turnId) ||
+            this.approvalResolutionRegistry.has(identity.turnId) ||
+            this.nativeTurnOwners.has(identity.turnId)) return;
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
-        if (!sameRuntimeAdmission(identity, admission) || admission.executionState !== "running") return;
-        // An exact claim CAS is the only authority to mark lost ownership.
-        // Provider/tool/lease obligations remain unknown and unreleased.
-        const fenced = await withTurnAdmissionRepository(this.env, repository =>
-          repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
-        if (!fenced) return;
-        await this.recordRuntimeFailure(identity, "reconciliation", "owner_missing");
-        if (!identity.preparing) return;
-        // Only new attempts carry this durable pre-runtime marker. Older
-        // claims and any attempt already handed to the runtime stay fenced.
+        if (!sameRuntimeAdmission(identity, admission) || admission.harnessSelection?.selection != null) return;
+        if (admission.executionState === "running") {
+          // An expired lease or a missing registry entry cannot authorize
+          // takeover. Fence the exact claim and leave physical closure unknown.
+          const fenced = await withTurnAdmissionRepository(this.env, repository =>
+            repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
+          if (!fenced) return;
+          await this.recordRuntimeFailure(identity, "reconciliation", "owner_missing");
+        } else if (admission.executionState !== "recovery_required" || identity.preparing) return;
+
+        if (!identity.preparing) {
+          // A Stop may itself have woken this DO. Let its handler persist the
+          // command before classifying owner loss on an authorized replay.
+          if (!identity.pendingInterruptReason && replayTurnId !== identity.turnId) return;
+          try {
+            const result = await settleFencedNativeLifecycle({
+              store: this.lifecycleStore,
+              identity: settlementIdentity(identity),
+              stopReason: identity.pendingInterruptReason,
+              readResults: () => this.readWorkerResults(admission, claimId),
+              stillCurrent: () => this.turnRuntimeIdentities.get(identity.turnId) === identity,
+            });
+            if (result.status === "append_conflict") throw new Error("Worker settlement not confirmed");
+          } catch {
+            // Keep replay and Stop available. Retry from durable history on the
+            // next read, including after an ambiguous append or interrupted wake.
+            console.warn("[run/runtime] Fenced worker settlement unresolved");
+          }
+          return;
+        }
+        // Preparation never handed the claim to the runtime.
         await settleEmptyRuntimeLifecycle({
           store: this.lifecycleStore,
           identity: settlementIdentity(identity),
@@ -328,6 +368,7 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, input.message, 400);
     }
 
+    await this.reconcileRuntimeClaims(input.value.turnId);
     const replay = await this.lifecycleStore.replay({
       ...input.value,
       endAtTail: true,
@@ -558,15 +599,19 @@ export class RunEngineRequestHandler {
     const storedIdentity = this.turnRuntimeIdentities.get(payload.turnId);
     if (storedIdentity && !sameRuntimeAdmission({ ...storedIdentity, ownerUserId: storedIdentity.ownerUserId ?? admission.userId }, admission))
       return runEngineErrorResponse(request, this.env, "Interrupt scope does not match its runtime owner", 409);
+    // Publishing this identity invalidates an in-flight recovery candidate.
+    // Remember the overlap even if recovery exits during the durable write.
+    const displacedRecovery = this.reconcilingRuns.has(payload.runId);
     await this.mapTurnToRun(payload.turnId, payload.runId, {
       ...(storedIdentity ?? durableIdentity), ownerUserId: admission.userId, pendingInterruptReason: payload.reason,
     });
 
-    const receipt = await acknowledgePersistedNativeStop({
+    const overlapsRecovery = displacedRecovery || this.reconcilingRuns.has(payload.runId);
+    const acknowledgement = acknowledgePersistedNativeStop({
       admission,
       hasActiveOriginal: () => this.interruptRegistry.hasActiveOwner(payload.turnId) || this.approvalResolutionRegistry.has(payload.turnId),
       requestOriginalStop: () => this.interruptRegistry.request(payload.turnId, payload.reason),
-      hasQueuedOrActiveRun: () => this.withExecutionLock.hasQueuedOrActiveRun(payload.runId),
+      hasQueuedOrActiveExecution: () => !overlapsRecovery && this.withExecutionLock.hasQueuedOrActiveRun(payload.runId),
       underRunLock: operation => this.withExecutionLock(payload.runId, operation),
       readAdmission: () => withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(payload.turnId)),
       readTerminal: async () => (await readAllLifecycleEvents(store, payload.turnId)).find(isTerminalLifecycleEvent),
@@ -576,10 +621,11 @@ export class RunEngineRequestHandler {
           runId: current.runId, threadId: current.threadId, turnId: current.turnId, runAttemptId: current.runAttemptId,
         })),
       interruptFenced: async () => {
-        const result = await settleFencedNativeStop({
+        const result = await settleFencedNativeLifecycle({
           store,
           identity: settlementIdentity(durableIdentity),
-          reason: payload.reason,
+          stopReason: payload.reason,
+          readResults: () => this.readWorkerResults(admission),
         });
         return "terminalEvent" in result ? result.terminalEvent : undefined;
       },
@@ -587,6 +633,10 @@ export class RunEngineRequestHandler {
         runId: payload.runId, turnId: payload.turnId,
       })),
     });
+    // Retain the same queued Stop through disconnect. It rechecks the exact
+    // admission and terminal winner under the run lock before settling.
+    if (overlapsRecovery) this.ctx.waitUntil(acknowledgement);
+    const receipt = await acknowledgement;
     return runEngineJsonResponse(request, this.env, {
       runId: payload.runId,
       accepted: receipt.status === "interrupt_requested",
@@ -703,7 +753,7 @@ export class RunEngineRequestHandler {
     const owner = this.nativeTurnOwners.get(payload.turnId);
     if ("messageId" in payload) {
       const { text, ...target } = payload;
-      return owner?.messageChild(target.turnId, target.delegationId, target.childTurnId, target.messageId, text)
+      return await owner?.messageChild(target.turnId, target.delegationId, target.childTurnId, target.messageId, text)
         ? runEngineJsonResponse(request, this.env, { ...target, accepted: true })
         : runEngineErrorResponse(request, this.env, "This subagent cannot accept messages.", 409);
     }

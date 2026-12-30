@@ -217,9 +217,34 @@ export class LocalChildResults {
     });
   }
 
+  /** Exclusive startup only. A lost supervisor cannot accept further work,
+   * even when another runtime owns the underlying turn's settlement. */
+  evictLostSupervisor(turnId: LocalTurnArtifactScope["turnId"]): void {
+    this.guard(() => {
+      const root = this.readRoot(turnId);
+      const binding = root ? null : this.readBinding(bindingKey(turnId));
+      const scope = root?.root ?? binding?.child;
+      if (!scope) return;
+      this.write(() => {
+        const owner = root ?? (binding && this.requireRoot(binding));
+        if (!owner) return;
+        const evicted = this.graph.evict(owner.root, scope, this.requireGraphWorkerId(scope));
+        if (!root || (!evicted && !this.graph.isEvicted(turnId))) return;
+
+        const stopped = root.seal === "stopped";
+        const abandoned = this.abandonPreparedProviderRequest(
+          { root: root.root, rootEpoch: root.rootEpoch }, stopped ? "root_stopped" : "parent_terminal",
+        );
+        // A previous eviction may have cancelled pending results but left prepared claims.
+        if (abandoned && !evicted) this.graph.advance(turnId);
+        if (evicted) this.inputs.disposeChildResultsWithin(scope, stopped ? "root_stopped" : "spawn_unavailable");
+      });
+    });
+  }
+
   lifecycleForRecovery(turnId: LocalTurnArtifactScope["turnId"]): LifecycleEventStore | null {
     const binding = this.guard(() => this.readBinding(bindingKey(turnId)));
-    return binding ? this.forBinding(binding) : null;
+    return binding ? this.boundLifecycle(binding, true) : null;
   }
 
   async bind(input: BindingInput): Promise<BindingReceipt> {
@@ -235,6 +260,11 @@ export class LocalChildResults {
     const { root, parent, child, parentToolCallId } = requested;
     const parentAdmission = this.requireAdmission(parent);
     const childAdmission = this.requireAdmission(child);
+    const configuration = LocalTurnConfigurationSchema.safeParse(
+      childAdmission.userMessage.type === "user_message" ? childAdmission.userMessage.content.configuration ?? {} : {},
+    );
+    if (!configuration.success || configuration.data.proactiveDelegation === true)
+      throw conflict("A child cannot inherit proactive delegation");
     if (!same(root, parent) || parent.threadId === child.threadId ||
         parent.userId !== child.userId || parent.workspaceId !== child.workspaceId ||
         parentAdmission.run.providerId !== childAdmission.run.providerId ||
@@ -259,35 +289,58 @@ export class LocalChildResults {
       (json_extract(CASE WHEN json_valid(value) THEN value END,'$.delegationId')=?
         OR json_extract(CASE WHEN json_valid(value) THEN value END,'$.parent.turnId')=?)`)
       .iterate(BINDING_PREFIX.length, BINDING_PREFIX, candidate.delegationId, parent.turnId) as Iterable<StoredValue>;
-    let generation = 0;
+    const generations = new Set<number>();
     for (const row of siblings) {
       const sibling = LocalChildResultBindingSchema.parse(JSON.parse(row.value));
       if (candidate.worker && sibling.worker?.id === candidate.worker.id) {
-        if (candidate.worker.role !== sibling.worker.role || !isTerminal(this.latest(sibling.child)))
-          throw conflict("Worker continuation requires a settled task with the same role");
-        generation = Math.max(generation, sibling.worker.generation);
+        const { generation, role, id } = sibling.worker;
+        if (candidate.worker.role !== role || generation >= candidate.worker.generation || generations.has(generation) ||
+            (generation === 1) !== (id === sibling.delegationId))
+          throw conflict("Worker continuation conflicts with its original identity");
+        generations.add(generation);
+        this.requireCompletedGeneration(sibling, child);
       }
       if (sibling.delegationId === candidate.delegationId ||
           (same(sibling.parent, parent) && sibling.parentToolCallId === candidate.parentToolCallId) ||
           !same(sibling.root, root) || sibling.rootEpoch !== candidate.rootEpoch)
         throw conflict("Delegation, spawn call or root epoch conflicts with existing binding");
     }
-    if (candidate.worker && (candidate.worker.generation !== generation + 1 ||
-        (!generation && candidate.worker.id !== candidate.delegationId)))
+    if (candidate.worker && (candidate.worker.generation !== generations.size + 1 ||
+        (!generations.size && candidate.worker.id !== candidate.delegationId)))
       throw conflict("Worker generation does not follow its original task");
     this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)").run(key, JSON.stringify(candidate));
     this.graph.attach(root.turnId, child, childAdmission.run.workerId);
     return { status: "registered", binding: candidate };
   }
 
+  private requireCompletedGeneration(previous: LocalChildResultBinding, next: LocalTurnArtifactScope) {
+    const id = this.graph.completedResultId(previous.root, previous.child);
+    const result = id && this.inputs.readChildResultStateWithin(id);
+    if (!result || result.state !== "consumed" || result.input.status !== "completed" ||
+        !same(result.input.binding, previous))
+      throw conflict("Worker continuation requires an acknowledged successful result");
+    this.readProviderInput(previous, result.input, true);
+    const prior = this.requireAdmission(previous.child).run;
+    const current = this.requireAdmission(next).run;
+    if (prior.workerId !== current.workerId || prior.permissionProfileId !== current.permissionProfileId ||
+        readLocalOwnedThread(this.database, previous.child).title !== readLocalOwnedThread(this.database, next).title)
+      throw conflict("Worker continuation changed its admitted scope");
+  }
+
   forBinding(binding: LocalChildResultBinding): LifecycleEventStore {
+    return this.boundLifecycle(binding, false);
+  }
+
+  private boundLifecycle(binding: LocalChildResultBinding, recovering: boolean): LifecycleEventStore {
     const appendBatch: LifecycleEventStore["appendBatch"] = async (values) => {
       const events = values.map((value) => LifecycleEventSchema.parse(value));
       const terminal = events.at(-1);
+      if (recovering && terminal?.type !== "turn.failed" && terminal?.type !== "turn.interrupted")
+        throw conflict("Lost children require an atomic runtime failure or interruption");
       if (isTerminal(terminal)) {
         // Process-loss recovery also closes any open tools and items. Preserve
         // those events and the terminal pair in the same writer transaction.
-        if (events.length > 2 && terminal.type !== "turn.completed") {
+        if (terminal.type !== "turn.completed") {
           const recovered = this.write(() => {
             const saved = this.requireBinding(binding);
             this.assertEvents(saved.child, events);
@@ -298,10 +351,11 @@ export class LocalChildResults {
             this.requireTerminalBatch(saved, pair);
             const appended = prefix.map((event) => this.appendWithin(event, saved.bindingId));
             const artifact = putChildResultArtifactWithin(this.database, saved, terminal.eventId, "");
-            return [...appended, ...this.appendTerminalWithin({ binding: saved, artifact, events: pair })];
+            const result = this.appendTerminalWithin({ binding: saved, artifact, events: pair }, recovering);
+            return { ...result, appended: [...appended, ...result.appended] };
           });
-          this.wakeTurn(binding.parent.turnId);
-          return recovered;
+          if (recovered.notify) this.wakeTurn(binding.parent.turnId);
+          return recovered.appended;
         }
         const output = this.guard(() => {
           const saved = this.requireBinding(binding);
@@ -345,11 +399,11 @@ export class LocalChildResults {
     events: readonly LifecycleEvent[];
   }): Promise<readonly LifecycleEvent[]> {
     const result = this.write(() => this.appendTerminalWithin(input));
-    this.wakeTurn(input.binding.parent.turnId);
-    return result;
+    if (result.notify) this.wakeTurn(input.binding.parent.turnId);
+    return result.appended;
   }
 
-  private appendTerminalWithin(input: { binding: LocalChildResultBinding; artifact: LocalChildResultArtifact; events: readonly LifecycleEvent[] }) {
+  private appendTerminalWithin(input: { binding: LocalChildResultBinding; artifact: LocalChildResultArtifact; events: readonly LifecycleEvent[] }, recovering = false) {
       const binding = this.requireBinding(input.binding);
       const artifact = LocalChildResultArtifactSchema.parse(input.artifact);
       const events = input.events.map((event) => LifecycleEventSchema.parse(event));
@@ -365,10 +419,12 @@ export class LocalChildResults {
       const spawn = this.requireBindingSpawnCall(binding);
       const disposition = root.seal === "stopped" ? "root_stopped"
         : this.parentHasTerminated(binding.parent) ? "parent_terminal"
-        : spawn.failed ? "spawn_unavailable" : null;
+        // A captured Build root may still await its own recovery owner.
+        // Its old spawn has no live supervisor to receive this result.
+        : recovering || spawn.failed || this.graph.isEvicted(binding.parent.turnId) ? "spawn_unavailable" : null;
       this.inputs.admitChildResultWithin({ kind: "child_result", binding, artifact, status }, disposition);
       this.graph.recordResult(binding.child.turnId, artifact.artifactId);
-      return appended;
+      return { appended, notify: disposition === null };
   }
 
   private requireTerminalBatch(binding: LocalChildResultBinding, events: readonly LifecycleEvent[]) {
@@ -491,6 +547,8 @@ export class LocalChildResults {
             userMessage.type === "user_message" ? userMessage.content.configuration : undefined,
           );
           const member = readMember(row, binding.child, childWorkerId);
+          // Eviction ends supervision without appending a turn terminal.
+          const latest = isTerminalEvidence(member.executionEvidence) ? this.latest(binding.child) : null;
           // Only use the verified final answer for this exact child, never a
           // provider preview, task input or an unscoped thread message.
           const answer = member.executionEvidence === "completed" && result
@@ -501,7 +559,7 @@ export class LocalChildResults {
             binding, name: thread.title, modelId: run.modelId,
             reasoningEffort: configuration.data?.reasoningEffort,
             startedAt: thread.createdAt,
-            settledAt: isTerminalEvidence(member.executionEvidence) ? this.latest(binding.child)?.createdAt : undefined,
+            settledAt: isTerminal(latest) ? latest.createdAt : undefined,
             ...member, result, replyPreview,
           };
         }),
@@ -993,18 +1051,19 @@ export class LocalChildResults {
     }
   }
 
-  private abandonPreparedProviderRequest(scope: RootInput, disposition: "root_stopped" | "parent_terminal") {
-    // Terminal append only disposes an owned receipt. A claim with no active
+  private abandonPreparedProviderRequest(scope: RootInput, disposition: "root_stopped" | "parent_terminal"): boolean {
+    // Recovery or terminal append only disposes an owned receipt. A claim with no active
     // pointer stays untouched for the existing orphan checks.
     const requestId = disposition === "root_stopped"
       ? this.activeProviderRequest(scope)
       : activeChildProviderRequest(this.database, scope);
-    if (requestId === null) return;
+    if (requestId === null) return false;
     const receipt = readChildProviderReceipt(this.database, scope, requestId);
-    if (receipt?.state !== "prepared") return;
+    if (receipt?.state !== "prepared") return false;
     const claims = this.readProviderClaims(receipt).map(({ input }) => input);
     this.inputs.abandonChildResultsWithin(claims, childProviderReceiptKey(scope, requestId), disposition);
     writeChildProviderReceipt(this.database, { ...receipt, state: "abandoned" }, false);
+    return true;
   }
 
   private activeProviderRequest(scope: RootInput): string | null {
@@ -1199,7 +1258,7 @@ export class LocalChildResults {
 
   private requireRunningRoot(scope: LocalTurnArtifactScope) {
     this.requireAdmission(scope);
-    if (this.readBinding(bindingKey(scope.turnId)) || this.parentHasTerminated(scope))
+    if (this.readBinding(bindingKey(scope.turnId)) || this.graph.isEvicted(scope.turnId) || this.parentHasTerminated(scope))
       throw conflict("A registered child or terminal turn cannot become an active root");
   }
 

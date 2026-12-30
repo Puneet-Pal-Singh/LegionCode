@@ -5,7 +5,7 @@ import {
   useComposerPreferences, useThreadInputQueue, type ComposerDelivery,
 } from "@legioncode/client-ui";
 import {
-  createChatThreadInputConfiguration, createConversationInputCommands, readChatImage,
+  createChatThreadInputConfiguration, createConversationInputCommands, readChatImage, threadInputRetryConfiguration,
   type AppServerClient, type LocalTurnConfiguration, type LocalTurnStartParams,
   type ThreadInputQueueSnapshot,
 } from "@legioncode/sdk";
@@ -85,6 +85,7 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
     const captured = createChatThreadInputConfiguration({
       mode: configuration.mode,
       productMode: configuration.productMode,
+      ...(configuration.proactiveDelegation === true ? { proactiveDelegation: true } : {}),
       ...(configuration.reasoningEffort ? { reasoningEffort: configuration.reasoningEffort } : {}),
       providerId: provider.providerId,
       modelId: ModelIdSchema.parse(provider.modelId),
@@ -92,7 +93,9 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
     const content = { text, images: images ?? [] };
     const receipt = await commands.submitFollowUp(client, {
       scope: { ...target, threadId: thread.id, workspaceId: thread.workspaceId, sessionId: thread.id, runId: admission.run.id },
-      fingerprint: JSON.stringify([target, delivery, content, delivery === "queue" ? captured : null]),
+      fingerprint: JSON.stringify([
+        target, delivery, content, delivery === "queue" ? threadInputRetryConfiguration(captured) : null,
+      ]),
       configuration: captured, content, delivery,
     });
     void queue.refresh();
@@ -121,9 +124,9 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
         onUseSelectedModel={async (item) => {
           const selection = await client.getProviderSelection();
           if (!selection) throw new Error("Select a provider and model before updating this message.");
-          const { mode, productMode } = item.configuration;
+          const { mode, productMode, proactiveDelegation } = item.configuration;
           return queue.update(item.itemId, item.version, item.text, {
-            mode, productMode, providerId: selection.providerId, modelId: ModelIdSchema.parse(selection.modelId),
+            mode, productMode, proactiveDelegation, providerId: selection.providerId, modelId: ModelIdSchema.parse(selection.modelId),
           });
         }}
         onRemove={queue.remove}
