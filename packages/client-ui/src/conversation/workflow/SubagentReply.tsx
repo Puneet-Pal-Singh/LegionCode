@@ -1,3 +1,5 @@
+import { cn } from "../../classnames.js";
+import { WORKFLOW_CADENCE, WORKFLOW_RAIL } from "./workflowPresentation.js";
 import { memo } from "react";
 import { ChevronRight, MessageCircle } from "lucide-react";
 import { SubagentMark } from "./SubagentMark.js";
@@ -29,17 +31,17 @@ export const SubagentReply = memo(function SubagentReply({ text, at, truncated }
 export function ParentUpdates({ reports }: { reports: readonly { id: string; createdAt?: string }[] }) {
   if (!reports.length) return null;
   return (
-    <details className="group/updates my-3 text-sm text-zinc-400">
-      <summary className="flex min-h-8 w-fit cursor-pointer list-none items-center gap-2 rounded hover:text-zinc-200 focus-visible:outline-2">
+    <details className="group/updates my-3 text-zinc-400">
+      <summary className={cn(WORKFLOW_CADENCE, "flex w-fit cursor-pointer list-none items-center gap-2.5 rounded hover:text-zinc-100 focus-visible:outline-2")}>
         <SubagentMark name="parent" size={16} />
         1 agent updated
         <ChevronRight aria-hidden size={14} className="group-open/updates:rotate-90" />
       </summary>
-      <ol aria-label="Updates to parent" className="ml-2 border-l border-[var(--lc-color-border)] pl-4">
+      <ol aria-label="Updates to parent" className={cn(WORKFLOW_RAIL, "mt-1 space-y-1")}>
         {reports.map(report => (
-          <li key={report.id} className="flex min-h-8 items-center gap-2"
+          <li key={report.id} className={cn(WORKFLOW_CADENCE, "flex items-center gap-2.5")}
             title={report.createdAt ? new Date(report.createdAt).toLocaleString() : undefined}>
-            <MessageCircle size={15} aria-hidden /> Sent message to parent
+            <MessageCircle size={16} className="shrink-0" aria-hidden /> Sent message to parent
           </li>
         ))}
       </ol>

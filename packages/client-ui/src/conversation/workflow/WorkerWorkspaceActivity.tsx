@@ -1,3 +1,5 @@
+import { cn } from "../../classnames.js";
+import { WORKFLOW_CADENCE, WORKFLOW_RAIL } from "./workflowPresentation.js";
 import { FilePenLine, FileSearch, LoaderCircle, Terminal } from "lucide-react";
 import type { Subagent } from "./SubagentWorkspace.js";
 
@@ -17,10 +19,10 @@ export function WorkspaceActivity({ inspections }: Pick<Subagent["report"], "ins
   return (
     <>
       {Boolean(inspections?.length) && (
-        <ol aria-label="Workspace activity" className="mb-3 space-y-1 border-l border-[var(--lc-color-border)] pl-3 text-xs text-zinc-400">
+        <ol aria-label="Workspace activity" className={cn(WORKFLOW_RAIL, "mb-3 space-y-1 text-zinc-400")}>
           {inspections?.map(item => (
-            <li key={item.id} className="flex items-center gap-2 py-1">
-              {item.state === "running" && <LoaderCircle size={13} aria-hidden className="motion-safe:animate-spin" />}
+            <li key={item.id} className={cn(WORKFLOW_CADENCE, "flex items-center gap-2.5")}>
+              {item.state === "running" && <LoaderCircle size={16} aria-hidden className="shrink-0 motion-safe:animate-spin" />}
               {"checkout" in item && item.checkout === "private"
                 ? item.tool === "request_shell" ? "Private checkout command" : item.tool === "request_edit" ? "Private checkout edit" : "Private checkout verification"
                 : operations[item.tool]}

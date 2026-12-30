@@ -42,13 +42,11 @@ import { createPortal } from "react-dom";
 import { useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
 import { cn } from "../../classnames.js";
 import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
-import { itemDisplayText } from "./workflowPresentation.js";
+import { itemDisplayText, WORKFLOW_CADENCE, WORKFLOW_RAIL } from "./workflowPresentation.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { parseReadFileOutput } from "@legioncode/sdk";
 import { ToolCallInspector, AttachedPullRequest } from "./ToolCallInspector.js";
 import { EditCounts, fileName, InlineEditPreview, ToolResult } from "./WorkflowToolDetails.js";
-
-const WORKFLOW_CADENCE = "min-h-10 py-2 text-[length:var(--lc-text-body)] font-normal leading-6";
 
 function FilePathHint({ anchor, id, path }: {
   anchor: React.RefObject<HTMLSpanElement | null>;
@@ -290,7 +288,7 @@ function ActivityDisclosure({
         ) : null}
       </button>
       {hasChildren && expanded ? (
-        <div className="ml-2 min-w-0 border-l border-zinc-800 pl-4">{children()}</div>
+        <div className={WORKFLOW_RAIL}>{children()}</div>
       ) : null}
     </div>
   );
