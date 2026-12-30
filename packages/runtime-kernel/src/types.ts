@@ -155,6 +155,10 @@ export interface StartTurnResult {
 }
 
 export interface ProviderCallInput {
+  readonly onLocalWorkerMessage?: (receipt: Pick<ObservedDelegation, "delegationId" | "title"> & {
+    childTurnId: string;
+    messageTarget: NonNullable<ObservedDelegation["messageTarget"]>;
+  }) => Promise<void>;
   /** Recheck after asynchronous admission before starting background work. */
   readonly steeringPending?: () => boolean;
   /** Build workers may request scoped edits and parent-selected verification through normal tool policy. */
