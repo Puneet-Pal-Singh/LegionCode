@@ -203,9 +203,8 @@ async function appendSettlement(
     if (terminalEvent) {
       return { status: "terminal_exists", terminalEvent };
     }
-    if (afterConflict.length > 0) {
-      return { status: "history_exists" };
-    }
+    // Only a pre-append history check can intentionally skip settlement.
+    // A nonterminal replay cannot confirm any part of this atomic batch.
     return { status: "append_conflict" };
   }
 
