@@ -4,7 +4,7 @@ import { DesktopLocalDelegation, type LocalDelegationControls } from "./DesktopL
 import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
-import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
+import { desktopDraftPrompt, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
   QuestionDock,
@@ -280,8 +280,18 @@ function SelectedConversation({
     configurationOptions,
     handoff: draftHandoff,
   });
+  const sharePrompt = useMemo(() => {
+    const { input, goal } = draft.value;
+    if (!selectedHarness) return input;
+    try {
+      return desktopDraftPrompt(goal ? "Task goal\n" + goal + "\n\n" + input : input, browserDraft?.entries ?? []);
+    } catch {
+      // The composer validates annotation budgets and reports the exact error on Send.
+      return input;
+    }
+  }, [draft.value.input, draft.value.goal, browserDraft?.entries, selectedHarness]);
   const sharing = useLocalAgentReview({
-    client, thread, selection: agent.selection, admission, prompt: draft.value.input,
+    client, thread, selection: agent.selection, admission, prompt: sharePrompt,
     completed: Boolean(admission && latest?.turnId === admission.turn.id &&
       latest.runtimeAttempt?.runAttemptId === admission.runAttemptId && latest.terminal?.state === "completed" &&
       !latest.recovery && !conversation.hasNewerPages),
@@ -538,10 +548,11 @@ function SelectedConversation({
                 setSendError(null);
                 sideMove?.setMoving(true);
                 const reviewed = sharing.preparePrompt(prompt);
-                if ((sharing.panel || sharing.reviewTargets) && prompt !== draft.value.input)
+                if (sharing.panel && prompt !== sharePrompt)
                   return Promise.resolve(false);
                 if (reviewed !== prompt && draft.outstanding)
-                  draft.outstanding.current = { sent: reviewed, raw: prompt, annotationIds: [] };
+                  draft.outstanding.current = { sent: reviewed, raw: draft.value.input,
+                    annotationIds: draft.outstanding.current?.annotationIds ?? [] };
                 return conversation.submit(reviewed, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,

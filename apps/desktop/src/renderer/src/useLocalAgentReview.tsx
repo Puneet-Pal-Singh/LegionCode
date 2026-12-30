@@ -27,20 +27,20 @@ interface Review {
 type Reviewer = "claude" | "opencode";
 const reviewer = String.raw`(?:Claude(?:\s+Code)?|Open\s*Code)`;
 const recipients = `(${reviewer}(?:\\s*(?:,\\s*(?:and\\s+)?|and\\s+|&\\s*)${reviewer})?)`;
-const ask = new RegExp(String.raw`\b${recipients}\s+(?:(?:to|for|should|will)\s+)?(?:a\s+)?(?:code\s+)?review\b`, "i");
-const by = new RegExp(String.raw`\breview\s+(?:by|from|with|using)\s+${recipients}\b`, "i");
+const ask = new RegExp(String.raw`\b${recipients}\s+(?:(?:to|for|should|will)\s+)?(?:independently\s+)?(?:a\s+)?(?:code\s+)?review\b`, "gi");
+const by = new RegExp(String.raw`\breview\s+(?:by|from|with|using)\s+${recipients}\b`, "gi");
 
 function requestedReviewers(prompt: string): Reviewer[] {
-  const request = ask.exec(prompt) ?? by.exec(prompt);
-  if (!request || /\b(?:not|never|don['’]t|without|avoid|no)\b[^.,;!?\n]*$/i.test(prompt.slice(0, request.index))) {
-    return [];
+  const result = new Set<Reviewer>();
+  for (const pattern of [ask, by]) {
+    for (const match of prompt.matchAll(pattern)) {
+      const names = match[1];
+      if (!names || /\b(?:not|never|don['’]t|without|avoid|no)\b[^.,;!?\n]*$/i.test(prompt.slice(0, match.index))) continue;
+      if (/open/i.test(names)) result.add("opencode");
+      if (/claude/i.test(names)) result.add("claude");
+    }
   }
-  const names = request[1];
-  if (!names) return [];
-  const result: Reviewer[] = [];
-  if (/claude/i.test(names)) result.push("claude");
-  if (/open/i.test(names)) result.push("opencode");
-  return result;
+  return [...result];
 }
 
 function useSavedPatch(client: AppServerClient, turnId?: TurnAdmission["turn"]["id"]) {
