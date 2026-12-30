@@ -85,3 +85,4 @@ export const HarnessCapabilitiesSchema = z
   .readonly();
 export type HarnessCapabilities = z.infer<typeof HarnessCapabilitiesSchema>;
 export * from "./team.js";
+export * from "./review.js";

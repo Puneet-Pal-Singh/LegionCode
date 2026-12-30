@@ -18,28 +18,29 @@ export function createLocalPatchReview(
       binding.workspace.workspaceId !== admission.run.workspaceId)
     throw new Error("Patch reviews require an admitted local repository build");
   const targets = NativeReviewTargetsSchema.parse(userMessage.content.reviewTargets);
-  const focus = new Map<string, string>();
+  const focus = new Map<number, string>();
   const tools: Tools = {
     attempt: runAttemptId,
-    list: () => ({ reviewers: targets.map(({ harness, modelId }) => ({
-      harness, modelId, mode: "read_only", scheduled: focus.has(harness),
+    list: () => ({ reviewers: targets.map(({ harness, modelId }, index) => ({
+      slot: index + 1, harness, modelId, mode: "read_only", scheduled: focus.has(index + 1),
     })) }),
-    schedule(input) {
+    schedule(input): ReturnType<Tools["schedule"]> {
       binding.assertCurrent();
-      const { harness, modelId } = input;
-      if (!targets.some(target => target.harness === harness && target.modelId === modelId))
+      const { slot, harness, modelId } = input;
+      const target = targets[slot - 1];
+      if (!target || target.harness !== harness || target.modelId !== modelId)
         return { status: "rejected", reason: "Choose an exact authorized reviewer from orchestrator_capabilities." };
-      const prior = focus.get(harness);
+      const prior = focus.get(slot);
       if (prior && prior !== input.focus)
         return { status: "rejected", reason: "This reviewer already has a different assignment." };
-      focus.set(harness, input.focus);
-      return { status: "scheduled", harness, modelId, focus: input.focus };
+      focus.set(slot, input.focus);
+      return { status: "scheduled", slot, harness, modelId, focus: input.focus };
     },
   };
   return {
     tools,
     instructions: [
-      "Use orchestrator_capabilities for the authorized reviewers and delegate_task once per target.",
+      "Use orchestrator_capabilities for the authorized reviewers and delegate_task once per slot. Give repeated models distinct review focuses.",
       "Implement the request here. Scheduled reviewers run in parallel on the saved patch when your edits finish.",
       "Finish with your implementation summary. The runtime will attach the real reviews. Never simulate them.",
     ].join(" "),
