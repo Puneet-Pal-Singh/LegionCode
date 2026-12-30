@@ -12,12 +12,12 @@ async function sameWriter(
 ) {
   const { run, turn, runAttemptId } = prior;
   const capture = run.harnessSelection;
-  if (!capture?.selection || run.providerId !== current.run.providerId ||
-      run.userId !== selection.userId || run.workspaceId !== selection.workspaceId ||
-      run.threadId !== selection.threadId || turn.threadId !== run.threadId || turn.runId !== run.id)
+  if (!capture?.selection || run.providerId !== current.run.providerId || run.mode !== current.run.mode ||
+      run.modelId !== selection.modelId || run.permissionProfileId !== selection.policyId ||
+      capture.environmentId !== selection.environmentId)
     return false;
   const transition = planHarnessTransition(run, current.run, "local", "prompt");
-  if (transition === "reject" || transition === "handoff") return false;
+  if (transition !== "reuse") return false;
 
   // The selection captured by the client cannot attest to account rotation.
   const binding = await store.harnessBindings.read({ userId: run.userId, turnId: turn.id, runAttemptId });
@@ -32,7 +32,8 @@ async function sameWriter(
     frozen.workspaceId === selection.workspaceId && frozen.workspaceGrantId === selection.workspaceGrantId &&
     frozen.environmentId === selection.environmentId && frozen.selectionRevision === capture.selectionRevision &&
     frozen.modelId === run.modelId && frozen.modelId === capture.selection.modelId &&
-    frozen.harness === selection.harness &&
+    frozen.policyId === selection.policyId && frozen.policyRevision === selection.policyRevision &&
+    frozen.billingSource === selection.billingSource && frozen.harness === selection.harness &&
     frozen.instanceId === selection.instanceId && frozen.connectionId === selection.connectionId &&
     frozen.authOwnerGeneration === selection.authOwnerGeneration;
 }
@@ -43,7 +44,7 @@ async function completedAnswer(
   let sequence = 0;
   let assistant: string | undefined;
   let answer: string | undefined;
-  let last: LifecycleEvent["type"] | undefined;
+  let last: LifecycleEvent | undefined;
   do {
     signal.throwIfAborted();
     const page = await store.lifecycleEvents.replay({
@@ -53,7 +54,7 @@ async function completedAnswer(
       sequence++;
       if (event.sequence !== sequence || event.turnId !== turn.id || event.threadId !== run.threadId ||
           event.runAttemptId !== runAttemptId || event.producer.kind !== "runtime_kernel" ||
-          event.producer.id !== run.workerId || last === "turn.completed")
+          event.producer.id !== run.workerId || last?.type === "turn.completed")
         throw new Error("Local harness history does not match its canonical attempt");
       if (event.type === "turn.failed" || event.type === "turn.interrupted") return null;
       if (event.type === "item.started" && event.payload.kind === "assistant_message") {
@@ -62,13 +63,39 @@ async function completedAnswer(
       }
       if (event.type === "item.completed" && event.itemId === assistant &&
           typeof event.payload.result.output === "string") answer = event.payload.result.output;
-      if (event.type === "turn.completed" && last !== "run_attempt.succeeded")
+      if (event.type === "turn.completed" && last?.type !== "run_attempt.succeeded")
         throw new Error("Local harness completion has no successful attempt");
-      last = event.type;
+      last = event;
     }
-    if (page.nextSequence === null) return last === "turn.completed" ? answer : undefined;
+    if (page.nextSequence === null) {
+      if (last?.type !== "turn.completed" || !answer) return undefined;
+      const terminal = last.eventId;
+      const receipt = await store.readAttachmentRetirement({ userId: run.userId, turnId: turn.id, runAttemptId });
+      if (receipt.status !== "verified_retirement" ||
+          !receipt.retirements.some(entry => entry.terminalEventId === terminal)) return undefined;
+      return answer;
+    }
     if (!page.events.length || page.nextSequence !== sequence) throw new Error("Invalid local harness history cursor");
   } while (sequence < 10_000);
+  return undefined;
+}
+
+// Prefer complete exchanges. If the newest one alone exceeds the budget,
+// keep the request and conclusion visible without splitting serialized JSON.
+function quotedExchange(user: string, assistant: string, budget: number, newest: boolean) {
+  const encode = (limit: number) => JSON.stringify({
+    user: user.length > limit ? user.slice(0, limit) + "…" : user,
+    assistant: assistant.length > limit ? "…" + assistant.slice(-limit) : assistant,
+  }) + "\n";
+  if (user.length + assistant.length <= budget) {
+    const full = encode(budget);
+    if (Buffer.byteLength(full) <= budget) return full;
+  }
+  if (!newest) return undefined;
+  for (let limit = budget; limit >= 1; limit = Math.floor(limit / 2)) {
+    const excerpt = encode(limit);
+    if (Buffer.byteLength(excerpt) <= budget) return excerpt;
+  }
   return undefined;
 }
 
@@ -77,27 +104,45 @@ async function completedAnswer(
 export async function localHarnessPrompt(
   store: LocalPersistence, current: TurnAdmission, selection: HarnessSelection, prompt: string, signal: AbortSignal,
 ): Promise<string> {
+  signal.throwIfAborted();
+  if (current.userMessage.type !== "user_message" || current.userMessage.content.reviewSource !== undefined)
+    return prompt;
+
   const history: string[] = [];
   const seen = new Set([current.turn.id]);
   let remaining = maxHistoryBytes;
   let parent = current.turn.parentTurnId;
+  let reviewSource: string | undefined;
   while (parent && seen.size <= maxTurns) {
     signal.throwIfAborted();
     if (seen.has(parent)) throw new Error("Circular local harness history");
     seen.add(parent);
     const prior = await store.turnAdmissions.getByTurn(parent);
-    if (!prior || prior.turn.id !== parent || !(await sameWriter(store, prior, current, selection))) break;
+    if (!prior || prior.turn.id !== parent || prior.run.userId !== selection.userId ||
+        prior.run.workspaceId !== selection.workspaceId || prior.run.threadId !== selection.threadId ||
+        prior.turn.threadId !== selection.threadId || prior.turn.runId !== prior.run.id) break;
     const user = prior.userMessage;
     if (user.type !== "user_message" || user.threadId !== selection.threadId ||
         user.turnId !== parent || user.runId !== prior.run.id || typeof user.content.text !== "string") break;
-    const answer = await completedAnswer(store, prior, signal);
     parent = prior.turn.parentTurnId;
+    // Walk through isolated reviewers only to their original lead. Never read their answers.
+    if (user.content.reviewSource !== undefined) {
+      if (prior.run.mode !== "review" || typeof user.content.reviewSource !== "string" ||
+          (reviewSource !== undefined && reviewSource !== user.content.reviewSource)) break;
+      reviewSource = user.content.reviewSource;
+      continue;
+    }
+    if (reviewSource !== undefined && (reviewSource !== prior.turn.id || !user.content.reviewTargets)) break;
+    reviewSource = undefined;
+    if (!(await sameWriter(store, prior, current, selection))) break;
+    const answer = await completedAnswer(store, prior, signal);
     if (answer === null) continue; // Failed or interrupted turns contribute neither side.
-    if (!answer?.trim() || answer.length > remaining) break;
-    const pair = JSON.stringify({ user: user.content.text, assistant: answer }) + "\n";
+    if (!answer?.trim()) break;
+    const pair = quotedExchange(user.content.text, answer, remaining, history.length === 0);
+    if (!pair) break;
     remaining -= Buffer.byteLength(pair);
-    if (remaining < 0) break;
     history.unshift(pair);
+    if (!remaining) break;
   }
   signal.throwIfAborted();
   if (!history.length) return prompt;

@@ -331,6 +331,8 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       });
       if (history.events.length > 0) throw new AppServerOperationError(409, "server_unavailable",
         "Local attempt already has lifecycle history; explicit recovery is required", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
+      // Local openings cannot authorize native resume. A non-null session would
+      // observe existing work instead of delivering this newly admitted prompt.
       const prompt = await localHarnessPrompt(this.options.persistence, execution.admission, selection,
         this.prompt(execution.admission), signal);
       // The admission's platform stream sequence is not a lifecycle sequence.
