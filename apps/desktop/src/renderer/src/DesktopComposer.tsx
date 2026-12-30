@@ -1,3 +1,4 @@
+import { useDevicePatchReview } from "./useDevicePatchReview";
 import type { useDesktopHarnessSelection } from "./useDesktopHarnessSelection";
 import { DesktopBuildReview } from "./DesktopBuildReview";
 import { useDesktopCloudWorkers } from "./useDesktopCloudWorkers";
@@ -86,6 +87,7 @@ export interface DesktopComposerProps {
     delivery?: ComposerDelivery,
     draftImageIds?: readonly string[],
     device?: HarnessNextSelection,
+    reviewers?: HarnessNextSelection[],
   ) => Promise<boolean>;
   canFollowUp?: boolean;
   onStop?: () => Promise<void>;
@@ -384,7 +386,12 @@ function ThreadComposer({
         : "The selected model opens in the CLI. Approve changes in its terminal."
       : "Open Coding agents to check the installed CLI."
     : undefined;
+  const reviews = useDevicePatchReview(
+    build && !busy && threadId && showNativeRoute ? input : "", harnesses,
+    JSON.stringify([workspaceId, grantedAt, threadId, providerRevision, selectedRoute?.providerId, selectedRoute?.modelId, input]),
+  );
   const unavailable =
+    (reviews.blocked ? "Confirm the reviewers before sending." : undefined) ??
     (devicePair ? undefined : localExecutionNotice) ??
     submissionUnavailableReason ??
     (modelPicker.saving ? "Saving the selected provider and model…" : undefined) ??
@@ -454,6 +461,7 @@ function ThreadComposer({
         delivery,
         attachments?.imageAttachments.map((item) => item.id),
         device,
+        reviews.targets,
       );
       if (accepted) {
         if (outstanding) outstanding.current = null;
@@ -490,6 +498,7 @@ function ThreadComposer({
           onOpen={!externalAgent && modelPicker.error ? onConnectProvider : undefined}
         />
       ) : null}
+      {reviews.panel}
       {buildReview && !localChoice && viewActive && !isHidden && scopeReady && showNativeRoute &&
         !busy && !submitting && !deliveryPending && !submissionUnavailableReason &&
         (buildReview.retry || (!pendingConfiguration && !input && !goal && !selection && !contextAction &&

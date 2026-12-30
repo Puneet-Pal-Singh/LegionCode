@@ -582,7 +582,7 @@ function SelectedConversation({
                   if (!confirmed) throw new Error("Waiting for the local chat to accept the Cloud report.");
                 } : undefined}
               submissionUnavailableReason={unavailableReason ?? (sharing.blocked ? "Confirm what to share before sending." : undefined)}
-              onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds, device) => {
+              onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds, device, reviewers) => {
                 if (unavailableReason || agent.state !== "ready" || sharing.blocked) return Promise.resolve(false);
                 if (device && (!cloud?.workspaceId || thread.parentThreadId || sideMove || delivery ||
                     agent.selection.selection || !localPeer || !childChatRequest(prompt))) return Promise.resolve(false);
@@ -626,7 +626,7 @@ function SelectedConversation({
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
                   selection: device ?? agent.selection.selection,
-                }, images, sideMove?.source, draftImageIds, undefined, sharing.reviewTargets).catch((error: unknown) => {
+                }, images, sideMove?.source, draftImageIds, undefined, reviewers ?? sharing.reviewTargets).catch((error: unknown) => {
                   // The welcome composer unmounts on send. Keep a rejection with its thread.
                   setSendError(error instanceof Error ? error.message : "Could not send the message.");
                   return false;
