@@ -134,7 +134,7 @@ export class LocalTurnAdmissions {
           !isDeepStrictEqual(child.userMessage.content.configuration, { mode: "plan", productMode: "ask_always" }) ||
           child.userMessage.content.reviewSource !== parentTurnId)
         throw new EventStoreError("idempotency_conflict", "Review is outside its parent admission");
-      const key = createHash("sha256").update(JSON.stringify([parent.runAttemptId, route.harness])).digest("hex");
+      const key = reviewKey(parent.runAttemptId, route.harness);
       if (child.run.threadId !== "thr_" + key || child.clientRequestId !== "review-" + key)
         throw new EventStoreError("idempotency_conflict", "Review identity changed");
       const previous = this.findRow(child.run.threadId, child.clientRequestId);
@@ -509,6 +509,14 @@ export class LocalTurnAdmissions {
     if (row && (row.thread_id !== event.threadId || row.run_attempt_id !== event.runAttemptId)) {
       throw new EventStoreError("corrupt_event_stream", "Lifecycle envelope does not match the admitted Thread and Run Attempt");
     }
+    if (event.type === "delegation.observed" && event.payload.reviewChild) {
+      const child = event.payload.reviewChild;
+      const key = reviewKey(event.runAttemptId, event.payload.provider);
+      const saved = this.findRow("thr_" + key, "review-" + key);
+      if (!row || !saved || saved.thread_id !== child.threadId || saved.turn_id !== child.turnId ||
+          saved.run_id !== child.runId || saved.run_attempt_id !== child.runAttemptId)
+        throw new EventStoreError("corrupt_event_stream", "Review receipt does not match the admitted child attempt");
+    }
     if (event.type === "run_attempt.started" &&
         (event.payload.executionCapability === "folder_read_only") !== Boolean(row && this.readFolderAnchor(event.turnId)))
       throw new EventStoreError("corrupt_event_stream", "Folder opening event does not match its original admission");
@@ -603,6 +611,10 @@ export class LocalTurnAdmissions {
       return Object.freeze(reference);
     } catch { throw corrupt("Stored credential reference does not match its canonical Native admission"); }
   }
+}
+
+function reviewKey(attempt: TurnAdmission["runAttemptId"], provider: string): string {
+  return createHash("sha256").update(JSON.stringify([attempt, provider])).digest("hex");
 }
 
 function nativeSelectionReceiptKey(row: AdmissionRow): string {
