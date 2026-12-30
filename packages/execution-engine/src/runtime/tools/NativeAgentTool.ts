@@ -12,7 +12,16 @@ const target = z.object({ target: z.string().trim().min(1).max(160) }).strict();
 const message = target.extend({ message: z.string().trim().min(1).max(2048) });
 
 // Kept separate from generic agent controls: these require an admitted review plan.
+const reviewTask = z.object({ taskId: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 export const reviewTools = {
+  task_status: {
+    description: "Check an authorized review task by taskId. Scheduled tasks start only after your edits finish.",
+    parameters: reviewTask,
+  },
+  task_cancel: {
+    description: "Cancel one named review for this build when the user asks to stop it. Other reviewers are unaffected.",
+    parameters: reviewTask,
+  },
   orchestrator_capabilities: {
     description: "List the user-authorized harnesses and exact models for this build’s read-only reviews.",
     parameters: z.object({}).strict(),

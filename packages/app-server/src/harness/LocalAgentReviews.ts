@@ -15,6 +15,7 @@ export type ReviewOrigin = {
 /** A single submission authorizes at most one read-only turn per destination.
  * Model tool calls can refine the focus, never expand the approved recipient list. */
 export class LocalAgentReviews {
+  private readonly cancelled = new Set<string>();
   private readonly focus = new Map<string, string>();
 
   constructor(private readonly targets: readonly Destination[]) {}
@@ -24,9 +25,22 @@ export class LocalAgentReviews {
     return { harness, modelId } as const;
   });
 
+  readonly status = async (input: { harness: string; modelId: string }) => {
+    if (!this.targets.some(({ selection }) => selection.harness === input.harness && selection.modelId === input.modelId))
+      return { status: "unknown" };
+    return { status: this.cancelled.has(input.harness) ? "cancelled" : "scheduled" };
+  };
+
+  readonly cancel = async (input: { harness: string; modelId: string }) => {
+    if ((await this.status(input)).status === "unknown") return { status: "unknown" };
+    this.cancelled.add(input.harness);
+    return { status: "cancelled" };
+  };
+
   readonly request = async (input: { harness: "opencode" | "claude"; modelId: string; focus: string }) => {
     if (!this.targets.some(({ selection }) => selection.harness === input.harness &&
-        selection.modelId === input.modelId) || this.focus.has(input.harness))
+        selection.modelId === input.modelId) || this.cancelled.has(input.harness) ||
+        (this.focus.has(input.harness) && this.focus.get(input.harness) !== input.focus))
       throw new Error("The requested review is outside the approved scope");
     this.focus.set(input.harness, input.focus);
   };
@@ -52,7 +66,7 @@ export class LocalAgentReviews {
     const scope = { environmentId, workspaceId, threadId, sessionId: threadId };
     let revision = selection.selectionRevision;
     let parent = lead;
-    const tasks = this.targets.map(({ selection: target, generation }) => {
+    const tasks = this.targets.filter(({ selection }) => !this.cancelled.has(selection.harness)).map(({ selection: target, generation }) => {
       // Never send the original conversation or its browser attachments to a reviewer.
       const focus = this.focus.get(target.harness);
       const prompt = [

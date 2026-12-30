@@ -976,7 +976,12 @@ export class RuntimeKernel {
         toolResults.push({ toolCallId, output });
         continue;
       }
-      if (isAgentTool(step.content.toolName)) {
+      // Hosted team tools also own task_status. Only an admitted local review
+      // can route these controls to the native lead instead of its tool worker.
+      const reviewControl = step.content.toolName === "orchestrator_capabilities" ||
+        step.content.toolName === "delegate_task" || (this.dependencies.reviewSettledPatch !== undefined &&
+          (step.content.toolName === "task_status" || step.content.toolName === "task_cancel"));
+      if (reviewControl || isAgentTool(step.content.toolName)) {
         const { provider } = this.requireNativePorts();
         if (!provider.spawnAgents) {
           throw new RuntimeKernelError("tool_policy_denied", "Provider delegation is unavailable.");
@@ -988,8 +993,6 @@ export class RuntimeKernel {
           } });
           continue;
         }
-        const reviewControl = step.content.toolName === "orchestrator_capabilities" ||
-          step.content.toolName === "delegate_task";
         if (reviewControl) {
           if (!this.dependencies.reviewSettledPatch || !prepared.artifacts)
             throw new RuntimeKernelError("tool_policy_denied", "No saved-patch review on this attempt.");

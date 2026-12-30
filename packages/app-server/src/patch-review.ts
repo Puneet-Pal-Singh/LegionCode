@@ -53,7 +53,8 @@ function reviewerIdentity(attempt: string, target: HarnessNextSelection, session
 // One durable task owns cancellation, but each reviewer has its own provider
 // session and terminal evidence. No chat history or sibling output is shared.
 export function orchestratePatchReview(
-  run: DeviceChatRunner, targets: readonly HarnessNextSelection[], focus: ReadonlyMap<string, string>,
+  run: DeviceChatRunner, tasks: readonly { target: HarnessNextSelection; controller: AbortController }[],
+  focus: ReadonlyMap<string, string>,
   binding: LocalWorkspaceExecutionBinding, admission: TurnAdmission, children: ReviewChildren,
 ): PatchReview {
   const attempt = admission.runAttemptId;
@@ -75,9 +76,9 @@ export function orchestratePatchReview(
       JSON.stringify({ patch: diff.patch.slice(0, patchLimit) }),
     ].join("\n");
 
-    async function review(target: HarnessNextSelection) {
+    async function review({ target, controller }: typeof tasks[number]) {
       const heading = "**" + reviewerLabel(target) + "**\n\n";
-      const controller = new AbortController();
+      if (controller.signal.aborted) return heading + "Review cancelled before launch.";
       const signal = AbortSignal.any([parentSignal, controller.signal]);
       const topic = focus.get(target.harness) ?? "general";
       signal.throwIfAborted();
@@ -130,7 +131,7 @@ export function orchestratePatchReview(
 
     // A persistence failure must not release the workspace while a sibling
     // still owns a process. Ordinary provider failures are reported separately.
-    const settled = await Promise.allSettled(targets.map(review));
+    const settled = await Promise.allSettled(tasks.map(review));
     parentSignal.throwIfAborted();
     binding.assertCurrent();
     const results = settled.map(result => {

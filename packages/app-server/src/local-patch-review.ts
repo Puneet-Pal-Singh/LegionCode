@@ -1,4 +1,4 @@
-import type { ReviewChildren } from "./review-child.js";
+import { reviewTaskId, type ReviewChildren } from "./review-child.js";
 import type { createLocalNativeProviderPorts } from "@legioncode/execution-engine/runtime/desktop/LocalNativeProviderPorts";
 import type { TurnAdmission } from "@repo/platform-protocol";
 import type { DeviceChatRunner } from "./device-chat.js";
@@ -20,21 +20,34 @@ export function createLocalPatchReview(
     throw new Error("Patch reviews require an admitted local repository build");
   const targets = NativeReviewTargetsSchema.parse(userMessage.content.reviewTargets);
   const focus = new Map<string, string>();
+  const controls = targets.map(target => ({
+    target, taskId: reviewTaskId(admission, target), controller: new AbortController(),
+  }));
   const tools: Tools = {
     attempt: runAttemptId,
-    list: () => ({ reviewers: targets.map(({ harness, modelId }) => ({
-      harness, modelId, mode: "read_only", scheduled: focus.has(harness),
+    list: () => ({ reviewers: controls.map(({ target, taskId, controller }) => ({
+      harness: target.harness, modelId: target.modelId, taskId, mode: "read_only",
+      status: controller.signal.aborted ? "cancelled" : "scheduled",
     })) }),
+    control(action, taskId): ReturnType<Tools["control"]> {
+      binding.assertCurrent();
+      const task = controls.find(entry => entry.taskId === taskId);
+      if (!task) return { status: "unknown" };
+      if (action === "task_cancel") task.controller.abort();
+      return { taskId, status: task.controller.signal.aborted ? "cancelled" : "scheduled" };
+    },
     schedule(input): ReturnType<Tools["schedule"]> {
       binding.assertCurrent();
       const { harness, modelId } = input;
-      if (!targets.some(target => target.harness === harness && target.modelId === modelId))
+      const task = controls.find(({ target }) => target.harness === harness && target.modelId === modelId);
+      if (!task)
         return { status: "rejected", reason: "Choose an exact authorized reviewer from orchestrator_capabilities." };
+      if (task.controller.signal.aborted) return { taskId: task.taskId, status: "cancelled" };
       const prior = focus.get(harness);
       if (prior && prior !== input.focus)
         return { status: "rejected", reason: "This reviewer already has a different assignment." };
       focus.set(harness, input.focus);
-      return { status: "scheduled", harness, modelId, focus: input.focus };
+      return { status: "scheduled", taskId: task.taskId, harness, modelId, focus: input.focus };
     },
   };
   return {
@@ -44,6 +57,6 @@ export function createLocalPatchReview(
       "Implement the request here. Scheduled reviewers run in parallel on the saved patch when your edits finish.",
       "Finish with your implementation summary. The runtime will attach the real reviews. Never simulate them.",
     ].join(" "),
-    dispatch: orchestratePatchReview(run, targets, focus, binding, admission, children),
+    dispatch: orchestratePatchReview(run, controls, focus, binding, admission, children),
   };
 }

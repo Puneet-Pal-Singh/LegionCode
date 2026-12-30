@@ -250,6 +250,7 @@ export class KernelAgenticProvider implements ProviderPort {
       patchReview?: {
         attempt: ProviderCallInput["runAttemptId"];
         list(): ToolResult["output"];
+        control(action: "task_status" | "task_cancel", taskId: string): ToolResult["output"];
         schedule(input: ReturnType<typeof reviewTools.delegate_task.parameters.parse>): ToolResult["output"];
       };
       childResultInference?: {
@@ -515,12 +516,17 @@ export class KernelAgenticProvider implements ProviderPort {
     call: ToolCallItemContent,
     observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
   ): Promise<ToolResult["output"]> {
-    if (call.toolName === "orchestrator_capabilities" || call.toolName === "delegate_task") {
+    if (call.toolName === "orchestrator_capabilities" || call.toolName === "delegate_task" ||
+        (this.options.patchReview && (call.toolName === "task_status" || call.toolName === "task_cancel"))) {
       const reviews = this.options.patchReview;
       if (!reviews || reviews.attempt !== input.runAttemptId)
         throw new RuntimeKernelError("tool_policy_denied", "No review targets for this attempt.");
       input.signal?.throwIfAborted();
       if (call.toolName === "orchestrator_capabilities") return reviews.list();
+      if (call.toolName === "task_status" || call.toolName === "task_cancel") {
+        const { taskId } = reviewTools[call.toolName].parameters.parse(call.input);
+        return reviews.control(call.toolName, taskId);
+      }
       return reviews.schedule(reviewTools.delegate_task.parameters.parse(call.input));
     }
     if (call.toolName === "review_worker_edit" && this.edits.hasProposals) {
@@ -892,7 +898,8 @@ export class KernelAgenticProvider implements ProviderPort {
         if (call.toolName === "wait_agent" && schedule) {
           return !offered?.wait_agent || toolCalls.length !== 1 || Object.keys(call.args).length > 0;
         }
-        if (call.toolName === "orchestrator_capabilities" || call.toolName === "delegate_task")
+        if (call.toolName === "orchestrator_capabilities" || call.toolName === "delegate_task" ||
+        (this.options.patchReview && (call.toolName === "task_status" || call.toolName === "task_cancel")))
           return !this.options.patchReview || !offered?.[call.toolName] ||
             !reviewTools[call.toolName].parameters.safeParse(call.args).success;
         if (call.toolName === "spawn_agents" || !isAgentTool(call.toolName)) return false;
