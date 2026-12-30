@@ -111,7 +111,7 @@ export function completionRows(
     }
     const plugin = skill.source === "Plugin" ? skill.plugin : undefined;
     const short = plugin ? skill.name.split(":").at(-1)! : skill.name;
-    const qualified = plugin ? plugin + ":" + short : short;
+    const qualified = skill.source === "Account" ? skill.reference!.slice(1) : plugin ? plugin + ":" + short : short;
     const pluginTitle = skill.pluginTitle ?? plugin;
     const title = skill.displayName ?? short;
     add({
