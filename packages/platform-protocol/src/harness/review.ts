@@ -43,7 +43,13 @@ export function requestedReviews(input: string): ReviewRequest[] {
     const line = sentence.trim().replace(/\s+/g, " ");
     if (/["“”‘\x60]|(?:^|\s)'|\?|\b(?:never|not|no|don['’]t|without|instead|unless|if|maybe|when|would|could|might|should|prompt)\b/.test(line)) continue;
     if (!/^(?:(?:please|then|also) )*(?:build|implement|fix|update|write|create|ask|have|use|let|review) /.test(line)) continue;
-    for (const clause of line.split(/(?:, ?(?:and )?| (?:and|then) )(?=(?:(?:then|please|also) )*(?:ask|have|review|use|let) )/)) {
+    // In "use Codex to implement then Claude and OpenCode to review",
+    // the second clause inherits the verb, never the implementation target.
+    const coordinated = line.replace(
+      /^((?:(?:please|then|also) )*(?:(?:use|ask|have|let) (?:codex|claude(?: code)?|opencode|byok)(?: [a-z0-9._/-]+){0,5} (?:to )?)?(?:build|implement|fix|update|write|create)\b[^,]*?),? then (?=(?:claude|open ?code|codex)\b.+? (?:to )?(?:independently )?review\b)/,
+      "$1 then ask ",
+    );
+    for (const clause of coordinated.split(/(?:, ?(?:and )?| (?:and|then) )(?=(?:(?:then|please|also) )*(?:ask|have|review|use|let) )/)) {
       const list = reviewerList(clause);
       if (!list) continue;
       for (const item of list.split(/,\s*(?:and\s+)?|\s+(?:and|&)\s+/)) {
