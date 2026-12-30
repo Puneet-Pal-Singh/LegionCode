@@ -8,6 +8,7 @@ import type {
   TurnId,
   WorkspaceId,
 } from "@repo/platform-protocol";
+import { buildHostedWorkerSettlement, type ReadWorkerResults } from "./HostedWorkerSettlement";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 
 export interface RuntimeLifecycleSettlementIdentity {
@@ -117,24 +118,23 @@ interface EmptySettlement extends SettlementTarget {
     | { readonly type: "interrupted"; readonly reason: string };
 }
 
-/** The Stop owner holds the run lock and has verified the exact admission
- * fence. A startup failure alone never authorizes closing started work. */
-export async function settleFencedNativeStop(input: SettlementTarget & {
-  readonly reason: string;
+/** The run lock and admission fence are prerequisites. Owner loss alone
+ * authorizes settlement only for an observed Native worker attempt. */
+export async function settleFencedNativeLifecycle(input: SettlementTarget & {
+  readonly stopReason?: string;
+  readonly readResults: ReadWorkerResults;
 }): Promise<RuntimeLifecycleSettlementResult> {
   const history = await readLifecycleHistory(input.store, input.identity.turnId);
   const terminalEvent = history.find(isTerminalEvent);
   if (terminalEvent) return { status: "terminal_exists", terminalEvent };
-  if (!history.length) {
+  if (!input.stopReason && !history.some(event => event.type === "delegation.observed"))
+    return { status: "history_exists" };
+  if (!history.length && input.stopReason) {
     return appendEmptySettlement({
-      ...input, outcome: { type: "interrupted", reason: input.reason },
+      ...input, outcome: { type: "interrupted", reason: input.stopReason },
     });
   }
-  const events = await RuntimeLifecycleCoordinator.buildFencedNativeInterruption({
-    ...input.identity,
-    producerId: "runtime-kernel-native",
-    clock: { now: () => new Date().toISOString() },
-  }, history, input.reason);
+  const events = await buildHostedWorkerSettlement(input.identity, history, input.readResults, input.stopReason);
   return appendSettlement(input, events);
 }
 

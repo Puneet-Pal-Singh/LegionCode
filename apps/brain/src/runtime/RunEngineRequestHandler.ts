@@ -95,7 +95,7 @@ import {
   InMemoryRunInterruptRegistry,
   type RunInterruptRegistry,
 } from "./RunInterruptRegistry";
-import { settleEmptyRuntimeLifecycle, settleFencedNativeStop, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
+import { settleEmptyRuntimeLifecycle, settleFencedNativeLifecycle, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
 import { acknowledgePersistedNativeStop } from "./PersistedNativeStop";
 import {
   InMemoryRunContextCompactionRegistry,
@@ -228,6 +228,7 @@ function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmi
 
 export class RunEngineRequestHandler {
   private readonly lifecycleStore: LifecycleEventStore;
+  private readonly durableStore: LifecycleEventStore;
   private readonly turnToRunMap = new Map<string, string>();
   private readonly turnRuntimeIdentities = new Map<
     string,
@@ -252,9 +253,8 @@ export class RunEngineRequestHandler {
     private readonly dependencies: RunEngineRequestHandlerDependencies = {},
   ) {
     // Interleaved reads and execution in this run share commit notifications.
-    this.lifecycleStore = withLiveLifecycleReads(
-      dependencies.lifecycleEventStore ?? new BrainLifecycleEventStore(env),
-    );
+    this.durableStore = dependencies.lifecycleEventStore ?? new BrainLifecycleEventStore(env);
+    this.lifecycleStore = withLiveLifecycleReads(this.durableStore);
     this.interruptRegistry =
       dependencies.interruptRegistry ?? new InMemoryRunInterruptRegistry();
     this.approvalResolutionRegistry =
@@ -284,6 +284,12 @@ export class RunEngineRequestHandler {
     } catch {
       console.warn("[run/runtime] Failed to record execution diagnostic");
     }
+  }
+
+  private readWorkerResults(admission: TurnAdmissionRecord, claimId?: string) {
+    if (!(this.durableStore instanceof BrainLifecycleEventStore))
+      throw new Error("Missing hosted worker recovery store");
+    return this.durableStore.readFencedWorkerResults(admission, claimId);
   }
 
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
@@ -576,10 +582,11 @@ export class RunEngineRequestHandler {
           runId: current.runId, threadId: current.threadId, turnId: current.turnId, runAttemptId: current.runAttemptId,
         })),
       interruptFenced: async () => {
-        const result = await settleFencedNativeStop({
+        const result = await settleFencedNativeLifecycle({
           store,
           identity: settlementIdentity(durableIdentity),
-          reason: payload.reason,
+          stopReason: payload.reason,
+          readResults: () => this.readWorkerResults(admission),
         });
         return "terminalEvent" in result ? result.terminalEvent : undefined;
       },
