@@ -1,5 +1,6 @@
 import {
   EventStoreError,
+  WorkerParentSchema, transitionWorkerDelivery, type WorkerDeliveryStore,
   LifecycleReplayPage,
   createStableEventFingerprint,
   type LifecycleEventStore,
@@ -61,6 +62,19 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
     private readonly options: { validateAdmission?: boolean } = {},
   ) {}
 
+  readonly workerDelivery: WorkerDeliveryStore = (value, command) => this.client.transaction(async tx => {
+    const parent = WorkerParentSchema.parse(value);
+    await lockCanonicalLifecycleTurn(tx, parent.turnId);
+    const owner = await tx.query(`SELECT a.turn_id FROM canonical_turn_admissions a
+      JOIN sessions s ON s.id=a.session_id AND s.current_turn_id=a.turn_id AND s.active_run_id=a.run_id
+      WHERE a.turn_id=$1 AND a.run_attempt_id=$2 AND a.run_id=$3 AND a.thread_id=$4
+      AND s.user_id=$5 AND s.workspace_id=$6 AND a.admission_state='admitted'
+      AND a.execution_state='running' FOR UPDATE OF s, a`,
+      [parent.turnId, parent.runAttemptId, parent.runId, parent.threadId, parent.userId, parent.workspaceId]);
+    if (!owner.rows.length) throw new Error("Worker parent is no longer active");
+    return updateDelivery(tx, parent.turnId, parent.runAttemptId, command);
+  });
+
   async append(event: LifecycleEvent): Promise<LifecycleEvent> {
     return (await this.appendBatch([event]))[0] as LifecycleEvent;
   }
@@ -90,6 +104,7 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
             await projectAssistantMessageDelta(tx, appended, admission);
           }
           if (isTerminalLifecycleEventType(appended.type)) {
+            await updateDelivery(tx, appended.turnId, appended.runAttemptId, null);
             const settledCurrent = await projectTerminalStatus(tx, appended, admission);
             await projectUndeliveredThreadInputs(tx, appended, admission, settledCurrent);
           }
@@ -460,6 +475,19 @@ async function appendOne(
   const saved = readEvent(row);
   insertedTails.set(event.turnId, saved);
   return saved;
+}
+
+async function updateDelivery(tx: SqlClient, turn: string, attempt: string, command: Parameters<WorkerDeliveryStore>[1] | null) {
+  const { rows } = await tx.query(`SELECT entries FROM private_worker_deliveries
+    WHERE turn_id=$1 AND run_attempt_id=$2 FOR UPDATE`, [turn, attempt]);
+  const { entries, messages } = transitionWorkerDelivery(rows[0]?.entries ?? [], command);
+  if (entries.length) {
+    const args = [turn, attempt, JSON.stringify(entries)];
+    await tx.query(rows.length
+      ? "UPDATE private_worker_deliveries SET entries=$3::jsonb WHERE turn_id=$1 AND run_attempt_id=$2"
+      : "INSERT INTO private_worker_deliveries(turn_id,run_attempt_id,entries) VALUES ($1,$2,$3::jsonb)", args);
+  }
+  return messages;
 }
 
 /** Acquire before session and admission row locks for this turn. */
