@@ -153,6 +153,8 @@ export class LocalHarnessComposition {
     this.turnService = new LocalTurnService<DriverBinding>({
       persistence, threads: this.threadService, workspace: this.workspaceService, leases: this.leases,
       harnessOperations: this.harnessOperations,
+      writerHost: owners.worktreeSource && owners.managedWorktreeRoot
+        ? { worktreeSource: owners.worktreeSource, directory: owners.managedWorktreeRoot } : undefined,
       settleExecution: async (admission, selection) => {
         await settleLocalHarnessAttachment({
           admission, persistence: this.persistence, leases: this.leases,
@@ -583,7 +585,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
     const catalog = new LocalAgentCatalog(context, host, verifyBinary, versions, discoverOpenCodeFreeModels);
     return {
       operations: catalog,
-      async resolveBinding({ selection, thread, grant }) {
+      async resolveBinding({ selection, thread, grant, isolatedParent }) {
         const { instanceId, connectionId, modelId } = selection;
         const { environmentId } = context;
         const { workspaceId, userId } = thread;
@@ -685,7 +687,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
             boundary = await createLocalSingleProcessHost({
               harness, workspaceRoot: grant.path, instanceDirectory, journalDirectory,
               ...(harness === "claude" && command.resumeSession ? { claudeResumeId: command.resumeSession.externalSessionId } : {}),
-              writable, executable: binary.path, publicZen: connectionId === publicZenConnection,
+              writable: writable && !isolatedParent, executable: binary.path, publicZen: connectionId === publicZenConnection,
             });
             return { ...env, instanceDirectory, journalDirectory, launchPolicy: boundary.launchPolicy };
           },
