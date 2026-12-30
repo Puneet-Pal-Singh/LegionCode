@@ -147,8 +147,17 @@ export class LocalChildResults {
       if (!scope) return;
       this.write(() => {
         const owner = root ?? (binding && this.requireRoot(binding));
-        if (owner && this.graph.evict(owner.root, scope, this.requireGraphWorkerId(scope)) && root)
-          this.inputs.disposeChildResultsWithin(scope, root.seal === "stopped" ? "root_stopped" : "spawn_unavailable");
+        if (!owner) return;
+        const evicted = this.graph.evict(owner.root, scope, this.requireGraphWorkerId(scope));
+        if (!root || (!evicted && !this.graph.isEvicted(turnId))) return;
+
+        const stopped = root.seal === "stopped";
+        const abandoned = this.abandonPreparedProviderRequest(
+          { root: root.root, rootEpoch: root.rootEpoch }, stopped ? "root_stopped" : "parent_terminal",
+        );
+        // A previous eviction may have cancelled pending results but left prepared claims.
+        if (abandoned && !evicted) this.graph.advance(turnId);
+        if (evicted) this.inputs.disposeChildResultsWithin(scope, stopped ? "root_stopped" : "spawn_unavailable");
       });
     });
   }
@@ -949,18 +958,19 @@ export class LocalChildResults {
     }
   }
 
-  private abandonPreparedProviderRequest(scope: RootInput, disposition: "root_stopped" | "parent_terminal") {
-    // Terminal append only disposes an owned receipt. A claim with no active
+  private abandonPreparedProviderRequest(scope: RootInput, disposition: "root_stopped" | "parent_terminal"): boolean {
+    // Recovery or terminal append only disposes an owned receipt. A claim with no active
     // pointer stays untouched for the existing orphan checks.
     const requestId = disposition === "root_stopped"
       ? this.activeProviderRequest(scope)
       : activeChildProviderRequest(this.database, scope);
-    if (requestId === null) return;
+    if (requestId === null) return false;
     const receipt = readChildProviderReceipt(this.database, scope, requestId);
-    if (receipt?.state !== "prepared") return;
+    if (receipt?.state !== "prepared") return false;
     const claims = this.readProviderClaims(receipt).map(({ input }) => input);
     this.inputs.abandonChildResultsWithin(claims, childProviderReceiptKey(scope, requestId), disposition);
     writeChildProviderReceipt(this.database, { ...receipt, state: "abandoned" }, false);
+    return true;
   }
 
   private activeProviderRequest(scope: RootInput): string | null {
