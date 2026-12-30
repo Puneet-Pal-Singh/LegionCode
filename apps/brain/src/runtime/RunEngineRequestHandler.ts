@@ -293,7 +293,7 @@ export class RunEngineRequestHandler {
   }
 
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
-  async reconcileRuntimeClaims(): Promise<void> {
+  async reconcileRuntimeClaims(replayTurnId?: TurnId): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
@@ -302,18 +302,41 @@ export class RunEngineRequestHandler {
       // for a previous turn sharing its run ID. Revisit it on the next wake.
       if (this.withExecutionLock.hasQueuedOrActiveRun(identity.runId)) continue;
       await this.withExecutionLock(identity.runId, async () => {
-        if (this.interruptRegistry.hasActiveOwner(identity.turnId)) return;
+        if (this.interruptRegistry.hasActiveOwner(identity.turnId) ||
+            this.approvalResolutionRegistry.has(identity.turnId) ||
+            this.nativeTurnOwners.has(identity.turnId)) return;
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
-        if (!sameRuntimeAdmission(identity, admission) || admission.executionState !== "running") return;
-        // An exact claim CAS is the only authority to mark lost ownership.
-        // Provider/tool/lease obligations remain unknown and unreleased.
-        const fenced = await withTurnAdmissionRepository(this.env, repository =>
-          repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
-        if (!fenced) return;
-        await this.recordRuntimeFailure(identity, "reconciliation", "owner_missing");
-        if (!identity.preparing) return;
-        // Only new attempts carry this durable pre-runtime marker. Older
-        // claims and any attempt already handed to the runtime stay fenced.
+        if (!sameRuntimeAdmission(identity, admission) || admission.harnessSelection?.selection != null) return;
+        if (admission.executionState === "running") {
+          // An expired lease or a missing registry entry cannot authorize
+          // takeover. Fence the exact claim and leave physical closure unknown.
+          const fenced = await withTurnAdmissionRepository(this.env, repository =>
+            repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
+          if (!fenced) return;
+          await this.recordRuntimeFailure(identity, "reconciliation", "owner_missing");
+        } else if (admission.executionState !== "recovery_required" || identity.preparing) return;
+
+        if (!identity.preparing) {
+          // A Stop may itself have woken this DO. Let its handler persist the
+          // command before classifying owner loss on an authorized replay.
+          if (!identity.pendingInterruptReason && replayTurnId !== identity.turnId) return;
+          try {
+            const result = await settleFencedNativeLifecycle({
+              store: this.lifecycleStore,
+              identity: settlementIdentity(identity),
+              stopReason: identity.pendingInterruptReason,
+              readResults: () => this.readWorkerResults(admission, claimId),
+              stillCurrent: () => this.turnRuntimeIdentities.get(identity.turnId) === identity,
+            });
+            if (result.status === "append_conflict") throw new Error("Worker settlement not confirmed");
+          } catch {
+            // Keep replay and Stop available. Retry from durable history on the
+            // next read, including after an ambiguous append or interrupted wake.
+            console.warn("[run/runtime] Fenced worker settlement unresolved");
+          }
+          return;
+        }
+        // Preparation never handed the claim to the runtime.
         await settleEmptyRuntimeLifecycle({
           store: this.lifecycleStore,
           identity: settlementIdentity(identity),
@@ -334,6 +357,7 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, input.message, 400);
     }
 
+    await this.reconcileRuntimeClaims(input.value.turnId);
     const replay = await this.lifecycleStore.replay({
       ...input.value,
       endAtTail: true,

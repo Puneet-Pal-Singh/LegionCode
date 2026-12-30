@@ -123,6 +123,7 @@ interface EmptySettlement extends SettlementTarget {
 export async function settleFencedNativeLifecycle(input: SettlementTarget & {
   readonly stopReason?: string;
   readonly readResults: ReadWorkerResults;
+  readonly stillCurrent?: () => boolean;
 }): Promise<RuntimeLifecycleSettlementResult> {
   const history = await readLifecycleHistory(input.store, input.identity.turnId);
   const terminalEvent = history.find(isTerminalEvent);
@@ -135,6 +136,8 @@ export async function settleFencedNativeLifecycle(input: SettlementTarget & {
     });
   }
   const events = await buildHostedWorkerSettlement(input.identity, history, input.readResults, input.stopReason);
+  // Stop can replace the durable identity while replay or result reads await I/O.
+  if (input.stillCurrent && !input.stillCurrent()) return { status: "append_conflict" };
   return appendSettlement(input, events);
 }
 
