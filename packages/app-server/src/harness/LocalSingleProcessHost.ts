@@ -1,23 +1,51 @@
-import { execFile } from "node:child_process";
+import {
+  execFile,
+  type ChildProcessWithoutNullStreams,
+} from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import {
-  HarnessHostError,
-  ProcessSupervisor,
-  type HarnessLaunchPolicy,
-  type SupervisedProcess,
-} from "@repo/harness-core/server";
 import { observeCodex } from "./LocalSingleProcessCodex.js";
 import { openProviderEgress } from "./LocalSingleProcessEgress.js";
 import {
   bindScope,
   launchEnvironment,
   pinLaunch,
-  requireLaunch,
+  type RequireLaunch,
+  type LaunchDependencies,
   sandbox,
   sandboxArguments,
   type LocalScope,
 } from "./LocalSingleProcessPolicy.js";
+
+interface LaunchRequest {
+  processGeneration: string;
+  executable: string;
+  cwd: string;
+  args: readonly string[];
+  env: Readonly<Record<string, string>>;
+  uid?: number;
+  gid?: number;
+}
+
+type LocalProcess = Parameters<typeof observeCodex>[0] & {
+  processGeneration: string;
+  child?: ChildProcessWithoutNullStreams;
+  nativePid: number | undefined;
+  ready: Promise<void>;
+  exited: Promise<
+    | { kind: "exited"; code: number | null; signal: NodeJS.Signals | null }
+    | { kind: "spawn_failed" }
+  >;
+  awaitOutputClosure?(input: { timeoutMs: number }): Promise<{
+    kind: "natural_eof" | "unknown";
+    processGeneration: string;
+  }>;
+  terminate(input: { graceMs: number; killWaitMs: number }): Promise<{
+    kind: "process_group_quiesced" | "unknown";
+    verification?: "group_absent" | "linux_zombie_group";
+    processGeneration: string;
+  }>;
+};
 
 async function bounded(job: Promise<boolean>, timeoutMs: number) {
   let timer: NodeJS.Timeout | undefined;
@@ -37,7 +65,11 @@ async function bounded(job: Promise<boolean>, timeoutMs: number) {
 
 // A successful spawn is only sandbox-exec readiness. Before releasing a
 // credential, verify the native image and the detached process group too.
-async function assertImage(child: SupervisedProcess, path: string) {
+async function assertImage(
+  child: LocalProcess,
+  path: string,
+  requireLaunch: RequireLaunch,
+) {
   await child.ready;
   const pid = child.nativePid;
   requireLaunch(pid && child.child?.pid === pid);
@@ -56,7 +88,7 @@ async function assertImage(child: SupervisedProcess, path: string) {
   );
 }
 
-async function ended(child: SupervisedProcess, clean: boolean) {
+async function ended(child: LocalProcess, clean: boolean) {
   const exit = await child.exited;
   if (
     exit.kind !== "exited" ||
@@ -79,14 +111,18 @@ async function ended(child: SupervisedProcess, clean: boolean) {
   }
 }
 
-export async function createLocalSingleProcessHost(input: LocalScope) {
-  const scope = await bindScope({ ...input });
-  const supervisor = new ProcessSupervisor(1);
+export async function bindSingleProcessHost<P extends LocalProcess>(
+  input: LocalScope,
+  supervisor: { launch(request: LaunchRequest): P },
+  deps: LaunchDependencies,
+) {
+  const requireLaunch: RequireLaunch = deps.requireLaunch;
+  const scope = await bindScope({ ...input }, deps);
   let generation: string | undefined;
   let launching = false;
   let fenced = false;
-  let probe: SupervisedProcess | undefined;
-  let child: SupervisedProcess | undefined;
+  let probe: P | undefined;
+  let child: P | undefined;
   let binary: Awaited<ReturnType<typeof pinLaunch>> | undefined;
   let codex: ReturnType<typeof observeCodex> | undefined;
   let egress: Awaited<ReturnType<typeof openProviderEgress>> | undefined;
@@ -108,12 +144,17 @@ export async function createLocalSingleProcessHost(input: LocalScope) {
     }
     requireLaunch(child && binary && pid === child.nativePid);
     await binary.assertCurrent();
-    await assertImage(child, binary.path);
+    await assertImage(child, binary.path, requireLaunch);
     requireLaunch(!forced && !fenced);
   };
 
-  const launchPolicy: HarnessLaunchPolicy = {
-    async assertEnforced(boundary) {
+  const launchPolicy = {
+    async assertEnforced(
+      boundary: Pick<
+        LocalScope,
+        "workspaceRoot" | "instanceDirectory" | "journalDirectory"
+      > & { processGeneration: string },
+    ) {
       await scope.check();
       requireLaunch(
         !fenced &&
@@ -127,7 +168,7 @@ export async function createLocalSingleProcessHost(input: LocalScope) {
       );
       generation = boundary.processGeneration;
     },
-    async launch(request) {
+    async launch(request: LaunchRequest) {
       requireLaunch(
         !fenced &&
           !child &&
@@ -155,8 +196,8 @@ export async function createLocalSingleProcessHost(input: LocalScope) {
               group.processGeneration === generation,
           );
         }
-        const env = await launchEnvironment(scope, spec, probing);
-        binary ??= await pinLaunch(scope, spec.executable);
+        const env = await launchEnvironment(scope, spec, probing, deps);
+        binary ??= await pinLaunch(scope, spec.executable, deps);
         requireLaunch(!probe || binary.path === spec.executable);
         if (!probing) egress = await openProviderEgress(scope.harness);
         await scope.check();
@@ -167,7 +208,12 @@ export async function createLocalSingleProcessHost(input: LocalScope) {
           cwd: scope.workspaceRoot,
           processGeneration: generation,
           args: [
-            ...sandboxArguments(scope, binary.path, egress?.port),
+            ...sandboxArguments(
+              scope,
+              binary.path,
+              requireLaunch,
+              egress?.port,
+            ),
             ...spec.args,
           ],
           env: egress
@@ -186,7 +232,7 @@ export async function createLocalSingleProcessHost(input: LocalScope) {
         child = Object.freeze({
           ...native,
           stdout: codex?.stdout ?? native.stdout,
-          terminate(options: Parameters<SupervisedProcess["terminate"]>[0]) {
+          terminate(options: Parameters<LocalProcess["terminate"]>[0]) {
             forced = true;
             return native.terminate(options);
           },
@@ -195,17 +241,23 @@ export async function createLocalSingleProcessHost(input: LocalScope) {
       } catch {
         fenced = true;
         await egress?.close();
-        throw new HarnessHostError("invalid_launch");
+        throw new deps.HarnessHostError("invalid_launch");
       } finally {
         launching = false;
       }
     },
     ...(scope.harness === "codex" && {
-      settleProtectedProcess: async (
-        request: Parameters<
-          NonNullable<HarnessLaunchPolicy["settleProtectedProcess"]>
-        >[0],
-      ) => {
+      settleProtectedProcess: async <
+        S extends { processGeneration: string; externalSessionId: string },
+      >(request: {
+        session: S;
+        process: P;
+        leaseId: string;
+        nativeTurnId: string;
+        interrupted: boolean;
+        signal: AbortSignal;
+        stopSignal: AbortSignal;
+      }) => {
         const { session, leaseId, nativeTurnId, interrupted, signal } = request;
         if (
           fenced ||

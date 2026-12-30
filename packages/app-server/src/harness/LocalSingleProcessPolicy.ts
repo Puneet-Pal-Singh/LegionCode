@@ -2,18 +2,6 @@ import { access, lstat, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import { isAbsolute, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import {
-  HarnessHostError,
-  pinHarnessExecutable,
-  resolveInstanceDirectory,
-  type ProcessLaunch,
-} from "@repo/harness-core/server";
-import { codexRuntimePin } from "@repo/harness-codex/server";
-import {
-  OPENCODE_SERVER_ARGUMENTS,
-  openCodeServerEnvironment,
-} from "@repo/harness-opencode/server";
-import { selectedClaudeEnvironment } from "@repo/harness-claude/server";
 import { z } from "zod";
 
 export interface LocalScope {
@@ -25,48 +13,68 @@ export interface LocalScope {
   readonly writable: boolean;
 }
 
-export function requireLaunch(condition: unknown): asserts condition {
-  if (!condition) throw new HarnessHostError("invalid_launch");
+type Environment = Readonly<Record<string, string>>;
+export type RequireLaunch = (condition: unknown) => asserts condition;
+
+export interface LaunchDependencies {
+  requireLaunch: RequireLaunch;
+  HarnessHostError: new (
+    code: "invalid_launch" | "unsupported_platform",
+  ) => Error;
+  resolveInstanceDirectory(root: string, directory: string): Promise<string>;
+  pinHarnessExecutable(
+    path: string,
+    pin: { size: number; sha256: string },
+    signal: AbortSignal,
+  ): Promise<{ path: string; assertCurrent(): Promise<void> }>;
+  codexPin: { binarySize: number; binarySha256: string };
+  openCodeArguments: readonly string[];
+  openCodeServerEnvironment(paths: Environment, password: string): Environment;
+  selectedClaudeEnvironment(input: {
+    inherited: Environment;
+    configDirectory: string;
+    credential: { kind: "api-key"; apiKey: string };
+  }): Environment;
 }
 
 export const sandbox = "/usr/bin/sandbox-exec";
 
-export async function bindScope(input: LocalScope) {
+export async function bindScope(input: LocalScope, deps: LaunchDependencies) {
   if (
     process.platform !== "darwin" ||
     process.arch !== "arm64" ||
     !process.getuid?.()
   )
-    throw new HarnessHostError("unsupported_platform");
-  requireLaunch(
+    throw new deps.HarnessHostError("unsupported_platform");
+  deps.requireLaunch(
     ["codex", "opencode", "claude"].includes(input.harness) &&
       typeof input.writable === "boolean" &&
       (!input.writable || input.harness === "codex"),
   );
   await access(sandbox, constants.X_OK);
   const workspaceRoot = await realpath(input.workspaceRoot);
-  requireLaunch(isAbsolute(input.workspaceRoot) && workspaceRoot !== "/");
-  const instanceDirectory = await resolveInstanceDirectory(
+  deps.requireLaunch(isAbsolute(input.workspaceRoot) && workspaceRoot !== "/");
+  const instanceDirectory = await deps.resolveInstanceDirectory(
     workspaceRoot,
     input.instanceDirectory,
   );
-  const journalDirectory = await resolveInstanceDirectory(
+  const journalDirectory = await deps.resolveInstanceDirectory(
     workspaceRoot,
     input.journalDirectory,
   );
-  await resolveInstanceDirectory(instanceDirectory, journalDirectory);
+  await deps.resolveInstanceDirectory(instanceDirectory, journalDirectory);
   const roots = [workspaceRoot, instanceDirectory, journalDirectory];
   const identities = await Promise.all(
     roots.map(async (root) => {
       const info = await lstat(root, { bigint: true });
-      requireLaunch(
+      deps.requireLaunch(
         info.isDirectory() &&
           (root === workspaceRoot ||
             (Number(info.uid) === process.getuid?.() && !(info.mode & 0o077n))),
       );
       return async () => {
         const current = await lstat(root, { bigint: true });
-        requireLaunch(
+        deps.requireLaunch(
           (await realpath(root)) === root &&
             current.dev === info.dev &&
             current.ino === info.ino &&
@@ -80,7 +88,7 @@ export async function bindScope(input: LocalScope) {
     input.executable && isAbsolute(input.executable)
       ? await realpath(input.executable)
       : undefined;
-  requireLaunch(
+  deps.requireLaunch(
     executable ||
       (input.harness === "claude" && input.executable === undefined),
   );
@@ -96,11 +104,15 @@ export async function bindScope(input: LocalScope) {
   };
 }
 
-export async function pinLaunch(scope: LocalScope, path: string) {
-  requireLaunch(
+export async function pinLaunch(
+  scope: LocalScope,
+  path: string,
+  deps: LaunchDependencies,
+) {
+  deps.requireLaunch(
     isAbsolute(path) && (!scope.executable || path === scope.executable),
   );
-  const codex = codexRuntimePin("darwin", "arm64");
+  const codex = deps.codexPin;
   // OpenCode 2.2.5 bare Mach-O and Claude Agent SDK 0.3.318 manifest (2.1.318).
   const pin =
     scope.harness === "codex"
@@ -116,7 +128,7 @@ export async function pinLaunch(scope: LocalScope, path: string) {
             sha256:
               "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
           };
-  const binary = await pinHarnessExecutable(
+  const binary = await deps.pinHarnessExecutable(
     path,
     pin,
     new AbortController().signal,
@@ -126,7 +138,7 @@ export async function pinLaunch(scope: LocalScope, path: string) {
     scope.instanceDirectory,
     scope.journalDirectory,
   ])
-    requireLaunch(!binary.path.startsWith(root + sep));
+    deps.requireLaunch(!binary.path.startsWith(root + sep));
   return binary;
 }
 
@@ -142,7 +154,10 @@ const codexArgs = [
   'forced_login_method="api"',
 ];
 
-function checkClaudeArgs(args: readonly string[]) {
+function checkClaudeArgs(
+  args: readonly string[],
+  requireLaunch: RequireLaunch,
+) {
   const [model, session, settings] = [args[5], args.at(-3), args.at(-1)];
   requireLaunch(
     model &&
@@ -205,8 +220,9 @@ function checkClaudeArgs(args: readonly string[]) {
 
 export async function launchEnvironment(
   scope: LocalScope,
-  request: ProcessLaunch,
+  request: { args: readonly string[]; env: Environment },
   probe: boolean,
+  deps: LaunchDependencies,
 ) {
   const { args, env } = request;
   const home = scope.instanceDirectory;
@@ -217,30 +233,30 @@ export async function launchEnvironment(
     LANG: "en_US.UTF-8",
   };
   const privatePath = async (path?: string) => {
-    requireLaunch(
+    deps.requireLaunch(
       path && path.startsWith(home + sep) && (await realpath(path)) === path,
     );
     return path;
   };
   if (scope.harness === "codex") {
-    requireLaunch(
+    deps.requireLaunch(
       env.CODEX_HOME === home && isDeepStrictEqual(args, codexArgs),
     );
     return { ...base, CODEX_HOME: home };
   }
   if (scope.harness === "claude") {
-    checkClaudeArgs(args);
+    checkClaudeArgs(args, deps.requireLaunch);
     return {
       ...base,
-      ...selectedClaudeEnvironment({
+      ...deps.selectedClaudeEnvironment({
         inherited: base,
         configDirectory: await privatePath(env.CLAUDE_CONFIG_DIR),
         credential: { kind: "api-key", apiKey: env.ANTHROPIC_API_KEY ?? "" },
       }),
     };
   }
-  requireLaunch(
-    isDeepStrictEqual(args, probe ? ["--version"] : OPENCODE_SERVER_ARGUMENTS),
+  deps.requireLaunch(
+    isDeepStrictEqual(args, probe ? ["--version"] : deps.openCodeArguments),
   );
   const paths: Record<string, string> = {};
   for (const name of [
@@ -253,11 +269,11 @@ export async function launchEnvironment(
   if (env.OPENCODE_CONFIG_DIR)
     paths.OPENCODE_CONFIG_DIR = await privatePath(env.OPENCODE_CONFIG_DIR);
   if (probe) return { ...base, ...paths };
-  const selected = openCodeServerEnvironment(
+  const selected = deps.openCodeServerEnvironment(
     paths,
     env.OPENCODE_PASSWORD ?? "",
   );
-  requireLaunch(
+  deps.requireLaunch(
     Object.entries(selected).every(([key, value]) => env[key] === value),
   );
   return { ...base, ...selected };
@@ -267,6 +283,7 @@ export async function launchEnvironment(
 export function sandboxArguments(
   scope: LocalScope,
   executable: string,
+  requireLaunch: RequireLaunch,
   port?: number,
 ) {
   const restricted = [
