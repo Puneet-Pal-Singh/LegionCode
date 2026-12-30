@@ -1,6 +1,6 @@
 import type { ModelPickerHarness } from "@legioncode/client-ui";
 import {
-  deviceChatSelection, matchesReviewRequest, ModelIdSchema, requestedReviews, reviewWords,
+  deviceChatSelection, matchesReviewRequest, ModelIdSchema, requestedReviews,
   type HarnessNextSelection, type ReviewRequest,
 } from "@repo/platform-protocol";
 export { requestedReviews };
@@ -9,16 +9,12 @@ export function resolveReviewers(
   requests: ReviewRequest[], choices: readonly { selection: HarnessNextSelection; name: string }[],
 ): HarnessNextSelection[] {
   const result: HarnessNextSelection[] = [];
-  for (const { kind, query } of requests) {
-    const options = choices.filter(({ selection, name }) => {
-      if (selection.harness !== kind) return false;
-      return matchesReviewRequest({ kind, query }, selection.modelId, name);
-    });
-    const exact = options.filter(({ selection }) =>
-      reviewWords(selection.modelId.replace(/^opencode\//, "")).join(" ") === query.join(" "));
-    const matches = exact.length ? exact : options;
-    if (!query.length && (kind !== "opencode" || !matches[0]?.selection.modelId.endsWith("-free")))
+  for (const request of requests) {
+    const { kind, query } = request;
+    if (!query.length && kind !== "opencode")
       throw new Error("Name the " + kind + " model to use for review.");
+    const matches = choices.filter(({ selection }) =>
+      selection.harness === kind && matchesReviewRequest(request, selection.modelId));
     const selected = matches[0]?.selection;
     if (!selected || matches.length !== 1 || result.some(target => target.harness === kind))
       throw new Error("Name one available " + kind + " model for review. No patch was shared.");
