@@ -82,7 +82,8 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
   }
 
   async function record(event: ObservedDelegation, wait = false) {
-    const { reportedReply, childTurnStarted, ...incoming } = event;
+    const { reportedReply: candidate, childTurnStarted, ...incoming } = event;
+    let reportedReply = candidate;
     const { providerChildId } = incoming;
     const child = children.get(providerChildId);
     const prior = child?.evidence;
@@ -97,14 +98,23 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
         ? prior.status : incoming.status,
       reportedModel: incoming.reportedModel ?? prior?.reportedModel ?? null,
     };
-    const replyIds = childTurnStarted ? [] : child?.replyIds ?? [];
+    let replyIds = childTurnStarted ? [] : child?.replyIds ?? [];
     const replyDigests = childTurnStarted ? [] : child?.replyDigests ?? [];
-    const waitDigest = childTurnStarted ? undefined : child?.waitDigest;
+    let waitDigest = childTurnStarted ? undefined : child?.waitDigest;
     // A wait can repeat a directly delivered message under a different ID.
     // Keep distinct native messages with identical text and separate IDs.
     const digest = reportedReply && createHash("sha256")
       .update(JSON.stringify([reportedReply.text, reportedReply.truncated])).digest("hex");
-    const duplicate = digest && (wait ? waitDigest || replyDigests.includes(digest) : waitDigest === digest);
+    if (!wait && child && reportedReply && digest && waitDigest === digest && !replyIds.includes(reportedReply.id)) {
+      // Pair a wait snapshot with at most one native item. Its own replay
+      // still needs to be suppressed after the snapshot has been consumed.
+      replyIds = [...replyIds.slice(-255), reportedReply.id];
+      child.replyIds = replyIds;
+      child.waitDigest = undefined;
+      waitDigest = undefined;
+      reportedReply = undefined;
+    }
+    const duplicate = wait && digest && replyDigests.includes(digest);
     const reply = !duplicate && reportedReply && !replyIds.includes(reportedReply.id) ? reportedReply : undefined;
     if (!reply && prior && evidence.childTurnId === prior.childTurnId &&
         evidence.reportedAgentNickname === prior.reportedAgentNickname &&
