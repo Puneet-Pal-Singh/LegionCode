@@ -32,6 +32,10 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
     };
     return { tools, text };
   }
+  // A request to create workers does not grant access to existing chats.
+  const newWorkers = /\b(?:new|a|an|one|two|[12])\s+cloud\s+(?:chats?|workers?|agents?)\b/iu;
+  const offload = /^(?:please\s+)?send\s+(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(?:the\s+)?cloud\b/iu;
+  if (newWorkers.test(text) || offload.test(text)) return { tools, text };
   const intent = /^(?:please\s+)?(?:\/chat\s+)?(read|check|wait|send|ask|message|tell|contact|review|summarize|consult)\b/iu.exec(text)?.[1]?.toLowerCase();
   if (!intent || /^Work only in this Cloud checkout\./mu.test(text) ||
       !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return { tools, text };
