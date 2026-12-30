@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { ObservedDelegationSchema, type ObservedDelegation } from "@repo/platform-protocol";
 
@@ -19,7 +20,9 @@ const childMessage = z.object({
 type Child = {
   evidence: Omit<ObservedDelegation, "reportedReply">;
   replyIds: string[];
-  lastWaitReply?: ObservedDelegation["reportedReply"];
+  replyDigests: string[];
+  waitDigest?: string;
+  generation: number;
   seenTurns: Set<string>;
 };
 
@@ -27,7 +30,15 @@ type Child = {
 // identify a child. A result alone cannot establish its parent.
 export function createCodexDelegationTracker(emit: (event: ObservedDelegation) => Promise<void>) {
   const children = new Map<string, Child>();
-  const deferred = new Map<string, ObservedDelegation>();
+  type Result = { event: ObservedDelegation; generation: number; wait: boolean };
+  const deferred = new Map<string, Result>();
+  // A completion has no child turn ID. Pin each receiver at item/started,
+  // retaining receipts so replaying a start cannot rebind an old wait.
+  const waits = new Map<string, Map<string, number> | null>();
+  function rememberWait(id: string, targets: Map<string, number> | null) {
+    if (waits.size >= 4096) throw new Error("Codex wait limit exceeded");
+    waits.set(id, targets);
+  }
   type EarlyUpdate = Pick<ObservedDelegation, "reportedReply" | "reportedAgentNickname" |
     "reportedAgentRole" | "childTurnId" | "childTurnStarted"> & { status?: ObservedDelegation["status"] };
   // Native notifications may precede the spawn acknowledgement. Retain only
@@ -44,10 +55,9 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
         } else if ((current.childTurnId && current.childTurnId !== next) ||
             (!current.childTurnId && current.status !== "working" && current.status !== "unknown")) {
           // A late terminal also rules out a subsequent replay of its start.
-          if (update.status) known.seenTurns.add(next);
+          if (update.status) rememberTurn(known.seenTurns, next);
           return;
         }
-        known.seenTurns.add(next);
       }
       return record({ ...current, ...update });
     }
@@ -66,13 +76,18 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
     pending.set(id, updates);
   }
 
-  async function record(event: ObservedDelegation) {
+  function rememberTurn(turns: Set<string>, id: string) {
+    if (turns.size >= 4096 && !turns.has(id)) throw new Error("Codex child turn limit exceeded");
+    turns.add(id);
+  }
+
+  async function record(event: ObservedDelegation, wait = false) {
     const { reportedReply, childTurnStarted, ...incoming } = event;
     const { providerChildId } = incoming;
     const child = children.get(providerChildId);
     const prior = child?.evidence;
-    // Parent wait/spawn/activity snapshots carry no child turn identity.
-    // They may enrich labels but cannot settle or supply a scoped reply.
+    // Identification snapshots can enrich a scoped turn, never settle it.
+    // Only acceptResult binds parent outcomes to an assignment.
     const unscoped = prior?.childTurnId !== undefined && !incoming.childTurnId;
     const settled = prior && prior.status !== "unknown" && prior.status !== "working";
     const evidence = {
@@ -83,23 +98,49 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       reportedModel: incoming.reportedModel ?? prior?.reportedModel ?? null,
     };
     const replyIds = childTurnStarted ? [] : child?.replyIds ?? [];
-    // A new wait call has a fresh item ID even when it returns the same
-    // terminal snapshot. Scoped child messages retain their own item IDs.
-    const lastWaitReply = childTurnStarted ? undefined : child?.lastWaitReply;
-    const repeatedWait = !incoming.childTurnId && lastWaitReply && reportedReply &&
-      lastWaitReply.text === reportedReply.text && lastWaitReply.truncated === reportedReply.truncated;
-    const reply = !unscoped && !repeatedWait && reportedReply && !replyIds.includes(reportedReply.id) ? reportedReply : undefined;
+    const replyDigests = childTurnStarted ? [] : child?.replyDigests ?? [];
+    const waitDigest = childTurnStarted ? undefined : child?.waitDigest;
+    // A wait can repeat a directly delivered message under a different ID.
+    // Keep distinct native messages with identical text and separate IDs.
+    const digest = reportedReply && createHash("sha256")
+      .update(JSON.stringify([reportedReply.text, reportedReply.truncated])).digest("hex");
+    const duplicate = digest && (wait ? waitDigest || replyDigests.includes(digest) : waitDigest === digest);
+    const reply = !duplicate && reportedReply && !replyIds.includes(reportedReply.id) ? reportedReply : undefined;
     if (!reply && prior && evidence.childTurnId === prior.childTurnId &&
         evidence.reportedAgentNickname === prior.reportedAgentNickname &&
         evidence.reportedAgentRole === prior.reportedAgentRole &&
         evidence.status === prior.status && evidence.reportedModel === prior.reportedModel &&
         evidence.title === prior.title && evidence.reportedAgentPath === prior.reportedAgentPath &&
         evidence.reportedReasoningEffort === prior.reportedReasoningEffort) return;
+    const seenTurns = child?.seenTurns ?? new Set<string>();
+    if (evidence.childTurnId) rememberTurn(seenTurns, evidence.childTurnId);
     await emit({ ...evidence, ...(childTurnStarted ? { childTurnStarted } : {}),
       ...(reply ? { reportedReply: reply } : {}) });
-    children.set(providerChildId, { evidence, seenTurns: child?.seenTurns ?? new Set(),
-      lastWaitReply: !incoming.childTurnId && reply ? reply : lastWaitReply,
-      replyIds: reply ? [...replyIds.slice(-255), reply.id] : replyIds });
+    const followup = childTurnStarted && (prior?.childTurnId || settled);
+    children.set(providerChildId, {
+      evidence, seenTurns,
+      generation: (child?.generation ?? 0) + (followup ? 1 : 0),
+      waitDigest: wait && reply ? digest : waitDigest,
+      replyDigests: reply && digest ? [...replyDigests.slice(-255), digest] : replyDigests,
+      replyIds: reply ? [...replyIds.slice(-255), reply.id] : replyIds,
+    });
+  }
+
+  async function acceptResult(result: Result) {
+    const { event, generation, wait } = result;
+    const id = event.providerChildId;
+    const child = children.get(id);
+    if (!child) {
+      const prior = deferred.get(id);
+      if ((!prior && deferred.size < 256) ||
+          (prior && prior.event.status === event.status && !prior.event.reportedReply && event.reportedReply))
+        deferred.set(id, result);
+      return;
+    }
+    const { status, childTurnId } = child.evidence;
+    if (generation !== child.generation ||
+        (status !== "working" && status !== "unknown" && status !== event.status)) return;
+    await record({ ...event, childTurnId }, wait);
   }
 
   return {
@@ -151,14 +192,24 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       if (early) for (const update of early) await updateChild(id, update);
       const result = deferred.get(id);
       deferred.delete(id);
-      if (result && (event.status === "working" || event.status === "unknown" || event.status === result.status))
-        await record(result);
+      if (result) await acceptResult(result);
     },
-    async observeResult(event: ObservedDelegation) {
-      const id = event.providerChildId;
-      if (children.has(id)) await record(event);
-      else if (deferred.size < 256 || deferred.has(id)) {
-        if (!deferred.get(id)?.reportedReply || event.reportedReply) deferred.set(id, event);
+    observeResult(event: ObservedDelegation) {
+      // Unscoped activity cannot establish which follow-up completed.
+      return acceptResult({ event, generation: 0, wait: false });
+    },
+    beginWait(id: string, receivers: string[]) {
+      if (waits.has(id)) return;
+      rememberWait(id, new Map(receivers.map(receiver =>
+        [receiver, children.get(receiver)?.generation ?? 0])));
+    },
+    async finishWait(id: string, events: ObservedDelegation[]) {
+      const targets = waits.get(id);
+      // Without a start, only the original assignment is unambiguous.
+      if (targets === undefined) rememberWait(id, null);
+      for (const event of events) {
+        const generation = targets ? targets.get(event.providerChildId) : 0;
+        if (generation !== undefined) await acceptResult({ event, generation, wait: true });
       }
     },
   };

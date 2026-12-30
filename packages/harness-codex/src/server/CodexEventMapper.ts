@@ -219,15 +219,15 @@ export function codexWaitStart(raw: unknown) {
   return start.success ? start.data.item : null;
 }
 
-export function codexWaitDelegations(raw: unknown, attempt: string): ObservedDelegation[] {
+export function codexWaitDelegations(raw: unknown, attempt: string) {
   const evidence = wait.safeParse(raw);
-  if (!evidence.success) return [];
+  if (!evidence.success) return null;
   const { item } = evidence.data;
   const { receiverThreadIds, agentsStates } = item;
-  if (typeof agentsStates !== "object" || agentsStates === null || Array.isArray(agentsStates)) return [];
+  if (typeof agentsStates !== "object" || agentsStates === null || Array.isArray(agentsStates)) return null;
   const targets = new Set(receiverThreadIds);
   const entries = Object.entries(agentsStates);
-  if (entries.length > targets.size || entries.some(([id]) => !targets.has(id))) return [];
+  if (entries.length > targets.size || entries.some(([id]) => !targets.has(id))) return null;
 
   // A wait may return after just one receiver settles. The tool outcome is
   // separate from each child's outcome and says nothing about absent targets.
@@ -247,7 +247,8 @@ export function codexWaitDelegations(raw: unknown, attempt: string): ObservedDel
       } } : {}),
     });
   }
-  return delegations.sort((a, b) => a.providerChildId < b.providerChildId ? -1 : 1);
+  delegations.sort((a, b) => a.providerChildId < b.providerChildId ? -1 : 1);
+  return { id: item.id, delegations };
 }
 
 function codexDelegation(
