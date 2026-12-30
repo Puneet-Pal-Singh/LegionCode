@@ -10,6 +10,7 @@ type Destination = { account: string; selection: HarnessNextSelection; run: RunP
  * Model tool calls can refine the focus, never expand the approved recipient list. */
 export class LocalAgentReviews {
   private dispatched = false;
+  private control?: (harness: string, cancel: boolean) => string;
   private readonly cancelled = new Set<string>();
   private readonly focus = new Map<string, string>();
 
@@ -26,12 +27,14 @@ export class LocalAgentReviews {
   }
 
   readonly status = async (input: { harness: string; modelId: string }) => {
-    if (!this.approved(input) || this.dispatched) return { status: "unknown" };
+    if (!this.approved(input)) return { status: "unknown" };
+    if (this.control) return { status: this.control(input.harness, false) };
     return { status: this.cancelled.has(input.harness) ? "cancelled" : "scheduled" };
   };
 
   readonly cancel = async (input: { harness: string; modelId: string }) => {
-    if (!this.approved(input) || this.dispatched) return { status: "unknown" };
+    if (!this.approved(input)) return { status: "unknown" };
+    if (this.control) return { status: this.control(input.harness, true) };
     this.cancelled.add(input.harness);
     return { status: "cancelled" };
   };
@@ -65,6 +68,10 @@ export class LocalAgentReviews {
     const review = orchestratePatchReview(tasks, this.focus, binding, lead, children);
     return (input: Parameters<typeof review>[0]) => {
       this.dispatched = true;
+      this.control = (harness, cancel) => {
+        binding.assertCurrent();
+        return children.control(lead, harness, cancel);
+      };
       for (const task of tasks) {
         if (this.cancelled.has(task.target.harness)) task.controller.abort();
       }

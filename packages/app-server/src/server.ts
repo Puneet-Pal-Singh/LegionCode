@@ -20,7 +20,7 @@ import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, Loca
 import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceGitComparisonRefsResult, LocalWorkspaceWorktreesParams, LocalWorkspaceWorktreesResult } from "./protocol.js";
 import type { LocalWorkspaceFileMentionsParams, LocalWorkspaceFileMentionsResult } from "./protocol.js";
 import type { ChatImageReadParams, ChatImageReadResult } from "./protocol.js";
-import type { LocalTurnStartParams, LocalTurnInterruptParams, LocalThreadHistoryParams, LocalThreadHistoryResult, CheckoutListFilesResult, CheckoutReadFileResult } from "./protocol.js";
+import type { LocalReviews, LocalReviewParams, LocalTurnStartParams, LocalTurnInterruptParams, LocalThreadHistoryParams, LocalThreadHistoryResult, CheckoutListFilesResult, CheckoutReadFileResult } from "./protocol.js";
 import type { BYOKPreference, BYOKPreferencesUpdateRequest, BYOKResolution, BYOKResolveRequest } from "@repo/shared-types";
 import type { DiffContent, GitBranchMutationResult, GitPullRequestMutationResult, GitPushMutationResult, GitStatusResponse } from "@repo/shared-types";
 import type { BYOKCredential, BYOKCredentialConnectRequest, BYOKCredentialUpdateRequest, BYOKCredentialValidateRequest, BYOKCredentialValidateResponse } from "@repo/shared-types";
@@ -140,6 +140,7 @@ export type AppServerComposition = {
     getTurn(turnId: TurnId): Promise<TurnAdmission>;
     readHistory(params: LocalThreadHistoryParams): Promise<LocalThreadHistoryResult>;
     turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
+    reviews(params: LocalReviewParams): Promise<LocalReviews>;
     interruptTurn(params: LocalTurnInterruptParams): Promise<InterruptTurnResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
@@ -588,6 +589,9 @@ async function dispatch(
       if (!composition.hostedTurnScopeService) throw new Error("unsupported");
       return composition.hostedTurnScopeService.read(request.params);
     }
+    case "turn/reviews":
+      if (composition.environment !== "local" || !composition.localTurnService) throw new Error("unsupported");
+      return composition.localTurnService.reviews(request.params);
     case "turn/interrupt": {
       if (composition.environment === "local") {
         if (!composition.localTurnService || typeof request.params.sessionId === "string") throw new Error("unsupported");

@@ -33,18 +33,35 @@ async function commitReview(store: Store["lifecycleEvents"], events: readonly Li
 
 /** Runtime-local controls. The admission and result live in the canonical store.
  * Restart reconciliation can settle a lost child, but never resends its patch. */
+const controllers = new WeakMap<Store, Map<TurnId, AbortController>>();
+
+export function interruptReview(store: Store, turn: TurnId) {
+  const controller = controllers.get(store)?.get(turn);
+  if (!controller) return false;
+  controller.abort();
+  return true;
+}
+
 export class ReviewChildren {
-  private readonly active = new Map<TurnId, AbortController>();
+  private readonly active: Map<TurnId, AbortController>;
   constructor(
     private readonly persistence: Store,
     private readonly profileId: TurnAdmission["run"]["permissionProfileId"],
-  ) {}
+  ) {
+    this.active = controllers.get(persistence) ?? new Map<TurnId, AbortController>();
+    controllers.set(persistence, this.active);
+  }
+
+  control(parent: TurnAdmission, harness: string, cancel: boolean) {
+    const entry = this.persistence.reviewTasks.list(parent.run.threadId).find(t =>
+      t.attempt === parent.runAttemptId && t.parent === parent.turn.id && t.target.harness === harness);
+    if (!entry) return "unknown";
+    if (cancel && this.interrupt(entry.child)) return "cancelling";
+    return entry.state;
+  }
 
   interrupt(id: TurnId) {
-    const control = this.active.get(id);
-    if (!control) return false;
-    control.abort();
-    return true;
+    return interruptReview(this.persistence, id);
   }
 
   async open(parent: TurnAdmission, target: HarnessNextSelection, focus: string,

@@ -59,9 +59,12 @@ export async function createLocalPatchReview(
       return { reviewers: controls.map(describe) };
     },
     control(action, taskId): ReturnType<Tools["control"]> {
-      assertPending();
+      signal.throwIfAborted();
+      binding.assertCurrent();
       const task = controls.find(entry => entry.taskId === taskId);
       if (!task) return { status: "unknown" };
+      if (dispatched) return { ...describe(task),
+        status: children.control(admission, task.target.harness, action === "task_cancel") };
       if (action === "task_cancel") task.controller.abort();
       return describe(task);
     },

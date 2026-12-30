@@ -42,8 +42,9 @@ import type {
 import type {
   LocalTurnStartParams,
   LocalThreadHistoryParams,
-  LocalTurnInterruptParams,
+  LocalReviewParams, LocalReviews, LocalTurnInterruptParams,
 } from "./protocol.js";
+import { interruptReview } from "./review-child.js";
 import { LocalTurnStartParamsSchema } from "./protocol.js";
 import type {
   LocalWorkspaceService,
@@ -705,6 +706,42 @@ export class LocalTurnService {
     const state = await executor.turnPermissions(params.change);
     if (!state) throw new AppServerOperationError(409, "conflict", "Refresh the current turn permissions.");
     return state;
+  }
+
+  async reviews(params: LocalReviewParams): Promise<LocalReviews> {
+    const thread = await this.options.threads.authorizeRead(params.threadId);
+    if (thread.workspaceId !== params.workspaceId || thread.status !== "active")
+      throw new AppServerOperationError(403, "forbidden", "Review thread unavailable");
+    const journal = this.options.persistence.reviewTasks;
+    const list = () => journal.list(thread.id).filter(t => t.workspace === thread.workspaceId && t.user === thread.userId);
+    const rows = list();
+    if (!rows.length && params.action === "list") return [];
+    const binding = await this.options.workspaces.bindForExecution(thread.workspaceId);
+    try {
+      await binding.assertReadCurrent();
+      if (params.action !== "list") {
+        const entry = rows.find(t => t.id === params.id);
+        if (!entry) throw new AppServerOperationError(404, "not_found", "Unknown review");
+        const parent = await this.getTurn(entry.parent);
+        if (parent.runAttemptId !== entry.attempt || parent.run.threadId !== thread.id ||
+            parent.run.userId !== thread.userId || parent.run.workspaceId !== thread.workspaceId)
+          throw new AppServerOperationError(409, "conflict", "Review owner changed");
+        if (params.action === "ack") journal.acknowledge(thread.id, entry.id);
+        else if (params.action === "cancel") {
+          if (entry.delivery !== "waiting" || !interruptReview(this.options.persistence, entry.child))
+            throw new AppServerOperationError(409, "conflict", "Review is no longer running");
+        } else throw new AppServerOperationError(409, "conflict", "No verified review available for this request");
+      }
+      await binding.assertReadCurrent();
+      return list().slice(-24).map(t => ({
+        id: t.id, parent: t.parent, harness: t.target.harness, model: t.target.modelId,
+        state: t.state, delivery: t.delivery,
+        ...(t.delivery === "pending" || t.delivery === "chat"
+          ? { result: t.state === "completed" ? t.answer : t.failure } : {}),
+      }));
+    } finally {
+      await binding.close();
+    }
   }
 
   async interruptTurn(params: LocalTurnInterruptParams) {
