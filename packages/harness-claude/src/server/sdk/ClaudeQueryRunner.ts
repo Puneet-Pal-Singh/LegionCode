@@ -239,6 +239,7 @@ export class ClaudeQueryRunner {
         if (message.type === "system" && message.subtype === "init") {
           // A different payer must never be accepted just because a prompt can run.
           if (
+            this.initObserved ||
             message.cwd !== this.cwd ||
             message.permissionMode !== "default" ||
             !Array.isArray(message.mcp_servers) ||
@@ -255,10 +256,23 @@ export class ClaudeQueryRunner {
           this.initObserved = true;
         }
         if (
-          (message.type === "assistant" || message.type === "result") &&
+          (message.type === "stream_event" || message.type === "assistant" || message.type === "result") &&
           (!this.initObserved || this.submitted.size === 0)
         )
           throw new Error("Claude emitted unbound output");
+        if (message.type === "system" &&
+            (message.subtype === "model_refusal_fallback" || message.subtype === "session_writes_lost"))
+          throw new Error("Claude changed models or lost session persistence");
+        // Verify the actual root response before forwarding even the first delta.
+        // Synthetic failure messages do not carry the requested model.
+        if ((message.type === "assistant" || message.type === "stream_event") &&
+            message.parent_tool_use_id === null) {
+          const response = message.type === "assistant"
+            ? (message.error === undefined ? message.message : undefined)
+            : message.event.type === "message_start" ? message.event.message : undefined;
+          if (response && response.model !== this.selectedModel)
+            throw new Error("Claude response model changed");
+        }
         if (
           message.type === "result" &&
           (typeof message.is_error !== "boolean" ||
