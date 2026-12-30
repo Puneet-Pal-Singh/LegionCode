@@ -16,7 +16,7 @@ export function outcome({ report, stopping }: Subagent) {
 
 export function activityCounts(agents: readonly Subagent[]) {
   const counts = { working: 0, completed: 0, failed: 0, interrupted: 0, unknown: 0 };
-  for (const agent of agents) counts[agent.report.status]++;
+  for (const agent of agents) counts[agent.report.parentEnded ? "unknown" : agent.report.status]++;
   const summary = [
     counts.working && counts.working + " working",
     counts.completed && counts.completed + " done",
@@ -37,7 +37,7 @@ function summaryFor(agents: readonly Subagent[]) {
   const groups = new Map<string, string[]>();
   for (const { name, report } of agents) {
     const last = report.activity?.at(-1);
-    const verb = report.status === "working" && (last?.kind === "followup" || last?.kind === "message")
+    const verb = report.parentEnded ? "· parent ended" : report.status === "working" && (last?.kind === "followup" || last?.kind === "message")
       ? "updated" : verbs[report.status];
     const names = groups.get(verb) ?? [];
     names.push(name);
@@ -66,12 +66,15 @@ function timeline(agents: readonly Subagent[]) {
       agent, label: name + " · " + outcome(agent), time: report.lastObservedAt,
       key: agent.id, message: false, failed: report.status === "failed", sequence: undefined,
     }];
-    return report.activity.map(({ kind, at, sequence, count }, index) => ({
+    return report.activity.map(({ kind, at, sequence, count }, index, events) => ({
       agent, time: at, key: JSON.stringify([agent.id, sequence ?? index]), sequence,
       message: kind === "message" || kind === "followup", failed: kind === "failed",
       label: kind === "message" ? (count && count > 1 ? "Sent " + count + " messages to " : "Sent message to ") + name
         : kind === "followup" ? (report.provider === "native" ? "Sent message to " + name : name + " resumed working")
-        : name + " " + (kind === "started" ? verbs.working : verbs[kind]),
+        : kind === "interrupted" && report.parentEnded && index === events.length - 1 ? name + " · parent ended"
+        : kind === "completed" && agent.reportUnconfirmed && index === events.length - 1
+          ? name + " finished · report delivery unconfirmed"
+          : name + " " + (kind === "started" ? verbs.working : verbs[kind]),
     }));
   }).sort((a, b) => a.sequence !== undefined && b.sequence !== undefined
     ? a.sequence - b.sequence : (a.time ? Date.parse(a.time) : 0) - (b.time ? Date.parse(b.time) : 0));

@@ -17,6 +17,7 @@ export interface Subagent {
   turnId?: string;
   delegationId?: string;
   localTurns?: readonly string[];
+  reportUnconfirmed?: boolean;
   detail?: ReactNode;
   stop?: () => void;
   stopping?: boolean;

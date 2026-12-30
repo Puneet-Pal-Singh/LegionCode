@@ -5,6 +5,7 @@ import {
   createLocalSubagentGraphReadOwner, followLocalSubagentGraph, type AppServerClient, type LifecycleProjection,
 } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
+import { WORKFLOW_CADENCE } from "./workflowPresentation.js";
 import { SubagentActivity } from "./SubagentActivity.js";
 import { usePublishSubagents, useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 import { WorkflowRequestsActive } from "./WorkflowRequestRow.js";
@@ -31,8 +32,9 @@ function groupAssignments(children: readonly Member[]) {
   }
   return [...groups].map(([id, group]) => {
     group.sort((a, b) => (a.worker?.generation ?? 0) - (b.worker?.generation ?? 0));
-    return { id, member: group.pop()!, previous: group };
-  });
+    const startedAt = group[0]?.startedAt;
+    return { id, member: group.pop()!, previous: group, start: startedAt ? Date.parse(startedAt) : Infinity };
+  }).sort((a, b) => a.start - b.start || a.id.localeCompare(b.id));
 }
 
 function assignmentActivity(assignments: readonly Member[], messages: Props["messages"], attempt: string) {
@@ -185,6 +187,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     const status = active && live ? "working" :
       member.executionEvidence === "completed" || member.executionEvidence === "failed" || member.executionEvidence === "interrupted"
         ? member.executionEvidence : "unknown";
+    const reportUnconfirmed = parentEnded && status === "completed" && member.resultState !== "consumed";
     const history = (task: Member) => actions?.filter(receipt =>
       receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
     ).map(({ action }) => action.state === "running" && (task.settledAt || parentEnded)
@@ -194,6 +197,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     const interactive = live && member.executionEvidence === "started" && !stopping.has(member.scope.turnId);
     return {
       id, name: member.name, attemptId: scope.runAttemptId,
+      reportUnconfirmed,
       localTurns: [...previous, member].map(task => task.scope.turnId),
       activeRequest: interactive && requests?.revision === graph?.revision
         ? requests?.requests.find(request => request.turnId === member.scope.turnId)?.kind : undefined,
@@ -218,6 +222,8 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
             </details>}
           </div>
         ))}
+        {reportUnconfirmed &&
+          <p role="status" className="mb-3 text-sm text-zinc-400">This worker finished, but delivery of its report to the parent was never confirmed.</p>}
         <WorkspaceActivity inspections={inspections} />
         <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
           drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
@@ -244,8 +250,8 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
           load={(after) => { void following.current?.requests(after); }} />
       ) : null}
       {agents.length ? showActivity && <SubagentActivity agents={agents} /> : (
-        <p role="status" className="text-sm text-zinc-400">
-          {loading || live ? "Starting subagents…" : page?.status === "stale" ? "Assignments changed." :
+        <p role="status" className={WORKFLOW_CADENCE + " text-zinc-400"}>
+          {loading ? "Loading subagent activity…" : live ? "Starting subagents…" : page?.status === "stale" ? "Assignments changed." :
             graph ? "No subagents started." : "Couldn’t load subagents."}
           {!loading && !live ? <button className={button} type="button" onClick={() => {
             setLaterPage(false); void following.current?.graph(null);
