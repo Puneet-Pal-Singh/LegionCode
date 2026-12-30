@@ -61,7 +61,7 @@ export function matchesReviewRequest({ kind, query }: ReviewRequest, modelId: st
   // Zen inventory IDs are bare, device picker IDs include the provider prefix.
   const localId = kind === "opencode" ? modelId.replace(/^opencode\//, "") : modelId;
   const free = kind === "opencode" && /^[a-z0-9][a-z0-9._-]*-free$/.test(localId);
-  if (!query.length) return free;
+  if (!query.length) return kind !== "opencode" || free;
   const requested = query.join(" ");
   const id = reviewWords(modelId).join(" ");
   if (kind !== "opencode" && requested === id) return true;

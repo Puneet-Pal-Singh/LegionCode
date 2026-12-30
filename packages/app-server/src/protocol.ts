@@ -426,7 +426,6 @@ function matchesReviewPrompt(prompt: string, targets: z.infer<typeof ReviewTarge
   return requests.length === targets.length && targets.every((target, index) => {
     const requested = requests[index]!;
     return requested.kind === target.harness &&
-      (requested.query.length > 0 || target.harness === "opencode") &&
       matchesReviewRequest(requested, target.modelId);
   });
 }
