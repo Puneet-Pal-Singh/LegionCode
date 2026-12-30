@@ -48,6 +48,7 @@ export class OpenCodeClient {
   private observationSealed = false;
   private observationLost = false;
   private processingObservation = false;
+  private atFrameBoundary = false;
   private barrierRevision = 0;
   private activeMutations = 0;
   private disconnectedResolve!: (reason: "gap" | "closed") => void;
@@ -74,6 +75,9 @@ export class OpenCodeClient {
         authorization,
         signal: this.stream.signal,
         activity,
+        frameBoundary: (complete) => {
+          this.atFrameBoundary = complete;
+        },
       });
     this.nativeWithDispatchFence = (dispatch) =>
       OpenCode.make({
@@ -254,6 +258,7 @@ export class OpenCodeClient {
     if (
       this.state !== "ready" ||
       this.observationSealed ||
+      !this.atFrameBoundary ||
       this.processingObservation ||
       this.observationLost ||
       this.activeMutations !== 0

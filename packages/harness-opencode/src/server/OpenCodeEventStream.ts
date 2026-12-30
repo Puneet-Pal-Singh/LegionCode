@@ -18,6 +18,7 @@ export async function* readOpenCodeEvents(input: {
   readonly authorization: string;
   readonly signal: AbortSignal;
   readonly activity: () => void;
+  readonly frameBoundary: (complete: boolean) => void;
 }): AsyncGenerator<OpenCodeEvent> {
   const response = await fetch(`${input.origin}/api/event`, {
     headers: {
@@ -77,6 +78,7 @@ export async function* readOpenCodeEvents(input: {
   try {
     while (true) {
       const chunk = await reader.read();
+      input.frameBoundary(false);
       if (chunk.done) {
         // Finalize UTF-8 and a trailing CR before classifying the stream boundary.
         decoder.decode();
@@ -122,8 +124,14 @@ export async function* readOpenCodeEvents(input: {
         if (frameBytes + lineBytes + (pendingCR ? 1 : 0) > MAX_FRAME_BYTES)
           throw new Error("OpenCode event frame bound exceeded.");
       }
+      // No seal while a yielded event still has unread bytes in this chunk,
+      // or while the decoder is holding a split line, CRLF or UTF-8 sequence.
+      input.frameBoundary(
+        !pendingCR && lineBytes === 0 && frameBytes === 0 && chunk.value.at(-1) === 10,
+      );
     }
   } finally {
+    input.frameBoundary(false);
     try {
       await reader.cancel();
     } finally {
