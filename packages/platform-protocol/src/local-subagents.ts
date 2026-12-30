@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { ReasoningEffortSchema } from "./capabilities.js";
+import { ModelIdSchema } from "./ids.js";
 
 export const MAX_DIRECT_WORKERS = 4;
 export const MAX_NESTED_WORKERS = 2;
@@ -33,6 +35,8 @@ export const WorkerShellCommandSchema = z.object({
 }).strict();
 
 export const LocalSubagentAssignmentSchema = z.object({
+  model: ModelIdSchema.optional(),
+  reasoning_effort: ReasoningEffortSchema.optional(),
   budget: WorkerBudgetSchema.optional(),
   role: z.enum(["explore", "review", "plan", "worker"]),
   // Hosted verification is limited to the script chosen by the parent.

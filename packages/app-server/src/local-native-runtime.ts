@@ -433,7 +433,7 @@ export function createLocalNativeRuntime(
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             supervisor = createSubagentSupervisor({
               admission, configuration, childReader, binding: bound, manifest, signal, results: childResults,
-              gateway, toolAuthorization, approvals,
+              gateway, modelSnapshot, toolAuthorization, approvals,
             });
           }
           const provider = createLocalNativeProviderPorts({
