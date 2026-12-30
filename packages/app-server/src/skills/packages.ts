@@ -2,21 +2,17 @@ import type { z } from "zod";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { localSkillLimits, SkillBundle, type SkillSummary } from "./contract.js";
 import { commandName } from "./commands.js";
-import { header, redactHome, yaml } from "./discovery.js";
+import { parseSkillDocument } from "@repo/platform-protocol/skills";
+import { redactHome } from "./discovery.js";
 
 type Bundle = z.infer<typeof SkillBundle>;
 type Store = LocalPersistence["skillPackages"];
 type Definition = Omit<SkillSummary, "enabled"> & { body: string };
 
 export function inspectPackage(text: string) {
-  const markdown = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*\n([\s\S]+)$/.exec(text.replaceAll("\r\n", "\n"));
-  if (!markdown) return SkillBundle.parse(JSON.parse(text));
-  const data = header.parse(yaml(markdown[1]!));
-  if (data["user-invocable"] === false) throw new Error("Automatic-only skills require folder discovery");
-  return SkillBundle.parse({
-    name: data.name,
-    skills: [{ name: data.name, description: data.description, agent: data.agent, argumentHint: data["argument-hint"], body: markdown[2] }],
-  });
+  if (!/^\uFEFF?---/.test(text)) return SkillBundle.parse(JSON.parse(text));
+  const skill = parseSkillDocument(text);
+  return SkillBundle.parse({ name: skill.name, skills: [skill] });
 }
 
 function definitions(bundle: Bundle): Definition[] {
