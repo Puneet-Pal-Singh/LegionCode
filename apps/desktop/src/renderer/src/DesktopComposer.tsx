@@ -1,3 +1,4 @@
+import { reviewCommand, type useReviewCommands } from "./useReviewCommands";
 import { devicePatchReviewTargets } from "./devicePatchReviewTargets";
 import type { useDesktopHarnessSelection } from "./useDesktopHarnessSelection";
 import { DesktopBuildReview } from "./DesktopBuildReview";
@@ -77,6 +78,7 @@ export interface DesktopComposerProps {
   onCloudReport?: (
     text: string, requestId: string, provider: NonNullable<DesktopComposerProps["pendingSelection"]>, device?: HarnessNextSelection,
   ) => Promise<void>;
+  onReviewCommand?: ReturnType<typeof useReviewCommands>["send"];
   onSubmit?: (
     prompt: string,
     configuration: LocalTurnConfiguration,
@@ -150,6 +152,7 @@ function ThreadComposer({
   viewActive = true,
   submissionUnavailableReason,
   onCloudReport,
+  onReviewCommand,
   onSubmit,
   canFollowUp = false,
   onStop,
@@ -383,6 +386,7 @@ function ThreadComposer({
         : "The selected model opens in the CLI. Approve changes in its terminal."
       : "Open Coding agents to check the installed CLI."
     : undefined;
+  const control = onReviewCommand && reviewCommand(input);
   const unavailable =
     (devicePair ? undefined : localExecutionNotice) ??
     submissionUnavailableReason ??
@@ -604,7 +608,7 @@ function ThreadComposer({
         contextBudget={contextBudget}
         usage={usage}
         showContextWindowUsage={preferences.showContextWindowUsage}
-        submissionUnavailableReason={cloudReview ? undefined : unavailable}
+        submissionUnavailableReason={control || cloudReview ? undefined : unavailable}
         showSubmissionUnavailableNotice={externalAgent}
         attachmentsAvailable={!deliveryPending && attachmentsAvailable}
         attachmentsUnavailableReason={attachmentsUnavailableReason}
@@ -668,9 +672,26 @@ function ThreadComposer({
             </button>
           </div>
         ) : undefined}
-        isLoading={busy}
+        isLoading={busy && !control}
         canStop={busy && Boolean(onStop) && !stopping}
         onSubmit={(attachments) => {
+          if (control && onReviewCommand) {
+            if (submittingRequest.current || isHidden || !viewActive || deliveryPending) return false;
+            if (attachments?.imageAttachments.length || attached?.length || hasBrowserChips) {
+              setError("Send reviewer commands without attachments or tools.");
+              return false;
+            }
+            const version = editVersion.current;
+            submittingRequest.current = true;
+            setError(null);
+            return onReviewCommand(control).then(() => {
+              if (version === editVersion.current) changeInput("");
+              return true;
+            }, error => {
+              setError(error instanceof Error ? error.message : "Could not confirm reviewer status.");
+              return false;
+            }).finally(() => { submittingRequest.current = false; });
+          }
           if (cloudReview && !attachments?.imageAttachments.length) {
             cloudReview();
             return false;
@@ -684,7 +705,7 @@ function ThreadComposer({
           if (canReviewHandoff) reviewHandoff.current?.();
           return false;
         }}
-        onFollowUpSubmit={!externalAgent && !localChoice && canFollowUp ? submit : undefined}
+        onFollowUpSubmit={!control && !externalAgent && !localChoice && canFollowUp ? submit : undefined}
         onStop={
           onStop
             ? () => {

@@ -1,3 +1,4 @@
+import { useReviewCommands } from "./useReviewCommands";
 import { isWorktreeCommand, WorktreeBlocked } from "./desktop-worktree-intent";
 import { sendWorktree, type WorktreeLaunch } from "./desktop-worktree-launch";
 import { DesktopLocalDelegation, type LocalDelegationControls } from "./DesktopLocalDelegation";
@@ -419,6 +420,7 @@ function SelectedConversation({
     label: conversation.deliveryError ? "Check message delivery" : "Retry loading chat",
     retry: conversation.reload,
   } : undefined;
+  const reviews = useReviewCommands(client, thread, active && !sideMove, conversation.executionActive);
   const reader = useDesktopSavedRead();
   const unavailableArtifact = async (): Promise<never> => {
     throw new Error("This environment does not provide this saved artifact.");
@@ -428,9 +430,11 @@ function SelectedConversation({
       localReportIds={reportIds}
       localReportPeer={localPeer}
       sidebarChatId={thread.id}
-      renderTurnSupplement={preview && "turnId" in preview
-        ? projection => projection.turnId === preview.turnId && <PreviewComparisonResult projection={projection} draft={imageDraft} />
-        : undefined}
+      renderTurnSupplement={projection => <>
+        {preview && "turnId" in preview && projection.turnId === preview.turnId &&
+          <PreviewComparisonResult projection={projection} draft={imageDraft} />}
+        {reviews.results(projection.turnId)}
+      </>}
       onArtifactOpen={active ? reader?.open : undefined}
       ref={scrollRef}
       summaryActive={active && !sideMove}
@@ -518,7 +522,9 @@ function SelectedConversation({
             {browserDraft && <PreviewComparisonStatus
               canStart={active && !conversation.executionActive && !unavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
+            {reviews.message && <p role="status" className="px-3 py-1 text-xs text-zinc-400">{reviews.message}</p>}
             <DesktopComposer
+              onReviewCommand={reviews.send}
               buildReview={admission && buildReply && !sideMove && agent.state === "ready" && !selectedHarness && !unavailableReason ? {
                 turnId: admission.turn.id, reply: buildReply, retry: conversation.reviewRetry,
                 send: (prompt, route) => {
