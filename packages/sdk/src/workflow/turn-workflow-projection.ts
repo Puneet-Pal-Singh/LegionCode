@@ -174,6 +174,8 @@ export interface TurnWorkflowProjection {
     readonly action: NonNullable<ObservedDelegation["workerAction"]>;
   }[];
   readonly localAgentMessages?: readonly {
+    readonly sequence: number;
+    readonly target?: ObservedDelegation["messageTarget"];
     readonly attempt: string;
     readonly worker: string;
     readonly count: number;
@@ -387,11 +389,12 @@ function applyKnownEvent(
         return { ...projection, localWorkerActions: previous
           ? history.map(item => item === previous ? receipt : item) : [...history, receipt].slice(-64) };
       }
-      if (event.payload.messagesApplied && !event.payload.cloudTask) {
+      if ((event.payload.messagesApplied || event.payload.messageTarget) && !event.payload.cloudTask) {
         if (event.producer.kind !== "runtime_kernel" || event.producer.id !== projection.nativeSubagentSpawnWorkerId ||
             !event.payload.childTurnId || event.sequence <= projection.lastSequence) return projection;
         const receipt = { attempt: event.runAttemptId, worker: event.payload.delegationId,
-          turn: event.payload.childTurnId, count: event.payload.messagesApplied, at: event.createdAt };
+          turn: event.payload.childTurnId, count: event.payload.messagesApplied ?? 1, at: event.createdAt,
+          sequence: event.sequence, target: event.payload.messageTarget };
         return { ...projection, localAgentMessages: [...(projection.localAgentMessages ?? []), receipt].slice(-64) };
       }
       return {

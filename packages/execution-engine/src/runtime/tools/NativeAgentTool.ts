@@ -1,9 +1,9 @@
-import { LocalSubagentAssignmentSchema } from "@repo/platform-protocol";
+import { LocalSubagentAssignmentSchema, MAX_DIRECT_WORKERS } from "@repo/platform-protocol";
 import { RuntimeKernelError } from "@repo/runtime-kernel";
 import { z } from "zod";
 
 const assignment = z.object({
-  name: z.string().min(1).max(48).regex(/^[A-Za-z][A-Za-z0-9_-]*$/u),
+  name: z.string().trim().min(1).max(48).regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]*$/u),
   task: z.string().max(2_048).trim().min(1),
   evidence: z.string().max(8_192).trim().min(1),
 }).strict();
@@ -33,7 +33,7 @@ export const agentControls = {
   wait_agent: {
     description: "Wait for the next unread result from selected agents or any agent. A timeout leaves them running.",
     parameters: z.object({
-      targets: z.array(target.shape.target).min(1).max(3).optional(),
+      targets: z.array(target.shape.target).min(1).max(MAX_DIRECT_WORKERS).optional(),
       timeout_ms: z.number().int().min(1000).max(120000).optional(),
     }).strict(),
   },
@@ -60,7 +60,7 @@ function distinct(values: string[]) {
 }
 
 export function validLocalAssignments(inputs: readonly unknown[]) {
-  const batch = z.array(LocalSubagentAssignmentSchema).min(1).max(3).safeParse(inputs);
+  const batch = z.array(LocalSubagentAssignmentSchema).min(1).max(MAX_DIRECT_WORKERS).safeParse(inputs);
   return batch.success && distinct(batch.data.map(t => t.title)) && distinct(batch.data.map(t => t.task));
 }
 

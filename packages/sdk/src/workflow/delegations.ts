@@ -7,7 +7,14 @@ interface WorkerActivity {
   readonly count?: number;
 }
 
-export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply" | "inspection" | "messagesApplied" | "workerAction">> {
+export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply" | "inspection" | "messagesApplied" | "messageTarget" | "workerAction">> {
+  readonly sentMessages?: readonly {
+    readonly id: string;
+    readonly createdAt: string;
+    readonly childTurnId: string;
+    readonly target: string;
+    readonly name: string;
+  }[];
   readonly runAttemptId: LifecycleEvent["runAttemptId"];
   readonly firstSequence?: number;
   readonly firstObservedAt: string;
@@ -62,7 +69,7 @@ export function observeDelegation(
   reports: readonly WorkflowDelegation[] = [],
   event: Extract<LifecycleEvent, { type: "delegation.observed" }>,
 ): readonly WorkflowDelegation[] {
-  const { reportedReply, inspection: read, workerAction, messagesApplied, ...data } = event.payload;
+  const { reportedReply, inspection: read, workerAction, messagesApplied, messageTarget, ...data } = event.payload;
   const inspection = workerAction ?? read;
   const previous = reports.find(report => report.runAttemptId === event.runAttemptId &&
     report.delegationId === data.delegationId);
@@ -125,7 +132,14 @@ export function observeDelegation(
       inspections: closeInspections(previous.inspections),
     } as const].slice(-replyLimit);
   }
+  const sentMessages = messageTarget && childTurnId ? [...(previous?.sentMessages ?? []), {
+    id: String(event.sequence), createdAt: event.createdAt, childTurnId, target: messageTarget,
+    name: messageTarget === "parent" ? "parent" : reports.find(recipient =>
+      recipient.runAttemptId === event.runAttemptId && recipient.delegationId === messageTarget
+    )?.title ?? "another worker",
+  }].slice(-activityLimit) : previous?.sentMessages;
   const report: WorkflowDelegation = {
+    sentMessages,
     unsuccessfulTasks,
     ...historyUpdate,
     ...data,

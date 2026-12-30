@@ -9,7 +9,7 @@ import { WORKFLOW_CADENCE } from "./workflowPresentation.js";
 import { SubagentActivity } from "./SubagentActivity.js";
 import { usePublishSubagents, useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 import { WorkflowRequestsActive } from "./WorkflowRequestRow.js";
-import { ParentUpdates, SubagentReply } from "./SubagentReply.js";
+import { WorkerUpdates, SubagentReply } from "./SubagentReply.js";
 import { WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
 import { LocalSubagentRequests } from "./LocalSubagentRequests.js";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
@@ -44,7 +44,7 @@ function assignmentActivity(assignments: readonly Member[], messages: Props["mes
       activity.push({ kind: (task.worker?.generation ?? 1) > 1 ? "followup" : "started", at: task.startedAt });
     }
     for (const receipt of messages ?? []) {
-      if (receipt.attempt === attempt && receipt.worker === task.worker?.id && receipt.turn === task.scope.turnId)
+      if (!receipt.target && receipt.attempt === attempt && receipt.worker === task.worker?.id && receipt.turn === task.scope.turnId)
         activity.push({ kind: "message", at: receipt.at, count: receipt.count });
     }
     const kind = task.executionEvidence;
@@ -188,6 +188,11 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       member.executionEvidence === "completed" || member.executionEvidence === "failed" || member.executionEvidence === "interrupted"
         ? member.executionEvidence : "unknown";
     const reportUnconfirmed = parentEnded && status === "completed" && member.resultState === "cancelled";
+    const updates = (task: Member) => messages?.flatMap(receipt =>
+      receipt.target && receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
+        ? [{ id: String(receipt.sequence), createdAt: receipt.at, childTurnId: receipt.turn, target: receipt.target,
+            name: receipt.target === "parent" ? "parent" : members.find(peer => peer.worker?.id === receipt.target)?.name ?? "another worker" }]
+        : []);
     const history = (task: Member) => actions?.filter(receipt =>
       receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
     ).map(({ action }) => action.state === "running" && (task.settledAt || parentEnded)
@@ -215,14 +220,14 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       detail: <>
         {previous.map(prior => (
           <div key={prior.delegationId}>
-            <ChildTranscript inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
+            <ChildTranscript updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
             {drafts.get(prior.scope.turnId)?.text && <details className="my-2 text-sm text-zinc-400">
               <summary>Earlier draft · delivery unconfirmed</summary>
               <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{drafts.get(prior.scope.turnId)?.text}</p>
             </details>}
           </div>
         ))}
-        <ChildTranscript inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
+        <ChildTranscript updates={updates(member)} inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
           drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
           interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
             scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
@@ -308,12 +313,13 @@ function ChildComposer({ name, active, stopping, draft, change, send }: {
   );
 }
 
-function ChildTranscript({ client, root, child, inspections, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
+function ChildTranscript({ client, root, child, updates, inspections, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
   interactive?: boolean;
   onSettled?: (turn: string, terminal: NonNullable<LifecycleProjection["terminal"]>) => void;
   client: Client;
   root: Scope;
   child: Member;
+  updates?: Subagent["report"]["sentMessages"];
   inspections?: Subagent["report"]["inspections"];
   drain: TranscriptDrain;
   sequenceHint: number | undefined;
@@ -431,11 +437,9 @@ function ChildTranscript({ client, root, child, inspections, drain, sequenceHint
       {projection.lastSequence > 0 ? (
         <WorkflowRequestsActive.Provider value={current}>
           <CanonicalWorkflowSurface projection={projection} live={current}
-            workerActivity={inspections?.length || (child.resultState === "consumed" && terminal?.state === "completed") ? <>
+            workerActivity={inspections?.length || updates?.length ? <>
               <WorkspaceActivity inspections={inspections} />
-              {child.resultState === "consumed" && terminal?.state === "completed" && (
-                <ParentUpdates reports={[{ id: child.delegationId, createdAt: child.settledAt }]} />
-              )}
+              <WorkerUpdates reports={updates} />
             </> : undefined} />
         </WorkflowRequestsActive.Provider>
       ) : null}

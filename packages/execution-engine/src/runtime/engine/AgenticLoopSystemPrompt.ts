@@ -1,3 +1,4 @@
+import { MAX_DIRECT_WORKERS } from "@repo/platform-protocol";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
 import type { CoreTool } from "ai";
 import {
@@ -54,10 +55,10 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
     );
   }
   if (input.tools.subagent_spawn) {
-    sections.push("Use up to three uniquely named subagent_spawn calls across this turn. Send them separately from workspace tools. Specify role, scope, trusted rules and verification criteria. Children inspect permitted project files independently. Keep working and use wait_agent to collect results in arrival order. Use send_message to steer active workers and followup_task after collecting reports to continue a successful worker.");
+    sections.push("Use up to " + MAX_DIRECT_WORKERS + " uniquely named subagent_spawn calls across this turn. Send them separately from workspace tools. Specify role, scope, trusted rules and verification criteria. Children inspect permitted project files independently. Keep working and use wait_agent to collect results in arrival order. Use send_message to steer active workers and followup_task after collecting reports to continue a successful worker.");
   } else if (input.tools.spawn_agent && input.cloudInspection) {
     sections.push(
-      "If useful and explicitly requested, use spawn_agent for up to three distinct named tasks. Spawning returns immediately. Continue your own work, then use wait_agent for unread results. Use send_message for steering and followup_task to reuse a worker. Give each child the relevant project rules, scope and acceptance criteria. Use no sensitive evidence.",
+      "If useful and explicitly requested, use spawn_agent for up to " + MAX_DIRECT_WORKERS + " distinct named tasks. Spawning returns immediately. Continue your own work, then use wait_agent for unread results. Use send_message for steering and followup_task to reuse a worker. Give each child the relevant project rules, scope and acceptance criteria. Use no sensitive evidence.",
       "Cloud children independently list, locate and read authorized files in private checkouts based on the authorized commit, excluding uncommitted parent edits. They have separate histories, share your budget and cannot run arbitrary commands. Verify reports, account for interrupted or failed work and synthesize the result.",
     );
   } else if (input.tools.spawn_agent) {

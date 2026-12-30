@@ -1,6 +1,7 @@
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { childReservations } from "./CloudChildLoop.js";
+import { workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
 import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
@@ -10,6 +11,7 @@ import { chatAccess, chatForm } from "../tools/ChatExchange.js";
 import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
+  MAX_DIRECT_WORKERS,
   toPublicProtocolError,
   ItemIdSchema,
   ToolCallBatchIdSchema,
@@ -150,7 +152,8 @@ export interface LocalChildChannel {
   budget: WorkerBudget;
   editor?: WorkerEditor;
   accepting: boolean;
-  inbox: { text: string; applied: (count: number) => Promise<void> }[];
+  contact?: WorkerContact;
+  inbox: { text: string; applied?: (count: number) => Promise<void> }[];
   history?: readonly CoreMessage[];
 }
 
@@ -183,7 +186,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private agents?: NativeAgentSession;
   private readonly edits = new WorkerEdits();
   private wakeLocalWait?: () => void;
-  private readonly pendingUpdates: Array<{ count: number; applied: (count: number) => Promise<void> }> = [];
+  private inFlightUpdates = 0;
   private readonly scheduled = new Map<string, {
     wait: AgenticLoopToolCall; assignment: AgenticLoopToolCall; resume?: string; editor?: WorkerEditor;
   }>();
@@ -192,6 +195,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private localFollowups = 0;
   private receivedLocalResult = false;
   private childSteps = 0;
+  private collectingLastReports = false;
   private get spent() { return this.stepsExecuted + this.childSteps; }
 
   async stopAgents() {
@@ -256,7 +260,9 @@ export class KernelAgenticProvider implements ProviderPort {
         finish?: () => Promise<void>;
         withdraw?: (id: ToolResult["toolCallId"], waitId: string) => void;
         ready?: (all: boolean) => Promise<void>;
-        schedule?: (assignments: readonly AgenticLoopToolCall[], resume?: string, editors?: readonly (WorkerEditor | undefined)[]) => AgenticLoopToolCall[];
+        mailbox?: CloudChildWorkspace["mailbox"];
+        schedule?: (assignments: readonly AgenticLoopToolCall[], resume?: string, editors?: readonly (WorkerEditor | undefined)[],
+          record?: ProviderCallInput["onLocalWorkerMessage"]) => AgenticLoopToolCall[];
       };
       budget?: Pick<IBudgetManager, "isOverBudget"> &
         Partial<Pick<IBudgetManager, "isOverSessionBudget" | "checkBudget" | "checkSessionBudget">>;
@@ -367,10 +373,13 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.options.maxToolCalls === 0) return {};
     if (this.options.attachedSourcesOnly) {
       const child = this.options.childChannel;
-      if (!child || !this.execution.canRequestModel(this.spent + 1)) return this.options.tools;
+      if (!child) return this.options.tools;
+      if (!child.budget.canContinue || !this.execution.canRequestModel(this.spent + 1) ||
+          !this.execution.hasToolCapacity(1)) return {};
       return {
         ...this.options.tools,
         ...(child.editor ? workerTools(child.editor) : {}),
+        ...(child.contact ? workerMessageTools : {}),
         ...(child.budget.canDelegate && this.execution.canRequestModel(this.spent + 2) &&
           this.execution.hasToolCapacity(1) ? {
             spawn_agents: nestedReviewTool,
@@ -380,6 +389,8 @@ export class KernelAgenticProvider implements ProviderPort {
           } : {}),
       };
     }
+    if ((this.agents || this.localAssignments.length) &&
+        (!this.execution.canRequestModel(this.spent + 1) || !this.execution.hasToolCapacity(1))) return {};
     // A dispatch-only parent has no workspace assignment. Once launch has
     // been attempted (including uncertain delivery), only synthesis remains.
     if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
@@ -407,7 +418,7 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.localAssignments.length && this.options.childResultInference?.control) {
       tools.list_agents = agentControls.list_agents;
       if (this.localWaits.length) tools.send_message = agentControls.send_message;
-      if (this.options.childResultInference.followup && !this.localWaits.length && this.localFollowups < 3 &&
+      if (this.options.childResultInference.followup && !this.localWaits.length && this.localFollowups < MAX_DIRECT_WORKERS &&
           this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(2)) {
         tools.followup_task = {
           ...agentControls.followup_task,
@@ -421,7 +432,7 @@ export class KernelAgenticProvider implements ProviderPort {
       description: "Collect the next local result in arrival order. Continue independent work before waiting.",
       parameters: agentControls.list_agents.parameters,
     };
-    if (this.localAssignments.length >= 3 || !this.execution.canRequestModel(this.spent + 2) ||
+    if (this.localAssignments.length >= MAX_DIRECT_WORKERS || !this.execution.canRequestModel(this.spent + 2) ||
         !this.execution.hasToolCapacity(this.localWaits.length + 2)) delete tools.subagent_spawn;
     // Keep equivalent selections byte-stable across discovery order changes.
     return Object.fromEntries(Object.keys(tools).sort().map(key => [key, tools[key]!]));
@@ -555,9 +566,16 @@ export class KernelAgenticProvider implements ProviderPort {
           }
         }
         if (!tasks) {
-          const result = this.agents.control(call, input.signal, this.options.isRunCancelled,
-            () => this.threadInputBuffer.hasPending());
-          return call.toolName === "wait_agent" ? this.edits.duringWait(result, input, this.execution, 1) : result;
+          const waiting = call.toolName === "wait_agent";
+          this.collectingLastReports = waiting && (!this.execution.hasToolCapacity(1) ||
+            !this.execution.canRequestModel(this.spent + 1));
+          try {
+            const result = this.agents.control(call, input.signal, this.options.isRunCancelled,
+              () => this.threadInputBuffer.hasPending(), this.collectingLastReports);
+            return waiting ? await this.edits.duringWait(result, input, this.execution, 1) : await result;
+          } finally {
+            this.collectingLastReports = false;
+          }
         }
       }
     } else tasks = parseAgentTasks(call.input);
@@ -648,7 +666,9 @@ export class KernelAgenticProvider implements ProviderPort {
           canInspect: count => this.execution.hasToolCapacity(count + 1),
           admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
           countStep: () => {
-            if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
+            // The last wait is already charged. Only parent synthesis remains.
+            if (!this.execution.canRequestModel(this.spent + (this.collectingLastReports ? 1 : 2)))
+              throw new Error("Child step limit reached");
             this.childSteps++;
           },
         } }, target, typeof call.input.role === "string" ? call.input.role : undefined);
@@ -697,9 +717,14 @@ export class KernelAgenticProvider implements ProviderPort {
     let delegationCorrection = "";
     // A recovery request retains the same input messages. Carry their
     // receipts until an answer or tool batch passes admission.
-    const pendingUpdates = this.pendingUpdates;
+    const mailbox = this.options.childResultInference?.mailbox ?? this.options.cloudChildren?.mailbox;
     const acknowledgeUpdates = async () => {
-      for (const batch of pendingUpdates.splice(0)) await batch.applied(batch.count);
+      const inbox = this.options.childChannel?.inbox;
+      if (!inbox || !this.inFlightUpdates) return;
+      const parent = inbox.slice(0, this.inFlightUpdates).filter(entry => entry.applied);
+      await parent[0]?.applied?.(parent.length);
+      inbox.splice(0, this.inFlightUpdates);
+      this.inFlightUpdates = 0;
     };
 
     do {
@@ -710,12 +735,16 @@ export class KernelAgenticProvider implements ProviderPort {
       await this.recordModelStepStarted(input);
       const finalRecovery = this.recoveryAttempt > 0;
       const channel = this.options.childChannel;
-      const updates = channel?.inbox.splice(0) ?? [];
-      if (updates.length) pendingUpdates.push({ count: updates.length, applied: updates[0]!.applied });
+      for (const content of mailbox?.take() ?? []) {
+        this.messages.push({ role: "user", content });
+      }
+      const updates = channel?.inbox.slice(this.inFlightUpdates) ?? [];
+      this.inFlightUpdates += updates.length;
       if (channel) {
-        channel.accepting = !finalRecovery && this.execution.canRequestModel(this.spent + 1);
-        for (const { text: message } of updates) {
-          this.messages.push({ role: "user", content: "Parent task update (same permissions and scope): " + message });
+        channel.accepting = !finalRecovery && channel.budget.canContinue &&
+          this.execution.canRequestModel(this.spent + 1) && this.execution.hasToolCapacity(1);
+        for (const { text: message, applied } of updates) {
+          this.messages.push({ role: "user", content: applied ? "Parent task update (same permissions and scope): " + message : message });
         }
       }
       const offered = finalRecovery ? undefined : this.requestTools;
@@ -780,7 +809,8 @@ export class KernelAgenticProvider implements ProviderPort {
             tools,
             providerContext.instructions,
             readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
-          ) + this.reportGuidance() + delegationCorrection,
+          ) + this.reportGuidance() + delegationCorrection +
+            (channel?.contact && offered?.send_message ? workerMessageGuidance : ""),
           tools: Object.keys(tools).length ? tools : undefined,
           model: this.options.input.modelId,
           providerId: this.options.input.providerId,
@@ -834,7 +864,7 @@ export class KernelAgenticProvider implements ProviderPort {
         throw new RuntimeKernelError("model_final_missing", "The worker returned an unusable response.");
       }
       // A message accepted during inference must reach the child before it can finish.
-      if (channel && !toolCalls.length && channel.inbox.length) {
+      if (channel && !toolCalls.length && channel.inbox.length > this.inFlightUpdates) {
         await input.discardPreview?.();
         const usage = this.recordUsage(input, responseUsage);
         await input.onIntermediateUsage?.(usage);
@@ -842,6 +872,20 @@ export class KernelAgenticProvider implements ProviderPort {
         continue;
       }
       if (channel && !toolCalls.length) channel.accepting = false;
+      if (channel?.contact && toolCalls.some(call => Object.hasOwn(workerMessageTools, call.toolName))) {
+        const call = toolCalls[0]!;
+        if (toolCalls.length !== 1 || this.execution.admitBatch([toProtocolId("toolcall", call.id)]) !== "admitted")
+          throw new RuntimeKernelError("invalid_tool_input", "Request one worker message operation at a time.");
+        await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
+        await input.discardPreview?.();
+        await acknowledgeUpdates();
+        await this.checkCost();
+        assertSignalNotAborted(input.signal);
+        const result = await channel.contact.handle(call.toolName, call.args);
+        this.messages.push(buildAssistantMessage("", toolCalls),
+          buildToolResultMessage([{ toolId: call.id, toolName: call.toolName, result: JSON.stringify(result) }]));
+        continue;
+      }
       if (toolCalls.some(call => call.toolName === "request_edit" || call.toolName === "request_shell" || call.toolName === "request_verification")) {
         const call = toolCalls[0]!;
         if (!channel?.editor || !offered || !Object.hasOwn(offered, call.toolName) || !input.signal || toolCalls.length !== 1 ||
@@ -862,6 +906,13 @@ export class KernelAgenticProvider implements ProviderPort {
           buildToolResultMessage([{ toolId: call.id, toolName: call.toolName, result }]));
         await this.checkCost();
         continue;
+      }
+      // Leave one carrier per local report or a single hosted collection, plus
+      // a response to synthesize the results. Never partially execute a batch.
+      const reserved = this.localWaits.length + (this.agents?.pending ? 1 : 0);
+      if (reserved && (!this.execution.canRequestModel(this.spent + 1) ||
+          !this.execution.hasToolCapacity(reserved + toolCalls.length))) {
+        toolCalls = [];
       }
       let assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
       const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
@@ -905,14 +956,14 @@ export class KernelAgenticProvider implements ProviderPort {
           throw new RuntimeKernelError("invalid_tool_input", "Invalid or unavailable subagent batch.");
         }
         await this.checkCost();
-        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, with at most three distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly.";
+        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, within the offered limits, with distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly.";
         continue;
       }
       if (schedule && assignments.length) {
         toolCalls = assignments;
         const scheduled = assignments.map(call => ({ ...call, id: toProtocolId("toolcall", call.id) }));
         const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, false, Boolean(this.options.tools.bash)));
-        const waits = schedule(scheduled, resume, editors);
+        const waits = schedule(scheduled, resume, editors, input.onLocalWorkerMessage);
         scheduled.forEach((assignment, i) => this.scheduled.set(assignment.id, {
           wait: waits[i]!, assignment, resume, editor: editors?.[i],
         }));
@@ -928,12 +979,17 @@ export class KernelAgenticProvider implements ProviderPort {
         if (ready) {
           const steer = new Promise<void>(resolve => { this.wakeLocalWait = resolve; });
           try {
+            if (mailbox && this.execution.canRequestModel(this.spent + 1)) {
+              mailbox.onProgress = this.wakeLocalWait;
+              if (mailbox.pending) this.wakeLocalWait?.();
+            }
             if (this.threadInputBuffer.hasPending()) this.wakeLocalWait?.();
             await this.edits.duringWait(Promise.race([ready, steer]), input, this.execution, this.localWaits.length);
           } finally {
+            if (mailbox) mailbox.onProgress = undefined;
             this.wakeLocalWait = undefined;
           }
-          if (await this.flushThreadInputs()) {
+          if (await this.flushThreadInputs() || (mailbox?.pending && this.execution.canRequestModel(this.spent + 1))) {
             // Keep every wait carrier until a report can actually be collected.
             await input.discardPreview?.();
             await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
@@ -1014,7 +1070,7 @@ export class KernelAgenticProvider implements ProviderPort {
         "Repeated tool call identity",
       );
     }
-    if (pendingUpdates.length) await acknowledgeUpdates();
+    await acknowledgeUpdates();
     const commentary = resolveModelCommentary(visibleText);
     if (commentary) {
       await this.options.legacyObserver?.recordMessageEmitted(

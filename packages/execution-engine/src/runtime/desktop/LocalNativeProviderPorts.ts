@@ -130,7 +130,7 @@ export function createLocalNativeProviderPorts(options: {
         "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
         "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
-        "Start up to three named workers. Continue independent work and use wait_agent for reports. Build workers may request approved exact edits to their owned_paths.",
+        "Start uniquely named workers within the remaining turn budget. Continue independent work and use wait_agent for reports. Build workers may request approved exact edits to their owned_paths.",
       ].join(" "),
       parameters: LocalSubagentAssignmentSchema.omit({ verification: true }),
     };

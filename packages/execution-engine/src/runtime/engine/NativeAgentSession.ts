@@ -1,4 +1,4 @@
-import type { JsonRecord, ObservedDelegation, ToolCallItemContent } from "@repo/platform-protocol";
+import { MAX_DIRECT_WORKERS, type JsonRecord, type ObservedDelegation, type ToolCallItemContent } from "@repo/platform-protocol";
 import type { CoreMessage } from "ai";
 import { agentControls } from "../tools/NativeAgentTool.js";
 import { identify, runChild, type Batch } from "./NativeAgentBatch.js";
@@ -12,7 +12,7 @@ type Worker = {
   controller: AbortController;
   generation: number;
   history: CoreMessage[];
-  inbox: string[];
+  inbox: CloudChildControls["inbox"];
   acceptsMessage?: () => boolean;
   job?: Promise<void>;
   result?: JsonRecord;
@@ -35,10 +35,12 @@ export class NativeAgentSession {
   private readonly shutdown = new AbortController();
   private readonly changed = new Set<() => void>();
 
-  constructor(readonly reserve: CloudChildControls["reserve"], private readonly commands: CloudChildControls["workspace"]) {}
+  constructor(readonly reserve: CloudChildControls["reserve"], private readonly commands: CloudChildControls["workspace"]) {
+    commands.mailbox.onProgress = () => this.wake();
+  }
 
   hasName(name: string) { return Boolean(this.lookup(name)); }
-  get hasRoom() { return this.workers.size < 3; }
+  get hasRoom() { return this.workers.size < MAX_DIRECT_WORKERS; }
   get pending() {
     return [...this.workers.values()].some(worker => !worker.closed && (!worker.result || worker.unread));
   }
@@ -64,7 +66,7 @@ export class NativeAgentSession {
     if (target && (!worker || worker.closed || worker.result?.status !== "completed" || worker.unread))
       return { error: "Follow up only after collecting a successful result from an open agent." };
     if (!worker) {
-      if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name, up to three agents per turn." };
+      if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name within the direct worker limit." };
       const identity = await identify(batch, task.name, 0);
       this.check();
       if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
@@ -103,20 +105,21 @@ export class NativeAgentSession {
   }
 
   async control(call: ToolCallItemContent, signal: AbortSignal | undefined, cancelled: Batch["isRunCancelled"],
-    steeringPending: () => boolean): Promise<JsonRecord> {
+    steeringPending: () => boolean, collectAll = false): Promise<JsonRecord> {
     this.check();
     if (call.toolName === "list_agents") return { agents: [...this.workers.values()].map(describe).concat(this.commands.listNested()) };
     if (call.toolName === "wait_agent") {
       const { targets, timeout_ms } = agentControls.wait_agent.parameters.parse(call.input);
-      const selected = targets ? targets.map(target => this.lookup(target)) :
+      const selected = targets && !collectAll ? targets.map(target => this.lookup(target)) :
         [...this.workers.values()].filter(worker => !worker.closed);
       if (selected.some(worker => !worker || worker.closed)) return { error: "Unknown or closed agent." };
       // A name and an ID can select the same worker. Consume that report once.
       const valid = [...new Set(selected.filter((worker): worker is Worker => Boolean(worker)))];
-      const deadline = performance.now() + (timeout_ms ?? 30000);
+      const deadline = performance.now() + (collectAll ? 120000 : timeout_ms ?? 30000);
       let timedOut = false;
-      while (!valid.some(worker => worker.unread) && valid.some(worker => !worker.result)) {
-        if (steeringPending()) return { results: [], agents: valid.map(describe), steered: true, timed_out: false };
+      while ((collectAll || !valid.some(worker => worker.unread)) && valid.some(worker => !worker.result)) {
+        if (!collectAll && this.commands.mailbox.pending) return { results: [], agents: valid.map(describe), progress: true, timed_out: false };
+        if (!collectAll && steeringPending()) return { results: [], agents: valid.map(describe), steered: true, timed_out: false };
         const remaining = deadline - performance.now();
         if (remaining <= 0) {
           timedOut = true;
@@ -178,6 +181,7 @@ export class NativeAgentSession {
   }
 
   async stop() {
+    this.commands.mailbox.onProgress = undefined;
     this.shutdown.abort();
     for (const worker of this.workers.values()) {
       if (!worker.result) worker.controller.abort();

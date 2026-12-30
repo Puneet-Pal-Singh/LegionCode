@@ -1,5 +1,5 @@
 import type { RuntimeExecutionService } from "@legioncode/execution-engine/runtime";
-import { DelegationIdSchema, RunAttemptIdSchema, type TaskCheckout } from "@repo/platform-protocol";
+import { MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, DelegationIdSchema, RunAttemptIdSchema, type TaskCheckout } from "@repo/platform-protocol";
 import { ExecutionService } from "../../services/ExecutionService";
 import { resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
@@ -42,9 +42,9 @@ function matches(current: TaskCheckout, issued: TaskCheckout) {
 /** One instance per admitted parent. Retain opening promises through shutdown,
  * including a late secure acquire after Stop. */
 export class HostedWorkerLeases {
-  // Three direct workers, each with at most two terminal children. Keep
+  // Each direct worker may open its own terminal children. Keep
   // completed and failed opens in the attempt limit through final drain.
-  private static readonly maxCheckouts = 3 + 3 * 2;
+  private static readonly maxCheckouts = MAX_DIRECT_WORKERS * (1 + MAX_NESTED_WORKERS);
   private readonly opening = new Map<string, Promise<HostedWorkerLease | undefined>>();
   private readonly shutdown = new AbortController();
   private draining?: Promise<void>;

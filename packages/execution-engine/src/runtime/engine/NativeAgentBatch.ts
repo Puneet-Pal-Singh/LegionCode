@@ -178,6 +178,14 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     };
     const cloud = batch.cloud;
     if (cloud) {
+      cloud.contact = cloud.workspace.mailbox.connect(child.delegationId, {
+        name: child.title,
+        receive(text) {
+          if (cloud.sealed || signal.aborted || cloud.inbox.length >= 4) return false;
+          cloud.inbox.push({ peer: text });
+          return true;
+        },
+      }, messageTarget => observe({ ...child, messageTarget }), parentDelegationId);
       openingCheckout = true;
       await cloud.workspace.open(child.delegationId, signal);
       openingCheckout = false;
@@ -219,6 +227,7 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     return { ...handle, status, ...undelivered(), ...(openingCheckout && status === "failed"
       ? { error: "Private worker checkout unavailable. No model request was sent." } : {}) };
   } finally {
+    batch.cloud?.contact?.disconnect();
     unregister?.();
   }
   if (!reply) {

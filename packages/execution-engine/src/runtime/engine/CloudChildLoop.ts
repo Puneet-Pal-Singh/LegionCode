@@ -1,3 +1,4 @@
+import { workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
 import { projectVisibleTranscriptText, type ObservedDelegation } from "@repo/platform-protocol";
@@ -24,7 +25,8 @@ export interface CloudChildControls {
   countStep: () => void;
   reserve: ReturnType<typeof childReservations>;
   history?: LLMTextRequest["messages"];
-  inbox: string[];
+  contact?: WorkerContact;
+  inbox: (string | { peer: string })[];
   generation?: number;
   sealed?: boolean;
 }
@@ -147,6 +149,7 @@ export async function inspectIndependently(
   const seen = new Set<string>();
   const tools: NonNullable<LLMTextRequest["tools"]> = {
     ...controls.workspace.tools,
+    ...workerMessageTools,
     ...(controls.editor ? workerTools(controls.editor) : {}),
   };
   // Only the loop may grant delegation or a parent-mediated shell request.
@@ -166,7 +169,7 @@ export async function inspectIndependently(
   for (let step = 0; step < controls.steps; step++) {
     signal.throwIfAborted();
     const updates = controls.inbox.slice();
-    for (const text of updates) messages.push({ role: "user", content: text });
+    for (const update of updates) messages.push({ role: "user", content: typeof update === "string" ? update : update.peer });
     // Nested calls run serially. Measure their spend on the shared budget too.
     const remaining = controls.budget.remaining;
     const steps = Math.min(remaining.steps - (terminal ? 1 : 0), controls.steps - (start.steps - remaining.steps));
@@ -187,7 +190,7 @@ export async function inspectIndependently(
       tools: final ? undefined : canDelegate ? {
         ...tools, spawn_agents: nestedReviewTool, ...(canSpawn ? { spawn_agent: hostedSpawn } : {}),
       } : tools,
-      system: instructions + (final ? " Finish now with the evidence available. No tools remain."
+      system: instructions + (final ? "" : workerMessageGuidance) + (final ? " Finish now with the evidence available. No tools remain."
         : canSpawn ? " Only for an explicitly authorized nested assignment, use spawn_agent alone for independent file access. Pass on scope, rules and acceptance criteria. spawn_agents can only review supplied evidence."
         : ""),
     };
@@ -213,7 +216,8 @@ export async function inspectIndependently(
       throw new Error("Unusable cloud worker response");
     const acknowledge = async () => {
       if (!updates.length) return;
-      await observe({ ...child, messagesApplied: updates.length });
+      const messagesApplied = updates.filter(update => typeof update === "string").length;
+      if (messagesApplied) await observe({ ...child, messagesApplied });
       // Leave later arrivals queued for the next step.
       controls.inbox.splice(0, updates.length);
     };
@@ -230,6 +234,18 @@ export async function inspectIndependently(
     if (final || calls.length > toolsLeft || calls.length > 3 || seen.size + calls.length > 12)
       throw new Error("Invalid cloud inspection batch");
     const first = calls[0]!;
+    if (calls.length === 1 && controls.contact && Object.hasOwn(workerMessageTools, first.toolName)) {
+      const id = `toolcall_${child.delegationId}_${controls.generation ?? 0}_${step}_message`;
+      if (!first.id || seen.has(first.id) || !controls.admit([id])) throw new Error("Invalid worker message");
+      seen.add(first.id);
+      await acknowledge();
+      signal.throwIfAborted();
+      const result = await controls.contact.handle(first.toolName, first.args);
+      messages.push(buildAssistantMessage("", calls), buildToolResultMessage([
+        { toolId: first.id, toolName: first.toolName, result: JSON.stringify(result) },
+      ]));
+      continue;
+    }
     if (calls.length === 1 && ((canDelegate && first.toolName === "spawn_agents") ||
         (canSpawn && first.toolName === "spawn_agent"))) {
       const review = first.toolName === "spawn_agents";
