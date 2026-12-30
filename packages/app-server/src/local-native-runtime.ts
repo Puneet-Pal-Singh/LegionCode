@@ -425,9 +425,11 @@ export function createLocalNativeRuntime(
                 return protectedGateway.generateText(request);
               }),
           };
+          // The supervisor copies its configuration into child admissions.
+          const { proactiveDelegation, ...childConfiguration } = configuration;
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             supervisor = createSubagentSupervisor({
-              admission, configuration, childReader, binding: bound, manifest, signal, results: childResults,
+              admission, configuration: childConfiguration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, toolAuthorization, approvals,
             });
           }
@@ -439,9 +441,8 @@ export function createLocalNativeRuntime(
             skillContext: [personal, context].filter(Boolean).join("\n\n") || undefined,
             gateway,
             metadata: {
-              // Worker assignments and reports cannot opt a turn into delegation.
-              ...(!report && !preparedAdmission.clientRequestId.startsWith("local-child-") &&
-                configuration.proactiveDelegation === true ? { proactiveDelegation: true } : {}),
+              ...(proactiveDelegation === true && !isWorkerMessage(preparedAdmission.clientRequestId)
+                ? { proactiveDelegation: true } : {}),
               ...(report ? { featureFlags: { agenticLoopMaxToolCalls: 0 } } : {}),
               modelCapabilities: modelSnapshot.capabilities,
               ...(modelSnapshot.contextWindow !== undefined
@@ -650,6 +651,9 @@ export function createLocalNativeRuntime(
       if (input.workspace.readiness !== "ready")
         throw new Error("Native workspace is unavailable");
       const configuration = LocalTurnConfigurationSchema.parse(input.configuration);
+      if (configuration.proactiveDelegation === true && isWorkerMessage(input.clientRequestId)) {
+        throw new Error("Worker messages cannot enable proactive delegation.");
+      }
       if (input.folderPlan && configuration.mode !== "plan")
         throw new Error("Filesystem-only workspaces support Native Plan only");
       if (configuration.mode === "build" && availableCapability.artifactCapture !== "required") {
@@ -690,6 +694,10 @@ export function createLocalNativeRuntime(
       },
     } : {}),
   };
+}
+
+function isWorkerMessage(clientRequestId: string): boolean {
+  return clientRequestId.startsWith("agent-report-") || clientRequestId.startsWith("local-child-");
 }
 
 function readConfiguration(admission: TurnAdmission): LocalTurnConfiguration {
