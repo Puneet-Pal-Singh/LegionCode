@@ -229,8 +229,21 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       return next;
     });
   }, []);
-  const descendants = useMemo(() => members.flatMap(member =>
-    nested.get(member.scope.turnId) ?? []), [members, nested]);
+  const descendants = useMemo(() => members.flatMap(member => {
+    const reports = nested.get(member.scope.turnId) ?? [];
+    if (live && !member.settledAt &&
+        (member.executionEvidence === "started" || member.executionEvidence === "bound")) return reports;
+    // The graph can settle while the transcript is closed. Keep the worker
+    // selectable for replay without attributing the owner's outcome to it.
+    return reports.map((agent): Subagent => {
+      const { report } = agent;
+      if (report.status !== "working") return agent;
+      return { ...agent, report: {
+        ...report, status: "unknown", parentEnded: true, cloudPreview: undefined,
+        inspections: report.inspections?.filter(item => item.state !== "running"),
+      } };
+    });
+  }), [members, nested, live]);
   usePublishSubagents(descendants);
   const agents = useMemo(() => groupAssignments(members).map(({ id, member, previous }): Subagent => {
     const active = member.executionEvidence === "started" || member.executionEvidence === "bound";
