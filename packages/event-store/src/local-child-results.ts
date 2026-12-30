@@ -1,3 +1,4 @@
+import { LocalWorkerInbox } from "./local-worker-inbox.js";
 import { transitionWorkerDelivery, type WorkerDeliveryStore } from "./worker-delivery.js";
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { randomUUID } from "node:crypto";
@@ -52,6 +53,7 @@ const MAX_WAITERS = 64;
 
 /** Private coordinator sink on LocalPersistence's exclusively owned connection. */
 export class LocalChildResults {
+  private readonly inbox: LocalWorkerInbox;
   private readonly graph: LocalChildGraph;
   private readonly wakes = new Map<string, Set<() => void>>();
   private waiterCount = 0;
@@ -64,17 +66,65 @@ export class LocalChildResults {
     private readonly replay: LifecycleEventStore["replay"],
     private readonly guard: <T>(operation: () => T) => T,
   ) {
+    this.inbox = new LocalWorkerInbox(database);
     this.graph = new LocalChildGraph(database);
   }
 
   initialize(): void {
     this.guard(() => this.database.transaction(() => {
       this.graph.initialize();
+      this.inbox.initialize();
       for (const result of this.inputs.listAllChildResultsWithin()) {
         const binding = this.requireInput(result.binding.parent, result, "inventory");
         readChildResultArtifact(this.database, binding, result.artifact);
       }
     })());
+  }
+
+  workerInbox(value: LocalChildResultBinding) {
+    const target = LocalChildResultBindingSchema.parse(value);
+    const active = <T>(operation: () => T) => this.write(() => {
+      const binding = this.requireBinding(target);
+      if (!binding.worker || !same(binding.root, binding.parent) || this.requireRoot(binding).seal ||
+          isTerminal(this.latest(binding.child))) throw conflict("Inactive worker inbox");
+      this.requireRunningRoot(binding.root);
+      return operation();
+    });
+    return {
+      enqueue: (message: Parameters<LocalWorkerInbox["enqueue"]>[1], sibling?: LocalChildResultBinding) => active(() => {
+        let source = target.root.turnId;
+        if (sibling) {
+          const from = this.requireBinding(sibling);
+          if (message.kind !== "peer" || from.worker?.id !== message.sender ||
+              from.worker.id === target.worker?.id || !same(from.root, target.root) ||
+              from.rootEpoch !== target.rootEpoch || isTerminal(this.latest(from.child)))
+            throw conflict("Invalid worker sender");
+          source = from.child.turnId;
+        }
+        // Nested identities are bound by the owning checkout, without a separate turn admission.
+        return this.inbox.enqueue(target, message, !sibling && message.kind !== "parent"
+          ? JSON.stringify([target.bindingId, message.sender, message.kind]) : source);
+      }),
+      snapshot: () => active(() => {
+        const entries = this.inbox.pending(target);
+        let claim: string | undefined;
+        return {
+          entries: entries.map(({ kind, text, id }) => ({ kind, text, id })),
+          dispatch: () => {
+            if (claim || !entries.length) throw conflict("Invalid worker dispatch");
+            claim = active(() => this.inbox.dispatch(target, entries));
+          },
+          accept: () => active(() => {
+            if (!claim) throw conflict("Missing worker dispatch");
+            this.inbox.accept(target, claim, entries.length);
+          }),
+        };
+      }),
+      cancel: () => this.write(() => {
+        this.requireBinding(target);
+        this.inbox.cancel(target.child.turnId);
+      }),
+    };
   }
 
   readonly workerDelivery: WorkerDeliveryStore = async (value, command) => this.write(() => {
@@ -128,6 +178,7 @@ export class LocalChildResults {
       this.requireRunningRoot(input.root);
       this.database.prepare("UPDATE metadata SET value=? WHERE key=?")
         .run(JSON.stringify({ ...saved, seal: reason }), ROOT_PREFIX + input.root.turnId);
+      this.inbox.cancel(input.root.turnId);
       this.graph.advance(input.root.turnId);
       if (reason === "stopped") {
         this.updateDelivery(input.root.turnId, null);
@@ -910,8 +961,11 @@ export class LocalChildResults {
   }
 
   assertProviderSuccessAllowedWithin(event: LifecycleEvent): void {
+    if (event.type === "run_attempt.failed" || event.type === "run_attempt.interrupted" ||
+        event.type === "turn.failed" || event.type === "turn.interrupted") this.inbox.cancel(event.turnId);
     if (isTerminal(event) && event.type !== "turn.completed") this.updateDelivery(event.turnId, null);
     if (event.type !== "run_attempt.succeeded" && event.type !== "turn.completed") return;
+    this.inbox.assertComplete(event.turnId);
     const registered = this.readRoot(event.turnId);
     if (!registered) return;
     const { root, rootEpoch } = registered;
