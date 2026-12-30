@@ -148,35 +148,62 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     };
   }, [client, scope, owner]);
 
+  useLayoutEffect(() => {
+    if (page?.status !== "unavailable") return;
+    const reconnect = () => {
+      if (document.visibilityState === "hidden" || !navigator.onLine) return;
+      setLaterPage(false);
+      void following.current?.graph(null);
+    };
+    window.addEventListener("online", reconnect);
+    document.addEventListener("visibilitychange", reconnect);
+    return () => {
+      window.removeEventListener("online", reconnect);
+      document.removeEventListener("visibilitychange", reconnect);
+    };
+  }, [page?.status]);
+
+  // A verified terminal page can arrive before the next graph refresh.
+  // Keep its outcome by turn, never by the worker reused for a follow-up.
+  const [settled, setSettled] = useState(new Map<string, Pick<NonNullable<LifecycleProjection["terminal"]>, "state" | "occurredAt">>());
+  const settle = useCallback((turn: string, terminal: Pick<NonNullable<LifecycleProjection["terminal"]>, "state" | "occurredAt">) => {
+    const { state, occurredAt } = terminal;
+    setSettled(last => last.has(turn) ? last : new Map(last).set(turn, { state, occurredAt }));
+    following.current?.refresh();
+  }, []);
+
+  const stopPending = useRef(new Set<string>());
   const stop = useCallback(async (member: Member) => {
     const target = member.scope;
     const controller = following.current;
-    if (!controller || stopping.has(target.turnId)) return;
+    if (!controller || stopping.has(target.turnId) || stopPending.current.has(target.turnId)) return;
+    stopPending.current.add(target.turnId);
     setStopErrors(last => { const next = new Set(last); next.delete(target.turnId); return next; });
     setStopping((prior) => new Set(prior).add(target.turnId));
     try {
       const receipt = await client.interruptLocalTurn({ ...target, reason: "Stopped from parent conversation." });
       const terminal = receipt.terminalEvent;
-      if (receipt.runId !== target.runId || (!receipt.accepted && receipt.status !== "settled") ||
+      if (receipt.runId !== target.runId ||
+        (receipt.status === "settled" ? !terminal : !receipt.accepted || receipt.status !== "interrupt_requested") ||
         (terminal && (terminal.threadId !== target.threadId || terminal.turnId !== target.turnId ||
           terminal.runAttemptId !== target.runAttemptId))) throw new Error("Unconfirmed subagent stop");
+      if (terminal) {
+        if (terminal.type !== "turn.completed" && terminal.type !== "turn.interrupted" && terminal.type !== "turn.failed")
+          throw new Error("Invalid terminal event");
+        if (following.current === controller) settle(target.turnId, {
+          state: terminal.type === "turn.completed" ? "completed" : terminal.type === "turn.failed" ? "failed" : "interrupted",
+          occurredAt: terminal.createdAt,
+        });
+      }
     } catch {
       if (following.current !== controller) return;
       setStopErrors(last => new Set(last).add(target.turnId));
       setStopping((prior) => { const next = new Set(prior); next.delete(target.turnId); return next; });
     } finally {
+      stopPending.current.delete(target.turnId);
       controller.refresh();
     }
-  }, [client, stopping]);
-
-  // A verified terminal page can arrive before the next graph refresh.
-  // Keep its outcome by turn, never by the worker reused for a follow-up.
-  const [settled, setSettled] = useState(new Map<string, Pick<NonNullable<LifecycleProjection["terminal"]>, "state" | "occurredAt">>());
-  const settle = useCallback((turn: string, terminal: NonNullable<LifecycleProjection["terminal"]>) => {
-    const { state, occurredAt } = terminal;
-    setSettled(last => last.has(turn) ? last : new Map(last).set(turn, { state, occurredAt }));
-    following.current?.refresh();
-  }, []);
+  }, [client, settle, stopping]);
 
   const graph = page?.status === "available" ? page : null;
   const live = !parentEnded && !!graph && (graph.root.executionEvidence === "started" || graph.root.executionEvidence === "bound") &&
@@ -238,7 +265,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       detail: <NestedReports.Provider value={capture}>
         {previous.map(prior => (
           <div key={prior.delegationId}>
-            <ChildTranscript updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
+            <EarlierTranscript updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
             {drafts.get(prior.scope.turnId)?.text && <details className="my-2 text-sm text-zinc-400">
               <summary>Earlier draft · delivery unconfirmed</summary>
               <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{drafts.get(prior.scope.turnId)?.text}</p>
@@ -331,6 +358,19 @@ function ChildComposer({ name, active, stopping, draft, change, send }: {
   );
 }
 
+function EarlierTranscript(props: Parameters<typeof ChildTranscript>[0]) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details className="mb-2" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-sm text-zinc-400">
+        Earlier assignment {props.child.worker?.generation}
+        {props.child.startedAt && " · " + new Date(props.child.startedAt).toLocaleString()}
+      </summary>
+      {expanded && <ChildTranscript {...props} />}
+    </details>
+  );
+}
+
 function ChildTranscript({ client, root, child, updates, inspections, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
   interactive?: boolean;
   onSettled?: (turn: string, terminal: NonNullable<LifecycleProjection["terminal"]>) => void;
@@ -395,10 +435,9 @@ function ChildTranscript({ client, root, child, updates, inspections, drain, seq
         }
         outcome = "ready";
       } catch {
-        if (!request.signal.aborted) {
-          accepted.current = createLifecycleProjection(turnId);
-          setProjection(accepted.current);
-        }
+        // Keep the verified prefix read-only. Retry from its last accepted
+        // sequence without replaying or duplicating earlier replies.
+        outcome = "unavailable";
       } finally {
         if (active.current === request) active.current = null;
         if (!request.signal.aborted) setState(outcome);
@@ -418,7 +457,14 @@ function ChildTranscript({ client, root, child, updates, inspections, drain, seq
   }, []);
 
   useLayoutEffect(() => {
-    if (state === "idle") {
+    if (state !== "unavailable") return;
+    const retry = () => load(sequenceHint);
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [state, load, sequenceHint]);
+
+  useLayoutEffect(() => {
+    if (state === "idle" || (state === "unavailable" && sequenceHint !== undefined && sequenceHint > attempted.current.hint)) {
       load(sequenceHint);
       return;
     }
@@ -437,13 +483,13 @@ function ChildTranscript({ client, root, child, updates, inspections, drain, seq
     if (projection.terminal) onSettled?.(child.scope.turnId, projection.terminal);
   }, [child.scope.turnId, projection.terminal, onSettled]);
 
-  const current = interactive && state === "ready" && projection.lastSequence === sequenceHint && !projection.terminal;
+  const current = interactive && !projection.recovery && state === "ready" && projection.lastSequence === sequenceHint && !projection.terminal;
   const terminal = buildLifecycleTerminalViewModel(projection);
   const assistantText = projection.assistantText || (terminal?.state === "completed" ? terminal.content : "");
   const loading = state === "idle" || state === "loading";
 
   return (
-    <section aria-label={child.name + " transcript"} className="mb-4 min-w-0 space-y-4 text-zinc-200">
+    <section aria-label={child.name + " transcript"} className="mb-3 min-w-0 space-y-2 text-zinc-200">
       {state === "unavailable" ? (
         <p role="status" className="text-sm text-zinc-400">
           Couldn’t load this conversation. <button type="button" className={button} onClick={() => load(sequenceHint)}>Retry</button>
@@ -451,6 +497,7 @@ function ChildTranscript({ client, root, child, updates, inspections, drain, seq
       ) : !projection.lastSequence ? (
         <p role="status" className="text-sm text-zinc-400">{loading ? "Opening conversation…" : "Waiting for the first update…"}</p>
       ) : null}
+      {projection.recovery && !projection.terminal && <p role="status">Worker recovery pending</p>}
       {current && projection.pendingApproval ? renderApproval?.(projection) : null}
       {projection.lastSequence > 0 ? (
         <WorkflowRequestsActive.Provider value={current}>
