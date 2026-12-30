@@ -61,6 +61,7 @@ import {
   type AppServerMethod,
   type AppServerRequest,
   type AppServerFailureResponse,
+  type WorkerRepliesRequest, type WorkerRepliesResponse,
 } from "@legioncode/app-server/protocol";
 import {
   type TurnAdmission,
@@ -297,6 +298,7 @@ export type AppServerClient = {
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+  readWorkerReplies(params: WorkerRepliesRequest, signal?: AbortSignal): Promise<WorkerRepliesResponse>;
   messageSubagent(params: MessageSubagentParams): Promise<MessageSubagentResult>;
   interruptSubagent(params: InterruptSubagentParams): Promise<InterruptSubagentResult>;
   turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
@@ -684,6 +686,17 @@ export function createAppServerClient(
     submitLifecycleApproval: async (params) => request(options, {
       method: "turn/approval", params,
     }, AppServerResultSchemas["turn/approval"]),
+    async readWorkerReplies(params, signal) {
+      const method = "turn/workerReplies";
+      const { turnId, runAttemptId, delegationId } = params;
+      const remaining = new Set(params.childTurnIds);
+      const result = await request(options, { method, params }, AppServerResultSchemas[method], signal);
+      if (result.turnId !== turnId || result.runAttemptId !== runAttemptId || result.delegationId !== delegationId ||
+          result.replies.some(reply => !remaining.delete(reply.childTurnId))) {
+        throw invalidResponse(method, "Worker replies do not match the requested generations");
+      }
+      return result;
+    },
     async messageSubagent(params) {
       const method = "turn/messageSubagent";
       const { workspaceId, sessionId, threadId, runId, turnId, runAttemptId, delegationId, messageId } = params;

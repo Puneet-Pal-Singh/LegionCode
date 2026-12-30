@@ -14,7 +14,7 @@ type Owner = { client: Pick<AppServerClient, "turnPermissions">; scope: Scope };
 const Controls = createContext<Owner | null>(null);
 
 export function TurnControls({ client, scope, projection, cloudScope, children }: {
-  client: Owner["client"] & Pick<AppServerClient, "interruptSubagent" | "messageSubagent">;
+  client: Owner["client"] & Pick<AppServerClient, "interruptSubagent" | "messageSubagent" | "readWorkerReplies">;
   cloudScope?: ConversationScope | null;
   scope?: Scope | null;
   projection?: LifecycleProjection | null;

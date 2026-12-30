@@ -35,6 +35,8 @@ import { withTurnAdmissionRepository } from "../../services/turn-admissions/Turn
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
 import { settleUnclaimedStartupFailure } from "../../services/thread-inputs/AdmittedTurnExecutionService";
 import { buildAdmissionPolicy } from "../../runtime/RunAdmissionPolicy";
+import { isDomainError, mapDomainErrorToHttp } from "../../domain/errors";
+import { readWorkerReplies } from "./HostedWorkerReplies";
 import { admissionIdentity } from "./HostedTurnScope";
 import type { Env } from "../../types/ai";
 import { z } from "zod";
@@ -71,6 +73,14 @@ export function composeHostedLifecycleOperations(
   }
 
   return {
+    async readWorkerReplies(params) {
+      try {
+        return await readWorkerReplies(request, env, userId, params);
+      } catch (error) {
+        if (isDomainError(error) && mapDomainErrorToHttp(error).status < 500) throw notFound("Worker unavailable");
+        throw mapLifecycleFailure(error);
+      }
+    },
     replayLifecycleEvents: (params) => replay(request, env, userId, params),
     getTurnDiff: (params) => getDiff(request, env, userId, params),
     submitLifecycleApproval: (params) => submitApproval(request, env, userId, params),

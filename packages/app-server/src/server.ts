@@ -71,6 +71,7 @@ import {
   type ReviewedHandoffResult,
   type SidebarResult,
   type AppServerRequest,
+  type WorkerRepliesRequest, type WorkerRepliesResponse,
   type AppServerResponse,
 } from "./protocol.js";
 import { LocalPersistenceError } from "@repo/event-store/errors";
@@ -197,6 +198,7 @@ export type AppServerComposition = {
     readLifecycleEventChunk?(params: ReadLifecycleEventChunkRequest): Promise<ReadLifecycleEventChunkResponse>;
   };
   hostedLifecycleOperationsService?: {
+    readWorkerReplies(params: WorkerRepliesRequest): Promise<WorkerRepliesResponse>;
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
@@ -587,6 +589,11 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Lifecycle event byte reads are unavailable", undefined, false);
       }
       return composition.localLifecycleReplayService.readLifecycleEventChunk(request.params);
+    }
+    case "turn/workerReplies": {
+      const service = composition.hostedLifecycleOperationsService;
+      if (composition.environment !== "hosted" || !service) throw new Error("unsupported");
+      return service.readWorkerReplies(request.params);
     }
     case "turn/diff": {
       if (composition.environment === "local") {

@@ -7,15 +7,21 @@ const key = z.string().min(1).max(512);
 const Recipient = z.object({ workerId: DelegationIdSchema, childTurnId: key }).strict();
 const Message = z.object({
   workerId: DelegationIdSchema, childTurnId: key, messageId: key,
+  truncated: z.boolean().optional(),
   kind: z.enum(["progress", "result", "inbox"]), content: z.string().min(1).max(16384),
 }).strict();
 const Entry = Message.extend({
-  state: z.enum(["pending", "claimed", "dispatched", "accepted", "retryable", "uncertain", "cancelled"]),
+  state: z.enum(["retained", "pending", "claimed", "dispatched", "accepted", "retryable", "uncertain", "cancelled"]),
   claim: key.optional(),
   priorClaims: z.array(key).max(32).optional(),
 });
 const Journal = z.array(Entry).max(128);
 const Command = z.discriminatedUnion("type", [
+  // Nested replies are carried by their immediate owner. Retain a private
+  // copy for authorized replay without enqueueing it to the root model.
+  z.object({ type: z.literal("retain"), message: Message.extend({
+    kind: z.literal("result"), messageId: z.literal("final"),
+  }) }).strict(),
   z.object({ type: z.literal("enqueue"), message: Message, existingOnly: z.boolean().optional() }).strict(),
   z.object({ type: z.literal("claim"), claim: key, recipient: Recipient.optional() }).strict(),
   z.object({ type: z.literal("closeInbox"), recipient: Recipient }).strict(),
@@ -33,26 +39,32 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
   const entries = Journal.parse(saved);
   const messages: DeliveryMessage[] = [];
   const result = { entries, messages, canComplete: !input && entries.every(entry =>
-    entry.state === "accepted" || (entry.kind === "inbox" && entry.state === "cancelled")) };
+    entry.state === "accepted" || entry.state === "retained" || (entry.kind === "inbox" && entry.state === "cancelled")) };
   if (!input) {
     for (const entry of entries) {
-      if (entry.state === "accepted") continue;
+      if (entry.state === "accepted" || entry.state === "retained") continue;
       entry.state = entry.state === "dispatched" || entry.state === "uncertain" ? "uncertain" : "cancelled";
     }
     return result;
   }
   const command = Command.parse(input);
-  if (command.type === "enqueue") {
+  if (command.type === "enqueue" || command.type === "retain") {
     const m = command.message;
     const prior = entries.find(e => (e.kind === "inbox") === (m.kind === "inbox") &&
       e.workerId === m.workerId && e.childTurnId === m.childTurnId && e.messageId === m.messageId);
     if (prior) {
       if (prior.state === "cancelled" || prior.state === "uncertain") throw new Error("Delivery not confirmed");
-      if (prior.kind !== m.kind || prior.content !== m.content) throw new Error("Conflicting worker delivery identity");
+      if (prior.kind !== m.kind || prior.content !== m.content ||
+          prior.truncated !== m.truncated || (prior.state === "retained") !== (command.type === "retain")) throw new Error("Conflicting worker delivery identity");
+      return result;
+    }
+    if (command.type === "retain") {
+      if (entries.length >= 112) throw new Error("Worker report capacity exhausted");
+      entries.push({ ...m, state: "retained" });
       return result;
     }
     if (command.existingOnly) throw new Error("Worker inbox sealed");
-    const outstanding = entries.filter(e => e.state !== "accepted" && e.state !== "cancelled");
+    const outstanding = entries.filter(e => e.state !== "accepted" && e.state !== "cancelled" && e.state !== "retained");
     if (entries.length >= (m.kind === "result" ? 128 : 96) ||
         (m.kind === "progress" && outstanding.filter(e => e.kind === "progress").length >= 8) ||
         (m.kind === "inbox" && (outstanding.filter(e => e.kind === "inbox").length >= 16 ||
@@ -80,7 +92,7 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
     if (scoped.some(e => ["uncertain", "dispatched", "cancelled"].includes(e.state)))
       throw new Error("Worker delivery requires reconciliation");
     for (const entry of scoped) {
-      if (entry.state === "accepted") continue;
+      if (entry.state === "accepted" || entry.state === "retained") continue;
       // A superseded or released claimant must never regain authority over
       // a later request by replaying its old dispatch callback.
       if (entry.claim) {

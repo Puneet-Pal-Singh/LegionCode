@@ -24,6 +24,7 @@ import {
 
 export interface Batch {
   cloud?: CloudChildControls;
+  nestedArchive?: CloudChildControls["workspace"]["mailbox"];
   resultMailbox?: CloudChildControls["workspace"]["mailbox"];
   tasks: NativeAssignment[];
   attempt: ProviderCallInput["runAttemptId"];
@@ -131,7 +132,7 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     ...(parentDelegationId ? ancestry(parentDelegationId, identity) : {}),
   };
   const controller = worker?.controller ?? new AbortController();
-  const generation = batch.cloud?.generation ?? (parentDelegationId || batch.resultMailbox ? 1 : undefined);
+  const generation = batch.cloud?.generation ?? (parentDelegationId || batch.resultMailbox || batch.nestedArchive ? 1 : undefined);
   const receipt = generation ? child.delegationId + "_" + generation : child.delegationId;
   const handle = { name: task.name, agent_id: child.delegationId };
   const signal = batch.cloud ? AbortSignal.any([parent, controller.signal]) : parent;
@@ -203,7 +204,8 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     }
     const response = cloud
       ? await inspectIndependently(cloud, child, task, request, signal, observe, generate, async (assignment, id, nestedCloud) => {
-          const nestedBatch = { ...batch, tasks: [assignment], callId: ToolCallIdSchema.parse(id), observe, account };
+          const nestedBatch = { ...batch, nestedArchive: cloud.local ? undefined : cloud.workspace.mailbox,
+            tasks: [assignment], callId: ToolCallIdSchema.parse(id), observe, account };
           if (nestedCloud) return runChild({ ...nestedBatch, cloud: nestedCloud }, assignment, 0, signal);
           cloud.countStep();
           return runChild({
@@ -250,10 +252,11 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
   // Persist before publishing completion so reconnecting readers cannot
   // observe a successful worker whose report is still only in memory.
   const mailbox = worker ? batch.cloud?.workspace.mailbox : batch.resultMailbox;
-  if (mailbox) {
+  if (mailbox || batch.nestedArchive) {
     try {
-      await mailbox.enqueue({ workerId: child.delegationId, childTurnId: receipt,
-        kind: "result", messageId: "final", content: reply.text });
+      if (mailbox) await mailbox.enqueue({ workerId: child.delegationId, childTurnId: receipt,
+        kind: "result", messageId: "final", content: reply.text, truncated: reply.truncated });
+      else await batch.nestedArchive?.retain(child.delegationId, receipt, reply.text, reply.truncated);
     } finally {
       // A report write failure must fail the handoff, not the child work.
       await batch.observe({ ...child, status: "completed" });
