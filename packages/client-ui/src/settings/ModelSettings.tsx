@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { ChevronDown, ChevronRight, Cpu, ListFilter, MoreHorizontal, Plus, Search, Star } from "lucide-react";
+import { ChevronDown, ChevronRight, Cpu, ListFilter, Plus, Search, Star } from "lucide-react";
 import { isUsableCredential, type ProviderSettingsModel, type ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { formatModelDisplayName } from "../provider/modelDisplayName.js";
@@ -138,6 +138,10 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
         const open = expanded[id] ?? (filtered || groups.length === 1 || provider.selectedProviderId === id);
         const listId = prefix + "-" + id;
         function changeVisibility(hide: boolean) {
+          if (!filtered && hide) {
+            provider.setProviderVisibleModels(id, []);
+            return;
+          }
           const ids = new Set(provider.visibleModelIds[id] ?? models.map(model => model.id));
           for (const model of targets) {
             if (hide) ids.delete(model.id);
@@ -157,19 +161,17 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
             </button>
             {!hasInventory ? provider.status === "loading" ? <span>Loading…</span> :
               <ModelInventoryStatus id={id} load={provider.loadManageProviderModels} />
-              : targets.length > 0 && !loading && <label className="lc-model-actions">
-                <MoreHorizontal size={16} aria-hidden />
-                <select aria-label={displayName + " model actions"} disabled={busy} value=""
-                  onChange={e => changeVisibility(e.target.value === "hide")}>
-                  <option value="" disabled>{displayName}</option>
-                  <option value="show" disabled={targets.every(m => visible(m.id))}>
-                    {filtered ? "Show matching models" : "Show all models"}
-                  </option>
-                  <option value="hide" disabled={targets.every(m => !visible(m.id))}>
-                    {filtered ? "Hide matching models" : "Hide all models"}
-                  </option>
-                </select>
-              </label>}
+              : targets.length > 0 && !loading && <div className="lc-model-actions" role="group"
+                aria-label={displayName + " model visibility"}>
+                <button type="button" disabled={busy || targets.every(m => visible(m.id))}
+                  onClick={() => changeVisibility(false)}>
+                  {filtered ? "Show matches" : "Show all"}
+                </button>
+                <button type="button" disabled={busy || targets.every(m => !visible(m.id))}
+                  onClick={() => changeVisibility(true)}>
+                  {filtered ? "Hide matches" : "Hide all"}
+                </button>
+              </div>}
           </div>
           <div id={listId} hidden={!open}>
             {open && (limited ? matches.slice(0, 50) : matches).map(model => {
