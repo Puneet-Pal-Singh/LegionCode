@@ -32,6 +32,7 @@ interface CanonicalWorkflowSurfaceProps {
   precedingActivity?: TurnWorkflowProjection["items"];
   projection: TurnWorkflowProjection & Partial<Pick<LifecycleProjection, "runtimeAttempt">>;
   subagents?: ReactNode;
+  workerActivity?: ReactNode;
   showSubagents?: boolean;
   activityStart?: number;
   live: boolean;
@@ -60,6 +61,7 @@ function EarlierLocalActivity({ attempt }: { attempt: string }) {
 export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   projection,
   subagents,
+  workerActivity,
   activityStart = 0,
   turnDisclosure,
   precedingActivity,
@@ -90,7 +92,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   }, [items, activityStart, edits, hideControls]);
   const hasTools = Boolean(terminal) && projection.items.some(isCollapsibleOperation);
   const hasAgents = Boolean(subagents || projection.nativeSubagentSpawnWorkerId || projection.delegations?.length);
-  const collapsible = Boolean(terminal && (hasTools || hasAgents || terminal.state !== "completed"));
+  const collapsible = Boolean(terminal && (workerActivity || hasTools || hasAgents || terminal.state !== "completed"));
   const showSummary = collapsible && (!turnDisclosure || turnDisclosure.first);
   // Preserve the discussion when work is folded, including the assistant
   // update that led to each steer. Leave the final answer to its own surface.
@@ -128,10 +130,10 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   );
   const title = subagents && projection.runtimeAttempt
     ? <NativeWorkflowTitle projection={projection} duration={duration} attemptId={projection.runtimeAttempt.runAttemptId} />
-    : resolveWorkflowTitle(projection, duration);
+    : resolveWorkflowTitle(projection, duration, workerActivity ? 0 : undefined);
 
-  const canExpand = hasTools || hasAgents || activity.length > visible.length;
-  if (!showLive && !showSummary && !imageActivity && !segments.length && !local && !agents?.length) return null;
+  const canExpand = Boolean(workerActivity) || hasTools || hasAgents || activity.length > visible.length;
+  if (!showLive && !showSummary && !imageActivity && !segments.length && !workerActivity && !local && !agents?.length) return null;
 
   return (
     <section
@@ -169,6 +171,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
             onArtifactOpen={onArtifactOpen}
           />
         ) : null}
+        {(!collapsible || expanded) && workerActivity}
       </WorkflowEdits.Provider>
     </section>
   );

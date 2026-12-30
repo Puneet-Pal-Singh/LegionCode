@@ -57,6 +57,7 @@ type ActivityRow = {
   sequence: number | undefined;
   message: boolean;
   failed: boolean;
+  unconfirmed?: boolean;
 };
 
 function timeline(agents: readonly Subagent[]) {
@@ -68,13 +69,12 @@ function timeline(agents: readonly Subagent[]) {
     }];
     return report.activity.map(({ kind, at, sequence, count }, index, events) => ({
       agent, time: at, key: JSON.stringify([agent.id, sequence ?? index]), sequence,
+      unconfirmed: kind === "completed" && agent.reportUnconfirmed && index === events.length - 1,
       message: kind === "message" || kind === "followup", failed: kind === "failed",
       label: kind === "message" ? (count && count > 1 ? "Sent " + count + " messages to " : "Sent message to ") + name
         : kind === "followup" ? (report.provider === "native" ? "Sent message to " + name : name + " resumed working")
         : kind === "interrupted" && report.parentEnded && index === events.length - 1 ? name + " · parent ended"
-        : kind === "completed" && agent.reportUnconfirmed && index === events.length - 1
-          ? name + " finished · report delivery unconfirmed"
-          : name + " " + (kind === "started" ? verbs.working : verbs[kind]),
+        : name + " " + (kind === "started" ? verbs.working : verbs[kind]),
     }));
   }).sort((a, b) => a.sequence !== undefined && b.sequence !== undefined
     ? a.sequence - b.sequence : (a.time ? Date.parse(a.time) : 0) - (b.time ? Date.parse(b.time) : 0));
@@ -97,12 +97,12 @@ export function SubagentActivity({ agents }: { agents: readonly Subagent[] }) {
         className={cn(WORKFLOW_RAIL, "mb-2 mt-1 space-y-1")}>
         {open && agents.some(agent => agent.report.activityTruncated) &&
           <li className="px-1.5 text-xs text-zinc-400">Earlier activity omitted</li>}
-        {open && timeline(agents).map(({ agent, key, label, time, message, failed }) => (
+        {open && timeline(agents).map(({ agent, key, label, time, message, failed, unconfirmed }) => (
           <li key={key}>
             <button type="button" aria-label={label + " · Open " + agent.name + " subagent"}
               onClick={() => workspace?.open(agent.id)} disabled={!workspace}
               className={cn(WORKFLOW_CADENCE, "flex max-w-full items-center gap-2.5 rounded-lg text-left text-zinc-400 hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-2")}
-              title={time ? label + " · " + new Date(time).toLocaleString() : label}>
+              title={unconfirmed ? label + " · Report delivery unconfirmed" : time ? label + " · " + new Date(time).toLocaleString() : label}>
               {message ? <MessageCircle aria-hidden size={16} className="shrink-0" /> : <SubagentMark name={agent.id} />}
               <span className={failed ? "truncate text-red-400" : "truncate"}>{label}</span>
             </button>

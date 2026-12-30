@@ -37,8 +37,7 @@ export function resolveWorkflowTitle(
   duration: string,
   count = projection.delegations?.length ?? 0,
 ): string {
-  const scope = projection.nativeSubagentSpawnWorkerId ? "direct " : "";
-  const subagents = count ? ` · ${count} ${scope}${count === 1 ? "subagent" : "subagents"}` : "";
+  const subagents = count ? ` · ${count} ${count === 1 ? "subagent" : "subagents"}` : "";
   const terminal = projection.terminal;
   if (terminal) {
     if (terminal.state === "completed" || (terminal.state !== "interrupted" && hasDeliveredAnswer(projection))) return `Worked for ${duration}${subagents}`;

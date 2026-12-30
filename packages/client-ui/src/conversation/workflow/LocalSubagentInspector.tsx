@@ -187,7 +187,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     const status = active && live ? "working" :
       member.executionEvidence === "completed" || member.executionEvidence === "failed" || member.executionEvidence === "interrupted"
         ? member.executionEvidence : "unknown";
-    const reportUnconfirmed = parentEnded && status === "completed" && member.resultState !== "consumed";
+    const reportUnconfirmed = parentEnded && status === "completed" && member.resultState === "cancelled";
     const history = (task: Member) => actions?.filter(receipt =>
       receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
     ).map(({ action }) => action.state === "running" && (task.settledAt || parentEnded)
@@ -215,18 +215,14 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       detail: <>
         {previous.map(prior => (
           <div key={prior.delegationId}>
-            <WorkspaceActivity inspections={history(prior)} />
-            <ChildTranscript sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
+            <ChildTranscript inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
             {drafts.get(prior.scope.turnId)?.text && <details className="my-2 text-sm text-zinc-400">
               <summary>Earlier draft · delivery unconfirmed</summary>
               <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{drafts.get(prior.scope.turnId)?.text}</p>
             </details>}
           </div>
         ))}
-        {reportUnconfirmed &&
-          <p role="status" className="mb-3 text-sm text-zinc-400">This worker finished, but delivery of its report to the parent was never confirmed.</p>}
-        <WorkspaceActivity inspections={inspections} />
-        <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
+        <ChildTranscript inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
           drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
           interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
             scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
@@ -312,12 +308,13 @@ function ChildComposer({ name, active, stopping, draft, change, send }: {
   );
 }
 
-function ChildTranscript({ client, root, child, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
+function ChildTranscript({ client, root, child, inspections, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
   interactive?: boolean;
   onSettled?: (turn: string, terminal: NonNullable<LifecycleProjection["terminal"]>) => void;
   client: Client;
   root: Scope;
   child: Member;
+  inspections?: Subagent["report"]["inspections"];
   drain: TranscriptDrain;
   sequenceHint: number | undefined;
   renderApproval?: (projection: LifecycleProjection) => ReactNode;
@@ -433,15 +430,18 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
       {current && projection.pendingApproval ? renderApproval?.(projection) : null}
       {projection.lastSequence > 0 ? (
         <WorkflowRequestsActive.Provider value={current}>
-          <CanonicalWorkflowSurface projection={projection} live={current} />
+          <CanonicalWorkflowSurface projection={projection} live={current}
+            workerActivity={inspections?.length || (child.resultState === "consumed" && terminal?.state === "completed") ? <>
+              <WorkspaceActivity inspections={inspections} />
+              {child.resultState === "consumed" && terminal?.state === "completed" && (
+                <ParentUpdates reports={[{ id: child.delegationId, createdAt: child.settledAt }]} />
+              )}
+            </> : undefined} />
         </WorkflowRequestsActive.Provider>
       ) : null}
       {assistantText ? (
         <SubagentReply text={assistantText} at={child.settledAt} />
       ) : null}
-      {child.resultState === "consumed" && terminal?.state === "completed" && (
-        <ParentUpdates reports={[{ id: child.delegationId, createdAt: child.settledAt }]} />
-      )}
       {terminal && terminal.state !== "completed" ? (
         <p role="status">{terminal.content || (terminal.state === "failed_runtime" ? "This subagent failed." : "This subagent was stopped.")}</p>
       ) : null}
