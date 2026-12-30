@@ -333,6 +333,7 @@ export function createLocalNativeRuntime(
             admission.run.permissionProfileId !== selectedProfileId ||
             admittedConfiguration.mode !== configuration.mode ||
             admittedConfiguration.productMode !== configuration.productMode ||
+            admittedConfiguration.proactiveDelegation !== configuration.proactiveDelegation ||
             admittedConfiguration.reasoningEffort !== configuration.reasoningEffort ||
             admittedConfiguration.contextAction !== configuration.contextAction ||
             !isDeepStrictEqual(admittedConfiguration.mcpTools, configuration.mcpTools) ||
@@ -438,6 +439,9 @@ export function createLocalNativeRuntime(
             skillContext: [personal, context].filter(Boolean).join("\n\n") || undefined,
             gateway,
             metadata: {
+              // Worker assignments and reports cannot opt a turn into delegation.
+              ...(!report && !preparedAdmission.clientRequestId.startsWith("local-child-") &&
+                configuration.proactiveDelegation === true ? { proactiveDelegation: true } : {}),
               ...(report ? { featureFlags: { agenticLoopMaxToolCalls: 0 } } : {}),
               modelCapabilities: modelSnapshot.capabilities,
               ...(modelSnapshot.contextWindow !== undefined
