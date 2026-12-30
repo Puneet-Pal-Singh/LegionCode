@@ -275,7 +275,8 @@ async function runInspection(workers: HostedNestedWorkers,
       seen.add(first.id);
       await acknowledge();
       signal.throwIfAborted();
-      const reply = first.toolName === "send_message" ? await workers.reply(first.args, child, observe) : undefined;
+      const reply = first.toolName === "send_message" ? await workers.reply(first.args, child.delegationId,
+        messageTarget => observe({ ...child, messageTarget })) : undefined;
       const result = reply ?? await controls.contact.handle(first.toolName, first.args);
       if (result.queued && result.target === "parent" && !controls.inbox.length)
         await controls.progress?.(signal);

@@ -7,7 +7,7 @@ type Reservation = NonNullable<ReturnType<WorkerBudget["reserveWorkspace"]>>;
  * carry fatal accounting, cancellation or observation errors to the owner. */
 export class NestedScheduler {
   private readonly stop = new AbortController();
-  private readonly jobs = new Set<Promise<void>>();
+  private readonly jobs = new Map<Promise<void>, WorkerBudget>();
   private readonly reports: unknown[] = [];
   private readonly paused = new Set<() => void>();
   private wake?: () => void;
@@ -17,6 +17,14 @@ export class NestedScheduler {
 
   constructor(parent: AbortSignal) {
     this.signal = AbortSignal.any([parent, this.stop.signal]);
+  }
+
+  // Actual dispatches are counted by the provider. Only undispatched
+  // child steps are still held against the current turn.
+  get heldSteps() {
+    let steps = 0;
+    for (const budget of this.jobs.values()) steps += budget.remaining.steps;
+    return steps;
   }
 
   get running() { return this.jobs.size > 0; }
@@ -41,7 +49,7 @@ export class NestedScheduler {
       this.jobs.delete(job);
       this.wake?.();
     });
-    this.jobs.add(job);
+    this.jobs.set(job, lease.budget);
   }
 
   // Give the immediate owner a model boundary to answer a queued message.
@@ -88,7 +96,7 @@ export class NestedScheduler {
     this.collecting = true;
     if (cancel) this.stop.abort();
     this.boundary()();
-    await Promise.all(this.jobs);
+    await Promise.all(this.jobs.keys());
     if (this.failure) throw this.failure.cause;
   }
 }
