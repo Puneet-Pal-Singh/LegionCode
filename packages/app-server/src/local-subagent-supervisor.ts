@@ -269,11 +269,16 @@ export function createSubagentSupervisor(options: Options) {
     return { name: title, agent_id: agentId, delegationId: receipt.binding.delegationId };
   }
 
+  function interruptActive(reason: string) {
+    return [...live.values()].filter(worker => worker.active)
+      .map(({ turnId }) => children.get(turnId)!.interrupt(turnId, reason));
+  }
+
   async function stop(reason: string) {
     stopping = true;
     await Promise.all([
       opened ? results.sealRoot({ ...scope, reason: "stopped" }) : undefined,
-      ...[...live.values()].filter(worker => worker.active).map(({ turnId }) => children.get(turnId)!.interrupt(turnId, reason)),
+      ...interruptActive(reason),
     ]);
   }
 
@@ -407,11 +412,14 @@ export function createSubagentSupervisor(options: Options) {
       },
       async finish() {
         if (!opened || stopping || signal.aborted) return;
-        if (collected !== calls.size) {
-          await stop("Parent ended before collecting all worker results.");
-          return;
-        }
-        await results.sealRoot({ ...scope, reason: "finalizing" });
+        // Provider cleanup also runs on failure. Only an explicit Stop may
+        // mark this root stopped. Leave failed handoff disposition to the
+        // canonical parent terminal event and preserve completed artifacts.
+        stopping = true;
+        await Promise.all([
+          results.sealRoot({ ...scope, reason: "finalizing" }),
+          ...interruptActive("Parent ended before collecting all worker results."),
+        ]);
       },
     },
     stop,
