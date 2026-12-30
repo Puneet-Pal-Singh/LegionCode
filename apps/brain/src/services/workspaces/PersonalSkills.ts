@@ -10,7 +10,7 @@ export async function personalSkills(env: Env, owner: string, request: PersonalS
   const bucket = env.EDIT_ARTIFACTS;
   if (!bucket) throw new AppServerOperationError(503, "server_unavailable", "Skills unavailable");
   const prefix = "personal-skills/" + encodeURIComponent(owner) + "/";
-  function entries(object: R2Object) {
+  function entries(object: Pick<R2Object, "key" | "customMetadata">) {
     const { revision, summary } = object.customMetadata ?? {};
     return revision && summary ? [{ name: object.key.slice(prefix.length), revision, description: decodeURIComponent(summary) }] : [];
   }
