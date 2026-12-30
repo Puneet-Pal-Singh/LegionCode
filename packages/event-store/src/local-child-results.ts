@@ -77,27 +77,51 @@ export class LocalChildResults {
     })());
   }
 
-  readonly workerDelivery: WorkerDeliveryStore = async (value, command) => this.write(() => {
+  readonly workerDelivery = async (
+    value: LocalTurnArtifactScope, command: Parameters<WorkerDeliveryStore>[1],
+    nested?: { owner: LocalChildResultBinding; workerId: LocalChildResultBinding["delegationId"]; childTurnId: string },
+  ) => this.write(() => {
     const root = LocalTurnArtifactScopeSchema.parse(value);
     const registered = this.readRoot(root.turnId);
-    if (!registered && command.type === "claim") return [];
+    if (!registered && !nested && command.type === "claim" && !command.recipient) return [];
     const scope = { root, rootEpoch: root.runAttemptId };
     if (this.requireRoot(scope).seal === "stopped") throw conflict("Stopped worker parent");
     this.requireRunningRoot(root);
-    if (command.type === "enqueue") {
+    if (nested) {
+      const owner = this.requireBinding(nested.owner);
+      if (!owner.worker || !same(owner.root, root) || !same(owner.parent, root) ||
+          owner.rootEpoch !== root.runAttemptId || nested.workerId === owner.worker.id ||
+          nested.childTurnId !== nested.workerId + "_1" ||
+          (command.type !== "closeInbox" && (registered?.seal || isTerminal(this.latest(owner.child)))))
+        throw conflict("Inactive nested worker owner");
+      const target = command.type === "enqueue" ? command.message :
+        command.type === "claim" || command.type === "closeInbox" ? command.recipient : undefined;
+      if (command.type === "retain" || (command.type === "enqueue" && command.message.kind !== "inbox") ||
+          (command.type === "claim" && !target) || (target && (target.workerId !== nested.workerId ||
+          target.childTurnId !== nested.childTurnId))) throw conflict("Invalid nested worker recipient");
+    } else if (command.type === "closeInbox" || (command.type === "claim" && command.recipient)) {
+      throw conflict("Missing nested worker registration");
+    } else if (command.type === "enqueue") {
       const binding = this.readBinding(BINDING_PREFIX + command.message.childTurnId);
       if (command.message.kind !== "progress" || !binding || !same(binding.root, root) ||
           binding.rootEpoch !== root.runAttemptId || binding.worker?.id !== command.message.workerId ||
           isTerminal(this.latest(binding.child))) throw conflict("Invalid worker progress binding");
     }
-    return this.updateDelivery(root.turnId, command);
+    return this.updateDelivery(root.turnId, command, false, nested);
   });
 
-  private updateDelivery(turnId: LocalTurnArtifactScope["turnId"], command: Parameters<WorkerDeliveryStore>[1] | null, completing = false) {
+  private updateDelivery(turnId: LocalTurnArtifactScope["turnId"], command: Parameters<WorkerDeliveryStore>[1] | null,
+    completing = false, nested?: { workerId: string; childTurnId: string }) {
     const key = "private_worker_delivery_v1:" + turnId;
     const row = this.database.prepare("SELECT value FROM metadata WHERE key=?").get(key) as StoredValue | undefined;
-    const { entries, messages } = transitionWorkerDelivery(row ? JSON.parse(row.value) : [], command);
-    if (completing && entries.some(entry => entry.state !== "accepted"))
+    const { entries, messages, canComplete } = transitionWorkerDelivery(row ? JSON.parse(row.value) : [], command);
+    // Claim-only commands must stay within the registered recipient, even
+    // when several siblings and the root share the same journal.
+    if (command && "claim" in command && entries.some(entry => entry.claim === command.claim &&
+        (nested ? entry.kind !== "inbox" || entry.workerId !== nested.workerId ||
+          entry.childTurnId !== nested.childTurnId : entry.kind === "inbox")))
+      throw conflict("Worker claim belongs to another recipient");
+    if (completing && !canComplete)
       throw conflict("Parent cannot complete with unconfirmed worker deliveries");
     if (entries.length) this.database.prepare("INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)")
       .run(key, JSON.stringify(entries));
