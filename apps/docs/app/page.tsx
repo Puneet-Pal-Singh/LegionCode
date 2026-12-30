@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import { renderDocPage } from "@/app/[slug]/page";
 
 export const metadata: Metadata = {
-  title: "Overview",
+  title: "Start with LegionCode",
   description:
-    "Learn how LegionCode runs isolated coding-agent tasks and supports review-first repository workflows.",
+    "Choose a workspace, connect a coding agent and review your first change.",
   alternates: { canonical: "/docs/" },
 };
 

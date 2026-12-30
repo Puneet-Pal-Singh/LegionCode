@@ -1,63 +1,45 @@
 ---
-title: Quickstart
-description: Sign in, connect a repository and provider, then complete your first reviewed coding-agent task.
+title: Your first Cloud change
+description: Check a README command against the project scripts and review a small patch in your browser.
 category: Getting started
 toc:
-  - id: prerequisites
-    text: Prerequisites
-  - id: start-a-task
-    text: Start a task
-  - id: review-the-result
-    text: Review the result
+  - id: open-a-repository
+    text: Open a repository
+  - id: connect-a-model
+    text: Connect a model
+  - id: ask-for-an-edit
+    text: Ask for an edit
+  - id: check-the-patch
+    text: Check the patch
 ---
 
-This guide walks through the hosted private-alpha workflow. If you are running the project from source, use [local development](/docs/local-development/) instead.
+## Open a repository
 
-## Prerequisites
+After [Cloud approval](/cloud/), [sign in](https://legioncode.dev/agents/) with your invited GitHub account. Choose a repository with a README and a root `package.json`. Select the branch you want the agent to read.
 
-You need:
+If the repository is missing, [check GitHub access](/docs/repositories/). A successful sign-in alone doesn’t grant access to private code.
 
-- approved private-alpha access;
-- a GitHub account with access to the repository you want to use;
-- permission to authorize the LegionCode GitHub app;
-- an API credential for a supported model provider.
+## Connect a model
 
-<Callout variant="warning" title="Use a test repository first">
-  Start with a repository and branch where you can safely inspect, revise, or
-  discard generated changes.
-</Callout>
+Open **Settings → Providers**, choose a provider and save a key issued by that provider. Return to the composer and choose a model. [Check model access](/docs/providers/) if you see a connection but no usable models.
 
-## Start a task
+Select **Ask for approval** (called **Supervised** in earlier builds) to review commands and edits before they run. Your provider may bill for the request even if you decline an edit.
 
-1. Open the agents workspace and select **Connect GitHub**.
-2. Complete GitHub authorization.
-3. Select a repository and its base branch.
-4. Open provider settings, connect a provider, and choose a model.
-5. Start a task with a narrow outcome and a clear verification request.
+## Ask for an edit
 
-A useful first task is:
+Copy this into a new chat and send it.
 
 ```text
-Fix the empty-state copy in the repository picker. Reuse the existing component styles, do not change authentication behavior, and run its focused test.
+Compare the README’s development command with the scripts in package.json
+and the package manager used by this repo. If the command is wrong or
+missing, edit only the README. Show me the script that supports your edit.
+Don't install packages, start a server or commit anything.
 ```
 
-LegionCode prepares an isolated workspace, streams the agent response and approved tool activity, and records changed files for review.
+If the agent requests a package install, decline it and ask it to use the files already in the checkout.
 
-Open **Settings → Cloud** in a selected project to see its repository and starting branch. **Refresh** checks the saved branch against the first 100 GitHub results. A branch outside that list can still exist. Use **Edit project** to change the name or starting branch for future tasks. **Check connection** refreshes the cloud server status. Expand **Environment details** to see available features and reasons for any restrictions.
+## Check the patch
 
-**Project commands → Load scripts** reads the root `package.json` on the starting branch. Choose a command and copy it, or use **Add code from GitHub → Load scripts** in a cloud draft to insert a command from the selected revision. Both actions use text only. Review scripts before running them. **Package manager** defaults to the manifest’s supported `packageManager` value or npm. You can select npm, pnpm, Yarn or Bun on this device.
+Open **Review**. Expect one changed file or an explanation that the existing command is correct. Compare the command with the script name and the lockfile. If the agent reformatted the page, reply in the same chat with “Keep only the command change.”
 
-Repository filters, sorting and branch prompts apply to the project and cloud draft pickers on this device. **Start in the current project** preselects the matching GitHub repository and its saved branch when available. Requiring a branch choice leaves the revision field empty. Filtering repositories leaves GitHub permissions unchanged.
-
-Under **Cloud agent drafts on this device**, choose the starting conversation history, show or hide the GitHub file picker, or enable **Review before sending**. With review enabled, check the model and full request, including inserted code, then choose **Send to cloud agent** or **Back to edit**. These options apply to agent drafts only.
-
-## Review the result
-
-Open **Review** after the turn produces changes. Check:
-
-- every changed path belongs to the requested scope;
-- additions and deletions match the explanation;
-- tests or validation commands actually ran;
-- no generated secrets, environment files, or unrelated formatting changes were added.
-
-Continue the same conversation to request corrections. Git operations remain explicit; a completed agent response is not an approved merge.
+When the diff looks right, [check the destination branch](/docs/review/) before pushing. You can also leave the task here without publishing anything.

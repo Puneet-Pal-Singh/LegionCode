@@ -1,69 +1,72 @@
-import Link from "next/link";
-import { ArrowUpRight } from "lucide-react";
-import AnnouncementBanner from "@/components/layout/announcement-banner";
+import { ArrowRight, ArrowUpRight } from "lucide-react";
 import Header from "@/components/layout/header";
 import Footer from "@/components/layout/footer";
-import CloudBackground from "@/components/cloud/cloud-background";
-import LogoAscii from "@/components/logo/logo-ascii";
 import WaitlistForm from "@/components/cloud/waitlist-form";
+import { site } from "@/lib/site";
+import CloudWorkflow from "./cloud-workflow";
 
 export default function CloudPage() {
   return (
-    <div className="min-h-screen bg-black font-sans text-zinc-100 flex flex-col selection:bg-white selection:text-black antialiased overflow-hidden relative">
-      {/* BACKGROUND ASCII DEBRIS & TEXTURE WALL */}
-      <CloudBackground />
-
-      {/* Top Announcement Banner */}
-      <AnnouncementBanner />
-
-      {/* HEADER SECTION - Minimal monochrome layout */}
+    <>
       <Header />
-
-      {/* CLOUD CENTRAL HERO (Perfect visual reproduction of the screenshot) */}
-      <main className="flex-1 flex flex-col items-center justify-center px-4 py-12 sm:px-6 sm:py-20 relative z-10">
-        <div className="max-w-4xl w-full mx-auto flex flex-col items-center text-center">
-          {/* EARLY ACCESS badge (in a subtle grey box) */}
-          <div className="px-3 py-1 rounded border border-white/15 bg-zinc-900/60 text-zinc-400 font-mono text-[10px] tracking-[0.2em] uppercase mb-8 select-none">
-            Early Access
-          </div>
-
-          {/* Large Brand Lockup using custom high-fidelity responsive layout */}
-          <LogoAscii badge="Cloud" />
-
-          {/* Hero Headline */}
-          <h1 className="font-sans text-[13px] min-[360px]:text-[14px] min-[400px]:text-base sm:text-lg md:text-xl lg:text-[22px] text-zinc-100 tracking-tight font-medium mb-10 px-2 sm:px-0 whitespace-nowrap">
-            Run a team of coding agents in the{" "}
-            <span className="underline underline-offset-4 decoration-zinc-650">
-              cloud
-            </span>{" "}
-            ☁️
+      <main className="mx-auto max-w-[1320px] px-5 sm:px-8">
+        <section className="mx-auto max-w-5xl pt-14 pb-12 text-center sm:pt-20 sm:pb-16">
+          <p className="mb-5 text-sm font-medium text-blue-300">
+            LegionCode Cloud
+          </p>
+          <h1 className="text-[clamp(1.625rem,8.25vw,5rem)] leading-[1.05] font-medium tracking-[-0.06em] text-balance">
+            Close your laptop. <br />
+            Your agents keep going.
           </h1>
-
-          {/* Private-alpha registration */}
-          <div className="w-full max-w-md px-2 sm:px-0">
-            <WaitlistForm />
-
-            <p className="text-[11px] leading-relaxed font-mono text-zinc-500 mt-4 select-none px-4 sm:px-0">
-              Use the email associated with your GitHub account. We will send
-              access instructions after approval.
+          <p className="mx-auto mt-5 max-w-xl text-base sm:text-lg leading-relaxed text-balance text-zinc-400">
+            Run tasks in parallel, each in its own sandbox. Open the same chat
+            in your browser to approve a command or review a diff.
+          </p>
+          <div className="mt-7 flex flex-wrap justify-center gap-2 sm:gap-3 max-[420px]:[&_a]:grow text-sm font-medium">
+            <a
+              href="#access"
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-white px-3 py-3 sm:px-5 text-black hover:bg-zinc-200"
+            >
+              Request an invite <ArrowRight size={15} />
+            </a>
+            <a
+              href={site.agentsUrl}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-white/20 px-3 py-3 sm:px-5 hover:border-white/60"
+            >
+              Sign in to Cloud <ArrowUpRight size={15} />
+            </a>
+          </div>
+        </section>
+        <CloudWorkflow />
+        <section
+          id="access"
+          className="grid scroll-mt-16 items-center gap-8 border-t border-white/15 py-16 lg:grid-cols-2 lg:gap-20 lg:py-24"
+        >
+          <div>
+            <h2 className="text-4xl font-medium tracking-[-0.05em]">
+              Get access to Cloud
+            </h2>
+            <p className="mt-4 max-w-lg leading-relaxed text-zinc-400">
+              Cloud is invite-only. Request an invitation with your GitHub
+              email.
+              <span className="hidden lg:inline">
+                {" "}
+                You can start locally on your Mac while you wait.
+              </span>
             </p>
-
-            <div className="mt-6 pt-4 border-t border-white/[0.05]">
-              <Link
-                href="/agents/"
-                prefetch={false}
-                className="inline-flex items-center gap-1.5 text-xs font-mono text-zinc-400 hover:text-white transition-all group"
-              >
-                <span>Already approved? Sign in to Cloud Agents</span>
-                <ArrowUpRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
-              </Link>
+            <div className="mt-5 flex flex-wrap gap-5 text-sm">
+              <a href="/download/" className="hidden hover:underline lg:inline">
+                Desktop setup →
+              </a>
+              <a href="/pricing/" className="hover:underline">
+                Compare Desktop and Cloud →
+              </a>
             </div>
           </div>
-        </div>
+          <WaitlistForm />
+        </section>
       </main>
-
-      {/* MIT LOWER BAR FOOTER */}
       <Footer />
-    </div>
+    </>
   );
 }

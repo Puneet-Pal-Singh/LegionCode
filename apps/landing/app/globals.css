@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* A narrow desktop window can show the workspace and its installer. */
+@custom-variant desktop-cta (@media (min-width: 48rem) and (pointer: fine));
+
 @theme {
   --font-sans: var(--font-sans), ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;

@@ -5,7 +5,11 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
+  "imports": {
+    "#cloud-geometry": "./src/account/cloudGeometry.ts"
+  },
   "exports": {
+    "./cloud-motion": "./src/account/CloudMotion.tsx",
     ".": "./src/index.ts",
     "./scale": "./src/scale.ts",
     "./files": "./src/files/DesktopFileView.tsx",

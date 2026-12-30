@@ -1,0 +1,322 @@
+/* Reserve the sticky tour's travel in the initial layout so links below it
+   stay put during hydration. Short screens keep the manual controls. */
+@media (prefers-reduced-motion: no-preference) {
+  @media (height >= 40rem) {
+    .cloud-tour:not([data-unpinned])::after {
+      content: "";
+      display: block;
+      height: calc((var(--tour-steps) - 1) * 70svh);
+    }
+  }
+}
+
+.cloud-view[inert] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cloud-copy {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+/* Mobile tabs overlap their descriptions in a single grid row. */
+@media (width < 64rem) {
+  .cloud-tabs .cloud-option::before {
+    display: none;
+  }
+  .cloud-tabs .cloud-copy[aria-hidden="true"] {
+    grid-template-rows: 1fr;
+  }
+}
+.cloud-copy[aria-hidden="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cloud-copy {
+    transition:
+      grid-template-rows 320ms cubic-bezier(0.22, 0.65, 0.3, 1),
+      opacity 220ms;
+  }
+}
+
+/* Keep the illustration and all three controls together on narrow screens. */
+@media (width < 64rem) {
+  .cloud-heading {
+    grid-template-columns: 1fr;
+    margin-bottom: 1.25rem;
+  }
+  .cloud-heading p {
+    font-size: 1rem;
+    line-height: 1.5;
+  }
+  .cloud-showcase {
+    gap: 1.25rem;
+  }
+  .cloud-option button {
+    padding-block: 1rem;
+    font-size: 1.125rem;
+  }
+  .cloud-options .cloud-copy p {
+    max-width: none;
+    padding-bottom: 1rem;
+    font-size: 0.9375rem;
+  }
+}
+@media (width < 48rem) {
+  .cloud-stage {
+    max-width: 42rem;
+    margin-inline: auto;
+  }
+}
+
+@media (width < 40rem) {
+  .cloud-heading {
+    gap: 0.625rem;
+  }
+  .cloud-option button {
+    gap: 0.5rem;
+    padding-block: 0.875rem;
+    font-size: 1rem;
+  }
+  .cloud-options .cloud-copy p {
+    padding-left: 1.6875rem;
+    font-size: 0.875rem;
+  }
+}
+
+.cloud-landscape {
+  --sky: #78a2c3;
+  --horizon: #f6ecda;
+  --mist: #f2f1e9;
+  --rock: #80a0bb;
+  --snow: #fff7e9;
+  --ridge: #537792;
+  --valley: #2d4e67;
+  --forest: #132c40;
+}
+.cloud-landscape[data-view="1"] {
+  --sky: #897ca1;
+  --horizon: #ffb27d;
+  --mist: #f9c3aa;
+  --rock: #96667d;
+  --snow: #ffd8af;
+  --ridge: #684e70;
+  --valley: #3b3450;
+  --forest: #1e1c32;
+}
+.cloud-landscape[data-view="2"] {
+  --sky: #101936;
+  --horizon: #7081bc;
+  --mist: #4b5783;
+  --rock: #344376;
+  --snow: #acbce2;
+  --ridge: #212e53;
+  --valley: #141f40;
+  --forest: #0b1125;
+}
+.cloud-field {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: #151518;
+  border: 1px solid #ffffff17;
+  border-radius: 0.625rem;
+}
+.cloud-typing,
+.cloud-running {
+  visibility: hidden;
+}
+.cloud-window {
+  container-type: inline-size;
+}
+@container (width < 22rem) {
+  .cloud-view {
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+  .cloud-field {
+    padding-inline: 0.5rem;
+  }
+  .cloud-field code {
+    font-size: clamp(0.5625rem, 3.25cqw, 0.6875rem);
+  }
+}
+.cloud-night {
+  opacity: 0;
+  translate: 0 30px;
+}
+[data-view="1"] .cloud-sun {
+  translate: -34px 48px;
+}
+[data-view="2"] .cloud-sun {
+  translate: -58px 100px;
+  opacity: 0;
+}
+[data-view="2"] .cloud-night {
+  opacity: 1;
+  translate: 0;
+}
+[data-view="1"] .cloud-wisps {
+  translate: 0 -12px;
+}
+[data-view="2"] .cloud-wisps {
+  translate: 0 8px;
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* The mountains stay anchored while the clouds move with the page. */
+  .cloud-wisps {
+    transform: translateX(calc(48px * var(--tour-progress, 0) - 24px));
+  }
+  .cloud-sun,
+  .cloud-night {
+    transform: translateX(calc(-36px * var(--tour-progress, 0)));
+  }
+  .cloud-view {
+    transition:
+      opacity 240ms ease-out,
+      transform 320ms ease-out;
+  }
+  .cloud-view[inert] {
+    transform: translateY(8px);
+  }
+  .cloud-option {
+    position: relative;
+  }
+  .cloud-option::before {
+    content: "";
+    position: absolute;
+    inset: -1px 0 auto;
+    height: 1px;
+    background: linear-gradient(90deg, #8bc4ff, #8bc4ff30);
+    transform: scaleX(0);
+    transform-origin: left;
+    transition: transform 320ms ease;
+  }
+  .cloud-option:has([aria-expanded="true"])::before {
+    transform: scaleX(1);
+  }
+  .cloud-landscape > svg :is(stop, path, use) {
+    transition:
+      fill 480ms,
+      stop-color 480ms;
+  }
+  .cloud-landscape > svg :is(.cloud-night, .cloud-sun, .cloud-wisps) {
+    transition:
+      translate 520ms ease-out,
+      opacity 400ms,
+      fill 480ms;
+  }
+  .cloud-window[data-playing] {
+    .cloud-response,
+    .cloud-step,
+    .cloud-sandbox,
+    .cloud-done {
+      animation: cloud-arrive 360ms ease-out backwards;
+    }
+    .cloud-step:nth-child(2) {
+      animation-delay: 140ms;
+    }
+    .cloud-step:nth-child(3) {
+      animation-delay: 280ms;
+    }
+    .cloud-step:nth-child(4) {
+      animation-delay: 460ms;
+    }
+    .cloud-typing {
+      letter-spacing: 0.2em;
+      visibility: visible;
+      animation: cloud-think 520ms 240ms both;
+    }
+    .cloud-response {
+      animation-delay: 760ms;
+    }
+    .cloud-step.cloud-command {
+      animation-delay: 1.05s;
+    }
+    .cloud-sandbox {
+      animation-delay: 210ms;
+      --finish: 1.35s;
+    }
+    .cloud-sandbox:last-child {
+      animation-delay: 290ms;
+      --finish: 1.05s;
+    }
+    .cloud-running {
+      visibility: visible;
+      animation: cloud-depart 150ms var(--finish) forwards;
+    }
+    .cloud-done {
+      animation-delay: calc(var(--finish) + 150ms);
+    }
+    .cloud-script {
+      animation: cloud-type 450ms steps(30) 400ms backwards;
+    }
+  }
+  @keyframes cloud-think {
+    0%,
+    100% {
+      opacity: 0;
+    }
+    25%,
+    75% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.4;
+    }
+  }
+  @keyframes cloud-arrive {
+    from {
+      opacity: 0;
+      visibility: hidden;
+      translate: 0 8px;
+    }
+  }
+  @keyframes cloud-depart {
+    to {
+      opacity: 0;
+      visibility: hidden;
+    }
+  }
+  @keyframes cloud-type {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+    to {
+      clip-path: inset(0);
+    }
+  }
+  .cloud-window[data-playing] .cloud-fork path {
+    stroke-dasharray: 1;
+    animation: fork-sandbox 350ms ease-out both;
+  }
+  @keyframes fork-sandbox {
+    from {
+      stroke-dashoffset: 1;
+    }
+  }
+  /* A scene runs once when it first opens. Returning resumes its state. */
+  .cloud-window[data-playing] .cloud-view[inert] * {
+    animation-play-state: paused;
+  }
+}
+
+@media (width < 40rem), (height < 49rem), (width < 64rem) and (height < 59rem) {
+  .cloud-landscape {
+    padding-top: clamp(5.25rem, 15vw, 7rem);
+    min-height: 0;
+  }
+  .cloud-view {
+    min-height: 16.5rem;
+    gap: 0.75rem;
+    padding: 0.75rem;
+  }
+  .cloud-fork {
+    height: 2rem;
+  }
+}

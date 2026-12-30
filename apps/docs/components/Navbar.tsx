@@ -196,11 +196,11 @@ function DocsActions({ onSearch }: { onSearch: () => void }) {
       {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
       <a
         href="/cloud/"
-        aria-label="Request private-alpha access"
+        aria-label="Open LegionCode Cloud"
         className="whitespace-nowrap rounded-md bg-white px-2.5 py-1.5 font-bold text-black hover:bg-zinc-200 sm:px-3"
       >
-        <span className="sm:hidden">Access</span>
-        <span className="hidden sm:inline">Request Access</span>
+        <span className="sm:hidden">Cloud</span>
+        <span className="hidden sm:inline">Open Cloud</span>
       </a>
     </div>
   );

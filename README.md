@@ -1,18 +1,18 @@
 # LegionCode
 
-LegionCode is an open-source AI coding-agent workspace. Connect a GitHub repository, choose your model provider, and run coding tasks in isolated cloud workspaces from your browser.
+An open-source workspace for coding agents on your Mac and in the cloud. Run tasks in parallel, follow the commands each agent runs and review each patch alongside the conversation.
 
-Describe a change, follow the agent's work, and review the diff. Ask for revisions in the same conversation or leave inline feedback before taking a Git action.
+[Website](https://legioncode.dev/) · [Documentation](https://legioncode.dev/docs/) · [Changelog](https://legioncode.dev/docs/changelog/) · [Original repository](https://github.com/Puneet-Pal-Singh/LegionCode)
 
-Use models from frontier labs or open-weight models such as DeepSeek, GLM, Kimi, and more through OpenRouter, Cloudflare AI Gateway, and other supported providers. Bring your own API keys and choose a model for each task.
+## Get started
 
-[Website](https://legioncode.dev/) · [Documentation](https://legioncode.dev/docs/)
+| Where you want to work | Start here |
+| --- | --- |
+| **LegionCode Cloud** | [Open Cloud](https://legioncode.dev/agents/) or [request an invitation](https://legioncode.dev/cloud/). Connect a GitHub repository and [review your first change](https://legioncode.dev/docs/quickstart/). Each task gets a separate checkout. |
+| **LegionCode Desktop** | [Download for macOS](https://github.com/Puneet-Pal-Singh/LegionCode/releases). Use an Apple silicon Mac with Node.js and npm. Read the installation and upgrade notes for your release. |
+| **From source** | Follow the [local development guide](https://legioncode.dev/docs/local-development/) for dependencies, service configuration and startup commands. |
 
-## Why LegionCode?
-
-We’re building LegionCode because we want working with coding agents to feel straightforward: bring your repository, pick a model, and stay close to the code as it changes. Conductor, OpenCode, and Codex inspired us to build a workspace of our own, with cloud execution and a choice of model providers.
-
-LegionCode is open source so you can inspect how it works, run it yourself, and shape it around your own workflow. Desktop can run agents locally and gives you a choice of where your work runs.
+Bring a [provider key](https://legioncode.dev/docs/providers/) and choose a model for the task. Local work is free. Model usage can still incur charges from your provider.
 
 ## Demo
 
@@ -20,7 +20,20 @@ https://github.com/user-attachments/assets/63b74e6a-b3c3-48ca-aae9-7ad1ac99cce8
 
 [Watch the original 4K demo on Google Drive](https://drive.google.com/file/d/19-WzmcB3nmhzkmBg2PpKwjtN7GGTHR8r/view?usp=sharing)
 
-## Getting started
+## What you can do
+
+- **Work in parallel.** Give each local chat its own [Git worktree](https://legioncode.dev/docs/parallel-tasks/#use-git-worktrees-on-your-mac) to keep your edits separate. Cloud tasks get separate checkouts, even when they start from the same branch.
+- **Manage a running task.** [Steer the current request](https://legioncode.dev/docs/runs/) or queue the next one. Choose [permissions](https://legioncode.dev/docs/permissions/) before the agent edits files or runs commands.
+- **Review a specific turn.** Open its [saved diff](https://legioncode.dev/docs/review/) even after the working tree changes. Ask for revisions in the same chat.
+
+## Coding harnesses and models
+
+Use the built-in LegionCode harness with a model from **Settings → Providers**. It reads project files, applies edits and runs commands under your chosen permissions. To use another harness, open **Settings → Coding agents**.
+
+The [agent selector](https://legioncode.dev/#integrations) covers LegionCode, Codex, Claude Code, Antigravity and OpenCode. See [connection options](https://legioncode.dev/docs/providers/) for the harnesses available in your build.
+
+<details>
+<summary>Account, workspace and integration settings</summary>
 
 ### Sign in
 
@@ -183,7 +196,7 @@ Expand a command in the conversation to review the invocation and output. Long c
 
 ### Cloud
 
-[Request access](https://legioncode.dev/cloud/) to the private alpha. If your invitation is tied to GitHub and you signed in with Google, link the invited GitHub account in **Settings → Account**. Use **Cloud & usage → Refresh status** to check your invitation.
+[Request a Cloud invitation](https://legioncode.dev/cloud/) with your GitHub email. If your invitation is tied to GitHub and you signed in with Google, link the invited GitHub account in **Settings → Account**. Use **Cloud & usage → Refresh status** to check your invitation.
 
 Once approved, follow [Your first task](https://legioncode.dev/docs/quickstart/) to connect a repository and provider, make a small edit, and review it.
 
@@ -213,7 +226,7 @@ For Cloud drafts, expand **Cloud workspace** under the agent in Desktop. On Web,
 
 Choose **Cloud draft** in the model picker footer to start a draft. In **Coding agents**, expand **Cloud draft settings** to choose which agent to list first. Each agent can start drafts without chat history or require review before sending. A review requirement in **Handoffs** applies to all agents. Once connected, open **Check model availability** and choose **Check models** to set a default draft model. These preferences stay on this device. If an account lacks the saved model, choose a model when drafting.
 
-On Desktop, open **Coding agents**. If a CLI is missing, follow its installation guide or choose an existing executable, then refresh. Open a local project to use interactive CLI sign-in.
+Select a harness in **Coding agents** on Desktop. If a CLI is missing, follow its installation guide or choose an existing executable, then refresh. Open a local project to use interactive CLI sign-in.
 
 - **Codex** supports ChatGPT, CLI sign-in and a saved OpenAI key. ChatGPT and CLI share a local profile. Choose **Connect to project** to use the ChatGPT account for the current project.
 - **Claude Code** supports CLI sign-in and a saved Anthropic key. Chrome integration is optional and requires the browser extension.
@@ -226,7 +239,7 @@ Use **Git & worktrees** to manage GitHub repository access, repository defaults 
 
 ### Run from source
 
-Local development is being stabilized. See the [local development guide](https://legioncode.dev/docs/local-development/) for prerequisites, environment variables, Cloudflare bindings, and verification steps.
+See the [local development guide](https://legioncode.dev/docs/local-development/) for prerequisites, environment variables, Cloudflare bindings, and verification steps.
 
 To use the development account and Cloud services, run `LEGIONCODE_DESKTOP_HOSTED_TARGET=development corepack pnpm --filter @legioncode/desktop dev`. For a workspace build, set the same variable when running `corepack pnpm build`. Desktop selects its account storage and endpoints at build time. The default is production. Changing the variable when launching an already compiled app has no effect.
 
@@ -254,13 +267,7 @@ For a repository skill on Desktop, put a `SKILL.md` in `.agents/skills/<name>/` 
 
 To ship an ordinary built-in skill, put the same file under `packages/platform-protocol/src/skills/app/<name>/` for Desktop or `packages/platform-protocol/src/skills/cloud/<plugin>/skills/<name>/` for Cloud. Match the folder name to the skill name. Rebuild the clients and hosted service to refresh the bundled catalogs. No registry edit is required. Bundled skills default to explicit selection. Only the trusted environment setup workflow can select installer profiles for automatic execution.
 
-## Some notes
-
-Desktop and CLI clients for local agent execution are in active development, along with orchestration for agent harnesses such as Codex, OpenCode, and Claude Code.
-
-## Documentation
-
-The [documentation](https://legioncode.dev/docs/) covers setup, providers, permissions, troubleshooting, and self-hosting.
+</details>
 
 ## Contributing
 

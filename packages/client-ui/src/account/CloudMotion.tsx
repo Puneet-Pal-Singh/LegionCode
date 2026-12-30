@@ -1,7 +1,9 @@
-import { useEffect, useRef } from "react";
-import { cloudRenderer } from "./cloudGeometry.js";
+"use client";
 
-export function CloudMotion() {
+import { useEffect, useRef } from "react";
+import { cloudRenderer } from "#cloud-geometry";
+
+export function CloudMotion({ className = "sign-in__artwork" }: { className?: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const element = canvas.current!;
@@ -9,6 +11,7 @@ export function CloudMotion() {
     if (!ctx) return;
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     let render: ReturnType<typeof cloudRenderer> | undefined;
+    let visible = false;
     let frame = 0, previous = 0, elapsed = 0;
     function draw(now: number) {
       if (!ctx || !element.width || document.hidden) return;
@@ -24,6 +27,7 @@ export function CloudMotion() {
     }
     function resize() {
       cancelAnimationFrame(frame);
+      if (!visible || document.hidden) return;
       const ratio = Math.min(2, window.devicePixelRatio);
       element.width = Math.round(element.clientWidth * ratio);
       element.height = Math.round(element.clientHeight * ratio);
@@ -31,15 +35,21 @@ export function CloudMotion() {
       draw(performance.now());
     }
     const observer = new ResizeObserver(resize);
+    const viewport = new IntersectionObserver(([entry]) => {
+      visible = entry?.isIntersecting ?? false;
+      resize();
+    });
     observer.observe(element);
+    viewport.observe(element);
     motion.addEventListener("change", resize);
     document.addEventListener("visibilitychange", resize);
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      viewport.disconnect();
       document.removeEventListener("visibilitychange", resize);
       motion.removeEventListener("change", resize);
     };
   }, []);
-  return <canvas ref={canvas} className="sign-in__artwork" aria-hidden="true" />;
+  return <canvas ref={canvas} className={className} aria-hidden="true" />;
 }
