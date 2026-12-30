@@ -1,4 +1,5 @@
-import { workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
+import { workerMessageGuidance, workerMessageTools, type WorkerContact, type WorkerInbox } from "./WorkerMailbox.js";
+import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { projectVisibleTranscriptText, type ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
@@ -25,6 +26,7 @@ export interface CloudChildControls {
   reserve: ReturnType<typeof childReservations>;
   history?: LLMTextRequest["messages"];
   contact?: WorkerContact;
+  directed?: WorkerInbox;
   inbox: (string | { peer: string })[];
   generation?: number;
   sealed?: boolean;
@@ -159,11 +161,15 @@ export async function inspectIndependently(
     if (steps <= 0 || outputLeft <= 0) throw new Error("Worker budget exhausted");
     const final = steps === 1 || !toolsLeft || seen.size >= 12 || !controls.canInspect(1) || outputLeft < 512;
     controls.sealed = final;
+    const delivery = await controls.directed?.claim(final);
+    for (const message of delivery?.batch ?? []) {
+      messages.push({ role: "user", content: message.content });
+    }
     const canDelegate = !final && steps >= 3 && !terminal && controls.budget.canDelegate;
     const canSpawn = canDelegate && !controls.local && steps >= 4 && toolsLeft >= 2 &&
       controls.canInspect(2) && controls.budget.canDelegateWorkspace;
     const request: LLMTextRequest = {
-      ...base, signal, messages,
+      ...base, signal, messages, beforeWorkerDispatch: delivery?.beforeWorkerDispatch,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
       maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, final ? outputLeft : outputLeft - 256),
       tools: final ? undefined : canDelegate ? {
@@ -187,9 +193,10 @@ export async function inspectIndependently(
     }
     signal.throwIfAborted();
     const calls = response.toolCalls;
-    if (invalidChildFinish(response.finishReason, calls?.length ?? 0))
+    if (invalidChildFinish(response.finishReason, calls?.length ?? 0) || (delivery && reachedModelOutputLimit(response.finishReason)))
       throw new Error("Unusable cloud worker response");
     const acknowledge = async () => {
+      await delivery?.accept();
       if (!updates.length) return;
       const messagesApplied = updates.filter(update => typeof update === "string").length;
       if (messagesApplied) await observe({ ...child, messagesApplied });
@@ -199,7 +206,7 @@ export async function inspectIndependently(
     if (!calls?.length) {
       if (!projectVisibleTranscriptText(response.parts).trim()) throw new Error("Empty cloud worker response");
       await acknowledge();
-      if (controls.inbox.length && !final) {
+      if (!final && (controls.inbox.length || (controls.directed && !await controls.directed.finish()))) {
         await observe(child);
         continue;
       }

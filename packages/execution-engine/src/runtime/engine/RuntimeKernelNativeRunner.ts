@@ -591,8 +591,8 @@ export class RuntimeKernelNativeRunner {
     return this.activeChildren(turnId)?.interrupt(delegationId, childTurnId) === true;
   }
 
-  messageChild(turnId: Turn["id"], delegationId: string, childTurnId: string, messageId: string, text: string) {
-    return this.activeChildren(turnId)?.message(delegationId, childTurnId, messageId, text) === true;
+  async messageChild(turnId: Turn["id"], delegationId: string, childTurnId: string, messageId: string, text: string) {
+    return await this.activeChildren(turnId)?.message(delegationId, childTurnId, messageId, text) === true;
   }
 
   turnPermissions(turnId: Turn["id"], change?: { mode: ProductMode; expectedRevision: number }) {

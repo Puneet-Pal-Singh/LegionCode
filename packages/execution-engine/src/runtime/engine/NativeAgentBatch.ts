@@ -140,7 +140,13 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     const effort = batch.route.reasoningEffort;
     if (effort && /^[a-z0-9_-]{1,48}$/u.test(effort)) child.reportedReasoningEffort = effort;
   }
-  const unregister = batch.cloud?.workspace.register(child.delegationId, receipt, controller, (_, text) => {
+  const inbox = batch.cloud && !batch.cloud.local
+    ? batch.cloud.workspace.mailbox.inbox(child.delegationId, receipt, signal,
+        inboxReceipt => batch.observe({ ...child, inboxReceipt }))
+    : undefined;
+  if (batch.cloud) batch.cloud.directed = inbox;
+  const unregister = batch.cloud?.workspace.register(child.delegationId, receipt, controller, (messageId, text) => {
+    if (inbox) return inbox.enqueue(messageId, text);
     const cloud = batch.cloud;
     if (!cloud || cloud.sealed || cloud.inbox.length >= 4 || signal.aborted) return false;
     cloud.inbox.push(text);
@@ -148,8 +154,11 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
   }, parentDelegationId ? { name: child.title, parent: parentDelegationId } : undefined);
   // Terminal children return directly to their caller, bypassing NativeAgentSession.
   // Account for accepted messages on both paths, even on Stop or failed admission.
-  const undelivered = (): Pick<ObservedDelegation, "undeliveredMessages"> => batch.cloud?.inbox.length
-    ? { undeliveredMessages: batch.cloud.inbox.length } : {};
+  let outstanding = 0;
+  const undelivered = (): Pick<ObservedDelegation, "undeliveredMessages"> => {
+    const count = outstanding + (batch.cloud?.inbox.length ?? 0);
+    return count ? { undeliveredMessages: count } : {};
+  };
   let reply;
   let fatal = false;
   let openingCheckout = false;
@@ -218,8 +227,10 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     assertSignalNotAborted(signal);
     reply = visibleReply(response, receipt);
   } catch (error) {
-    if (fatal) throw error;
     if (batch.cloud) batch.cloud.sealed = true;
+    // Parent abort settles the entire journal under the lifecycle writer lock.
+    if (inbox && !parent.aborted) outstanding = await inbox.close();
+    if (fatal) throw error;
     const status = signal.aborted || error instanceof NativeRunCancelledError ? "interrupted" : "failed";
     await batch.observe({ ...child, status, ...undelivered() });
     if (error instanceof LLMUnusableResponseError && error.usage) await batch.account(error.usage);

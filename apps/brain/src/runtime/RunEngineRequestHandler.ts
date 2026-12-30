@@ -703,7 +703,7 @@ export class RunEngineRequestHandler {
     const owner = this.nativeTurnOwners.get(payload.turnId);
     if ("messageId" in payload) {
       const { text, ...target } = payload;
-      return owner?.messageChild(target.turnId, target.delegationId, target.childTurnId, target.messageId, text)
+      return await owner?.messageChild(target.turnId, target.delegationId, target.childTurnId, target.messageId, text)
         ? runEngineJsonResponse(request, this.env, { ...target, accepted: true })
         : runEngineErrorResponse(request, this.env, "This subagent cannot accept messages.", 409);
     }

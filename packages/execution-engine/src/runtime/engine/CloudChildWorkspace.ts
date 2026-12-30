@@ -100,31 +100,26 @@ export type CloudChildWorkspace = NonNullable<ReturnType<typeof cloudChildWorksp
 // Scoped to one parent attempt. Nested assignments run synchronously inside
 // their owner, so their result stays with that owner even when steered by ID.
 export function createChildCommands() {
-  type Enqueue = (messageId: string, text: string) => boolean;
+  type Enqueue = (messageId: string, text: string) => boolean | Promise<boolean>;
   const active = new Map<string, {
     childTurnId: string;
     controller: AbortController;
     enqueue: Enqueue;
     nested?: { name: string; parent: string };
-    accepted: Map<string, string>;
   }>();
   return {
     mailbox: new WorkerMailbox(),
     register(id: string, childTurnId: string, controller: AbortController, enqueue: Enqueue,
       nested?: { name: string; parent: string }) {
       if (active.has(id)) throw new Error("Duplicate worker registration");
-      const registration = { childTurnId, controller, enqueue, nested, accepted: new Map<string, string>() };
+      const registration = { childTurnId, controller, enqueue, nested };
       active.set(id, registration);
       return () => active.get(id) === registration && active.delete(id);
     },
-    message(id: string, childTurnId: string, messageId: string, text: string): boolean {
+    message(id: string, childTurnId: string, messageId: string, text: string) {
       const child = active.get(id);
       if (!child || child.childTurnId !== childTurnId || child.controller.signal.aborted) return false;
-      // A lost receipt may be retried, but an ID cannot be reused for different text.
-      if (child.accepted.has(messageId)) return child.accepted.get(messageId) === text;
-      if (!child.enqueue(messageId, text)) return false;
-      child.accepted.set(messageId, text);
-      return true;
+      return child.enqueue(messageId, text);
     },
     interrupt(id: string, childTurnId: string) {
       const child = active.get(id);
@@ -142,7 +137,7 @@ export function createChildCommands() {
       if (!worker?.nested) return;
       if (name === "interrupt_agent") return { agent_id: id, requested: this.interrupt(id, worker.childTurnId) };
       if (name !== "send_message") return { error: "Collect nested reports through the owning agent." };
-      if (!text?.trim() || text.length > 2048 || !this.message(id, worker.childTurnId, crypto.randomUUID(), text))
+      if (!text?.trim() || text.length > 2048 || this.message(id, worker.childTurnId, crypto.randomUUID(), text) !== true)
         return { error: "Nested worker is no longer accepting messages or the queue is full." };
       return { agent_id: id, queued: true };
     },
