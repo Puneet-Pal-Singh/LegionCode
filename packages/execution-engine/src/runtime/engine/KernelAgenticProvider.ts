@@ -1,5 +1,6 @@
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
+import { nestedCoordination } from "./AgenticLoopSystemPrompt.js";
 import { NestedWorkspaceScheduler } from "./HostedNestedWorker.js";
 import { childReservations } from "./CloudChildLoop.js";
 import { workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
@@ -386,7 +387,16 @@ export class KernelAgenticProvider implements ProviderPort {
         ...this.options.tools,
         ...(child.editor ? workerTools(child.editor) : {}),
         ...(child.contact ? workerMessageTools : {}),
-        ...(child.contact && this.nestedWorkers?.running ? { interrupt_agent: agentControls.interrupt_agent } : {}),
+        ...(child.contact && this.nestedWorkers?.running ? {
+          send_message: {
+            ...workerMessageTools.send_message,
+            description: workerMessageTools.send_message.description + " You can also answer your active nested worker by ID.",
+          },
+          interrupt_agent: {
+            ...agentControls.interrupt_agent,
+            description: "Call alone to interrupt one of your active nested workers by ID.",
+          },
+        } : {}),
         ...(child.budget.canDelegate && this.execution.canRequestModel(this.spent + 2) &&
           this.execution.hasToolCapacity(1) ? {
             spawn_agents: nestedReviewTool,
@@ -867,7 +877,7 @@ export class KernelAgenticProvider implements ProviderPort {
             readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
           ) + this.reportGuidance() + delegationCorrection +
             (channel?.contact && offered?.send_message ? workerMessageGuidance : "") +
-            (workers?.running ? " Answer nested questions with send_message alone to the worker ID. Continue independent work or finish to wait for reports. Do not poll." : ""),
+            (workers?.running ? nestedCoordination : ""),
           tools: Object.keys(tools).length ? tools : undefined,
           model: this.options.input.modelId,
           providerId: this.options.input.providerId,

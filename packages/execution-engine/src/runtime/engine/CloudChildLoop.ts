@@ -1,4 +1,4 @@
-import { accountForWorkers, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
+import { accountForWorkers, nestedCoordination, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
 import { workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
@@ -210,9 +210,7 @@ async function runInspection(workers: HostedNestedWorkers,
       controls.canInspect(2) && controls.budget.canDelegateWorkspace;
     // An independent parent step must leave room for a reply and synthesis.
     const reserve = final ? 0 : workers.running && !updates.length && steps > 2 && outputLeft >= 768 ? 512 : 256;
-    const instructions = assignmentInstructions + (workers.running
-      ? " Answer nested questions with send_message alone to the supplied agent_id. Continue independent work or finish to wait for reports. Do not poll."
-      : "");
+    const instructions = assignmentInstructions + (workers.running ? nestedCoordination : "");
     const request: LLMTextRequest = {
       ...base, signal, messages,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
