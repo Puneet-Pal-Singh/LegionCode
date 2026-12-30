@@ -19,4 +19,4 @@ export { OpenCodeV2Driver } from "./server/OpenCodeV2Driver.js";
 export type { OpenCodeSelectedApiKeyLease } from "./server/OpenCodeSelectedApiKey.js";
 export { pinOpenCodeExecutable } from "./server/OpenCodeExecutable.js";
 export { OpenCodeServerOwner } from "./server/OpenCodeServerOwner.js";
-export { runOpenCodeReview } from "./server/DevicePatchReview.js";
+export { discoverOpenCodeFreeModels, runOpenCodeReview } from "./server/DevicePatchReview.js";
