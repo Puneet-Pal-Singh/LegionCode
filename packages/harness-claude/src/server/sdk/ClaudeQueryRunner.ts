@@ -87,6 +87,7 @@ type RunnerOptions = Required<
     "cwd" | "model" | "env" | "canUseTool" | "spawnClaudeCodeProcess"
   >
 > & {
+  readonly pathToClaudeCodeExecutable?: string;
   readonly sessionId: string;
   readonly beforeTool: HookCallback;
   readonly instanceDirectory: string;

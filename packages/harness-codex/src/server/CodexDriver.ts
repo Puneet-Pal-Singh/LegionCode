@@ -248,6 +248,9 @@ export class CodexDriver implements HarnessDriver {
       rejectTurn = reject;
     });
     void turnReady.catch(() => undefined);
+    // A start receipt binds the ID before the native turn can accept Stop.
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
     let resolveDone!: () => void;
     let rejectDone!: (error: Error) => void;
     const done = new Promise<void>((resolve, reject) => {
@@ -271,6 +274,7 @@ export class CodexDriver implements HarnessDriver {
       authentication.cancel();
       pendingReplies.clear();
       pendingQuestions.clear();
+      markStarted();
       rejectTurn(new Error("Codex execution unavailable"));
       rejectDone(new Error("Codex execution outcome requires reconciliation"));
       host.fence();
@@ -409,6 +413,18 @@ export class CodexDriver implements HarnessDriver {
         });
         return;
       }
+      if (method === "turn/started") {
+        enqueue(raw, async () => {
+          const event = z.object({
+            threadId: z.string(),
+            turn: z.object({ id: z.string(), status: z.literal("inProgress") }),
+          }).parse(raw);
+          if (event.threadId !== session?.externalSessionId || event.turn.id !== externalTurnId)
+            throw new Error("Codex start identity mismatch");
+          markStarted();
+        });
+        return;
+      }
       if (
         ![
           "item/started",
@@ -504,6 +520,7 @@ export class CodexDriver implements HarnessDriver {
           // deduplication receipt and is never retried by this driver.
           terminalPayloadFingerprint = fingerprint;
           terminal = status;
+          markStarted();
           resolveDone();
           return;
         }
@@ -1022,7 +1039,16 @@ export class CodexDriver implements HarnessDriver {
               // The original start response alone binds the native Turn. Keep
               // observing it while Stop fences further mutations.
               await turnReady;
-              if (!stopped && !terminal) await native.interrupt();
+              if (!stopped && !terminal) {
+                const deadline = setTimeout(fail, 5000);
+                try {
+                  await started;
+                } finally {
+                  clearTimeout(deadline);
+                }
+                if (stopped) throw new Error("Codex start could not be confirmed");
+                if (!terminal) await native.interrupt();
+              }
               return { accepted: true };
             }
             if (control.kind === "steer") {

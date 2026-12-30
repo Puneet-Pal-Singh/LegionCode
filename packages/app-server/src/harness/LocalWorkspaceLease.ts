@@ -177,6 +177,10 @@ export class LocalWorkspaceLease {
     if (!snapshotReferenced || !diffReferenced) throw new Error("Local terminal artifacts have no matching canonical lifecycle references");
     return terminal.eventId;
   }
+  async completed(admission: TurnAdmission): Promise<boolean> {
+    await this.assertSettled(admission);
+    return (await this.history(admission)).at(-1)?.type === "turn.completed";
+  }
   private async history(admission: TurnAdmission): Promise<LifecycleEvent[]> {
     const history: LifecycleEvent[] = [];
     let afterSequence: number | null = null;

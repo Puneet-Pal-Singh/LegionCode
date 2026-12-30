@@ -107,5 +107,8 @@ function pickerCatalog(
     return accounts.find(({ instance }) => accountKey(instance) === harnessId)
       ?.choices.find(({ selection }) => selection.modelId === modelId)?.selection;
   }
-  return { harnesses, harnessChoice, resolveChoice, reason, catalogError: current?.error, discovering: Boolean(saved && !current) };
+  const choices = accounts.flatMap(account => account.choices.map(choice => ({
+    ...choice, label: account.label + " · " + choice.label,
+  })));
+  return { harnesses, harnessChoice, resolveChoice, choices, reason, catalogError: current?.error, discovering: Boolean(saved && !current) };
 }

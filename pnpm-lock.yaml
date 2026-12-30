@@ -230,6 +230,16 @@ importers:
       zod:
         specifier: ^3.25.0
         version: 3.25.1(patch_hash=4ri4t6idaku2hkbyxjsenezziq)
+    optionalDependencies:
+      '@anthropic-ai/claude-agent-sdk-darwin-arm64':
+        specifier: 0.3.318
+        version: 0.3.318
+      '@openai/codex':
+        specifier: 0.167.0-darwin-arm64
+        version: 0.167.0-darwin-arm64
+      '@opencode/cli-darwin-arm64':
+        specifier: 2.2.5
+        version: 2.2.5
     devDependencies:
       '@playwright/test':
         specifier: 1.66.1
@@ -3396,6 +3406,17 @@ packages:
   '@nolyfill/is-core-module@1.0.39':
     resolution: {integrity: sha512-nn5ozdjYQpUCZlWGuxcJY/KpxkWQs4DcbMCmKojjyrYDEAGy4Ce19NN4v5MduafTwJlbKc99UA8YhSVqq9yPZA==}
     engines: {node: '>=12.4.0'}
+
+  '@openai/codex@0.167.0-darwin-arm64':
+    resolution: {integrity: sha512-7YtMDZX/jbWH9+fCVQg7BVsov8WvBzu4iuedXJEDlUdZxaTrYX2bEQwHIn3p0gxgSMfm30HGK9+bZm1aGSZaHw==}
+    engines: {node: '>=16'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@opencode/cli-darwin-arm64@2.2.5':
+    resolution: {integrity: sha512-UwGb2MIJqLSh4wfrkvqNiAohG1Wf5t96Nx7113QvmtCn5LGimmXYN0Tb1chD0mMRRdPvnUguevKRdwM0txZY1Q==}
+    cpu: [arm64]
+    os: [darwin]
 
   '@opencode/client@2.2.5':
     resolution: {integrity: sha512-EjYrFGWHURsIbjtmQdIsGSPmYZGaulxqwEfYxQH5t9838508BCIvDX9f7/ZsgNGHYXM0punA3W8hTt6GjxIEaw==}
@@ -9154,6 +9175,12 @@ snapshots:
       fastq: 1.20.1
 
   '@nolyfill/is-core-module@1.0.39': {}
+
+  '@openai/codex@0.167.0-darwin-arm64':
+    optional: true
+
+  '@opencode/cli-darwin-arm64@2.2.5':
+    optional: true
 
   '@opencode/client@2.2.5(effect@4.0.6)':
     dependencies:

@@ -248,6 +248,7 @@ export async function launchEnvironment(
     checkClaudeArgs(args, deps.requireLaunch);
     return {
       ...base,
+      CLAUDE_CODE_TMPDIR: home,
       ...deps.selectedClaudeEnvironment({
         inherited: base,
         configDirectory: await privatePath(env.CLAUDE_CONFIG_DIR),
@@ -333,6 +334,17 @@ export function sandboxArguments(
     '(deny file-write-unlink (literal (param "WORK")) (literal (param "STATE")))',
     '(deny file-read* file-write* (regex #"/(' + restricted + ')(/|$)"))',
   ];
+  if (scope.harness === "codex") {
+    // Codex checks managed preferences before opening a thread. Allow its
+    // preference domain and the two notification counters for this user.
+    const uid = process.getuid?.();
+    requireLaunch(uid !== undefined && Number.isSafeInteger(uid) && uid >= 0);
+    rules.push(
+      '(allow mach-lookup (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon"))',
+      '(allow user-preference-read (preference-domain "com.openai.codex"))',
+      '(allow ipc-posix-shm-read-data (ipc-posix-name "apple.cfprefs.daemonv1") (ipc-posix-name "apple.cfprefs.' + uid + 'v1"))',
+    );
+  }
   if (port !== undefined) {
     requireLaunch(Number.isInteger(port) && port > 1023 && port <= 65535);
     rules.push(

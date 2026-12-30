@@ -4,6 +4,7 @@ import {
   type HarnessConnectionSettingsProps,
   type DeviceAgentRequest,
 } from "@legioncode/client-ui";
+import type { HarnessInstanceStatus } from "@repo/platform-protocol";
 import type { AppServerClient } from "@legioncode/sdk";
 import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID, type DesktopBuildInfo } from "../../shared/desktop-api";
 import type { useDesktopProviderSettings } from "./useDesktopProviderSettings";
@@ -39,8 +40,6 @@ export function DesktopAgentSettings({
   const profiles = useLocalProfiles();
   const loadInstalledHarnesses = useCallback(() => window.desktop.listInstalledHarnesses(),
     [profiles.codex?.profile?.prefs.binary, profiles.opencode?.profile?.prefs.binary, profiles.claude?.profile?.prefs.binary, profiles.antigravity?.profile?.prefs.binary]);
-  const deviceKeyStatus = provider.credentials.some(key => key.providerId === "openai" && key.status === "present")
-    ? "Saved" : provider.status === "error" ? "Unavailable" : provider.status === "ready" ? "Not saved" : "Checking…";
   const localProfiles: HarnessConnectionSettingsProps["localProfiles"] = {};
   for (const kind of CatalogKind.options) {
     if (kind === "codex" && build.platform !== "darwin") continue;
@@ -49,7 +48,12 @@ export function DesktopAgentSettings({
         Open local settings
       </button>
     );
-    localProfiles[kind] = options => <DesktopProviderProfile kind={kind} provider={provider}
+    localProfiles[kind] = ({ projectAccounts, connectKey, ...options }) => <>
+      {kind !== "antigravity" && active && build.platform === "darwin" && build.arch === "arm64" &&
+        (currentHarnessScope ? <LocalAgentKey key={kind} harness={kind} scope={currentHarnessScope}
+          revision={provider.credentials} accounts={projectAccounts} locked={options.locked} connect={connectKey} />
+          : <p className="lp-description">Open a local project to connect an API key for chat.</p>)}
+      <DesktopProviderProfile kind={kind} provider={provider}
       initialMethod={deviceAgent?.harness === kind ? deviceAgent.method : undefined}
       setup={integration => cliSettings ?? <SignInAction verify={profiles[kind]?.catalog?.access === "verify"} kind={kind} chooseWorkspace={onChooseWorkspace} launch={localAgents ? () => {
         if (!localAgents.open(kind, undefined, undefined, undefined, integration ?? true)) return false;
@@ -57,15 +61,12 @@ export function DesktopAgentSettings({
         return true;
       } : undefined} />}
       arch={build.arch} {...options} actions={cliSettings ?? options.actions} chooseWorkspace={onChooseWorkspace}
-      savedKeyStatus={kind === "codex" && active && (currentHarnessScope ? (
-        <LocalCodexKeyStatus key={JSON.stringify([currentHarnessScope.workspaceId, currentHarnessScope.grantedAt,
-          currentHarnessScope.environmentId])} scope={currentHarnessScope} revision={provider.credentials} />
-      ) : <span role="status">{deviceKeyStatus}</span>)}
       saveProject={kind === "codex" && currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
         workspaceId: currentHarnessScope.workspaceId,
         environmentId: currentHarnessScope.environmentId,
         grantedAt: currentHarnessScope.grantedAt,
-      }) : undefined} />;
+      }) : undefined} />
+    </>;
   }
   const harnessKey = JSON.stringify([
     currentHarnessScope?.workspaceId,
@@ -119,30 +120,43 @@ function SignInAction({kind, launch, chooseWorkspace, verify}: {verify: boolean;
   </>;
 }
 
-function LocalCodexKeyStatus({ scope, revision }: {
+function LocalAgentKey({ scope, harness, revision, accounts, locked, connect }: {
   scope: NonNullable<DesktopAgentSettingsProps["harnessScope"]>;
+  harness: "codex" | "opencode" | "claude";
   revision: ReturnType<typeof useDesktopProviderSettings>["credentials"];
+  accounts: readonly HarnessInstanceStatus[];
+  locked: boolean;
+  connect: (connectionId: string) => void;
 }) {
   const { client, workspaceId, environmentId } = scope;
-  const [status, setStatus] = useState("Checking…");
+  const provider = harness === "claude" ? "anthropic" : "openai";
+  const [result, setResult] = useState<{ revision: typeof revision; id?: string; reason?: string }>();
   useEffect(() => {
     let current = true;
-    setStatus("Checking…");
-    if (!client.listHarnessConnections) {
-      setStatus("Unavailable");
-      return;
-    }
-    void client.listHarnessConnections({ workspaceId, environmentId, harness: "codex" }).then(result => {
+    const unavailable = () => {
+      if (current) setResult({ revision, reason: "Could not check saved keys." });
+    };
+    if (!client.listHarnessConnections) return unavailable();
+    void client.listHarnessConnections({ workspaceId, environmentId, harness }).then(response => {
       if (!current) return;
-      if (result.workspaceId !== workspaceId || result.environmentId !== environmentId ||
-          result.harness !== "codex" || result.availability !== "available") {
-        setStatus("Unavailable");
-        return;
-      }
-      setStatus(result.connections.some(entry => entry.providerId === "openai" && entry.status === "saved")
-        ? "Saved" : "Not saved");
-    }).catch(() => { if (current) setStatus("Unavailable"); });
+      if (response.workspaceId !== workspaceId || response.environmentId !== environmentId ||
+          response.harness !== harness || response.availability !== "available") return unavailable();
+      const key = response.connections.find(entry => entry.providerId === provider &&
+        entry.credentialKind === "api_key" && entry.status === "saved");
+      setResult({ revision, id: key?.connectionId, reason: key ? undefined : "Add a key in Providers." });
+    }).catch(unavailable);
     return () => { current = false; };
-  }, [client, workspaceId, environmentId, revision]);
-  return <span role="status">{status}</span>;
+  }, [client, workspaceId, environmentId, harness, provider, revision]);
+  const key = result?.revision === revision ? result : undefined;
+  const id = key?.id;
+  const connected = id && accounts.find(item => item.connectionId === id);
+  return <div className="lc-agent-method">
+    <div>
+      <h4>{provider === "anthropic" ? "Anthropic" : "OpenAI"} API key for chat</h4>
+      <p role="status">{!key ? "Checking saved keys…" : key.reason ??
+        (connected ? connected.reason ?? "Connected to this project" : "Saved on this device")}</p>
+    </div>
+    {id && !connected && <button type="button" className="lc-key-action" disabled={locked}
+      onClick={() => connect(id)}>Connect to project</button>}
+  </div>;
 }

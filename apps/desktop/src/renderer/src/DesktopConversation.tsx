@@ -4,7 +4,7 @@ import { DesktopLocalDelegation, type LocalDelegationControls } from "./DesktopL
 import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
-import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
+import { desktopDraftPrompt, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
   QuestionDock,
@@ -36,6 +36,7 @@ import { DesktopComposerWorkspaceBar, type LocalProjectChoices } from "./Desktop
 import {
   useDesktopImagePreviews,
 } from "./useDesktopImagePreviews";
+import { useLocalAgentReview } from "./useLocalAgentReview";
 import { useDesktopHarnessSelection } from "./useDesktopHarnessSelection";
 import { useDesktopConversation } from "./useDesktopConversation";
 import type { DesktopSavedReviewTurn } from "./useDesktopSavedReviewSelection";
@@ -279,6 +280,24 @@ function SelectedConversation({
     configurationOptions,
     handoff: draftHandoff,
   });
+  const sharePrompt = useMemo(() => {
+    const { input, goal } = draft.value;
+    if (!selectedHarness) return input;
+    try {
+      return desktopDraftPrompt(goal ? "Task goal\n" + goal + "\n\n" + input : input, browserDraft?.entries ?? []);
+    } catch {
+      // The composer validates annotation budgets and reports the exact error on Send.
+      return input;
+    }
+  }, [draft.value.input, draft.value.goal, browserDraft?.entries, selectedHarness]);
+  const sharing = useLocalAgentReview({
+    client, thread, selection: agent.selection, admission, prompt: sharePrompt,
+    completed: Boolean(admission && latest?.turnId === admission.turn.id &&
+      latest.runtimeAttempt?.runAttemptId === admission.runAttemptId && latest.terminal?.state === "completed" &&
+      !latest.recovery && !conversation.hasNewerPages),
+    answer: latest?.assistantText || latest?.terminal?.content,
+    busy: !active || conversation.executionActive || conversation.loading || conversation.deliveryPending,
+  });
   const workspaceControlsReason = projectChangeUnavailableReason ??
     (!providerReady ? "Reconnect Desktop before changing projects."
       : conversation.executionActive || isApprovalVisible
@@ -449,6 +468,7 @@ function SelectedConversation({
             {browserDraft && <PreviewComparisonStatus
               canStart={active && !conversation.executionActive && !unavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
+            {sharing.panel}
             <DesktopComposer
               buildReview={admission && buildReply && !sideMove && agent.state === "ready" && !selectedHarness && !unavailableReason ? {
                 turnId: admission.turn.id, reply: buildReply, retry: conversation.reviewRetry,
@@ -494,9 +514,9 @@ function SelectedConversation({
               browserDraft={browserDraft}
               providerReady={providerReady}
               busy={execution.available && conversation.executionActive}
-              submissionUnavailableReason={unavailableReason}
+              submissionUnavailableReason={unavailableReason ?? (sharing.blocked ? "Confirm what to share before sending." : undefined)}
               onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
-                if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
+                if (unavailableReason || agent.state !== "ready" || sharing.blocked) return Promise.resolve(false);
                 if (worktreeCommand || isWorktreeCommand(prompt)) {
                   setSendError(null);
                   const agentScope = agent.selection;
@@ -527,11 +547,17 @@ function SelectedConversation({
                   : Promise.resolve(false);
                 setSendError(null);
                 sideMove?.setMoving(true);
-                return conversation.submit(prompt, configuration, provider, {
+                const reviewed = sharing.preparePrompt(prompt);
+                if (sharing.panel && prompt !== sharePrompt)
+                  return Promise.resolve(false);
+                if (reviewed !== prompt && draft.outstanding)
+                  draft.outstanding.current = { sent: reviewed, raw: draft.value.input,
+                    annotationIds: draft.outstanding.current?.annotationIds ?? [] };
+                return conversation.submit(reviewed, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
                   selection: agent.selection.selection,
-                }, images, sideMove?.source, draftImageIds).catch((error: unknown) => {
+                }, images, sideMove?.source, draftImageIds, undefined, sharing.reviewTargets).catch((error: unknown) => {
                   // The welcome composer unmounts on send. Keep a rejection with its thread.
                   setSendError(error instanceof Error ? error.message : "Could not send the message.");
                   return false;
