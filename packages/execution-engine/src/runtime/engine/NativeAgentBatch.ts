@@ -144,10 +144,8 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
   }, parentDelegationId ? { name: child.title, parent: parentDelegationId } : undefined);
   // Terminal children return directly to their caller, bypassing NativeAgentSession.
   // Account for accepted messages on both paths, even on Stop or failed admission.
-  const finish = (result: JsonRecord): JsonRecord => {
-    const pending = batch.cloud?.inbox.length;
-    return pending ? { ...result, undeliveredMessages: pending } : result;
-  };
+  const undelivered = () => batch.cloud?.inbox.length
+    ? { undeliveredMessages: batch.cloud.inbox.length } : {};
   let reply;
   let fatal = false;
   let openingCheckout = false;
@@ -211,23 +209,22 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     if (fatal) throw error;
     if (batch.cloud) batch.cloud.sealed = true;
     const status = signal.aborted || error instanceof NativeRunCancelledError ? "interrupted" : "failed";
-    await batch.observe({ ...child, status });
+    await batch.observe({ ...child, status, ...undelivered() });
     if (error instanceof LLMUnusableResponseError && error.usage) await batch.account(error.usage);
     if (parent.aborted || (status === "interrupted" && !controller.signal.aborted) ||
         error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError) throw error;
-    return finish(openingCheckout && status === "failed"
-      ? { ...handle, status, error: "Private worker checkout unavailable. No model request was sent." }
-      : { ...handle, status });
+    return { ...handle, status, ...undelivered(), ...(openingCheckout && status === "failed"
+      ? { error: "Private worker checkout unavailable. No model request was sent." } : {}) };
   } finally {
     unregister?.();
   }
   if (!reply) {
-    await batch.observe({ ...child, status: "failed" });
-    return finish({ ...handle, status: "failed" });
+    await batch.observe({ ...child, status: "failed", ...undelivered() });
+    return { ...handle, status: "failed", ...undelivered() };
   }
   await batch.observe({ ...child, status: "completed", reportedReply: reply });
   batch.cloud?.history?.push({ role: "assistant", content: reply.text });
-  return finish({ ...handle, status: "completed", reply: reply.text, truncated: reply.truncated });
+  return { ...handle, status: "completed", reply: reply.text, truncated: reply.truncated };
 }
 
 export async function runNativeAgentBatch(batch: Batch) {

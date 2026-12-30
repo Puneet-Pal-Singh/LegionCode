@@ -24,6 +24,7 @@ export const ObservedDelegationSchema = z
     // Public activity only. Never persist tool arguments, source or provider history here.
     cloudTask: z.string().trim().min(1).max(512).optional(),
     messagesApplied: z.number().int().min(1).max(4).optional(),
+    undeliveredMessages: z.number().int().min(1).max(4).optional(),
     cloudPreview: z.string().min(1).max(4096).optional(),
     // Links a parent-authorized action to its requester without duplicating
     // the command, source text, output or permission decision.
@@ -50,7 +51,9 @@ export const ObservedDelegationSchema = z
   })
   .strict()
   .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection, messagesApplied,
-    providerChildId, delegationId, parentDelegationId, workerAction }) =>
+    providerChildId, delegationId, parentDelegationId, workerAction, undeliveredMessages }) =>
+    (undeliveredMessages === undefined || (provider === "native" && childTurnId && cloudTask &&
+      (status === "failed" || status === "interrupted") && !reportedReply)) &&
     (!parentDelegationId || (provider === "native" && parentDelegationId !== delegationId)) &&
     (!workerAction || (provider === "native" && childTurnId && status === "working" &&
       (cloudTask || (providerChildId === delegationId && TurnIdSchema.safeParse(childTurnId).success)) &&
