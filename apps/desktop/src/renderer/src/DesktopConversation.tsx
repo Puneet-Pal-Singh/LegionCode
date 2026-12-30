@@ -486,6 +486,14 @@ function SelectedConversation({
               : "Send creates a separate worktree from the current commit. Review the task there and press Send to start a Build."}
           </p>}
           {sendError && <ChatErrorNotice message={sendError} remediation="Your draft has been kept." actionLabel="" />}
+          {!showHeroComposer && conversation.reviewUnconfirmed && (
+            <ChatErrorNotice
+              message="The turn finished, but the next review hasn’t appeared."
+              remediation="Check saved history for results before requesting another review."
+              actionLabel="Reload saved history"
+              onOpen={conversation.reload}
+            />
+          )}
           {!showHeroComposer && conversation.deliveryError ? (
             <ChatErrorNotice
               message="Message delivery could not be confirmed."

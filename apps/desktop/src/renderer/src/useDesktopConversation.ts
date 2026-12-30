@@ -51,6 +51,7 @@ export function useDesktopConversation(
   const [historyReady, setHistoryReady] = useState(false);
   const [initialReadSettled, setInitialReadSettled] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [unconfirmedReview, setUnconfirmedReview] = useState<string | null>(null);
   const [deliveryError, setError] = useState<string | null>(null);
   const [replayError, setReplayError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -99,6 +100,7 @@ export function useDesktopConversation(
     setHistoryReady(false);
     setLoading(enabled);
     setHistoryError(null);
+    setUnconfirmedReview(null);
     setReplayError(null);
     if (!scopeMatches || !enabled) {
       setAdmittedTurnId(null);
@@ -236,7 +238,7 @@ export function useDesktopConversation(
       if (++tries < 30) timer = window.setTimeout(check, 1000);
       else {
         refreshHarnessSelection?.();
-        setError("The next review could not be confirmed. Check the saved patch and agent access before retrying.");
+        setUnconfirmedReview(latest.turn.id);
       }
     };
     timer = window.setTimeout(check, 750);
@@ -660,6 +662,7 @@ export function useDesktopConversation(
     initialLoading: historyLoading && (!initialReadSettled || !scopeMatches),
     historyReady: scopeReadable && historyReady,
     historyError: scopeReadable ? historyError : null,
+    reviewUnconfirmed: scopeReadable && followsLatest && unconfirmedReview === latest?.turn.id,
     deliveryError: scopeReadable ? deliveryError : null,
     historicalReplayError: scopeReadable ? replayError : null,
     continuationError: scopeReadable ? active.error : null,
