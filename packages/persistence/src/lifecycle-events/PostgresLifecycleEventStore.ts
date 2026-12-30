@@ -1,5 +1,6 @@
 import {
   EventStoreError,
+  WorkerParentSchema, transitionWorkerDelivery, type WorkerDeliveryStore,
   LifecycleReplayPage,
   createStableEventFingerprint,
   type LifecycleEventStore,
@@ -10,7 +11,7 @@ import {
   LifecycleEventSchema,
   type LifecycleEvent,
 } from "@repo/platform-protocol/lifecycle";
-import { ThreadInputReceiptSchema } from "@repo/platform-protocol";
+import { userIdFromExternalId, workspaceIdFromExternalId, ThreadInputReceiptSchema } from "@repo/platform-protocol";
 import { ChatImageAttachmentRefSchema } from "@repo/shared-types";
 import type { SqlClient, SqlQueryResult, SqlRow } from "../sql.js";
 import { PostgresTranscriptRepository } from "../sessions/PostgresTranscriptRepository.js";
@@ -61,6 +62,27 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
     private readonly options: { validateAdmission?: boolean } = {},
   ) {}
 
+  readonly workerDelivery: WorkerDeliveryStore = (value, command) => this.client.transaction(async tx => {
+    const parent = WorkerParentSchema.parse(value);
+    await lockCanonicalLifecycleTurn(tx, parent.turnId);
+    if (command.type === "claim") {
+      const existing = await tx.query("SELECT 1 FROM private_worker_deliveries WHERE turn_id=$1 AND run_attempt_id=$2",
+        [parent.turnId, parent.runAttemptId]);
+      if (!existing.rows.length) return [];
+    }
+    const owner = await tx.query(`SELECT s.user_id, a.workspace_id FROM canonical_turn_admissions a
+      JOIN sessions s ON s.id=a.session_id AND s.current_turn_id=a.turn_id AND s.active_run_id=a.run_id
+      WHERE a.turn_id=$1 AND a.run_attempt_id=$2 AND a.run_id=$3 AND a.thread_id=$4
+      AND a.admission_state='admitted'
+      AND a.execution_state='running' FOR UPDATE OF s, a`,
+      [parent.turnId, parent.runAttemptId, parent.runId, parent.threadId]);
+    const row = owner.rows[0];
+    if (typeof row?.user_id !== "string" || typeof row.workspace_id !== "string" ||
+        userIdFromExternalId(row.user_id) !== parent.userId ||
+        workspaceIdFromExternalId(row.workspace_id) !== parent.workspaceId) throw new Error("Worker parent is no longer active");
+    return updateDelivery(tx, parent.turnId, parent.runAttemptId, command);
+  });
+
   async append(event: LifecycleEvent): Promise<LifecycleEvent> {
     return (await this.appendBatch([event]))[0] as LifecycleEvent;
   }
@@ -90,6 +112,7 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
             await projectAssistantMessageDelta(tx, appended, admission);
           }
           if (isTerminalLifecycleEventType(appended.type)) {
+            await updateDelivery(tx, appended.turnId, appended.runAttemptId, null, appended.type === "turn.completed");
             const settledCurrent = await projectTerminalStatus(tx, appended, admission);
             await projectUndeliveredThreadInputs(tx, appended, admission, settledCurrent);
           }
@@ -460,6 +483,21 @@ async function appendOne(
   const saved = readEvent(row);
   insertedTails.set(event.turnId, saved);
   return saved;
+}
+
+async function updateDelivery(tx: SqlClient, turn: string, attempt: string, command: Parameters<WorkerDeliveryStore>[1] | null, completing = false) {
+  const { rows } = await tx.query(`SELECT entries FROM private_worker_deliveries
+    WHERE turn_id=$1 AND run_attempt_id=$2 FOR UPDATE`, [turn, attempt]);
+  const { entries, messages } = transitionWorkerDelivery(rows[0]?.entries ?? [], command);
+  if (completing && entries.some(entry => entry.state !== "accepted"))
+    throw new Error("Parent cannot complete with unconfirmed worker deliveries");
+  if (entries.length) {
+    const args = [turn, attempt, JSON.stringify(entries)];
+    await tx.query(rows.length
+      ? "UPDATE private_worker_deliveries SET entries=$3::jsonb WHERE turn_id=$1 AND run_attempt_id=$2"
+      : "INSERT INTO private_worker_deliveries(turn_id,run_attempt_id,entries) VALUES ($1,$2,$3::jsonb)", args);
+  }
+  return messages;
 }
 
 /** Acquire before session and admission row locks for this turn. */

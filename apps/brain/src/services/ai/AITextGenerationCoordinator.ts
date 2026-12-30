@@ -27,6 +27,7 @@ interface ProviderGenerationInput {
 }
 
 interface TextGenerationInput extends ProviderGenerationInput {
+  beforeWorkerDispatch?: () => Promise<void>;
   onVisibleDelta?: VisibleDeltaSink;
   messages: CoreMessage[];
   system?: string;
@@ -50,6 +51,9 @@ export async function generateTextWithSelection(
   input: TextGenerationInput,
 ): Promise<GenerateTextResult> {
   const selectedAdapter = await selectProviderAdapter(input);
+  input.signal?.throwIfAborted();
+  await input.beforeWorkerDispatch?.();
+  input.signal?.throwIfAborted();
   const result = await generateText(selectedAdapter, {
     onVisibleDelta: input.onVisibleDelta,
     messages: input.messages,

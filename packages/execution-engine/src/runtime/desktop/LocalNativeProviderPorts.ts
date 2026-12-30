@@ -129,6 +129,8 @@ export function createLocalNativeProviderPorts(options: {
       description: [
         "Optional. Follow the system delegation policy. Assign only independent work.",
         "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
+        "Workers inherit this model and reasoning effort. Only the same model and supported reasoning_effort values are accepted.",
+        "Default to fresh context. Request history only if this user turn starts with the exact line 'Share prior user messages with local workers.' and needs recent user excerpts.",
         "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
         "Start uniquely named workers within the remaining turn budget. Continue independent work and use wait_agent for reports. Build workers may request approved exact edits to their owned_paths.",

@@ -1,7 +1,7 @@
-import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
+import { useWorkerCommands, type Subagent } from "./SubagentWorkspace.js";
 
 export function CloudChildStop({ agent }: { agent: Subagent }) {
-  const commands = useSubagentWorkspace()?.commands;
+  const commands = useWorkerCommands();
   if (!commands || commands.id !== agent.id) return null;
   const state = commands.stopping;
   return (

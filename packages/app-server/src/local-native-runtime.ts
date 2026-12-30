@@ -1,5 +1,6 @@
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
+import { localWorkerHistory } from "./local-subagent-context.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
 import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
 import { isDeviceChat } from "@repo/platform-protocol";
@@ -436,7 +437,8 @@ export function createLocalNativeRuntime(
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             supervisor = createSubagentSupervisor({
               admission, configuration: childConfiguration, childReader, binding: bound, manifest, signal, results: childResults,
-              gateway, toolAuthorization, approvals,
+              gateway, modelSnapshot, toolAuthorization, approvals,
+              workerHistory: localWorkerHistory(conversation.value.history, admission),
             });
           }
           const provider = createLocalNativeProviderPorts({
@@ -813,7 +815,7 @@ async function readConversation(
   current: TurnAdmission,
   signal: AbortSignal,
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
-): Promise<{ messages: NativeMessages; settledCallIds: string[] }> {
+): Promise<{ messages: NativeMessages; settledCallIds: string[]; history: TurnAdmission[] }> {
   let settledCallIds: string[] = [];
   let messages: NativeMessages = [];
   const history = await contextAdmissions(persistence.turnAdmissions,
@@ -874,7 +876,7 @@ async function readConversation(
       }
     }
   }
-  return { messages, settledCallIds };
+  return { messages, settledCallIds, history };
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,

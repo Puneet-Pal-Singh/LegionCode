@@ -11,6 +11,7 @@ type Worker = {
   editor?: CloudChildControls["editor"];
   controller: AbortController;
   generation: number;
+  acceptedGeneration?: number;
   history: CoreMessage[];
   inbox: CloudChildControls["inbox"];
   acceptsMessage?: () => boolean;
@@ -24,13 +25,15 @@ function describe(worker: Worker): JsonRecord {
   return {
     agent_id: worker.identity.delegationId, name: worker.identity.title,
     status: worker.closed ? "closed" : worker.result?.status ?? "working",
-    unread: worker.unread, remaining: worker.budget.remaining,
+    unread: worker.unread, generation: worker.generation, remaining: worker.budget.remaining,
+    can_follow_up: !worker.closed && !worker.unread && worker.result?.status === "completed" && worker.budget.available,
   };
 }
 
 /** Scoped to an admitted attempt. Only the runtime owns controllers and raw tool context. */
 export class NativeAgentSession {
   private readonly workers = new Map<string, Worker>();
+  private readonly launches = new Set<Batch["callId"]>();
   private failure?: { cause: unknown };
   private readonly shutdown = new AbortController();
   private readonly changed = new Set<() => void>();
@@ -43,6 +46,14 @@ export class NativeAgentSession {
   get hasRoom() { return this.workers.size < MAX_DIRECT_WORKERS; }
   get pending() {
     return [...this.workers.values()].some(worker => !worker.closed && (!worker.result || worker.unread));
+  }
+
+  acceptResult(id: string, turn: string) {
+    const worker = this.workers.get(id);
+    if (worker && turn === id + "_" + worker.generation) {
+      worker.acceptedGeneration = worker.generation;
+      worker.unread = false;
+    }
   }
 
   check() {
@@ -61,6 +72,7 @@ export class NativeAgentSession {
 
   async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox">; steeringPending?: () => boolean }, target?: string, role?: string): Promise<JsonRecord> {
     this.check();
+    if (this.launches.has(batch.callId)) return { error: "Assignment already started. Use list_agents." };
     const task = batch.tasks[0]!;
     let worker = target ? this.lookup(target) : undefined;
     if (target && (!worker || worker.closed || worker.result?.status !== "completed" || worker.unread))
@@ -69,6 +81,10 @@ export class NativeAgentSession {
       if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name within the direct worker limit." };
       const identity = await identify(batch, task.name, 0);
       this.check();
+      // Identity derivation yields. Recheck the attempt before publishing a
+      // handle so racing starts cannot replace a running worker.
+      if (!this.hasRoom || this.workers.has(identity.delegationId) || this.lookup(task.name) ||
+          this.launches.has(batch.callId)) return { error: "Duplicate assignment or worker limit reached." };
       if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
       worker = { identity, budget: batch.cloud.budget, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
         history: [], inbox: [], unread: false, closed: false };
@@ -77,6 +93,7 @@ export class NativeAgentSession {
       this.workers.set(identity.delegationId, worker);
     }
     if (!worker.budget.available) return { error: "Worker budget exhausted." };
+    this.launches.add(batch.callId);
     const current = worker;
     current.result = undefined;
     current.generation++;
@@ -89,10 +106,10 @@ export class NativeAgentSession {
     current.job = job.then(result => {
       // A failed assignment must never seed a later request with unconfirmed instructions.
       if (result.status === "completed") current.history = cloud.history;
-      current.result = result;
       current.inbox.length = 0;
-      current.unread = true;
-    }, cause => {
+      current.unread = current.acceptedGeneration !== current.generation;
+      current.result = result;
+    }).catch(cause => {
       if (!signal.aborted && !this.shutdown.signal.aborted) this.failure ??= { cause };
     }).finally(() => this.wake());
     return describe(current);
@@ -107,7 +124,16 @@ export class NativeAgentSession {
   async control(call: ToolCallItemContent, signal: AbortSignal | undefined, cancelled: Batch["isRunCancelled"],
     steeringPending: () => boolean, collectAll = false): Promise<JsonRecord> {
     this.check();
-    if (call.toolName === "list_agents") return { agents: [...this.workers.values()].map(describe).concat(this.commands.listNested()) };
+    if (call.toolName === "list_agents") {
+      const direct = [...this.workers.values()];
+      const active = direct.filter(worker => !worker.closed && !worker.result).length;
+      return {
+        agents: direct.map(describe).concat(this.commands.listNested()),
+        direct_active: active, concurrency_remaining: MAX_DIRECT_WORKERS - active,
+        new_workers_remaining: MAX_DIRECT_WORKERS - direct.length,
+        followups_started: this.launches.size - direct.length,
+      };
+    }
     if (call.toolName === "wait_agent") {
       const { targets, timeout_ms } = agentControls.wait_agent.parameters.parse(call.input);
       const selected = targets && !collectAll ? targets.map(target => this.lookup(target)) :
@@ -117,7 +143,7 @@ export class NativeAgentSession {
       const valid = [...new Set(selected.filter((worker): worker is Worker => Boolean(worker)))];
       const deadline = performance.now() + (collectAll ? 120000 : timeout_ms ?? 30000);
       let timedOut = false;
-      while ((collectAll || !valid.some(worker => worker.unread)) && valid.some(worker => !worker.result)) {
+      while ((collectAll || !valid.some(worker => worker.result && worker.unread)) && valid.some(worker => !worker.result)) {
         if (!collectAll && this.commands.mailbox.pending) return { results: [], agents: valid.map(describe), progress: true, timed_out: false };
         if (!collectAll && steeringPending()) return { results: [], agents: valid.map(describe), steered: true, timed_out: false };
         const remaining = deadline - performance.now();
@@ -129,8 +155,8 @@ export class NativeAgentSession {
         await this.wait(remaining, signal, cancelled);
         this.check();
       }
-      const ready = valid.filter(worker => worker.unread);
-      for (const worker of ready) worker.unread = false;
+      const ready = valid.filter(worker => worker.result && worker.unread);
+      for (const worker of ready) if (worker.result?.status !== "completed") worker.unread = false;
       return { results: ready.map(worker => worker.result!), agents: valid.map(describe), timed_out: timedOut };
     }
     const target = call.input.target;
@@ -139,7 +165,9 @@ export class NativeAgentSession {
     if (nested) return nested;
     const worker = typeof target === "string" ? this.lookup(target) : undefined;
     if (!worker || worker.closed) return { error: "Unknown or closed agent." };
-    if (call.toolName === "send_message" || call.toolName === "followup_task") {
+    if (call.toolName === "followup_task")
+      return { error: "Follow up after collecting a successful result. Use send_message to queue active steering." };
+    if (call.toolName === "send_message") {
       if (worker.result && !worker.unread && worker.result.status !== "completed")
         return { error: "This worker did not complete successfully. Start a new worker if capacity permits." };
       if (worker.result || !worker.acceptsMessage?.())
@@ -159,7 +187,7 @@ export class NativeAgentSession {
       worker.job = undefined;
       worker.closed = true;
     }
-    worker.unread = false;
+    if (worker.result?.status !== "completed") worker.unread = false;
     return { ...worker.result, ...describe(worker) };
   }
 

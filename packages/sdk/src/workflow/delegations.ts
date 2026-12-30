@@ -29,9 +29,14 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
     readonly cloudTask?: string;
   })[];
   readonly inspections?: readonly NonNullable<ObservedDelegation["inspection" | "workerAction"]>[];
+  readonly completedTasks?: readonly {
+    readonly childTurnId: string;
+    readonly inspections: WorkflowDelegation["inspections"];
+  }[];
   readonly unsuccessfulTasks?: readonly {
     readonly childTurnId: string;
     readonly task: string;
+    readonly undeliveredMessages?: number;
     readonly status: "failed" | "interrupted";
     readonly inspections: WorkflowDelegation["inspections"];
   }[];
@@ -124,12 +129,22 @@ export function observeDelegation(
   } else if (status !== "unknown" && status !== previous?.status) {
     historyUpdate = appendActivity(previous, event, status === "working" ? "started" : status);
   }
+  // Private replies are read separately. Keep their public inspection
+  // history even when settlement carries no display text.
+  let completedTasks = previous?.completedTasks;
+  if (childTurnStarted && previous?.childTurnId && previous.provider === "native" &&
+      previous.status === "completed" && !replies.some(item => item.childTurnId === previous.childTurnId)) {
+    completedTasks = [...(completedTasks ?? []), {
+      childTurnId: previous.childTurnId, inspections: closeInspections(previous.inspections),
+    }].slice(-replyLimit);
+  }
   let unsuccessfulTasks = previous?.unsuccessfulTasks;
   if (childTurnStarted && previous?.childTurnId && previous.cloudTask &&
       (previous.status === "failed" || previous.status === "interrupted")) {
     unsuccessfulTasks = [...(unsuccessfulTasks ?? []), {
       childTurnId: previous.childTurnId, task: previous.cloudTask, status: previous.status,
       inspections: closeInspections(previous.inspections),
+      undeliveredMessages: previous.undeliveredMessages,
     } as const].slice(-replyLimit);
   }
   const sentMessages = messageTarget && childTurnId ? [...(previous?.sentMessages ?? []), {
@@ -140,9 +155,15 @@ export function observeDelegation(
   }].slice(-activityLimit) : previous?.sentMessages;
   const report: WorkflowDelegation = {
     sentMessages,
+    completedTasks,
     unsuccessfulTasks,
     ...historyUpdate,
     ...data,
+    // A progress receipt is incremental. Only settlement, a reply or a new
+    // assignment replaces the current preview.
+    cloudPreview: unfinished(status) && !reportedReply
+      ? data.cloudPreview ?? (childTurnStarted ? undefined : previous?.cloudPreview) : undefined,
+    undeliveredMessages: data.undeliveredMessages ?? (childTurnStarted ? undefined : previous?.undeliveredMessages),
     runAttemptId: event.runAttemptId,
     firstSequence: previous?.firstSequence ?? event.sequence,
     firstObservedAt: childTurnStarted ? event.createdAt : previous?.firstObservedAt ?? event.createdAt,
