@@ -141,7 +141,7 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     if (!cloud || cloud.sealed || cloud.inbox.length >= 4 || signal.aborted) return false;
     cloud.inbox.push(text);
     return true;
-  });
+  }, parentDelegationId ? { name: child.title, parent: parentDelegationId } : undefined);
   // Terminal children return directly to their caller, bypassing NativeAgentSession.
   // Account for accepted messages on both paths, even on Stop or failed admission.
   const finish = (result: JsonRecord): JsonRecord => {

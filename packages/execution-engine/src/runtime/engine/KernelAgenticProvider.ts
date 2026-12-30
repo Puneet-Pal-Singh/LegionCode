@@ -638,7 +638,7 @@ export class KernelAgenticProvider implements ProviderPort {
           }
         }
       } else if (workspace) {
-        this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
+        this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed), workspace);
         const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
         output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
           workspace, steps, editor, budget: new WorkerBudget(agentControls.spawn_agent.parameters.shape.budget.parse(workerArgs?.budget)),

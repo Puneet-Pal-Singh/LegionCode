@@ -27,7 +27,7 @@ export const agentControls = {
     }),
   },
   list_agents: {
-    description: "List this turn's agents, their IDs and states. Does not consume results.",
+    description: "List agents and states. Use active nested IDs for messages or interrupts. Collect nested results through their parent.",
     parameters: z.object({}).strict(),
   },
   wait_agent: {

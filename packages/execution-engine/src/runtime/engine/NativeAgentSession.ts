@@ -35,7 +35,7 @@ export class NativeAgentSession {
   private readonly shutdown = new AbortController();
   private readonly changed = new Set<() => void>();
 
-  constructor(readonly reserve: CloudChildControls["reserve"]) {}
+  constructor(readonly reserve: CloudChildControls["reserve"], private readonly commands: CloudChildControls["workspace"]) {}
 
   hasName(name: string) { return Boolean(this.lookup(name)); }
   get hasRoom() { return this.workers.size < 3; }
@@ -105,7 +105,7 @@ export class NativeAgentSession {
   async control(call: ToolCallItemContent, signal: AbortSignal | undefined, cancelled: Batch["isRunCancelled"],
     steeringPending: () => boolean): Promise<JsonRecord> {
     this.check();
-    if (call.toolName === "list_agents") return { agents: [...this.workers.values()].map(describe) };
+    if (call.toolName === "list_agents") return { agents: [...this.workers.values()].map(describe).concat(this.commands.listNested()) };
     if (call.toolName === "wait_agent") {
       const { targets, timeout_ms } = agentControls.wait_agent.parameters.parse(call.input);
       const selected = targets ? targets.map(target => this.lookup(target)) :
@@ -131,6 +131,9 @@ export class NativeAgentSession {
       return { results: ready.map(worker => worker.result!), agents: valid.map(describe), timed_out: timedOut };
     }
     const target = call.input.target;
+    const nested = this.commands.controlNested(call.toolName, typeof target === "string" ? target : undefined,
+      typeof call.input.message === "string" ? call.input.message : undefined);
+    if (nested) return nested;
     const worker = typeof target === "string" ? this.lookup(target) : undefined;
     if (!worker || worker.closed) return { error: "Unknown or closed agent." };
     if (call.toolName === "send_message" || call.toolName === "followup_task") {
