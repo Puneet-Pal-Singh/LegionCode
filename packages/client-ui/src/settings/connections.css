@@ -129,19 +129,24 @@
 .lc-model-disclosure[aria-expanded="true"] > svg { transform: rotate(90deg); }
 .lc-model-disclosure small { margin-left: auto; color: var(--muted); font-weight: 400; }
 .lc-model-actions {
-  display: grid;
-  place-items: center;
-  position: relative;
-  flex: none;
-  width: 2.2rem;
-  height: 2.2rem;
-  border-radius: 6px;
-  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--lc-text-body);
 }
-.lc-model-actions select { position: absolute; inset: 0; width: 100%; opacity: 0; }
-.lc-model-actions:hover { background: var(--hover); color: white; }
-.lc-model-actions:focus-within { outline: 2px solid var(--active); }
-.lc-model-actions:has(select:disabled) { opacity: .45; }
+.lc-model-actions button {
+  border-radius: 6px;
+  padding: .35rem .55rem;
+  white-space: nowrap;
+}
+.lc-model-actions button:hover:not(:disabled) { background: var(--hover); }
+.lc-model-actions button:focus-visible { outline: 2px solid var(--active); }
+.lc-model-actions button:disabled { color: var(--muted); opacity: .6; }
+@container (max-width: 425px) {
+  .lc-model-heading { flex-wrap: wrap; gap: 0; }
+  .lc-model-disclosure { flex-basis: 100%; }
+  .lc-model-actions { margin: 0 0 .25rem auto; }
+}
 .lc-model-group .lc-catalog-row {
   min-height: 3.3rem;
   flex-wrap: nowrap;
