@@ -1,5 +1,4 @@
-import { Transform } from "node:stream";
-import type { SupervisedProcess } from "@repo/harness-core/server";
+import { Transform, type Readable, type Writable } from "node:stream";
 import { z } from "zod";
 
 const status = z.object({
@@ -22,7 +21,7 @@ const turn = z.object({
 
 // Observe the same bounded native stream as CodexStdioTransport, preserving
 // every byte and its backpressure. The driver still owns framing and commit ACKs.
-export function observeCodex(process: SupervisedProcess) {
+export function observeCodex(process: { stdin: Writable; stdout: Readable }) {
   const openItems = new Set<string>();
   let pending = Buffer.alloc(0);
   let thread: string | undefined;

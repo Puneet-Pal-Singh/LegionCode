@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import type { Duplex } from "node:stream";
-import { HarnessHostError } from "@repo/harness-core/server";
 
 // A shared CDN address is not a provider identity. Require a single matching
 // ClientHello server name before forwarding any bytes. TLS stays end to end.
@@ -117,7 +116,7 @@ export async function openProviderEgress(
   const address = server.address();
   if (!address || typeof address === "string") {
     server.close();
-    throw new HarnessHostError("invalid_launch");
+    throw new Error("Provider egress requires a TCP listener");
   }
   let closing: Promise<boolean> | undefined;
   return {
