@@ -49,7 +49,7 @@ export class OpenCodeEventMapper {
   private readonly tools = new Map<string, { name: string; called: boolean }>();
   private readonly children = new Map<
     string,
-    { evidence: ObservedDelegation; position: number }
+    { evidence: ObservedDelegation; position: number; start: number; replies: string[] }
   >();
   private readonly rootText = new Map<string, string>();
   private readonly usage: OpenCodeUsageReader;
@@ -250,7 +250,7 @@ export class OpenCodeEventMapper {
           status: "unknown",
           reportedModel: null,
         };
-        this.children.set(sessionID, { evidence, position: event.durable.seq });
+        this.children.set(sessionID, { evidence, position: event.durable.seq, start: event.durable.seq, replies: [] });
         return [{ kind: "delegation_observed", delegation: evidence }];
       }
       case "session.permissions":
@@ -583,19 +583,30 @@ export class OpenCodeEventMapper {
   ): ReadonlyArray<HarnessObservationPayload> {
     const child = this.children.get(providerChildId);
     // Sequence numbers are local to each durable session aggregate.
-    if (!child || position <= child.position) return [];
+    if (!child || position <= child.start) return [];
+    // A delayed message can enrich a settled turn. It cannot advance the
+    // lifecycle watermark or cross a subsequent execution start.
+    if (reportedReply) {
+      if (child.replies.includes(reportedReply.id)) return [];
+      child.replies = [...child.replies.slice(-255), reportedReply.id];
+      return [{ kind: "delegation_observed", delegation: { ...child.evidence, reportedReply } }];
+    }
+    if (position <= child.position) return [];
     const prior = child.evidence;
     if (update.status && !update.childTurnId &&
         prior.status !== "working" && prior.status !== "unknown") return [];
     const next = { ...prior, ...update };
-    this.children.set(providerChildId, { evidence: next, position });
+    this.children.set(providerChildId, {
+      evidence: next, position,
+      start: update.childTurnId ? position : child.start,
+      replies: update.childTurnId ? [] : child.replies,
+    });
     return [
       {
         kind: "delegation_observed",
         delegation: {
           ...next,
           ...(update.childTurnId ? { childTurnStarted: true } : {}),
-          ...(reportedReply ? { reportedReply } : {}),
         },
       },
     ];
