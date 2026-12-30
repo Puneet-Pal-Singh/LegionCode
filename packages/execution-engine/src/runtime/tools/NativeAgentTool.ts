@@ -18,12 +18,11 @@ export const reviewTools = {
     parameters: z.object({}).strict(),
   },
   delegate_task: {
-    description: "Schedule one listed reviewer by slot on the final saved patch. Each target runs once, in parallel after edits finish. A scheduled task is not a result.",
+    description: "Schedule one listed reviewer on the final saved patch. Each target runs once, in parallel after edits finish. A scheduled task is not a result.",
     parameters: z.object({
-      slot: z.number().int().min(1).max(4),
       harness: z.enum(["codex", "opencode"]),
       modelId: z.string().min(1).max(192),
-      focus: z.enum(["general", "correctness", "accessibility", "performance", "security", "clarity", "completeness", "consistency"]),
+      focus: z.enum(["general", "correctness", "accessibility", "performance", "security"]),
     }).strict(),
   },
 };

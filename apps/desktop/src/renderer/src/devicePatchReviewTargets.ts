@@ -1,7 +1,7 @@
 import type { ModelPickerHarness } from "@legioncode/client-ui";
 import { deviceChatSelection, ModelIdSchema, type HarnessNextSelection } from "@repo/platform-protocol";
 
-import { matchesReviewRequest, requestedReviews, reviewersPerTarget, reviewWords, type ReviewRequest } from "@repo/platform-protocol";
+import { matchesReviewRequest, requestedReviews, reviewWords, type ReviewRequest } from "@repo/platform-protocol";
 export { requestedReviews };
 
 export function resolveReviewers(
@@ -42,6 +42,5 @@ export function devicePatchReviewTargets(
       return [{ selection: deviceChatSelection(kind, model.id), name: model.name }];
     });
   });
-  const routes = resolveReviewers(requests, choices);
-  return Array.from({ length: reviewersPerTarget(input, routes.length) }, () => routes).flat();
+  return resolveReviewers(requests, choices);
 }

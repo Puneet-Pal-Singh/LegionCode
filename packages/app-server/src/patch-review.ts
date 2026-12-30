@@ -40,7 +40,7 @@ function reviewerIdentity(attempt: string, target: HarnessNextSelection, session
 // One durable task owns cancellation, but each reviewer has its own provider
 // session and terminal evidence. No chat history or sibling output is shared.
 export function orchestratePatchReview(
-  run: DeviceChatRunner, targets: readonly HarnessNextSelection[], focus: ReadonlyMap<number, string>,
+  run: DeviceChatRunner, targets: readonly HarnessNextSelection[], focus: ReadonlyMap<string, string>,
   binding: LocalWorkspaceExecutionBinding, admission: TurnAdmission,
 ): PatchReview {
   const attempt = admission.runAttemptId;
@@ -61,18 +61,12 @@ export function orchestratePatchReview(
       JSON.stringify({ patch: diff.patch.slice(0, patchLimit) }),
     ].join("\n");
 
-    async function review(target: HarnessNextSelection, index: number) {
-      const slot = index + 1;
-      const topic = focus.get(slot) ?? ["correctness", "completeness", "clarity", "consistency"][index] ?? "general";
-      const heading = "**" + slot + ". " + reviewerLabel(target) + " · " + topic + "**\n\n";
+    async function review(target: HarnessNextSelection) {
+      const heading = "**" + reviewerLabel(target) + "**\n\n";
       let child: ReturnType<typeof reviewerIdentity> | undefined;
       const started = async (session: string, turn: string) => {
         if (child) throw new Error("Duplicate reviewer receipt");
-        const identity = {
-          ...reviewerIdentity(attempt, target, session, turn),
-          title: reviewerLabel(target) + " · " + topic,
-          reportedAgentNickname: "Reviewer " + slot,
-        };
+        const identity = reviewerIdentity(attempt, target, session, turn);
         await observe({ ...identity, status: "working", childTurnStarted: true });
         child = identity;
       };
@@ -80,7 +74,7 @@ export function orchestratePatchReview(
       try {
         await binding.assertReadCurrent();
         signal.throwIfAborted();
-        const assignment = "Review focus: " + topic + "\n" + prompt;
+        const assignment = "Review focus: " + (focus.get(target.harness) ?? "general") + "\n" + prompt;
         answer = (await run(target, assignment, binding, signal, "patch-review", started)).trim();
         binding.assertCurrent();
         signal.throwIfAborted();

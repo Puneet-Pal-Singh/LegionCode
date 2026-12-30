@@ -30,7 +30,7 @@ import {
   APP_SERVER_PROTOCOL_VERSION,
   ChatRequestBodySchema,
   ChatImageAttachmentRefSchema,
-  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema, isDeviceChat, matchesReviewRequest, requestedReviews, reviewersPerTarget,
+  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema, isDeviceChat, matchesReviewRequest, requestedReviews,
   LocalTurnConfigurationSchema,
   HostedChatSubmissionResultSchema,
   ConversationHistoryRequestSchema,
@@ -412,27 +412,20 @@ export function assertLocalAppServerRequestBudget(request: AppServerRequest, ser
 }
 
 
-const ReviewTargetsSchema = z.array(HarnessNextSelectionSchema).min(1).max(4);
-const BoundReviewTargetsSchema = ReviewTargetsSchema.refine(targets => new Set(targets.map(target => target.harness)).size === targets.length,
+const ReviewTargetsSchema = z.array(HarnessNextSelectionSchema).min(1).max(2)
+  .refine(targets => new Set(targets.map(target => target.harness)).size === targets.length,
     "Choose one model per reviewer.");
 export const NativeReviewTargetsSchema = ReviewTargetsSchema.refine(targets =>
   targets.every(target => isDeviceChat(target) && (target.harness === "codex" ||
     (target.harness === "opencode" && /^opencode\/[a-z0-9][a-z0-9._-]*-free$/.test(target.modelId)))),
   "Native builds support only Codex and free OpenCode device reviewers.");
 
-// The renderer may select only the models and number of sessions named by the user.
+// Verify each route against the same explicit request used to populate the composer.
 function matchesNativeReview(prompt: string, targets: z.infer<typeof ReviewTargetsSchema>) {
   const requests = requestedReviews(prompt);
-  if (!requests.length || new Set(requests.map(r => r.kind)).size !== requests.length) return false;
-  try {
-    if (reviewersPerTarget(prompt, requests.length) * requests.length !== targets.length) return false;
-  } catch {
-    return false;
-  }
-  return targets.every((target, index) => {
-    const slot = index % requests.length;
-    const requested = requests[slot]!;
-    return requested.kind === target.harness && target.modelId === targets[slot]!.modelId &&
+  return requests.length === targets.length && targets.every((target, index) => {
+    const requested = requests[index]!;
+    return requested.kind === target.harness &&
       (requested.query.length > 0 || target.harness === "opencode") &&
       matchesReviewRequest(requested, target.modelId);
   });
@@ -461,7 +454,7 @@ export const LocalTurnStartParamsSchema = z.object({
 }).strict().superRefine((value, context) => {
   if (value.reviewTargets) {
     const lead = value.harnessSelection?.selection;
-    const codex = lead?.harness === "codex" && BoundReviewTargetsSchema.safeParse(value.reviewTargets).success &&
+    const codex = lead?.harness === "codex" &&
       value.reviewTargets.every(target => target.harness === "opencode" || target.harness === "claude");
     const native = lead === null && value.expectedSelection && value.mode === "build" && !value.queuedSource &&
       NativeReviewTargetsSchema.safeParse(value.reviewTargets).success && matchesNativeReview(value.prompt, value.reviewTargets);

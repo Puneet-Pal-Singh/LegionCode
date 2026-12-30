@@ -29,24 +29,6 @@ export function requestedReviews(input: string): ReviewRequest[] {
   return requests;
 }
 
-// Count only direct instructions in the draft, never text inside the patch.
-export function reviewersPerTarget(input: string, targets: number): number {
-  const draft = input.split(/\n\nBrowser annotation\n/, 1)[0]!
-    .replace(/\x60\x60\x60[\s\S]*?(?:\x60\x60\x60|$)/g, "");
-  const counts = draft.split(/(?<=[.!?;])\s+|\n/).flatMap(line => {
-    const match = /^(?:please\s+)?(?:use|run|launch|start|with)\s+(one|two|three|four|\d+)\s+(?:parallel\s+)?(?:review\s+)?sub[ -]?agents?\b(.*)$/i.exec(line.trim());
-    if (!match || /[?"\x60]|\b(?:if|unless|instead|not|without)\b/i.test(line)) return [];
-    const count = ["", "one", "two", "three", "four"].indexOf(match[1]!.toLowerCase());
-    const n = count < 0 ? Number(match[1]) : count;
-    return [/\b(?:each|per (?:harness|model))\b/i.test(match[2]!) ? n * targets : n];
-  });
-  if (!counts.length) return 1;
-  const total = counts[0]!;
-  if (counts.length !== 1 || total < 1 || total > 4 || !targets || total % targets !== 0)
-    throw new Error("Choose up to four review subagents, evenly divided between the named harnesses.");
-  return total / targets;
-}
-
 export function matchesReviewRequest(request: ReviewRequest, modelId: string, name = "") {
   const tokens = reviewWords(modelId + " " + name);
   return request.query.every(word => tokens.includes(word));
