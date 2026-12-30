@@ -7,6 +7,7 @@ import {
 import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
 import type { DeviceChatRunner } from "./device-chat.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+import { ReviewQueueFullError, withReviewPermit } from "./patch-review-queue.js";
 
 const failureMessages: Record<PatchReviewError["reason"], string> = {
   disabled: "This reviewer is disabled in Coding agents.",
@@ -56,12 +57,13 @@ export function orchestratePatchReview(
 ): PatchReview {
   const attempt = admission.runAttemptId;
   let dispatched = false;
-  return async ({ diff, signal, observe }) => {
+  return async ({ diff, signal: executionSignal, observe }) => {
     if (dispatched || binding.workspace.workspaceId !== admission.run.workspaceId)
       throw new Error("Review does not own this build");
     dispatched = true;
     if (!diff || diff.turnId !== admission.turn.id || !diff.patch.trim())
       return "No saved patch was available. No reviewers were started.";
+    const signal = AbortSignal.any([executionSignal, binding.signal]);
     const truncated = diff.patch.length > patchLimit;
     const prompt = [
       "Read-only code review. Report concrete defects with file and line references.",
@@ -90,15 +92,18 @@ export function orchestratePatchReview(
       };
       let answer: string;
       try {
-        await binding.assertReadCurrent();
-        signal.throwIfAborted();
-        const assignment = "Review focus: " + (focus.get(target.harness) ?? "general") + "\n" + prompt;
-        answer = (await run(target, assignment, binding, signal, "patch-review", started)).trim();
+        answer = await withReviewPermit(target, signal, async () => {
+          await binding.assertReadCurrent();
+          signal.throwIfAborted();
+          const assignment = "Review focus: " + (focus.get(target.harness) ?? "general") + "\n" + prompt;
+          return (await run(target, assignment, binding, signal, "patch-review", started)).trim();
+        });
         binding.assertCurrent();
         signal.throwIfAborted();
         if (!answer || !child) throw new Error("Missing reviewer result");
       } catch (error) {
         if (observationFailed) throw new Error("Reviewer start could not be recorded");
+        if (!child && error instanceof ReviewQueueFullError) return heading + error.message;
         const reason = error instanceof PatchReviewError ? failureMessages[error.reason] : undefined;
         if (!child) return heading + (reason ?? "Could not confirm that this reviewer started.");
         await observe({ ...child, status: signal.aborted ? "interrupted" : "failed" });
