@@ -1,3 +1,4 @@
+import { codexRecipe, protectedCodexPath, superviseCodex, type MacCodexLaunch, type CodexWorkspaceAccess } from "./MacHostCodexProcess.js";
 import type { LocalHostCommandAuthority } from "./LocalHostCommandWorker.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -495,7 +496,7 @@ export class MacHostBrokerClient {
     }
   }
   /** Called only with authority borrowed from the original workspace writer. */
-  async probeProtectedCodex(authority: LocalHostCommandAuthority, commandId: string): Promise<void> {
+  private async borrowCodex(authority: LocalHostCommandAuthority) {
     if (!this.codexProbeAvailable) throw new MacHostBrokerError("codex_probe_unavailable", false);
     const { signal } = authority;
     signal.throwIfAborted();
@@ -513,18 +514,35 @@ export class MacHostBrokerClient {
     }
     const stop = () => { void resource.seal().catch(() => authority.markUnknown()); };
     signal.addEventListener("abort", stop, { once: true });
+    const detach = () => signal.removeEventListener("abort", stop);
+    void resource.closed.then(detach, () => { detach(); authority.markUnknown(); });
+    if (signal.aborted) {
+      await resource.seal();
+      signal.throwIfAborted();
+    }
+    return { resource, metadataLayout };
+  }
+
+  async probeProtectedCodex(authority: LocalHostCommandAuthority, commandId: string): Promise<void> {
+    const { resource, metadataLayout } = await this.borrowCodex(authority);
     try {
-      signal.throwIfAborted();
+      authority.signal.throwIfAborted();
       await resource.initializeProtectedCodex(commandId, metadataLayout);
-      signal.throwIfAborted();
+      authority.signal.throwIfAborted();
       await authority.assertCurrent();
-    } finally {
-      signal.removeEventListener("abort", stop);
-      await resource.seal().catch((error: unknown) => {
-        authority.markUnknown();
-        throw error;
-      });
-      if (!resource.quiescent) authority.markUnknown();
+    } finally { await resource.seal(); }
+  }
+
+  /** Keep the original mutation loan through seal, including an abandoned launch.
+   * The private UID home is allocated by prepareScope, never supplied by a renderer. */
+  async prepareProtectedCodex(authority: LocalHostCommandAuthority, access: CodexWorkspaceAccess) {
+    if (access !== "read-only" && access !== "workspace-write") throw new MacHostBrokerError("invalid_workspace_access", false);
+    const { resource } = await this.borrowCodex(authority);
+    try {
+      return await resource.prepareCodexSession(authority, access);
+    } catch (error) {
+      await resource.seal();
+      throw error;
     }
   }
 
@@ -654,6 +672,9 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
   private resourceId: string | null = null;
   private resourceGeneration: string | null = null;
   private preparation: Promise<void> | null = null;
+  private codexHome?: string;
+  private codexSession = false;
+  private codex?: ReturnType<typeof superviseCodex>;
   private command: Promise<LocalProcessOutput> | null = null;
   private closing: Promise<void> | null = null;
   private mayHaveScope = false;
@@ -688,6 +709,73 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
     return this.runOriginalCommand(commandId, command, cwd, metadataLayout, onOutput, false, onLaunch);
   }
 
+  async prepareCodexSession(authority: LocalHostCommandAuthority, access: CodexWorkspaceAccess) {
+    if (!this.codexProbeAvailable || this.sealed || this.preparation || this.command || this.codexSession ||
+        authority.attempt !== this.input.attempt || authority.rootDirectory !== this.input.rootDirectory ||
+        authority.writerLease !== this.input.writerLease || authority.namespaceDirectory !== this.input.namespaceDirectory)
+      throw new MacHostBrokerError("invalid_original_authority", false);
+    this.codexSession = true;
+    const current = async () => {
+      await authority.assertCurrent();
+      authority.signal.throwIfAborted();
+      if (this.sealed || this.unknown) throw new MacHostBrokerError("attempt_sealed", this.unknown);
+    };
+    await this.prepare();
+    await current();
+    const codexHome = this.codexHome;
+    if (!codexHome || !/^\/private\/var\/legioncode-native-work\/uid\.[0-9]+\.[0-9]+$/u.test(codexHome))
+      throw new MacHostBrokerError("codex_home_unconfirmed", true);
+    let claimed = false;
+    const seal = () => this.seal();
+    const launch = async (request: MacCodexLaunch) => {
+      if (claimed) throw new MacHostBrokerError("command_owner_unavailable", false);
+      claimed = true;
+      try {
+        const recipe = codexRecipe(request, authority.filesystemRoot, codexHome, access);
+        const commandId = request.processGeneration;
+        const commandDigest = macHostCommandDigest("LegionCode:" + recipe, ".");
+        const identity = { commandId, commandDigest };
+        let pid = 0;
+        const inspect = (reply: Reply) => {
+          const state = this.readScope(reply);
+          if (state === "unknown" || macHostText(reply, "commandId", 256) !== commandId ||
+              macHostDigest(reply, "commandDigest") !== commandDigest || (pid && macHostNumber(reply, "nativePid") !== BigInt(pid)))
+            throw new MacHostBrokerError("codex_identity_changed", true);
+          return state;
+        };
+        await current();
+        if (inspect(await this.scoped("prepare" + recipe, { commandId, ...this.metadataFields })) !== "prepared")
+          throw new MacHostBrokerError("codex_preparation_unconfirmed", true);
+        await current();
+        if (inspect(await this.scoped("releaseCodex", identity)) !== "running")
+          throw new MacHostBrokerError("codex_release_unconfirmed", true);
+        // Bootstrap fork alone does not establish a vendor PID or readiness.
+        while (!pid) {
+          await current();
+          const reply = await this.scoped("scopeStatus");
+          if (inspect(reply) !== "running") throw new MacHostBrokerError("codex_exec_unconfirmed", true);
+          pid = Number(macHostNumber(reply, "nativePid"));
+          if (pid > 2147483647) throw new MacHostBrokerError("invalid_codex_pid", true);
+          if (!pid) await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        await current();
+        this.codex = superviseCodex(commandId, pid, async (operation, input) => {
+          if (operation !== "readCodex") await current();
+          const reply = await this.scoped(operation, input ? { ...identity, input } : identity);
+          inspect(reply);
+          return reply;
+        }, seal, () => this.sealed, () => authority.markUnknown());
+        // Drain errors are delivered on stdout. Keep observing original physical closure.
+        void this.codex.drain.catch(() => seal()).catch(() => authority.markUnknown());
+        return this.codex.process;
+      } catch (error) {
+        await seal();
+        throw error;
+      }
+    };
+    return Object.freeze({ codexHome, executable: protectedCodexPath, launch, seal });
+  }
+
   /** Credentialless transport qualification. The broker supplies the only
    * permitted frame and launch arguments, and the original resource owns Stop. */
   async initializeProtectedCodex(commandId: string, metadataLayout: NativeGitMetadataLayout): Promise<void> {
@@ -705,7 +793,7 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
 
   private runOriginalCommand(commandId: string, command: string, cwd: string, metadataLayout: NativeGitMetadataLayout,
     onOutput: ((delta: string, channel: "stdout" | "stderr") => Promise<void>) | undefined, codexProbe: boolean, onLaunch?: () => void): Promise<LocalProcessOutput> {
-    if (this.sealed || this.unknown || this.command) return Promise.reject(new MacHostBrokerError("command_owner_unavailable", this.unknown));
+    if (this.sealed || this.unknown || this.command || this.codexSession) return Promise.reject(new MacHostBrokerError("command_owner_unavailable", this.unknown));
     if (!commandId || commandId.length > 256 || !command || Buffer.byteLength(command) > 500 ||
         Buffer.byteLength(cwd) > 500 || command.includes("\0") || cwd.includes("\0")) return Promise.reject(new MacHostBrokerError("invalid_command", false));
     const metadataFields = macHostMetadataFields(metadataLayout);
@@ -829,6 +917,13 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
           const reply = await this.scoped("scopeStatus"), state = this.readScope(reply);
           if (state === "unknown") throw new MacHostBrokerError("resource_recovery_required", true);
           if (state === "closed" && macHostText(reply, "quiescent", 5) === "true") {
+            if (this.codex) {
+              if (macHostText(reply, "commandId", 256) !== this.codex.process.processGeneration ||
+                  macHostNumber(reply, "nativePid") !== BigInt(this.codex.process.nativePid))
+                throw new MacHostBrokerError("codex_identity_changed", true);
+              this.codex.confirmExit(reply);
+              await Promise.allSettled([this.codex.drain]);
+            }
             this.closedProof = Object.freeze({ kind: "broker_closed", generation: this.generation,
               policySHA256: this.options.expectedPolicySHA256, scopeSHA256: this.scopeSHA256, capability: this.capability,
               policyGeneration: this.options.expectedPolicyGeneration, resourceId: this.resourceId!, resourceGeneration: this.resourceGeneration!, ...this.identity });
@@ -898,10 +993,11 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
       response(reply); this.capability = macHostDigest(reply, "capability");
       this.resourceId = macHostDigest(reply, "resourceId"); this.resourceGeneration = macHostDigest(reply, "resourceGeneration");
       this.readScope(reply);
+      if (this.codexSession) this.codexHome = macHostText(reply, "codexHome");
     })();
     return this.preparation;
   }
-  private scoped(operation: string, fields: Readonly<Record<string, string>> = {}): Promise<Reply> {
+  private scoped(operation: string, fields: MacHostFields = {}): Promise<Reply> {
     if (!this.capability) return Promise.reject(new MacHostBrokerError("scope_preparation_unconfirmed", true));
     return this.bridge.request({ ...base(operation, this.generation), capability: this.capability, ...fields });
   }
