@@ -53,7 +53,9 @@ async function reviewHost(cwd: string, env: NodeJS.ProcessEnv, signal: AbortSign
   };
 }
 
-async function review(owner: OpenCodeServerOwner, directory: string, id: string, prompt: string, signal: AbortSignal) {
+async function review(owner: OpenCodeServerOwner, directory: string, id: string, prompt: string, signal: AbortSignal,
+  onStarted?: (sessionId: string, turnId: string) => Promise<void>,
+) {
   const client = owner.transport;
   const model = { providerID: "opencode", id, variant: "default" };
   const authorize = () => signal.throwIfAborted();
@@ -122,6 +124,7 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
   await session.assertPermissions(permissions);
   await verify();
   await session.prompt(prompt, authorize);
+  await onStarted?.(session.id, session.externalTurnId);
   await Promise.race([done, client.disconnected.then(() => { throw new Error("Review disconnected"); })]);
   await session.assertPermissions(permissions);
   if ((await session.usage()).cost !== 0) client.invalidate("review cost");
@@ -140,6 +143,7 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
 
 export async function runOpenCodeReview(
   executable: string, cwd: string, env: NodeJS.ProcessEnv, modelId: string, prompt: string, signal: AbortSignal,
+  onStarted?: (sessionId: string, turnId: string) => Promise<void>,
 ): Promise<string> {
   const deadline = AbortSignal.timeout(120_000);
   const active = AbortSignal.any([signal, deadline]);
@@ -158,7 +162,7 @@ export async function runOpenCodeReview(
     let quiesced = false;
     try {
       owner = await OpenCodeServerOwner.start({ host, executable, signal: active });
-      result = await review(owner, host.workspaceRoot, id, prompt, active);
+      result = await review(owner, host.workspaceRoot, id, prompt, active, onStarted);
     } finally {
       active.removeEventListener("abort", cancel);
       host.fence();

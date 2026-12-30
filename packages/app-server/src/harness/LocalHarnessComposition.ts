@@ -658,11 +658,12 @@ function localAgentDrivers(input: LocalAgentInput): Promise<LocalDrivers> {
 export async function runDevicePatchReview(
   harness: "codex" | "opencode", executable: string, env: NodeJS.ProcessEnv,
   modelId: string, prompt: string, signal: AbortSignal,
+  onStarted?: (sessionId: string, turnId: string) => Promise<void>,
 ): Promise<string> {
   const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
   try {
     const review = harness === "codex" ? runCodexReview : runOpenCodeReview;
-    return await review(executable, scratch, env, modelId, prompt, signal);
+    return await review(executable, scratch, env, modelId, prompt, signal, onStarted);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

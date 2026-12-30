@@ -91,6 +91,7 @@ export async function runCodexReview(
   modelId: string,
   prompt: string,
   signal: AbortSignal,
+  onStarted?: (sessionId: string, turnId: string) => Promise<void>,
 ): Promise<string> {
   try {
     signal.throwIfAborted();
@@ -120,6 +121,7 @@ export async function runCodexReview(
         modelId,
         prompt,
         signal,
+        onStarted,
       );
     } finally {
       await rm(home, { recursive: true, force: true });
@@ -138,6 +140,7 @@ async function review(
   model: string,
   prompt: string,
   signal: AbortSignal,
+  onStarted?: (sessionId: string, turnId: string) => Promise<void>,
 ): Promise<string> {
   const group = process.platform !== "win32";
   const child = spawn(executable, args, {
@@ -254,6 +257,7 @@ async function review(
       }),
     );
     bind(threadId, turn.id);
+    await onStarted?.(threadId, turn.id);
     await done;
     if (failed || !complete || !answer || signal.aborted) throw new Error();
     return answer;

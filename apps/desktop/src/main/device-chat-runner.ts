@@ -43,7 +43,7 @@ function finalAnswer(harness: HarnessNextSelection["harness"], stdout: string) {
 // Prompt text travels on stdin only. Neither provider keys nor the parent's
 // environment, transcript, or Cloud assignment are handed to a CLI.
 export function deviceChatRunner(root: string): NonNullable<LocalNativeRuntimeOptions["runDeviceChat"]> {
-  return async (route, prompt, binding, signal, purpose) => {
+  return async (route, prompt, binding, signal, purpose, onStarted) => {
     const { harness } = route;
     const { homedir, username } = userInfo();
     const expand = (name: string) => name.startsWith("~/") ? join(homedir, name.slice(2)) : name;
@@ -61,7 +61,7 @@ export function deviceChatRunner(root: string): NonNullable<LocalNativeRuntimeOp
       signal.throwIfAborted();
       if (harness !== "codex" && harness !== "opencode") throw new Error("Unsupported patch reviewer");
       const executable = harness === "codex" ? agent.executable : bundledAgentPath("opencode");
-      return runDevicePatchReview(harness, executable, env, route.modelId, prompt, signal);
+      return runDevicePatchReview(harness, executable, env, route.modelId, prompt, signal, onStarted);
     }
     const args = command(route, env);
     binding.assertCurrent();
