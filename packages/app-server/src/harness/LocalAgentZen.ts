@@ -1,3 +1,4 @@
+import { discoverOpenCodeFreeModels } from "@repo/harness-opencode/server";
 import { ModelIdSchema, ProviderIdSchema, type HarnessModelsResponse } from "@repo/platform-protocol";
 import { z } from "zod";
 
@@ -26,7 +27,24 @@ const inventory = z.object({
   data: z.array(z.object({ id: z.string() }).passthrough()).max(2000),
 });
 
-export async function publicZenModels(): Promise<HarnessModelsResponse["models"]> {
+// Only the built-in inventory is immutable. The host checks this exact binary
+// on each resolution. Re-read remote prices and availability for every request.
+type Binary = { readonly path: string };
+const builtIn = new WeakMap<Binary, ReturnType<typeof discoverOpenCodeFreeModels>>();
+
+async function nativeModels(binary: Binary) {
+  const pending = builtIn.get(binary) ?? discoverOpenCodeFreeModels(binary.path);
+  builtIn.set(binary, pending);
+  try {
+    return await pending;
+  } catch (error) {
+    if (builtIn.get(binary) === pending) builtIn.delete(binary);
+    throw error;
+  }
+}
+
+export async function publicZenModels(binary: Binary): Promise<HarnessModelsResponse["models"]> {
+  const native = await nativeModels(binary);
   const response = await fetch("https://opencode.ai/zen/v1/models", {
     credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000),
   });
@@ -51,7 +69,8 @@ export async function publicZenModels(): Promise<HarnessModelsResponse["models"]
     const parsed = freeChat.safeParse(row);
     if (!parsed.success) continue;
     const { id } = parsed.data;
-    models.push({ id, label: id, publicFree: true });
+    const label = native.get(id);
+    if (label) models.push({ id, label, publicFree: true });
   }
   if (!models.length) throw new Error("No verified free Zen chat models");
   return models;

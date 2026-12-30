@@ -207,9 +207,22 @@ export async function discoverOpenCodeFreeModels(executable: string): Promise<Re
   const cwd = await mkdtemp(join(tmpdir(), "legioncode-zen-"));
   const signal = AbortSignal.timeout(20_000);
   try {
-    return await withPrivateServer(executable, cwd, {}, signal, async ({ transport }, directory) => {
+    return await withPrivateServer(executable, cwd, {}, signal, async (owner, directory) => {
+      const { transport } = owner;
       await transport.subscribe(async () => signal.throwIfAborted());
-      return OpenCodePublicFree.models(transport, directory, signal);
+      const models = await OpenCodePublicFree.models(transport, directory, signal);
+      // Let any outstanding provider initialization events drain, then close
+      // through stdin EOF just like a settled review, before group verification.
+      while (transport.continuity === "ready") {
+        signal.throwIfAborted();
+        const barrier = transport.observationBarrierRevision();
+        if (barrier !== undefined && transport.sealObservationStream(barrier)) {
+          if (await owner.shutdownAfterSeal()) return models;
+          break;
+        }
+        await delay(50, undefined, { signal });
+      }
+      throw new Error("OpenCode catalog stream incomplete");
     });
   } finally {
     await rm(cwd, { recursive: true, force: true });
