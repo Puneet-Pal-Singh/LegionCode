@@ -200,7 +200,11 @@ export function createProtectedProviderGateway(
   return {
     async generateText(request) {
       const identity = readIdentity(request);
-      const result = await generateWithVisibleDeltas(adapter, generationParams(request), streaming ? request.onVisibleDelta : undefined);
+      const params = generationParams(request);
+      request.signal?.throwIfAborted();
+      await request.beforeWorkerDispatch?.();
+      request.signal?.throwIfAborted();
+      const result = await generateWithVisibleDeltas(adapter, params, streaming ? request.onVisibleDelta : undefined);
       return normalize(account(request, result), request.context.phase, identity);
     },
     async generateChildResultText(request, custody, readRegisteredProviderCallId, readRegisteredCanonicalCallId) {
@@ -254,6 +258,8 @@ export function createProtectedProviderGateway(
             ...lookup, inputIds: projected.inputIds,
             ...(projected.history.length ? { history: projected.history } : {}),
           });
+          signal?.throwIfAborted();
+          await request.beforeWorkerDispatch?.();
           signal?.throwIfAborted();
           const { dispatchToken } = await custody.dispatchProviderRequest(lookup);
           if (!dispatchToken) throw invalidChildProviderRequest();
