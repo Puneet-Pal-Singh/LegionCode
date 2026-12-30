@@ -1,3 +1,4 @@
+import { PatchReviewError } from "@repo/harness-core/server";
 import { createHash } from "node:crypto";
 import {
   DelegationIdSchema, observedDelegationIdentityInput, type HarnessNextSelection,
@@ -6,6 +7,16 @@ import {
 import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
 import type { DeviceChatRunner } from "./device-chat.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+
+const failureMessages: Record<PatchReviewError["reason"], string> = {
+  disabled: "This reviewer is disabled in Coding agents.",
+  hidden: "The requested reviewer model is hidden.",
+  runtime: "The reviewer runtime is unavailable on this computer.",
+  account: "Codex could not confirm a ChatGPT sign-in.",
+  model: "Codex did not select the requested model.",
+  free_catalog: "OpenCode could not verify the requested model is free.",
+  timeout: "The reviewer timed out.",
+};
 
 const patchLimit = 48_000;
 const answerLimit = 12_000;
@@ -64,10 +75,17 @@ export function orchestratePatchReview(
     async function review(target: HarnessNextSelection) {
       const heading = "**" + reviewerLabel(target) + "**\n\n";
       let child: ReturnType<typeof reviewerIdentity> | undefined;
+      let observationFailed = false;
       const started = async (session: string, turn: string) => {
         if (child) throw new Error("Duplicate reviewer receipt");
         const identity = reviewerIdentity(attempt, target, session, turn);
-        await observe({ ...identity, status: "working", childTurnStarted: true });
+        try {
+          await observe({ ...identity, status: "working", childTurnStarted: true });
+        } catch (error) {
+          // An adapter may sanitize this exception. Preserve the persistence failure.
+          observationFailed = true;
+          throw error;
+        }
         child = identity;
       };
       let answer: string;
@@ -79,10 +97,12 @@ export function orchestratePatchReview(
         binding.assertCurrent();
         signal.throwIfAborted();
         if (!answer || !child) throw new Error("Missing reviewer result");
-      } catch {
-        if (!child) return heading + "Could not confirm that this reviewer started.";
+      } catch (error) {
+        if (observationFailed) throw new Error("Reviewer start could not be recorded");
+        const reason = error instanceof PatchReviewError ? failureMessages[error.reason] : undefined;
+        if (!child) return heading + (reason ?? "Could not confirm that this reviewer started.");
         await observe({ ...child, status: signal.aborted ? "interrupted" : "failed" });
-        return heading + "The reviewer started but did not return a verified review.";
+        return heading + (reason ?? "The reviewer started but did not return a verified review.");
       }
       const text = answer.slice(0, answerLimit);
       const clipped = text.length < answer.length;

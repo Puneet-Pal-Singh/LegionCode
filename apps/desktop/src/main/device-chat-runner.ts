@@ -3,7 +3,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import type { LocalNativeRuntimeOptions } from "@legioncode/app-server/local-native-runtime";
 import type { HarnessNextSelection } from "@repo/platform-protocol";
-import { runDevicePatchReview } from "@legioncode/app-server/local-harness";
+import { PatchReviewError, runDevicePatchReview } from "@legioncode/app-server/local-harness";
 import { bundledAgentPath } from "./local-harness-turns";
 import { agentBinary, readDeviceProfile } from "./device-profile";
 import { resolveLocalAgent } from "./local-agent-executable";
@@ -48,20 +48,41 @@ export function deviceChatRunner(root: string): NonNullable<LocalNativeRuntimeOp
     const { homedir, username } = userInfo();
     const expand = (name: string) => name.startsWith("~/") ? join(homedir, name.slice(2)) : name;
     const { prefs } = readDeviceProfile(root, harness);
+    if (purpose === "patch-review") {
+      binding.assertCurrent();
+      signal.throwIfAborted();
+      if (!prefs.enabled) throw new PatchReviewError("disabled");
+      if (prefs.hidden.includes(route.modelId)) throw new PatchReviewError("hidden");
+      if (harness === "opencode") {
+        // Free reviews use the pinned server, never the interactive CLI or its environment.
+        let executable: string;
+        try {
+          executable = bundledAgentPath(harness);
+        } catch {
+          throw new PatchReviewError("runtime");
+        }
+        return runDevicePatchReview(harness, executable, {}, route.modelId, prompt, signal, onStarted);
+      }
+      if (harness !== "codex") throw new PatchReviewError("runtime");
+    }
     const binary = agentBinary(harness, homedir, expand(prefs.binary));
-    if (!prefs.enabled || !binary || prefs.hidden.includes(route.modelId)) throw new Error("Agent unavailable");
+    if (!prefs.enabled || !binary || prefs.hidden.includes(route.modelId)) {
+      if (purpose === "patch-review") throw new PatchReviewError("runtime");
+      throw new Error("Agent unavailable");
+    }
     const agent = await resolveLocalAgent(harness, homedir, process.env.PATH, binding.filesystemRoot, {
       binary, codexHome: harness === "codex" ? expand(prefs.shadow || prefs.home) || undefined : undefined,
     });
-    if (!agent) throw new Error("Agent unavailable");
+    if (!agent) {
+      if (purpose === "patch-review") throw new PatchReviewError("runtime");
+      throw new Error("Agent unavailable");
+    }
     const env: NodeJS.ProcessEnv = { HOME: homedir, USER: username, LOGNAME: username, PATH: agent.path,
       LANG: "en_US.UTF-8", TMPDIR: process.env.TMPDIR, NO_COLOR: "1", CODEX_HOME: agent.codexHome };
     if (purpose === "patch-review") {
       binding.assertCurrent();
       signal.throwIfAborted();
-      if (harness !== "codex" && harness !== "opencode") throw new Error("Unsupported patch reviewer");
-      const executable = harness === "codex" ? agent.executable : bundledAgentPath("opencode");
-      return runDevicePatchReview(harness, executable, env, route.modelId, prompt, signal, onStarted);
+      return runDevicePatchReview("codex", agent.executable, env, route.modelId, prompt, signal, onStarted);
     }
     const args = command(route, env);
     binding.assertCurrent();

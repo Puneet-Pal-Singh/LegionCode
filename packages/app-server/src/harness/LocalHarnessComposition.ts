@@ -37,6 +37,7 @@ import { settleLocalHarnessAttachment } from "./LocalHarnessSettlement.js";
 import type { LocalThreadService } from "../local-threads.js";
 import { LocalWorkspaceService } from "../local-workspace.js";
 
+export { PatchReviewError } from "@repo/harness-core/server";
 import { HarnessHostError, ProcessSupervisor, type HarnessLaunchPolicy } from "@repo/harness-core/server";
 import { OPENCODE_SERVER_ARGUMENTS } from "@repo/harness-opencode/server";
 import { bindSingleProcessHost } from "./LocalSingleProcessHost.js";
