@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { withVerifiedCodex } from "@repo/harness-codex/standalone";
+import { withVerifiedCodex } from "@legioncode/app-server/local-verified-codex";
 export { withVerifiedCodex };
 import { promisify } from "node:util";
 import type { DesktopCodexSignInStatus } from "../shared/desktop-api";

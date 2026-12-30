@@ -170,9 +170,9 @@ importers:
       '@legioncode/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
-      '@repo/harness-codex':
+      '@legioncode/app-server':
         specifier: workspace:*
-        version: link:../../packages/harness-codex
+        version: link:../../packages/app-server
       '@repo/platform-protocol':
         specifier: workspace:*
         version: link:../../packages/platform-protocol

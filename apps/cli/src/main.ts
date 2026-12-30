@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { executeSignedCodex } from "@repo/harness-codex/standalone";
+import { executeSignedCodex } from "@legioncode/app-server/local-verified-codex";
 import { homedir, tmpdir } from "node:os";
 import { CloudCliError } from "./errors.js";
 import { parseArgs, stripVTControlCharacters } from "node:util";
