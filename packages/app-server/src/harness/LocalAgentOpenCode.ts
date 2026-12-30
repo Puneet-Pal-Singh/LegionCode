@@ -12,7 +12,7 @@ const permissions = [{ action: "*", resource: "*", effect: "deny" }] as const;
 function openAIModel(modelId: string) {
   const id = modelId.replace(/^openai\//, "");
   if (!id || /[\s/#]/u.test(id)) throw new Error("Invalid selected OpenAI model");
-  return { providerID: "openai", id };
+  return { providerID: "openai", id, variant: "default" };
 }
 
 async function selected(directory: string) {
