@@ -89,6 +89,7 @@ type RunnerOptions = Required<
 > & {
   readonly pathToClaudeCodeExecutable?: string;
   readonly sessionId: string;
+  readonly resume: boolean;
   readonly beforeTool: HookCallback;
   readonly instanceDirectory: string;
   readonly journalDirectory: string;
@@ -121,16 +122,16 @@ export class ClaudeQueryRunner {
   }>();
 
   constructor(options: RunnerOptions) {
-    const { beforeTool, instanceDirectory, journalDirectory, ...sdkOptions } =
-      options;
+    const { beforeTool, instanceDirectory, journalDirectory, sessionId, resume, ...sdkOptions } = options;
     const launchEnvironment = frozenClaudeLaunchEnvironment(options.env);
     this.selectedModel = options.model;
-    this.sessionId = options.sessionId;
+    this.sessionId = sessionId;
     this.cwd = options.cwd;
     this.sdk = query({
       prompt: this.input,
       options: {
         ...sdkOptions,
+        ...(resume ? { resume: sessionId } : { sessionId }),
         ...claudeSandbox({
           workspaceRoot: options.cwd,
           homeDirectory: launchEnvironment.HOME!,

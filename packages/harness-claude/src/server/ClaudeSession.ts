@@ -67,7 +67,7 @@ export class ClaudeSession implements HarnessLiveSession {
     this.session = HarnessSessionSchema.parse({
       runAttemptId: opening.command.selection.runAttemptId,
       instanceId: opening.command.selection.instanceId,
-      externalSessionId: randomUUID(),
+      externalSessionId: opening.command.resumeSession?.externalSessionId ?? randomUUID(),
       processGeneration: opening.host.processGeneration,
     });
     this.mapper = new ClaudeEventMapper(
@@ -145,6 +145,7 @@ export class ClaudeSession implements HarnessLiveSession {
           env: this.opening.host.environment,
           model: this.opening.command.selection.modelId,
           sessionId: this.session.externalSessionId,
+          resume: this.opening.command.resumeSession !== null,
           // Mandatory policy lives in PreToolUse, including calls the SDK would auto-allow.
           beforeTool: this.beforeTool,
           canUseTool: async (name, input, origin) => {
