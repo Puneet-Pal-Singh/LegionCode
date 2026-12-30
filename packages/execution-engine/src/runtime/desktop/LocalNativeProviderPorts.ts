@@ -48,6 +48,7 @@ export function createLocalNativeProviderPorts(options: {
   readonly metadata?: RunInput["metadata"];
   readonly repositoryContext?: RunInput["repositoryContext"];
   readonly childInspection?: boolean;
+  readonly workerLimit?: string;
   readonly childChannel?: KernelAgenticProviderOptions["childChannel"];
   readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
   readonly maxSteps?: number;
@@ -128,6 +129,8 @@ export function createLocalNativeProviderPorts(options: {
       description: [
         "Optional. Only when the user or trusted project instructions explicitly request delegation, consider independent assignments.",
         "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
+        "Workers inherit this model and reasoning effort. Only the same model and supported reasoning_effort values are accepted.",
+        "Default to fresh context. Request history only if this user turn starts with the exact line 'Share prior user messages with local workers.' and needs recent user excerpts.",
         "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
         "Start uniquely named workers within the remaining turn budget. Continue independent work and use wait_agent for reports. Build workers may request approved exact edits to their owned_paths.",
@@ -135,9 +138,10 @@ export function createLocalNativeProviderPorts(options: {
       parameters: LocalSubagentAssignmentSchema.omit({ verification: true }),
     };
   }
-  const maxToolCalls = options.childInspection
-    ? Math.min(12, executionBudget.maxToolCalls)
-    : executionBudget.maxToolCalls;
+  // A follow-up uses the unspent lifetime allowance, still bounded by the
+  // admitted turn. WorkerBudget charges nested work and provider attempts.
+  const remaining = options.childChannel?.budget.remaining;
+  const maxToolCalls = Math.min(remaining?.tools ?? Infinity, executionBudget.maxToolCalls);
   const Provider = options.childInspection ? ChildInspectionProvider : KernelAgenticProvider;
   const provider = new Provider({
     localChildren: !options.childInspection,
@@ -151,6 +155,8 @@ export function createLocalNativeProviderPorts(options: {
     tools,
     workspaceReadiness: [
       tools.run_executable && commandReadiness(Boolean(shell)),
+      options.workerLimit && "If asked for local workers, explain this before proceeding. " + options.workerLimit +
+        " Do not switch providers, accounts or destinations without permission.",
       tools.subagent_spawn && "Local children can also discover and read eligible sources you have never opened. They receive only their assignment and their own tool results.",
     ].filter(Boolean).join("\n") || undefined,
     llmGateway: options.gateway,
@@ -163,7 +169,7 @@ export function createLocalNativeProviderPorts(options: {
     ...executionBudget,
     maxToolCalls,
     maxSteps: Math.min(options.maxSteps ?? executionBudget.maxSteps, executionBudget.maxSteps,
-      options.childInspection ? 8 : Infinity),
+      remaining?.steps ?? Infinity),
   });
   return {
     provider,

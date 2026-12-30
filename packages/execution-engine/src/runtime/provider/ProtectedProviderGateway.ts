@@ -3,7 +3,7 @@ import { RunIdSchema, ToolCallIdSchema, TurnIdSchema, type ToolCallId } from "@r
 import { PricingRegistry, registerRuntimeModelPricing } from "../cost/PricingRegistry.js";
 import { PricingResolver } from "../cost/PricingResolver.js";
 import { estimateRequest, reconcileUsage } from "../llm/RequestAccounting.js";
-import { builtinProviderRegistry } from "@repo/provider-core";
+import { builtinProviderRegistry, resolveProviderRuntimeRoute } from "@repo/provider-core";
 import { generateWithVisibleDeltas } from "./streamingGeneration.js";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { ILLMGateway, LLMTextRequest, LLMTextResponse } from "../llm/types.js";
@@ -15,7 +15,15 @@ import {
   type ProtectedProviderInferenceOptions,
 } from "./ProtectedProviderInference.js";
 
+export const CHILD_RESULT_PROVIDER = "openai";
 const CHILD_RESPONSES_ENDPOINT = "https://api.openai.com/v1/responses";
+// Admission must match the serializer and receipt checks used at dispatch.
+export function supportsProtectedChildResults(model: ProtectedProviderGatewayOptions["model"]) {
+  const route = resolveProviderRuntimeRoute(model.providerId, model.id);
+  return model.providerId === CHILD_RESULT_PROVIDER && route?.providerTransport === "openai-responses" &&
+    route.providerEndpoint === CHILD_RESPONSES_ENDPOINT;
+}
+
 const MAX_CHILD_PROVIDER_REQUEST_BYTES = 16 * 1024 * 1024;
 const MAX_CHILD_RESULT_CARRIERS = 16;
 const CHILD_SPAWN_TOOL = "subagent_spawn";
@@ -225,7 +233,7 @@ export function createProtectedProviderGateway(
       if (
         !requestId || !signal || identity.runId !== custody.runId || identity.turnId !== custody.turnId ||
         (phase !== "task" && phase !== "synthesis") || (phase === "synthesis" && params.tools) ||
-        adapter.provider !== "openai"
+        adapter.provider !== CHILD_RESULT_PROVIDER
       ) {
         throw invalidChildProviderRequest();
       }

@@ -1,5 +1,6 @@
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
+import { localWorkerHistory } from "./local-subagent-context.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
 import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
 import { isDeviceChat } from "@repo/platform-protocol";
@@ -65,7 +66,7 @@ import { applyContextAction, createLocalNativeProviderPorts } from "@legioncode/
 import { createNativeReadExecutionService } from "@legioncode/execution-engine/runtime/desktop/LocalNativeReadExecutionService";
 import { NativeFilesystemBridge } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import {
-  createProtectedProviderGateway,
+  CHILD_RESULT_PROVIDER, createProtectedProviderGateway, supportsProtectedChildResults,
 } from "@legioncode/execution-engine/runtime/provider/ProtectedProviderGateway";
 import {
   createLocalNativeCredentialResolver,
@@ -152,7 +153,7 @@ export function createLocalNativeRuntime(
     );
   }
   const childResults = options.persistence.childResults;
-  const subagents = childResults ? { mode: "plan" as const, build: options.capability?.artifactCapture === "required", providerId: ProviderIdSchema.parse("openai") } : undefined;
+  const subagents = childResults ? { mode: "plan" as const, build: options.capability?.artifactCapture === "required", providerId: ProviderIdSchema.parse(CHILD_RESULT_PROVIDER) } : undefined;
   const approvals = createApprovalWaitPort(options.persistence.lifecycleEvents);
   const availableCapability: LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding> =
     options.capability
@@ -253,9 +254,15 @@ export function createLocalNativeRuntime(
         ...(folder ? { observeExecution: folder.observeNativeExecution } : {}),
       });
       const providerRequests = new NativeProviderRequests();
-      const childReader = subagents && !folder && (configuration.mode === subagents.mode || subagents.build) &&
-        preparedAdmission.run.providerId === subagents.providerId && modelSnapshot.capabilities?.supportsTools !== false
-        ? createChildReader() : undefined;
+      const workerLimit = report ? "Cloud report turns cannot launch workers."
+        : folder ? "Local workers require an authorized repository workspace."
+        : !subagents || (configuration.mode !== subagents.mode && !subagents.build)
+          ? "This runtime cannot supervise local workers in the selected mode."
+        : modelSnapshot.capabilities?.supportsTools === false ? "The selected model does not support tools."
+        : !supportsProtectedChildResults(modelSnapshot)
+          ? "Local workers require guarded OpenAI Responses result delivery, unavailable on the selected provider route."
+        : undefined;
+      const childReader = workerLimit ? undefined : createChildReader();
       let supervisor: ReturnType<typeof createSubagentSupervisor> | undefined;
       let hookTarget: LocalBuildHookTarget | null = null;
       let commandHooks: LocalCommandHookTarget | undefined;
@@ -427,11 +434,13 @@ export function createLocalNativeRuntime(
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             supervisor = createSubagentSupervisor({
               admission, configuration, childReader, binding: bound, manifest, signal, results: childResults,
-              gateway, toolAuthorization, approvals,
+              gateway, modelSnapshot, toolAuthorization, approvals,
+              workerHistory: localWorkerHistory(conversation.value.history, admission),
             });
           }
           const provider = createLocalNativeProviderPorts({
             childResultInference: supervisor?.childResultInference,
+            workerLimit: supervisor ? undefined : workerLimit ?? "This workspace cannot provide isolated worker execution.",
             admission,
             messages,
             settledCallIds,
@@ -794,7 +803,7 @@ async function readConversation(
   current: TurnAdmission,
   signal: AbortSignal,
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
-): Promise<{ messages: NativeMessages; settledCallIds: string[] }> {
+): Promise<{ messages: NativeMessages; settledCallIds: string[]; history: TurnAdmission[] }> {
   let settledCallIds: string[] = [];
   let messages: NativeMessages = [];
   const history = await contextAdmissions(persistence.turnAdmissions,
@@ -855,7 +864,7 @@ async function readConversation(
       }
     }
   }
-  return { messages, settledCallIds };
+  return { messages, settledCallIds, history };
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,
