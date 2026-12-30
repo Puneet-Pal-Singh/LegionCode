@@ -9,9 +9,9 @@ import {
   openCodeServerEnvironment,
   OpenCodeServerOwner,
   OpenCodeSession,
-  type OpenCodeClient,
+  OpenCodePublicFree,
 } from "@repo/harness-opencode/server";
-import { z } from "zod";
+import { ModelIdSchema } from "@repo/platform-protocol";
 
 const permissions = [{ action: "*", resource: "*", effect: "deny" }] as const;
 const stop = { graceMs: 100, killWaitMs: 1_000 };
@@ -35,7 +35,7 @@ async function reviewHost(cwd: string, env: NodeJS.ProcessEnv, signal: AbortSign
     await mkdir(path, { mode: 0o700 });
   }
   const environment = {
-    HOME: home, TMPDIR: home, PATH: "/usr/bin:/bin", LANG: env.LANG ?? "C",
+    HOME: home, TMPDIR: home, PATH: "/var/empty", LANG: env.LANG ?? "C",
     ...openCodeServerEnvironment(isolated, createOpenCodeServerPassword()),
   };
   const supervisor = new ProcessSupervisor(2);
@@ -56,65 +56,17 @@ async function reviewHost(cwd: string, env: NodeJS.ProcessEnv, signal: AbortSign
   };
 }
 
-// The full turn driver owns OpenCodePublicFree internally. This one-shot session
-// has no turn lease, so check the same pinned native catalog before dispatch.
-const nativePackage = z.literal("@opencode/ai/providers/openai-compatible");
-const settings = z.object({
-  apiKey: z.literal("public"),
-  baseURL: z.literal("https://opencode.ai/inference/openai/v1"),
-}).strict();
-const binding = z.object({
-  package: nativePackage, canonical: z.undefined(), headers: z.undefined(), body: z.undefined(),
-});
-const zero = z.literal(0);
-const rate = z.object({
-  tier: z.object({ type: z.literal("context"), size: z.number().int() }).strict().optional(),
-  input: zero, output: zero, cache: z.object({ read: zero, write: zero }).strict(),
-}).strict();
-
-async function verifyCatalog(client: OpenCodeClient, directory: string, id: string, signal: AbortSignal) {
-  const location = { directory };
-  const options = (timeout: AbortSignal) => ({ signal: AbortSignal.any([signal, timeout]) });
-  const integrations = await client.inspect("integrations", (api, timeout) =>
-    api.integration.list({ location }, options(timeout)));
-  if (integrations.location.directory !== directory ||
-      integrations.data.filter(item => item.id === "opencode").length !== 1 ||
-      integrations.data.some(item => !Array.isArray(item.connections) || item.connections.length))
-    throw new Error("Anonymous Zen unavailable");
-  const [providers, models] = await Promise.all([
-    client.inspect("providers", (api, timeout) => api.provider.list({ location }, options(timeout))),
-    client.inspect("models", (api, timeout) => api.model.list({ location, types: ["chat"] }, options(timeout))),
-  ]);
-  if (providers.location.directory !== directory || models.location.directory !== directory)
-    throw new Error("Unexpected catalog location");
-  binding.extend({
-    integrationID: z.literal("opencode"), activation: z.literal("enabled"), settings,
-  }).array().length(1).parse(providers.data.filter(item => item.id === "opencode"));
-  binding.extend({
-    modelID: z.literal(id), type: z.literal("chat"), status: z.literal("active"), enabled: z.literal(true),
-    settings: settings.extend({ provider: z.literal("opencode") }),
-    variants: z.array(z.object({ id: z.string() })).refine(items => items.every(item => item.id !== "default")),
-    cost: rate.array().refine(rates => rates.some(item => item.tier === undefined)),
-  }).array().length(1).parse(models.data.filter(item => item.providerID === "opencode" && item.id === id));
-}
-
 async function review(owner: OpenCodeServerOwner, directory: string, id: string, prompt: string, signal: AbortSignal) {
   const client = owner.transport;
   const model = { providerID: "opencode", id, variant: "default" };
   const authorize = () => signal.throwIfAborted();
-  let revision = 0;
-  let verified = false;
+  const catalog = new OpenCodePublicFree({
+    connectionId: "opencode-public-free", billingSource: "external", authOwnerGeneration: 1,
+    modelId: ModelIdSchema.parse(id),
+  }, directory, model, undefined, permissions);
   const verify = async () => {
-    const before = revision;
-    await verifyCatalog(client, directory, id, signal);
-    // First listing activates built-in integrations and may publish catalog updates.
-    if (revision !== before) {
-      const activated = revision;
-      await verifyCatalog(client, directory, id, signal);
-      if (revision !== activated) client.invalidate("unstable catalog");
-    }
+    await catalog.verify(client, signal);
     authorize();
-    verified = true;
     return authorize;
   };
 
@@ -160,10 +112,7 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
     }, {
       beforeCreate: verify,
       observe(event) {
-        if (["integration.updated", "provider.updated", "model.updated", "agent.updated", "plugin.updated"].includes(event.type)) {
-          if (verified) client.invalidate("catalog changed");
-          revision++;
-        }
+        catalog.observe(event);
         if (event.type.startsWith("session.tool.") || event.type.startsWith("credential.") ||
             event.type === "config.updated" || event.type === "permission.asked" || event.type === "form.created" ||
             event.type === "session.agent.selected" || event.type === "session.model.selected" ||
