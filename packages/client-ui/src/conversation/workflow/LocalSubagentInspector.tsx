@@ -97,18 +97,21 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
   const openWorker = useOpenWorker();
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const [drafts] = useState(createWorkerDrafts);
-  const pending = useRef(new Set<string>());
   const message = useCallback(async (child: Member, draft: Draft) => {
     const { turnId, threadId, workspaceId, runAttemptId } = child.scope;
-    if (pending.current.has(turnId) || !draft.text.trim()) return;
-    pending.current.add(turnId);
-    const update = (next: Draft) => {
+    if (drafts.get(turnId) !== draft || draft.pending || !draft.text.trim()) return;
+    drafts.set(turnId, { ...draft, pending: true });
+    const finish = (next: Draft) => {
       const current = drafts.get(turnId);
-      if (current?.id !== draft.id || current.state === "applied" ||
-          (current.state === "accepted" && next.state !== "applied")) return;
-      drafts.set(turnId, next);
+      if (current?.id !== draft.id) return;
+      // Replay can confirm delivery before the transport finishes. Release
+      // the composer without downgrading that confirmation on a late error.
+      if (current.state === "applied" || (current.state === "accepted" && next.state !== "applied")) {
+        drafts.set(turnId, { ...current, pending: false });
+      } else {
+        drafts.set(turnId, next);
+      }
     };
-    update({ ...draft, state: "sending" });
     try {
       const receipt = await client.steerTurn(SteerTurnCommandSchema.parse({
         operation: "turn.steer", clientInputId: draft.id, threadId, workspaceId,
@@ -120,11 +123,10 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
           receipt.targetTurnId !== turnId || receipt.targetRunAttemptId !== runAttemptId) {
         throw new Error("Delivery unconfirmed");
       }
-      update({ id: draft.id, text: "", state: receipt.status });
+      finish({ id: draft.id, text: "", state: receipt.status });
     } catch {
-      update({ ...draft, state: "error" });
+      finish({ ...draft, state: "error" });
     } finally {
-      pending.current.delete(turnId);
       following.current?.refresh();
     }
   }, [client, drafts]);
@@ -344,7 +346,7 @@ function ChildComposer({ name, active, stopping, drafts, turn, send }: {
 }) {
   const draft = useWorkerDraft(drafts, turn);
   if (!active && !draft?.text) return null;
-  const busy = draft?.state === "sending";
+  const busy = draft?.pending;
   return (
     <form className="sticky bottom-0 mt-4 rounded-xl border border-[var(--lc-color-border)] bg-zinc-900 p-2"
       onSubmit={event => {
@@ -363,7 +365,7 @@ function ChildComposer({ name, active, stopping, drafts, turn, send }: {
         }} />
       <div className="flex items-center justify-between gap-2">
         <span role="status" className="text-xs text-zinc-400">
-          {stopping ? "Stopping…" : !active ? "Messaging unavailable. Draft retained." : draft?.state === "error" ? "Delivery unconfirmed."
+          {stopping ? "Stopping…" : !active ? "Messaging unavailable. Draft retained." : busy ? "Sending…" : draft?.state === "error" ? "Delivery unconfirmed."
             : draft?.state === "accepted" ? "Queued for the next step" : draft?.state === "applied" ? "Applied" : ""}
         </span>
         <button type="submit" className={button} disabled={!active || busy || !draft?.text.trim()}>

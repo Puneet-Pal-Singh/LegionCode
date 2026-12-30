@@ -4,7 +4,8 @@ import type { LifecycleEvent } from "@repo/platform-protocol";
 export type Draft = {
   id: string;
   text: string;
-  state: "editing" | "sending" | "accepted" | "applied" | "error";
+  pending?: boolean;
+  state: "editing" | "accepted" | "applied" | "error";
 };
 
 // Keep drafts across panel navigation without publishing each keystroke to
@@ -26,18 +27,18 @@ export function createWorkerDrafts() {
     },
     reconcile(turn: string, events: readonly LifecycleEvent[]) {
       const draft = entries.get(turn);
-      if (!draft || draft.state === "editing" || draft.state === "applied") return;
+      if (!draft || (draft.state === "editing" && !draft.pending) || draft.state === "applied") return;
       for (const event of events) {
         if (event.type === "turn.input.accepted" && event.payload.clientInputId === draft.id) {
           accepted.set(turn, { id: draft.id, input: event.payload.inputId, sequence: event.sequence });
-          set(turn, { id: draft.id, text: "", state: "accepted" });
+          set(turn, { ...draft, text: "", state: "accepted" });
         }
         if (event.type !== "turn.input.applied") continue;
         const receipt = accepted.get(turn);
         if (receipt?.id !== draft.id || receipt.input !== event.payload.inputId ||
             receipt.sequence !== event.payload.acceptedSequence) continue;
         accepted.delete(turn);
-        set(turn, { id: draft.id, text: "", state: "applied" });
+        set(turn, { ...draft, text: "", state: "applied" });
       }
     },
   };
