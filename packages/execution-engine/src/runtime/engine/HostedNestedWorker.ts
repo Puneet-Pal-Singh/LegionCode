@@ -27,13 +27,23 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
   ): WorkspaceLease | { error: string } {
     if (!this.hasRoom) return { error: "Nested capacity unavailable. No worker started." };
     const paths = assignment.owned_paths;
-    if (paths && (!parent.editor || new Set(paths).size !== paths.length ||
-        paths.some(path => !parent.editor?.paths.includes(path))))
-      return { error: "Choose distinct files within your assignment. No worker started." };
-    const editor = paths && parent.editor?.fork(paths, observe);
-    const lease = parent.budget.reserveWorkspace(steps, assignment.budget);
+    const fork = paths && parent.editor?.fork(paths, observe);
+    if (paths && !fork) return { error: "No editor available. No worker started." };
+    if (fork && "error" in fork) return fork;
+    // Refuse conflicts before spending a delegation. Transfer the path claim
+    // to the scheduler's settlement hook only after budget admission.
+    let lease;
+    try {
+      lease = parent.budget.reserveWorkspace(steps, assignment.budget);
+    } finally {
+      if (!lease) fork?.release();
+    }
     if (!lease) return { error: "Insufficient nested budget. No worker started." };
-    return { ...lease, editor };
+    const { budget, settle } = lease;
+    return { budget, editor: fork?.editor, settle: () => {
+      fork?.release();
+      settle();
+    } };
   }
 
   bind(name: string, cloud: CloudChildControls) {

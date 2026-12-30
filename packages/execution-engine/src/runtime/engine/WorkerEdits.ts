@@ -32,7 +32,8 @@ export function workerTools(editor: WorkerEditor) {
 
 export type WorkerEditor = {
   verification?: z.infer<typeof verification>;
-  fork: (paths: readonly string[], observe?: Pending["observe"]) => WorkerEditor;
+  fork: (paths: readonly string[], observe?: Pending["observe"]) =>
+    { editor: WorkerEditor; release: () => void } | { error: string };
   shell?: (args: unknown, signal: AbortSignal) => Promise<string>;
   verify: (args: unknown, signal: AbortSignal) => Promise<string>;
   paths: readonly string[];
@@ -123,21 +124,36 @@ export class WorkerEdits {
     for (const path of paths) this.owners.add(path.toLowerCase());
     let remainingEdits = 12;
     let remainingCommands = 6;
-    const build = (paths: readonly string[], command?: WorkerEditor["verification"], observe?: Pending["observe"]): WorkerEditor => {
+    const build = (paths: readonly string[], command?: WorkerEditor["verification"],
+      observe?: Pending["observe"], active = () => true): WorkerEditor => {
       const reads = new Set<string>();
+      // The assignment already excludes case aliases. Exact subset checks
+      // keep every fork and pending parent write on those same path keys.
+      const busy = new Set<string>();
       let owner: ObservedDelegation | undefined;
       let used = false;
       return {
         paths, verification: command,
         fork: (subset, report) => {
-          const owned = LocalSubagentAssignmentSchema.shape.owned_paths.unwrap().parse(subset);
-          if (new Set(owned).size !== owned.length || owned.some(path => !paths.includes(path)))
-            throw new Error("Nested edit outside assignment");
-          return build(owned, undefined, report);
+          const parsed = LocalSubagentAssignmentSchema.shape.owned_paths.unwrap().safeParse(subset);
+          if (!active() || this.closed || !parsed.success || new Set(parsed.data).size !== parsed.data.length ||
+              parsed.data.some(path => !paths.includes(path)))
+            return { error: "Choose distinct files within your active assignment. No worker started." };
+          const owned = parsed.data;
+          if (owned.some(path => busy.has(path)))
+            return { error: "An assigned file is already reserved for editing. Choose disjoint paths. No worker started." };
+          let released = false;
+          const editor = build(owned, undefined, report, () => !released);
+          for (const path of owned) busy.add(path);
+          return { editor, release: () => {
+            if (released) return;
+            released = true;
+            for (const path of owned) busy.delete(path);
+          } };
         },
         shell: canShell ? async (args, signal) => {
           const parsed = WorkerShellCommandSchema.safeParse(args);
-          if (!owner || this.closed || signal.aborted || !parsed.success || !remainingCommands)
+          if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !remainingCommands)
             return "Command unavailable or allowance exhausted. Do not retry.";
           remainingCommands--;
           return this.enqueue(owner, { toolName: "bash", input: parsed.data, shell: true }, signal, observe);
@@ -151,12 +167,19 @@ export class WorkerEdits {
         read: path => { if (paths.includes(path)) reads.add(path); },
         submit: async (args, signal) => {
           const parsed = requestEdit.parameters.safeParse(args);
-          if (!owner || this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
+          if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
               parsed.data.oldText === parsed.data.newText) return denied;
+          const path = parsed.data.path;
+          if (busy.has(path)) return "File reserved by another edit or nested worker. Wait for settlement before editing.";
           if (!remainingEdits) return "Worker edit limit reached. Report the remaining changes to the parent.";
-          if (!reads.delete(parsed.data.path)) return "Read the assigned file successfully before requesting an edit.";
+          if (!reads.delete(path)) return "Read the assigned file successfully before requesting an edit.";
           remainingEdits--;
-          return this.enqueue(owner, { toolName: "edit_file", input: parsed.data }, signal, observe);
+          busy.add(path);
+          try {
+            return await this.enqueue(owner, { toolName: "edit_file", input: parsed.data }, signal, observe);
+          } finally {
+            busy.delete(path);
+          }
         },
       };
     };
