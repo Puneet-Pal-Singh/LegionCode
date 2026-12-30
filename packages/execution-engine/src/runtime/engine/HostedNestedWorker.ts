@@ -23,7 +23,7 @@ export function hostedNestedWorker(
   const output = Math.min(remaining.output_tokens - 256, budget?.max_output_tokens ?? remaining.output_tokens);
   const tools = Math.min(remaining.tools, budget?.max_tools ?? remaining.tools);
   // The spawn response may itself have spent the remaining allowance.
-  if (available < 2 || output < 512 || tools < 1) return null;
+  if (available < 2 || output < 512 || tools < 1 || !parent.canInspect(1)) return null;
   const editor = owned_paths && parent.editor?.fork(owned_paths);
   parent.budget.takeDelegation();
   return {
@@ -31,7 +31,7 @@ export function hostedNestedWorker(
     cloud: {
       parentDelegationId: owner.delegationId, generation: 1, editor, inbox: [],
       workspace: parent.workspace, budget: parent.budget, reserve: parent.reserve,
-      admit: parent.admit, countStep: parent.countStep, steps: available,
+      canInspect: parent.canInspect, admit: parent.admit, countStep: parent.countStep, steps: available,
       limits: { output, tools },
     },
   };

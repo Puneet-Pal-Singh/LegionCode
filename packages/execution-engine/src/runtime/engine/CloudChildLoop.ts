@@ -19,6 +19,7 @@ export interface CloudChildControls {
   budget: import("./WorkerBudget.js").WorkerBudget;
   editor?: WorkerEditor;
   steps: number;
+  canInspect: (count: number) => boolean;
   admit: (ids: string[]) => boolean;
   countStep: () => void;
   reserve: ReturnType<typeof childReservations>;
@@ -174,15 +175,15 @@ export async function inspectIndependently(
       ? controls.limits.output - (start.output_tokens - remaining.output_tokens)
       : remaining.output_tokens - (terminal ? 256 : 0);
     if (steps <= 0 || outputLeft <= 0) throw new Error("Worker budget exhausted");
-    const final = steps === 1 || !toolsLeft || seen.size >= 12;
+    const final = steps === 1 || !toolsLeft || seen.size >= 12 || !controls.canInspect(1) || outputLeft < 512;
     controls.sealed = final;
     const canDelegate = !final && steps >= 3 && !terminal && controls.budget.canDelegate;
     const canSpawn = canDelegate && !controls.local && steps >= 4 && toolsLeft >= 2 &&
-      controls.budget.canDelegateWorkspace;
+      controls.canInspect(2) && controls.budget.canDelegateWorkspace;
     const request: LLMTextRequest = {
       ...base, signal, messages,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
-      maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, outputLeft),
+      maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, final ? outputLeft : outputLeft - 256),
       tools: final ? undefined : canDelegate ? {
         ...tools, spawn_agents: nestedReviewTool, ...(canSpawn ? { spawn_agent: hostedSpawn } : {}),
       } : tools,

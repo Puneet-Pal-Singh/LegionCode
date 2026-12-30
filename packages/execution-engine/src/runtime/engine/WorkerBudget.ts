@@ -40,9 +40,13 @@ export class WorkerBudget {
     if (!this.available || (nested && (this.steps < 2 || this.output < 512)))
       throw new Error("Worker model budget exhausted");
     if (nested === true) this.takeDelegation();
-    const cap = Math.min(request.maxOutputTokens ?? 2048, this.output - (nested ? 256 : 0));
     const tools = nested !== true && this.steps > (nested ? 2 : 1) && this.tools &&
       (!nested || this.output >= 768) ? request.tools : undefined;
+    // A delegation offer must leave enough for the child and the caller even
+    // when the model spends its full allowance on the launch request.
+    const reserve = nested ? 256 : tools?.spawn_agent ? 768 : tools?.spawn_agents ? 512 : 0;
+    const cap = Math.min(request.maxOutputTokens ?? 2048, this.output - reserve);
+    if (cap <= 0) throw new Error("Worker model budget exhausted");
     this.steps--;
     this.output -= cap;
     const response = await send({ ...request, tools, maxOutputTokens: cap });
