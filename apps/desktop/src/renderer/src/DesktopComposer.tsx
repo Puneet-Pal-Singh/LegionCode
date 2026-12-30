@@ -204,7 +204,7 @@ function ThreadComposer({
   const inputDomId = useId();
   const loadSkills = useCallback(async () => {
     if (!client || !workspaceId || !grantedAt) return [];
-    const result = await client.workspaceSkills({ action: "list", workspaceId, grantedAt });
+    const result = await client.workspaceSkills({ action: "list", workspaceId, grantedAt, refresh: true });
     return result.skills.filter(skill => skill.enabled && skill.userInvocable !== false &&
       (!skill.agent || skill.agent === configuration.mode));
   }, [client, workspaceId, grantedAt, configuration.mode]);

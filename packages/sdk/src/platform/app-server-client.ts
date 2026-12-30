@@ -1,3 +1,4 @@
+import { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 import { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema,
   type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "@legioncode/app-server/protocol";
 import type { ReadLifecycleEventChunkRequest, ReadLifecycleEventChunkResponse } from "@repo/platform-protocol";
@@ -334,6 +335,7 @@ export type AppServerClient = {
   getRepositoryTree(params: RepositoryTreeRequest): Promise<RepositoryTreeResponse>;
   getRepositoryContents(params: RepositoryContentsRequest): Promise<RepositoryContentsResult>;
   listWorkspaceFiles(params: LocalWorkspaceListFilesParams): Promise<LocalWorkspaceListFilesResult>;
+  personalSkills(params: PersonalSkillRequest): Promise<PersonalSkillResult>;
   workspaceSkills(params: LocalSkillsParams): Promise<LocalSkillsResult>;
   listWorkspaceFileMentions(params: LocalWorkspaceFileMentionsParams): Promise<LocalWorkspaceFileMentionsResult>;
   readChatImageChunk(params: ChatImageReadParams, signal?: AbortSignal): Promise<ChatImageReadResult>;
@@ -422,6 +424,9 @@ export function createAppServerClient(
     getHarnessModels: (params) => request(options, { method: "harness/models", params: HarnessModelsRequestSchema.parse(params) }, AppServerResultSchemas["harness/models"]),
     readHarnessSelection: (params) => request(options, { method: "harness/selection/read", params: HarnessSelectionReadRequestSchema.parse(params) }, AppServerResultSchemas["harness/selection/read"]),
     selectHarness: (params) => request(options, { method: "harness/selection/select", params: HarnessSelectRequestSchema.parse(params) }, AppServerResultSchemas["harness/selection/select"]),
+    personalSkills: (params) => request(options, {
+      method: "account/skills", params: PersonalSkillRequest.parse(params),
+    }, AppServerResultSchemas["account/skills"]),
     workspaceSkills: (params) => request(options, {
       method: "workspace/skills", params: LocalSkillsParamsSchema.parse(params),
     }, AppServerResultSchemas["workspace/skills"]),

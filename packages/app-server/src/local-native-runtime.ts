@@ -1,3 +1,4 @@
+import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
 import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
@@ -398,6 +399,8 @@ export function createLocalNativeRuntime(
           signal.throwIfAborted();
           const user = admission.userMessage;
           const text = user.type === "user_message" ? user.content.text : undefined;
+          const personal = !report && typeof text === "string" && configuration.personalSkills
+            ? personalInstructions(text, configuration.personalSkills, configuration.mode) : undefined;
           const context = !report && options.skills && typeof text === "string"
             ? await options.skills.withCatalog(bound, signal, access =>
                 skillContext(access, text, modelSnapshot.contextWindow, configuration.mode))
@@ -432,7 +435,7 @@ export function createLocalNativeRuntime(
             admission,
             messages,
             settledCallIds,
-            skillContext: context,
+            skillContext: [personal, context].filter(Boolean).join("\n\n") || undefined,
             gateway,
             metadata: {
               ...(report ? { featureFlags: { agenticLoopMaxToolCalls: 0 } } : {}),

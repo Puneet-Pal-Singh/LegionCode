@@ -1,3 +1,5 @@
+import { personalSkills } from "../services/workspaces/PersonalSkills";
+import { loadPersonalSkills, personalInstructions } from "@repo/platform-protocol/skills";
 import { HostedWorkerLeases } from "./task-workspaces/HostedWorkerLeases";
 import { nativePreparedArchive } from "./task-workspaces/NativeCheckoutBootstrap";
 import { cloudSkillContext } from "./CloudSkillContext";
@@ -121,14 +123,20 @@ async function prepareOwnedRuntimeResources(
       payload.correlationId,
     );
   }
-  const conversationOnly = (): RuntimeExecutionResources => ({
+  const turnSkills = async () => {
+    if (reportSender) return;
+    const { prompt, mode } = payload.input;
+    const documents = await loadPersonalSkills(prompt, name => personalSkills(env, userId, { action: "read", name }));
+    return [cloudSkillContext(prompt), personalInstructions(prompt, documents, mode)].filter(Boolean).join("\n\n") || undefined;
+  };
+  const conversationOnly = async (): Promise<RuntimeExecutionResources> => ({
     ...buildRuntimeDependencies(ctx, env, payload, {
       strict: true,
       issuedTaskCheckout: null,
       nativeProviderCredentials: nativeCredentials,
     }),
     workspace: null,
-    cloudContext: reportSender ? undefined : cloudSkillContext(payload.input.prompt),
+    cloudContext: await turnSkills(),
   });
   const selected = payload.input.repositoryContext && Object.freeze({ ...payload.input.repositoryContext });
   if (session.repository === null) {
@@ -406,7 +414,7 @@ async function prepareOwnedRuntimeResources(
           ? "Bash runs each check on a fresh offline copy of the current edited files with setup dependencies. No Git metadata or credentials are copied. Use file tools for lasting edits and Git tools for status. Build outputs disappear after each command."
           : "This Cloud checkout has no authorized shell. Explicitly report unavailable command execution or verification if requested. Do not claim a build passed without tool evidence.",
         deferCheckout ? describeCloudCheckout(scope, issued, selection) : prepared?.context,
-        onboardingContext(selection, payload.input.prompt) ?? cloudSkillContext(payload.input.prompt),
+        onboardingContext(selection, payload.input.prompt) ?? await turnSkills(),
       ].filter(Boolean).join("\n"),
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {

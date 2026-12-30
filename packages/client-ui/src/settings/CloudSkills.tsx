@@ -1,3 +1,4 @@
+import { PersonalSkills } from "./PersonalSkills.js";
 import { useState } from "react";
 import { Box, Check, ChevronRight, Cloud, Copy } from "lucide-react";
 import { cloudSkills } from "@legioncode/sdk/cloud-skills";
@@ -24,6 +25,7 @@ export function CloudSkills() {
   }
   return <section aria-label="Cloud skills" className="lc-connections">
     <ConnectionSearch label="Search Cloud skills or plugins" value={query} onChange={setQuery} />
+    <PersonalSkills term={term} />
     {!groups.size && <p role="status">No matching Cloud skills.</p>}
     {Array.from(groups, ([plugin, skills]) => (
       <ConnectionGroup key={plugin} title={skills[0]!.pluginTitle}>

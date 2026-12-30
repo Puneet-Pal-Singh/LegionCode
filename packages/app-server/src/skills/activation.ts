@@ -1,6 +1,6 @@
 import { expandCommand } from "./commands.js";
 import type { SkillSummary } from "./contract.js";
-import { invocableSkills, skillContextLimits, skillMentions } from "@repo/platform-protocol/skills";
+import { personalNames, personalReference, invocableSkills, skillContextLimits, skillMentions } from "@repo/platform-protocol/skills";
 import type { SkillAccess } from "./service.js";
 
 const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu));
@@ -20,6 +20,10 @@ export async function skillContext(access: SkillAccess, prompt: string, contextW
   const enabled = access.skills.filter(skill => skill.enabled && (!skill.agent || skill.agent === mode));
   if (!enabled.length) return;
   const { prose, names } = skillMentions(prompt);
+  for (const name of personalNames(prompt)) {
+    if (access.skills.some(skill => skill.name === personalReference(name).slice(1)))
+      throw new Error("Personal skill conflicts with an installed plugin. Choose a different name.");
+  }
   const explicit = new Set<SkillSummary>();
   const invocable = invocableSkills(access.skills, skill => skill.name,
     skill => skill.enabled && skill.userInvocable !== false && (!skill.agent || skill.agent === mode));

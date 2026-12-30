@@ -1,3 +1,5 @@
+import { useAppAccount } from "@legioncode/client-ui";
+import { loadPersonalSkills, personalNames, personalInstructions } from "@legioncode/sdk/cloud-skills";
 import {
   AppServerClientError,
   createAppServerLifecycleClient,
@@ -31,6 +33,7 @@ export function useDesktopConversation(
   onAdmissionConfirmed?: (admission: TurnAdmission) => void,
   refreshHarnessSelection?: () => void,
 ) {
+  const account = useAppAccount();
   const admissionConfirmed = useRef(onAdmissionConfirmed);
   admissionConfirmed.current = onAdmissionConfirmed;
   const lifecycleClient = useMemo(() => createAppServerLifecycleClient(client), [client]);
@@ -319,6 +322,15 @@ export function useDesktopConversation(
         images?.length || queuedSource || interrupting)) return false;
     // Local contract rejection must never claim a delivery identity or alter
     // conversation errors. Post-dispatch failures below remain unconfirmed.
+    if (!reportId && !retryingUnconfirmedRequest && personalNames(prompt).length) {
+      if (!account || account.offline) throw new Error("Connect your account to load personal skills.");
+      const library = account.cloudClient();
+      const personalSkills = await loadPersonalSkills(prompt, name => library.personalSkills({ action: "read", name }));
+      personalInstructions(prompt, personalSkills, configuration.mode);
+      if (controller.signal.aborted || controller !== scope.current || pendingRequest.current ||
+          admittedDelivery.current !== renderedAdmission) return false;
+      configuration = { ...configuration, personalSkills };
+    }
     const params = LocalTurnStartParamsSchema.safeParse(
       {
         workspaceId: thread.workspaceId,

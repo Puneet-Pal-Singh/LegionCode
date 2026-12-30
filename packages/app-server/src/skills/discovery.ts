@@ -1,10 +1,10 @@
 import { commandName } from "./commands.js";
 import { homedir } from "node:os";
-import { yaml } from "@repo/platform-protocol/skills";
+import { skillHeader as header, yaml } from "@repo/platform-protocol/skills";
 export { yaml } from "@repo/platform-protocol/skills";
 import { z } from "zod";
 import type { LocalWorkspaceFileReader } from "../local-workspace-files.js";
-import { localSkillLimits, SkillName, type SkillSummary } from "./contract.js";
+import { localSkillLimits, type SkillSummary } from "./contract.js";
 
 const roots = [
   [".legioncode/skills", "LegionCode"],
@@ -22,14 +22,7 @@ const roots = [
   [".config/opencode/commands", "OpenCode config"],
 ] as const;
 
-export const header = z.object({
-  agent: z.enum(["plan", "build"]).optional(),
-  "argument-hint": z.string().optional(),
-  name: SkillName.optional(),
-  description: z.string().trim().min(1).max(1024).optional(),
-  "user-invocable": z.boolean().optional(),
-  "disable-model-invocation": z.boolean().optional(),
-});
+export { header };
 const policy = z.object({
   interface: z.object({ display_name: z.string().optional() }).nullish(),
   policy: z.object({ allow_implicit_invocation: z.boolean().optional() }).optional(),

@@ -1,3 +1,5 @@
+import { skillDocument } from "./skills/personal.js";
+import { skillContextLimits } from "./skills/mentions.js";
 import { z } from "zod";
 import { ReasoningEffortSchema } from "./capabilities.js";
 import { ChatRunModeSchema } from "./run-mode.js";
@@ -11,6 +13,7 @@ export const LocalTurnConfigurationSchema = z.object({
   reasoningEffort: ReasoningEffortSchema.optional(),
   contextAction: z.enum(["clear", "compact"]).optional(),
   // Omitted uses the confirmed device catalog. An empty list disables MCP on this turn.
+  personalSkills: z.array(skillDocument).max(skillContextLimits.instructions).optional(),
   mcpTools: z.array(z.object({
     server: z.string().regex(/^[\w.-]{1,80}$/),
     revision: z.string().uuid(),
