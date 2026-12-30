@@ -90,7 +90,7 @@ export type LocalTurnExecutor = {
 };
 export type LocalTurnServiceOptions = {
   harnessTurns?: import("./harness/LocalTurnService.js").LocalTurnService;
-  persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "readThreadUserHistory">;
+  persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "readThreadUserHistory" | "reviewTasks">;
   workspaces: LocalWorkspaceService;
   threads: LocalThreadService;
   providers: LocalProviderService;
@@ -711,7 +711,7 @@ export class LocalTurnService {
   }
 
   async reviews(params: LocalReviewParams): Promise<LocalReviews> {
-    const thread = await this.options.threads.authorizeRead(params.threadId);
+    const thread = await this.options.threads.get(params.threadId);
     if (thread.workspaceId !== params.workspaceId || thread.status !== "active")
       throw new AppServerOperationError(403, "forbidden", "Review thread unavailable");
     const journal = this.options.persistence.reviewTasks;
