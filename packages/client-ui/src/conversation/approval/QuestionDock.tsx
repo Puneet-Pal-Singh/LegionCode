@@ -1,5 +1,5 @@
 import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
-import { normalizeUserInputResponse, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
+import { normalizeUserInputResponse, UserInputResponseSchema, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle, MessageCircleQuestion, Pencil, Square } from "lucide-react";
 import { useContext, useEffect, useId, useRef, useState } from "react";
 import { cn } from "../../classnames.js";
@@ -272,7 +272,7 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       });
       if (event.type !== "user_input.responded" || event.turnId !== projection.turnId ||
         event.requestId !== requestId || event.itemId !== itemId ||
-        event.payload.response.answers.cloudDispatch?.answers[0] !== value ||
+        UserInputResponseSchema.parse(event.payload.response).answers.cloudDispatch?.answers[0] !== value ||
         (attempt && (attempt.threadId !== event.threadId || attempt.runAttemptId !== event.runAttemptId)))
         throw new Error("Dispatch receipt mismatch");
     } catch {
