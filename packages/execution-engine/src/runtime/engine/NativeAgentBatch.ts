@@ -231,8 +231,9 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     reply = visibleReply(response, receipt);
   } catch (error) {
     if (batch.cloud) batch.cloud.sealed = true;
-    // Parent abort settles the entire journal under the lifecycle writer lock.
-    if (inbox && !parent.aborted) outstanding = await inbox.close();
+    // Only a root abort settles the entire journal. A nested owner's signal
+    // can be cancelled while the root still needs its completion barrier.
+    if (inbox && !batch.signal?.aborted) outstanding = await inbox.close();
     if (fatal) throw error;
     const status = signal.aborted || error instanceof NativeRunCancelledError ? "interrupted" : "failed";
     await batch.observe({ ...child, status, ...undelivered() });
