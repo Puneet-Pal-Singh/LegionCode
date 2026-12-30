@@ -196,6 +196,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private receivedLocalResult = false;
   private childSteps = 0;
   private collectingLastReports = false;
+  private skippedForCollection = 0;
   private get spent() { return this.stepsExecuted + this.childSteps; }
 
   async stopAgents() {
@@ -384,7 +385,7 @@ export class KernelAgenticProvider implements ProviderPort {
           this.execution.hasToolCapacity(1) ? {
             spawn_agents: nestedReviewTool,
             ...(child.nested && child.budget.canDelegateWorkspace &&
-              this.execution.canRequestModel(this.spent + 3) && this.execution.hasToolCapacity(3)
+              this.execution.canRequestModel(this.spent + 3) && this.execution.hasToolCapacity(2)
               ? { spawn_agent: nestedWorkspaceTool } : {}),
           } : {}),
       };
@@ -579,7 +580,7 @@ export class KernelAgenticProvider implements ProviderPort {
         }
       }
     } else tasks = parseAgentTasks(call.input);
-    const steps = Math.min(12, Math.floor((this.options.maxSteps - this.spent - (workspace ? 2 : 1)) / tasks.length));
+    const steps = Math.floor((this.options.maxSteps - this.spent - (workspace ? 2 : 1)) / tasks.length);
     if (steps < (workspace ? 2 : 1) || (workspace && !this.execution.hasToolCapacity(2))) {
       return { error: "Insufficient capacity. Finish the remaining work directly." };
     }
@@ -636,7 +637,7 @@ export class KernelAgenticProvider implements ProviderPort {
       let output: ToolResult["output"];
       if (localTask && nested && channel?.nested && input.signal) {
         const available = Math.min(steps, nested.remaining.steps - 1);
-        if (available < 2 || !this.execution.hasToolCapacity(2) || nested.remaining.output_tokens < 768 || !nested.remaining.delegations || !nested.remaining.tools) {
+        if (available < 2 || !this.execution.hasToolCapacity(1) || nested.remaining.output_tokens < 768 || !nested.remaining.delegations || !nested.remaining.tools) {
           output = { error: "Too little budget for a nested checkout. Finish directly." };
         } else {
           nested.takeDelegation();
@@ -646,8 +647,10 @@ export class KernelAgenticProvider implements ProviderPort {
               local: true, parentDelegationId: channel.nested.parentDelegationId, inbox: [],
               workspace: lease, budget: nested, steps: available, editor: nestedEditor, generation: 1,
               reserve: childReservations(estimate.synthesis, new Map(), allowed),
-              canInspect: count => this.execution.hasToolCapacity(count + 1),
-              admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
+              // Local nested results return through the spawn itself. Only
+              // hosted top-level collection uses a separate wait carrier.
+              canInspect: count => this.execution.hasToolCapacity(count),
+              admit: ids => this.execution.admitBatch(ids) === "admitted",
               countStep: () => {
                 if (!this.execution.canRequestModel(this.spent + 1)) throw new Error("Nested step limit reached");
                 this.childSteps++;
@@ -912,6 +915,11 @@ export class KernelAgenticProvider implements ProviderPort {
       const reserved = this.localWaits.length + (this.agents?.pending ? 1 : 0);
       if (reserved && (!this.execution.canRequestModel(this.spent + 1) ||
           !this.execution.hasToolCapacity(reserved + toolCalls.length))) {
+        // The host will issue collection calls below. Never let synthesis
+        // mistake the model's replaced batch for work that actually ran.
+        if (toolCalls.length && !(toolCalls.length === 1 && toolCalls[0]?.toolName === "wait_agent")) {
+          this.skippedForCollection += toolCalls.length;
+        }
         toolCalls = [];
       }
       let assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
@@ -1247,7 +1255,10 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private reportGuidance() {
-    return this.collectionGuidance() + this.edits.reviewGuidance();
+    const skipped = this.skippedForCollection
+      ? "\nThe runtime skipped " + this.skippedForCollection + " proposed tool calls to reserve worker collection and final synthesis. Those calls did not run. Disclose this limit and any unfinished work."
+      : "";
+    return this.collectionGuidance() + this.edits.reviewGuidance() + skipped;
   }
 
   private collectionGuidance() {

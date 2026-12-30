@@ -1,3 +1,4 @@
+import { accountForWorkers, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
 import { workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
@@ -222,7 +223,8 @@ async function runInspection(workers: HostedNestedWorkers,
       tools: final ? undefined : canDelegate ? {
         ...tools, spawn_agents: nestedReviewTool, ...(canSpawn ? { spawn_agent: hostedSpawn } : {}),
       } : tools,
-      system: instructions + (final ? "" : workerMessageGuidance) + (final ? " Finish now with the evidence available. No tools remain."
+      system: instructions + " " + accountForWorkers +
+        (canDelegate ? " " + workerAssignmentGuidance : "") + (final ? "" : workerMessageGuidance) + (final ? " Finish now with the evidence available. No tools remain."
         : canSpawn ? " Only for an explicitly authorized nested assignment, use spawn_agent alone for independent file access. Pass on scope, rules and acceptance criteria. spawn_agents can only review supplied evidence."
         : ""),
     };
