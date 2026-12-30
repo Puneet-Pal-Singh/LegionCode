@@ -1,8 +1,12 @@
 import { spawn } from "node:child_process";
-import { userInfo } from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import type { LocalNativeRuntimeOptions } from "@legioncode/app-server/local-native-runtime";
 import type { HarnessNextSelection } from "@repo/platform-protocol";
+import { runCodexReview } from "./device-codex-review";
+import { runOpenCodeReview } from "./device-opencode-review";
+import { bundledAgentPath } from "./local-harness-turns";
 import { agentBinary, readDeviceProfile } from "./device-profile";
 import { resolveLocalAgent } from "./local-agent-executable";
 
@@ -41,7 +45,7 @@ function finalAnswer(harness: HarnessNextSelection["harness"], stdout: string) {
 // Prompt text travels on stdin only. Neither provider keys nor the parent's
 // environment, transcript, or Cloud assignment are handed to a CLI.
 export function deviceChatRunner(root: string): NonNullable<LocalNativeRuntimeOptions["runDeviceChat"]> {
-  return async (route, prompt, binding, signal) => {
+  return async (route, prompt, binding, signal, purpose) => {
     const { harness } = route;
     const { homedir, username } = userInfo();
     const expand = (name: string) => name.startsWith("~/") ? join(homedir, name.slice(2)) : name;
@@ -54,6 +58,20 @@ export function deviceChatRunner(root: string): NonNullable<LocalNativeRuntimeOp
     if (!agent) throw new Error("Agent unavailable");
     const env: NodeJS.ProcessEnv = { HOME: homedir, USER: username, LOGNAME: username, PATH: agent.path,
       LANG: "en_US.UTF-8", TMPDIR: process.env.TMPDIR, NO_COLOR: "1", CODEX_HOME: agent.codexHome };
+    if (purpose === "patch-review") {
+      binding.assertCurrent();
+      signal.throwIfAborted();
+      const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
+      try {
+        if (harness === "codex")
+          return await runCodexReview(agent.executable, scratch, env, route.modelId, prompt, signal);
+        if (harness === "opencode")
+          return await runOpenCodeReview(bundledAgentPath("opencode"), scratch, env, route.modelId, prompt, signal);
+        throw new Error("Unsupported patch reviewer");
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    }
     const args = command(route, env);
     binding.assertCurrent();
     signal.throwIfAborted();

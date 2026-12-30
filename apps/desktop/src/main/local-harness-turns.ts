@@ -16,6 +16,10 @@ const binaries = {
   claude: "@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
 } as const;
 
+export function bundledAgentPath(harness: keyof typeof binaries) {
+  return createRequire(import.meta.url).resolve(binaries[harness]).replace("/app.asar/", "/app.asar.unpacked/");
+}
+
 /** Utility process only. Agent selection never accepts an executable, provider URL,
  * environment or key from the renderer. The native writer gate also applies to reviews. */
 export function createDesktopHarnessTurns(
@@ -34,11 +38,10 @@ export function createDesktopHarnessTurns(
       });
       return composition.turnService;
     }
-    const loader = createRequire(import.meta.url);
     composition.bootstrap(localAgentRuntime({
       storageDirectory: owners.storageDirectory,
       git: support.git,
-      executable: harness => loader.resolve(binaries[harness]).replace("/app.asar/", "/app.asar.unpacked/"),
+      executable: bundledAgentPath,
       capture: provider => credentials.captureRuntimeCredentialReference(ProviderIdSchema.parse(provider)),
       async acquire(reference, signal) {
         const credential = await credentials.acquireRuntimeCredential(reference, signal);
