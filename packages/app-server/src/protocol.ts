@@ -420,6 +420,7 @@ export const LocalTurnStartParamsSchema = z.object({
   harnessSelection: HarnessAdmissionSelectionSchema.optional(),
   reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
   contextAction: LocalTurnConfigurationSchema.shape.contextAction,
+  personalSkills: LocalTurnConfigurationSchema.shape.personalSkills,
   mcpTools: LocalTurnConfigurationSchema.shape.mcpTools,
   expectedSelection: z.object({
     providerId: ProviderIdSchema,

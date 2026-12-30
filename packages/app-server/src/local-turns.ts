@@ -342,7 +342,7 @@ export class LocalTurnService {
     if (!runtime?.runDeviceChat || !isDeviceChat(route) ||
         params.expectedSelection?.providerId !== route.harness || params.expectedSelection.modelId !== route.modelId ||
         params.mode !== "plan" || params.productMode !== "ask_always" || params.contextAction || params.images?.length ||
-        params.queuedSource || params.mcpTools || params.reasoningEffort ||
+        params.queuedSource || params.personalSkills || params.mcpTools || params.reasoningEffort ||
         (!report && (thread.parentThreadId ? assignment : !assignment))) throw localHarnessExecutionUnavailable();
 
     const binding = await this.options.workspaces.bindForExecution(params.workspaceId);
@@ -389,6 +389,7 @@ export class LocalTurnService {
       mode: params.mode,
       productMode: params.productMode,
       ...(params.contextAction ? { contextAction: params.contextAction } : {}),
+      ...(params.personalSkills ? { personalSkills: params.personalSkills } : {}),
       ...(params.mcpTools !== undefined ? { mcpTools: params.mcpTools } : {}),
       ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
     });
@@ -748,7 +749,7 @@ function validateSavedAdmission(
 ): TurnAdmission {
   const configuration = LocalTurnConfigurationSchema.parse({
     mode: params.mode, productMode: params.productMode, reasoningEffort: params.reasoningEffort,
-    mcpTools: params.mcpTools, contextAction: params.contextAction,
+    personalSkills: params.personalSkills, mcpTools: params.mcpTools, contextAction: params.contextAction,
   });
   const saved = admission.userMessage.type === "user_message"
     ? admission.userMessage.content.configuration
@@ -761,6 +762,7 @@ function validateSavedAdmission(
     admission.userMessage.content.text !== params.prompt ||
     admission.userMessage.content.imageFingerprint !== imageFingerprint ||
     savedConfiguration?.contextAction !== configuration.contextAction ||
+    !isDeepStrictEqual(savedConfiguration?.personalSkills, configuration.personalSkills) ||
     !isDeepStrictEqual(savedConfiguration?.mcpTools, configuration.mcpTools) ||
     (params.harnessSelection !== undefined &&
       !isDeepStrictEqual(admission.run.harnessSelection, params.harnessSelection)) ||
