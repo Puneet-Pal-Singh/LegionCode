@@ -400,13 +400,6 @@ export class CodexDriver implements HarnessDriver {
         });
         return;
       }
-      if (method === "turn/started") {
-        // Root turn admission belongs to the turn/start response.
-        enqueue(raw, async () => {
-          if (session) await delegations.observeStart(raw, session.externalSessionId);
-        });
-        return;
-      }
       if (method === "serverRequest/resolved") {
         enqueue(raw, async () => {
           const { threadId, requestId } = parseCodexRequestResolution(raw);
@@ -442,7 +435,14 @@ export class CodexDriver implements HarnessDriver {
             threadId: z.string(),
             turn: z.object({ id: z.string(), status: z.literal("inProgress") }),
           }).parse(raw);
-          if (event.threadId !== session?.externalSessionId || event.turn.id !== externalTurnId)
+          if (!session) throw new Error("Codex start has no active session");
+          if (event.threadId !== session.externalSessionId) {
+            await delegations.observeStart(raw, session.externalSessionId);
+            return;
+          }
+          // Only the turn/start response binds the root. Stop must wait for
+          // this matching notification before dispatching turn/interrupt.
+          if (event.turn.id !== externalTurnId)
             throw new Error("Codex start identity mismatch");
           markStarted();
         });
