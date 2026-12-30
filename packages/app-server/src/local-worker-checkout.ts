@@ -136,6 +136,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     await capture(binding, source, storage, policy, lifetime);
     await assertCurrent();
     const shell = enableShell ? await openWorkerShell(storage, assertCurrent, lifetime) : undefined;
+    const retired = new WeakSet<Permits>();
     let currentPolicy = policy;
     let generation = new AbortController();
     await assertCurrent();
@@ -169,14 +170,17 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       },
       reader(permits) {
         if (currentPolicy !== permits) {
+          if (retired.has(permits)) unavailable();
+          retired.add(currentPolicy);
           generation.abort();
           generation = new AbortController();
           currentPolicy = permits;
         }
+        const bound = generation.signal;
         const privateFiles = bind(permits);
         return {
-          readFile: ({ path, signal }) => run(signal, active => read(privateFiles, path, active)),
-          listDirectory: ({ path, cursor, limit, signal }) => run(signal, async active => {
+          readFile: ({ path, signal }) => run(AbortSignal.any([signal, bound]), active => read(privateFiles, path, active)),
+          listDirectory: ({ path, cursor, limit, signal }) => run(AbortSignal.any([signal, bound]), async active => {
             if (!storage.contains(path, true)) unavailable();
             await storage.check(path, true);
             const page = await privateFiles.listDirectory({ path, cursor, limit, signal: active });
@@ -192,7 +196,8 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
         if (!parsed.success) unavailable();
         const { path, oldText, newText } = parsed.data;
         if (oldText === newText || Buffer.from(newText).toString() !== newText) unavailable();
-        await run(signal, async active => {
+        if (permits !== currentPolicy) unavailable();
+        await run(AbortSignal.any([signal, generation.signal]), async active => {
           const { content } = await read(bind(permits), path, active);
           if (content.indexOf(oldText) < 0 || content.indexOf(oldText) !== content.lastIndexOf(oldText)) unavailable();
           const next = replaceExactText(content, parsed.data, { maxOutputBytes: childSourceByteLimit });
