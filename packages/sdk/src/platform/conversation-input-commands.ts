@@ -23,7 +23,7 @@ type InputClient = Pick<
 
 /** Translate shared composer modes at the existing thread-input protocol boundary. */
 export function createChatThreadInputConfiguration(input: Pick<ChatRequestBody,
-  "mode" | "providerId" | "modelId" | "productMode" | "reasoningEffort" | "harnessId"
+  "mode" | "providerId" | "modelId" | "productMode" | "reasoningEffort" | "proactiveDelegation" | "harnessId"
 >): ThreadInputConfiguration {
   return ThreadInputConfigurationSchema.parse({
     ...input,
