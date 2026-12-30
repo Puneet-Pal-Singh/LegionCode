@@ -33,18 +33,20 @@ function reviewer(text: string): ReviewRequest | undefined {
 // Check context before separating coordinated commands. A conditional,
 // prohibition or quoted example must never become a standalone instruction.
 export function requestedReviews(input: string): ReviewRequest[] {
-  const draft = input.split(/\r?\n\r?\nBrowser annotation\r?\n/, 1)[0]!
+  const draft = input
     .normalize("NFKC").replace(/\r\n?/g, "\n").toLowerCase();
   // Do this before splitting sentences. A quoted or conditional assignment
   // on a later line must never escape the context that qualified it.
   if (/[\p{Cf}"“”‘\x60?]|(?:^|\s)'|^\s*(?:>|~~~)|^ {4}/mu.test(draft) ||
-      /\b(?:examples?|sample|hypothetically|pretend|suppose|imagine|quote[ds]?|prompt|unless|if|provided|assuming|when|once|until|maybe|perhaps|would|could|might|should|instead|e\.g)\b/.test(draft) ||
-      /\b(?:do\s+not|not|never|don['’]t|cannot|can['’]t|avoid|without|skip|cancel|stop|disable|refrain|revoke|withdraw|disregard|hold off|wait|scratch that|forget that|ignore that|on second thought|never\s*mind|only if)\b/.test(draft) ||
-      /\bno\s+(?:(?:more|the|any|other|external|parallel|independent|further|code|additional|automated) +)*(?:requests?|sharing|delegation|reviews?|reviewers?|codex|claude|luna|open\s*code|deepseek|subagents?)\b/.test(draft))
+      /\b(?:examples?|sample|hypothetically|browser annotation|pretend|suppose|imagine|quote[ds]?|prompt|unless|if|provided|assuming|when|once|until|maybe|perhaps|would|could|might|should|instead|e\.g)\b/.test(draft) ||
+      /\b(?:do\s+not|not|never|don['’]t|cannot|can['’]t|avoid|without|skip|cancel|stop|disable|refrain|revoke|withdraw|disregard|hold\s+off|wait|scratch\s+that|forget\s+that|ignore\s+that|on\s+second\s+thought|rescind|cancelled|revoked|decline|postpone|delay|stand\s+down|keep\s+(?:it|this|the patch)\s+(?:local|private)|never\s*mind|only if)\b/.test(draft) ||
+      /\bno(?:[.!]|\s*$)|\bno\s+(?:(?:more|the|any|other|external|parallel|independent|further|code|additional|automated) +)*(?:requests?|sharing|delegation|reviews?|reviewers?|codex|claude|luna|open\s*code|deepseek|subagents?)\b/.test(draft))
     return [];
 
   const requests: ReviewRequest[] = [];
-  for (const sentence of draft.split(/[.!;]+(?=\s|$)|\n/)) {
+  const assignments = draft.replace(/\b(then|ask|have|and|with|using|by|from|to) *\n+(?=[a-z])/g, "$1 ")
+    .replace(/\n+(?=(?:and |to review|in parallel|independently))/g, " ");
+  for (const sentence of assignments.split(/[.!;]+(?=\s|$)|\n/)) {
     const line = sentence.trim().replace(/\s+/g, " ")
       .replace(/^after (?:building|implementing|creating|writing|updating|fixing) [^,]+, /, "");
     if (/["“”‘\x60]|(?:^|\s)'|\?|\b(?:never|not|no|don['’]t|without|instead|unless|if|maybe|when|would|could|might|should|prompt)\b/.test(line)) continue;
@@ -52,7 +54,7 @@ export function requestedReviews(input: string): ReviewRequest[] {
     // In "use Codex to implement then Claude and OpenCode to review",
     // the second clause inherits the verb, never the implementation target.
     const coordinated = line.replace(
-      /^((?:(?:please|then|also) )*(?:(?:use|ask|have|let) (?:codex|claude(?: code)?|opencode|byok)(?: [a-z0-9._/-]+){0,5} (?:to )?)?(?:build|implement|fix|update|write|create)\b[^,]*?),? then (?=(?:claude|open ?code|codex)\b.+? (?:to )?(?:independently )?review\b)/,
+      /^((?:(?:please|then|also) )*(?:(?:use|ask|have|let) (?:codex|claude(?: code)?|opencode|byok)(?: [a-z0-9._/-]+){0,5} (?:to )?)?(?:build|implement|fix|update|write|create)\b[^,]*?),? then (?=(?:claude|open ?code|codex|luna|deepseek)\b.*? (?:to )?(?:independently )?review\b)/,
       "$1 then ask ",
     );
     for (const clause of coordinated.split(/(?:, ?(?:and )?| (?:and|then) )(?=(?:(?:then|please|also) )*(?:ask|have|review|use|let|get|request|obtain) )/)) {
