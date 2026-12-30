@@ -45,14 +45,14 @@ function matchesHello(record: Buffer, host: string): boolean {
 }
 
 export async function openProviderEgress(
-  harness: "codex" | "opencode" | "claude",
+  route: "codex" | "opencode" | "claude" | "zen",
 ) {
-  const hosts =
-    harness === "claude"
-      ? ["api.anthropic.com"]
-      : harness === "opencode"
-        ? ["api.openai.com", "opencode.ai"]
-        : ["api.openai.com"];
+  const hosts = {
+    claude: ["api.anthropic.com"],
+    codex: ["api.openai.com"],
+    opencode: ["api.openai.com", "opencode.ai"],
+    zen: ["opencode.ai"],
+  }[route];
   const password = randomBytes(32).toString("hex");
   const authorization =
     "Basic " + Buffer.from("local:" + password).toString("base64");

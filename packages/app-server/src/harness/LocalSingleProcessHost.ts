@@ -199,7 +199,10 @@ export async function bindSingleProcessHost<P extends LocalProcess>(
         const env = await launchEnvironment(scope, spec, probing, deps);
         binary ??= await pinLaunch(scope, spec.executable, deps);
         requireLaunch(!probe || binary.path === spec.executable);
-        if (!probing) egress = await openProviderEgress(scope.harness);
+        if (!probing) {
+          requireLaunch(!scope.publicZen || (scope.harness === "opencode" && !scope.writable));
+          egress = await openProviderEgress(scope.publicZen ? "zen" : scope.harness);
+        }
         await scope.check();
         await binary.assertCurrent();
         requireLaunch(!fenced);

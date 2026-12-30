@@ -611,7 +611,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
             await agent.assertCurrent();
             boundary = await createLocalSingleProcessHost({
               harness, workspaceRoot: grant.path, instanceDirectory, journalDirectory,
-              writable, executable: binary.path,
+              writable, executable: binary.path, publicZen: connectionId === publicZenConnection,
             });
             return { ...env, instanceDirectory, journalDirectory, launchPolicy: boundary.launchPolicy };
           },
