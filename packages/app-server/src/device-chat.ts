@@ -115,12 +115,18 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
 // Device chats have at most two questions and one bounded answer. A lost
 // process cannot resume a CLI or resend either assignment.
 export async function recoverDeviceChat(admission: TurnAdmission, sink: Events) {
-  const { events, nextSequence } = await sink.replay({ turnId: admission.turn.id, afterSequence: null, limit: 128 });
+  const { events, nextSequence } = await sink.replay({
+    turnId: admission.turn.id, afterSequence: null, limit: 128, endAtTail: true,
+  });
   if (events.some(event => event.turnId !== admission.turn.id || event.threadId !== admission.run.threadId ||
-      event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId) ||
+      event.runAttemptId !== admission.runAttemptId || event.producer.kind !== "runtime_kernel" ||
+      event.producer.id !== admission.run.workerId) ||
       nextSequence !== null) return "unsupported" as const;
   if (events.some(event => ["turn.failed", "turn.interrupted", "turn.completed"].includes(event.type)))
     return "already_terminal" as const;
+  // The process-loss reducer cannot take ownership of a native input request.
+  if (events.some(event => event.type === "item.started" && event.payload.kind === "user_input_request"))
+    return "unsupported" as const;
   const source = options(admission, sink);
   const failure = { code: "worker_unavailable" as const, retryable: false, correlationId: null,
     details: {}, message: "Desktop closed before this local chat finished." };
