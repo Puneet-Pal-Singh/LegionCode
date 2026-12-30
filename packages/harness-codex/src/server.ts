@@ -18,3 +18,4 @@ export {
   codexAccountIdentityFingerprint,
 } from "./server/CodexUsageReader.js";
 export { runCodexReview } from "./server/DevicePatchReview.js";
+export { runCodexSynthesis, type CodexSynthesisInput } from "./server/CodexSynthesis.js";
