@@ -1,4 +1,4 @@
-import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
+import { cloudReviewReceipt, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
 import { normalizeUserInputResponse, UserInputResponseSchema, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle, MessageCircleQuestion, Pencil, Square } from "lucide-react";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -305,14 +305,14 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
   </div>;
   if (!reviewing && existing?.length) return <div className={REQUEST_PANEL}>
     <p>This proposal already has a Cloud request. Review its status in Recents.</p>
-    <button type="button" onClick={() => void answer("Existing requests. Check admission separately. " +
-      existing.map(s => s.id).join(", "))}>Return existing requests to this chat</button>
+    <button type="button" onClick={() => void answer(cloudReviewReceipt(assignments,
+      existing.flatMap(s => s.dispatch ? [{ sessionId: s.id, dispatch: s.dispatch }] : [])))}>
+      Return existing requests to this chat
+    </button>
   </div>;
   return <DispatchReview host={host} review={{ key: requestId, original: "", count: assignments.length === 2 ? 2 : 1,
     assignments, proposal: { turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId } }}
-    onDispatch={() => setReviewing(true)} canSend={canRespond} close={(ids, uncertain) => {
-      if (!uncertain.length) return decline();
-      void answer((ids.length ? "Admitted workers " + ids.join(", ") + ". " : "") +
-        "Unconfirmed requests " + uncertain.join(", ") + ". Check Recents before retrying. Do not start additional work.");
-    }} accepted={ids => void answer("Admitted workers " + ids.join(", "))} />;
+    onDispatch={() => setReviewing(true)} canSend={canRespond}
+    close={receipt => receipt ? void answer(receipt) : decline()}
+    accepted={receipt => void answer(receipt)} />;
 }

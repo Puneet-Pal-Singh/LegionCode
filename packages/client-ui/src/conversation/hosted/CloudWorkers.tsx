@@ -3,7 +3,7 @@ import { Cloud, GitBranch, LoaderCircle, Plus, X } from "lucide-react";
 import { ICON_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
 import { HandoffHistory } from "../../harness/handoffHistory.js";
 import { safeChatText } from "./chatExchange.js";
-import { cloudDestination, prepareAgentHandoff } from "@legioncode/sdk";
+import { cloudDestination, cloudReviewReceipt, prepareAgentHandoff } from "@legioncode/sdk";
 import type { HostedWorkspaceConfiguration } from "@repo/platform-protocol";
 import { cloudRequest } from "./cloudIntent.js";
 import { rememberCloudBatch } from "./cloudSupervision.js";
@@ -151,7 +151,7 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
 
 export function DispatchReview({ host, review, close, accepted, canSend, onDispatch }: {
   onDispatch?: () => void;
-  host: CloudHost; review: Review; close: (accepted: string[], uncertain: string[]) => void; accepted: (ids: string[]) => void; canSend?: () => boolean;
+  host: CloudHost; review: Review; close: (receipt?: string) => void; accepted: (receipt: string) => void; canSend?: () => boolean;
 }) {
   const [open, setOpen] = useState(!review.proposal);
   const [followUp, setFollowUp] = useState(!review.proposal);
@@ -174,7 +174,11 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const [pending, setPending] = useState<CloudJob[]>();
+  // Retain the original slots across retries of only the unconfirmed jobs.
+  const batch = useRef<CloudJob[]>([]);
   const launched = useRef(new Set<string>());
+  const receipt = () => cloudReviewReceipt(review.assignments ?? tasks, batch.current,
+    { tasks, admitted: launched.current });
   const locked = useRef(false);
   const mounted = useRef(false);
   const { client, workspaceId } = host;
@@ -208,12 +212,13 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
         throw new Error("Remove credentials from the selected Cloud assignments.");
       const proposal = review.proposal && { ...review.proposal, routes };
       const jobs = pending ?? planWorkers({ ...host, cloudRole: review.cloudRole }, project, tasks, proposal);
+      if (!pending) batch.current = jobs;
       onDispatch?.();
       if (!pending && followUp) rememberCloudBatch(host, jobs);
       setPending(jobs);
       const { failed, message } = await deliver(host, jobs, () => mounted.current && (!canSend || canSend()), launched.current);
       if (!mounted.current) return;
-      if (!failed.length) return accepted([...launched.current]);
+      if (!failed.length) return accepted(receipt());
       setPending(failed);
       setError(message);
     } catch (cause) {
@@ -226,12 +231,12 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
   const dismiss = () => {
     if (locked.current) return;
     if (review.proposal && !pending) return setOpen(false);
-    close([...launched.current], pending?.map(job => job.sessionId) ?? []);
+    close(pending && review.proposal ? receipt() : undefined);
   };
   if (!open) return <div className="mb-2 flex flex-wrap items-center gap-2 px-2 text-sm text-zinc-200">
     <Cloud size={16} aria-hidden="true" />
     <span className="mr-auto">Delegate to {tasks.length === 1 ? "a Cloud worker" : "two Cloud workers"}?</span>
-    <button type="button" className={SECONDARY_BUTTON} onClick={() => close([], [])}>Decline</button>
+    <button type="button" className={SECONDARY_BUTTON} onClick={() => close()}>Decline</button>
     <button type="button" className={PRIMARY_BUTTON} onClick={() => setOpen(true)}>Review</button>
   </div>;
   return <dialog ref={dialog} aria-labelledby={title}
