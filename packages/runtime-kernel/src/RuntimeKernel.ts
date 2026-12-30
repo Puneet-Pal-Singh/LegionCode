@@ -988,6 +988,18 @@ export class RuntimeKernel {
           } });
           continue;
         }
+        const reviewControl = step.content.toolName === "orchestrator_capabilities" ||
+          step.content.toolName === "delegate_task";
+        if (reviewControl) {
+          if (!this.dependencies.reviewSettledPatch || !prepared.artifacts)
+            throw new RuntimeKernelError("tool_policy_denied", "No saved-patch review on this attempt.");
+          // Record the actual tool invocation separately from provider execution.
+          // Only the validated receipt identifies the approved route. Do not
+          // persist raw arguments supplied by a model that may be rejected.
+          await prepared.lifecycle.startToolCall(
+            step.itemId, step.content.toolCallId, step.content.toolName, {}, step.content.callBatchId,
+          );
+        }
         const output = await provider.spawnAgents(providerInput, step.content, event => {
           const payload = ObservedDelegationSchema.parse(event);
           const read = payload.inspection;
@@ -1006,6 +1018,7 @@ export class RuntimeKernel {
           return prepared.lifecycle.recordObservedDelegation(payload);
         });
         prepared.executionSignal.throwIfAborted();
+        if (reviewControl) await prepared.lifecycle.completeToolCall(step.content.toolCallId, output);
         toolResults.push({ toolCallId: step.content.toolCallId, output });
         continue;
       }

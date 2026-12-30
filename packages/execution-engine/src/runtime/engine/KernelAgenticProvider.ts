@@ -298,7 +298,11 @@ export class KernelAgenticProvider implements ProviderPort {
     this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
-    this.chat = chatAccess(taskContext.activeTask, options.input.mode === "build", options.localChildren);
+    // A named patch reviewer is never an instruction to launch top-level
+    // local and cloud chats, even if the draft also mentions parallel work.
+    this.chat = options.patchReview
+      ? { tools: {}, text: "" }
+      : chatAccess(taskContext.activeTask, options.input.mode === "build", options.localChildren);
     this.requiresMutation = false;
   }
 
