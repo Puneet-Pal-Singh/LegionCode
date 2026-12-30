@@ -8,11 +8,16 @@ export function useWorkerReplies(agent: Subagent) {
   const reader = useWorkerReplyReader();
   const { turnId, attemptId, delegationId, report } = agent;
   const { completedTasks, childTurnId, status, attemptEnded, provider, replies } = report;
-  const ids = completedTasks?.map(task => task.childTurnId) ?? [];
-  if (status === "completed" && childTurnId && !replies.some(reply => reply.childTurnId === childTurnId)) {
-    ids.push(childTurnId);
+  // Replay retains up to 16 completed assignments in addition to the current one.
+  const ids = new Set(completedTasks?.map(task => task.childTurnId));
+  if (childTurnId) {
+    ids.delete(childTurnId);
+    if (status === "completed") ids.add(childTurnId);
   }
-  const generations = JSON.stringify(ids.slice(-16));
+  for (const reply of replies) {
+    if (reply.childTurnId) ids.delete(reply.childTurnId);
+  }
+  const generations = JSON.stringify([...ids].slice(-17));
   const [revision, refresh] = useState(0);
   // Reconcile the last read at parent settlement
   // even if that first read is still in flight. Replay object churn is irrelevant.
@@ -27,13 +32,20 @@ export function useWorkerReplies(agent: Subagent) {
     const { signal } = controller;
     async function load(target: NonNullable<typeof query>) {
       const childTurnIds = z.array(z.string()).parse(JSON.parse(target.generations));
-      const response = await target.reader.readWorkerReplies({
+      const scope = {
         turnId: TurnIdSchema.parse(target.turnId),
         runAttemptId: RunAttemptIdSchema.parse(target.attemptId),
         delegationId: DelegationIdSchema.parse(target.delegationId),
-        childTurnIds,
-      }, signal);
-      const texts = new Map(response.replies.map(r => [r.childTurnId, r.text]));
+      };
+      const texts = new Map<string, string>();
+      // The endpoint accepts at most 16 unique generations per read.
+      for (let start = 0; start < childTurnIds.length; start += 16) {
+        signal.throwIfAborted();
+        const page = await target.reader.readWorkerReplies({
+          ...scope, childTurnIds: childTurnIds.slice(start, start + 16),
+        }, signal);
+        for (const reply of page.replies) texts.set(reply.childTurnId, reply.text);
+      }
       if (!signal.aborted) setResult({ query, texts,
         issue: texts.size < childTurnIds.length ? "A worker reply is unavailable." : undefined });
     }

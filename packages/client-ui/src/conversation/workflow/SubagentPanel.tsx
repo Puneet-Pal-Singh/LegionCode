@@ -125,7 +125,7 @@ function Report({ report, replies, nested, current = false, turn }: {
 }
 
 function PrivateReply({ text }: { text: string }) {
-  return <article className="mb-4">
+  return <article className="mb-4 last:mb-0">
     <p className="whitespace-pre-wrap">{text}</p>
     <MessageActions content={text} isUser={false} />
   </article>;
@@ -137,8 +137,14 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
   const answer = report.childTurnId && saved?.get(report.childTurnId);
   const current = report.replies.filter(reply => reply.childTurnId === report.childTurnId);
   const earlier = report.replies.filter(reply => reply.childTurnId !== report.childTurnId);
-  const previousTurns = new Set([...(earlier.some(reply => !reply.childTurnId) ? [undefined] : []),
-    ...(report.retiredChildTurnIds?.slice(-32) ?? []), ...(report.unsuccessfulTasks ?? []).map(item => item.childTurnId), ...earlier.map(reply => reply.childTurnId)]);
+  const previousTurns = new Set<string | undefined>([
+    ...(earlier.some(reply => !reply.childTurnId) ? [undefined] : []),
+    ...(report.retiredChildTurnIds?.slice(-32) ?? []),
+    ...(report.completedTasks ?? []).map(item => item.childTurnId),
+    ...(report.unsuccessfulTasks ?? []).map(item => item.childTurnId),
+    ...earlier.map(reply => reply.childTurnId),
+  ]);
+  previousTurns.delete(report.childTurnId);
   const container = useRef<HTMLDivElement>(null);
   const follow = useRef(report.status === "working");
   useLayoutEffect(() => {
@@ -160,7 +166,7 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
         const completed = report.completedTasks?.find(item => item.childTurnId === turn);
         const text = turn && saved?.get(turn);
         if (!task && !completed && !text && !replies.length) return null;
-        return <div key={turn ?? "unscoped"} className="mb-5">
+        return <div key={JSON.stringify([turn])} className="mb-5">
           {completed && <details className="text-zinc-400">
             <summary className="cursor-pointer">Completed</summary>
             <WorkspaceActivity inspections={completed.inspections} />
@@ -318,7 +324,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         </div>
       </header>
       {host.detail && visible && <div hidden={host !== current} className="min-h-0 flex-1 overflow-auto px-[16px] pb-4 pt-3">{host.detail}</div>}
-      {!current.detail && visible && <Replies key={current.id} agent={current} nested={children} />}
+      {!current.detail && <Replies key={current.id} agent={current} nested={children} />}
       <CloudChildComposer agent={current} />
     </section>
   );
