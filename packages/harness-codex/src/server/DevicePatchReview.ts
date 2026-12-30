@@ -2,10 +2,8 @@ import { spawn } from "node:child_process";
 import { mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import {
-  CodexStdioTransport,
-  initializeCodex,
-} from "@repo/harness-codex/server";
+import { CodexStdioTransport } from "./transport/CodexStdioTransport.js";
+import { initializeCodex } from "./initialize.js";
 import { z } from "zod";
 
 const id = z.string().min(1).max(256);

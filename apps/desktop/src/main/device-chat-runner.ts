@@ -1,11 +1,9 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import type { LocalNativeRuntimeOptions } from "@legioncode/app-server/local-native-runtime";
 import type { HarnessNextSelection } from "@repo/platform-protocol";
-import { runCodexReview } from "./device-codex-review";
-import { runOpenCodeReview } from "./device-opencode-review";
+import { runDevicePatchReview } from "@legioncode/app-server/local-harness";
 import { bundledAgentPath } from "./local-harness-turns";
 import { agentBinary, readDeviceProfile } from "./device-profile";
 import { resolveLocalAgent } from "./local-agent-executable";
@@ -61,16 +59,9 @@ export function deviceChatRunner(root: string): NonNullable<LocalNativeRuntimeOp
     if (purpose === "patch-review") {
       binding.assertCurrent();
       signal.throwIfAborted();
-      const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
-      try {
-        if (harness === "codex")
-          return await runCodexReview(agent.executable, scratch, env, route.modelId, prompt, signal);
-        if (harness === "opencode")
-          return await runOpenCodeReview(bundledAgentPath("opencode"), scratch, env, route.modelId, prompt, signal);
-        throw new Error("Unsupported patch reviewer");
-      } finally {
-        await rm(scratch, { recursive: true, force: true });
-      }
+      if (harness !== "codex" && harness !== "opencode") throw new Error("Unsupported patch reviewer");
+      const executable = harness === "codex" ? agent.executable : bundledAgentPath("opencode");
+      return runDevicePatchReview(harness, executable, env, route.modelId, prompt, signal);
     }
     const args = command(route, env);
     binding.assertCurrent();

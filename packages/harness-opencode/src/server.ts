@@ -1,6 +1,5 @@
 // Explicit Node-only entry. Public/browser capability contracts remain in platform-protocol.
 export { OpenCodeClient, OpenCodeTransportError } from "./server/OpenCodeClient.js";
-export { OpenCodePublicFree } from "./server/OpenCodePublicFree.js";
 export { OpenCodeSession } from "./server/OpenCodeSession.js";
 export {
   createOpenCodeServerPassword,
@@ -20,3 +19,4 @@ export { OpenCodeV2Driver } from "./server/OpenCodeV2Driver.js";
 export type { OpenCodeSelectedApiKeyLease } from "./server/OpenCodeSelectedApiKey.js";
 export { pinOpenCodeExecutable } from "./server/OpenCodeExecutable.js";
 export { OpenCodeServerOwner } from "./server/OpenCodeServerOwner.js";
+export { runOpenCodeReview } from "./server/DevicePatchReview.js";

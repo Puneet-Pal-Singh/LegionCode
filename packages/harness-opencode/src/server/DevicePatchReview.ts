@@ -4,13 +4,10 @@ import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { ProcessSupervisor, type HarnessHost } from "@repo/harness-core/server";
-import {
-  createOpenCodeServerPassword,
-  openCodeServerEnvironment,
-  OpenCodeServerOwner,
-  OpenCodeSession,
-  OpenCodePublicFree,
-} from "@repo/harness-opencode/server";
+import { createOpenCodeServerPassword, openCodeServerEnvironment } from "./OpenCodeAuthentication.js";
+import { OpenCodeServerOwner } from "./OpenCodeServerOwner.js";
+import { OpenCodeSession } from "./OpenCodeSession.js";
+import { OpenCodePublicFree } from "./OpenCodePublicFree.js";
 import { ModelIdSchema } from "@repo/platform-protocol";
 
 const permissions = [{ action: "*", resource: "*", effect: "deny" }] as const;

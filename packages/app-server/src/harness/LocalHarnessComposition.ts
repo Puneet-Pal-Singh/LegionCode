@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { LocalAgentCatalog, type LocalAgentSource } from "./LocalAgentCatalog.js";
@@ -17,9 +18,9 @@ import { publicZenConnection, publicZenGeneration, publicZenProvider } from "./L
 import { localOpenCode } from "./LocalAgentOpenCode.js";
 import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-claude/settings";
 import { resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
-import { CodexDriver, codexRuntime } from "@repo/harness-codex/server";
+import { CodexDriver, codexRuntime, runCodexReview } from "@repo/harness-codex/server";
 import { ClaudeDriver, type ClaudeDriverOptions } from "@repo/harness-claude/server";
-import { OpenCodeV2Driver } from "@repo/harness-opencode/server";
+import { OpenCodeV2Driver, runOpenCodeReview } from "@repo/harness-opencode/server";
 import { RuntimeKernel, type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { HarnessSelectionSchema, type HarnessSelection, type ThreadId } from "@repo/platform-protocol";
@@ -652,4 +653,17 @@ function localAgentDrivers(input: LocalAgentInput): Promise<LocalDrivers> {
         throw new Error("Unsupported local agent");
     }
   });
+}
+
+export async function runDevicePatchReview(
+  harness: "codex" | "opencode", executable: string, env: NodeJS.ProcessEnv,
+  modelId: string, prompt: string, signal: AbortSignal,
+): Promise<string> {
+  const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
+  try {
+    const review = harness === "codex" ? runCodexReview : runOpenCodeReview;
+    return await review(executable, scratch, env, modelId, prompt, signal);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
