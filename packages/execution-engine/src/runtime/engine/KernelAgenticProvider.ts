@@ -4,7 +4,7 @@ import { childReservations } from "./CloudChildLoop.js";
 import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
-import { agentControls, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
+import { agentControls, reviewTools, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, runChild, runNativeAgentBatch } from "./NativeAgentBatch.js";
 import { chatAccess, chatForm } from "../tools/ChatExchange.js";
 import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
@@ -247,6 +247,11 @@ export class KernelAgenticProvider implements ProviderPort {
       cloudChildren?: CloudChildWorkspace;
       attachedSourcesOnly?: boolean;
       childChannel?: LocalChildChannel;
+      patchReview?: {
+        attempt: ProviderCallInput["runAttemptId"];
+        list(): ToolResult["output"];
+        schedule(input: ReturnType<typeof reviewTools.delegate_task.parameters.parse>): ToolResult["output"];
+      };
       childResultInference?: {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
@@ -392,6 +397,11 @@ export class KernelAgenticProvider implements ProviderPort {
       delete tools.subagent_spawn;
       return tools;
     }
+    if (this.options.patchReview) {
+      // Same-provider workers cannot stand in for explicitly named harnesses.
+      delete tools.subagent_spawn;
+      return { ...tools, ...reviewTools };
+    }
     if (this.edits.hasProposals) tools.review_worker_edit = agentControls.review_worker_edit;
     if (this.options.cloudChildren) {
       if (this.agents) Object.assign(tools, agentControls);
@@ -501,6 +511,14 @@ export class KernelAgenticProvider implements ProviderPort {
     call: ToolCallItemContent,
     observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
   ): Promise<ToolResult["output"]> {
+    if (call.toolName === "orchestrator_capabilities" || call.toolName === "delegate_task") {
+      const reviews = this.options.patchReview;
+      if (!reviews || reviews.attempt !== input.runAttemptId)
+        throw new RuntimeKernelError("tool_policy_denied", "No review targets for this attempt.");
+      input.signal?.throwIfAborted();
+      if (call.toolName === "orchestrator_capabilities") return reviews.list();
+      return reviews.schedule(reviewTools.delegate_task.parameters.parse(call.input));
+    }
     if (call.toolName === "review_worker_edit" && this.edits.hasProposals) {
       const { edit } = agentControls.review_worker_edit.parameters.parse(call.input);
       return this.edits.review(edit);
@@ -870,6 +888,9 @@ export class KernelAgenticProvider implements ProviderPort {
         if (call.toolName === "wait_agent" && schedule) {
           return !offered?.wait_agent || toolCalls.length !== 1 || Object.keys(call.args).length > 0;
         }
+        if (call.toolName === "orchestrator_capabilities" || call.toolName === "delegate_task")
+          return !this.options.patchReview || !offered?.[call.toolName] ||
+            !reviewTools[call.toolName].parameters.safeParse(call.args).success;
         if (call.toolName === "spawn_agents" || !isAgentTool(call.toolName)) return false;
         if (!offered?.[call.toolName] || !Object.hasOwn(agentControls, call.toolName)) return true;
         return !agentControls[call.toolName as keyof typeof agentControls].parameters.safeParse(call.args).success;
