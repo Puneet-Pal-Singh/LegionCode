@@ -248,6 +248,7 @@ export async function launchEnvironment(
     checkClaudeArgs(args, deps.requireLaunch);
     return {
       ...base,
+      CLAUDE_CODE_TMPDIR: home,
       ...deps.selectedClaudeEnvironment({
         inherited: base,
         configDirectory: await privatePath(env.CLAUDE_CONFIG_DIR),
