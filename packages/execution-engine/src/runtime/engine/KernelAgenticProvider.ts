@@ -711,6 +711,9 @@ export class KernelAgenticProvider implements ProviderPort {
       await this.recordModelStepStarted(input);
       const finalRecovery = this.recoveryAttempt > 0;
       const channel = this.options.childChannel;
+      for (const content of this.options.cloudChildren?.mailbox.take() ?? []) {
+        this.messages.push({ role: "user", content });
+      }
       const updates = channel?.inbox.splice(0) ?? [];
       if (updates.length) pendingUpdates.push({ count: updates.length, applied: updates[0]!.applied });
       if (channel) {

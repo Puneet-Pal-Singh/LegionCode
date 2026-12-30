@@ -12,7 +12,7 @@ type Worker = {
   controller: AbortController;
   generation: number;
   history: CoreMessage[];
-  inbox: string[];
+  inbox: CloudChildControls["inbox"];
   acceptsMessage?: () => boolean;
   job?: Promise<void>;
   result?: JsonRecord;
@@ -35,7 +35,9 @@ export class NativeAgentSession {
   private readonly shutdown = new AbortController();
   private readonly changed = new Set<() => void>();
 
-  constructor(readonly reserve: CloudChildControls["reserve"], private readonly commands: CloudChildControls["workspace"]) {}
+  constructor(readonly reserve: CloudChildControls["reserve"], private readonly commands: CloudChildControls["workspace"]) {
+    commands.mailbox.onProgress = () => this.wake();
+  }
 
   hasName(name: string) { return Boolean(this.lookup(name)); }
   get hasRoom() { return this.workers.size < MAX_DIRECT_WORKERS; }
@@ -116,6 +118,7 @@ export class NativeAgentSession {
       const deadline = performance.now() + (timeout_ms ?? 30000);
       let timedOut = false;
       while (!valid.some(worker => worker.unread) && valid.some(worker => !worker.result)) {
+        if (this.commands.mailbox.pending) return { results: [], agents: valid.map(describe), progress: true, timed_out: false };
         if (steeringPending()) return { results: [], agents: valid.map(describe), steered: true, timed_out: false };
         const remaining = deadline - performance.now();
         if (remaining <= 0) {
@@ -178,6 +181,7 @@ export class NativeAgentSession {
   }
 
   async stop() {
+    this.commands.mailbox.onProgress = undefined;
     this.shutdown.abort();
     for (const worker of this.workers.values()) {
       if (!worker.result) worker.controller.abort();
