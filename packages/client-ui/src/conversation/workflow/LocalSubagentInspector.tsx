@@ -440,7 +440,7 @@ function ChildTranscript({ client, root, child, inspections, drain, sequenceHint
         </WorkflowRequestsActive.Provider>
       ) : null}
       {assistantText ? (
-        <SubagentReply text={assistantText} at={child.settledAt} />
+        <SubagentReply text={assistantText} />
       ) : null}
       {terminal && terminal.state !== "completed" ? (
         <p role="status">{terminal.content || (terminal.state === "failed_runtime" ? "This subagent failed." : "This subagent was stopped.")}</p>

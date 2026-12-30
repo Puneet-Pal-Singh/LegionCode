@@ -4,7 +4,7 @@ import {
 } from "@legioncode/sdk";
 
 export const WORKFLOW_CADENCE = "min-h-10 py-2 text-[length:var(--lc-text-body)] font-normal leading-6";
-export const WORKFLOW_RAIL = "ml-2 min-w-0 border-l border-zinc-800 pl-4";
+export const WORKFLOW_RAIL = "ml-[8px] min-w-0 border-l border-zinc-800 pl-[16px]";
 
 export function formatTurnDuration(
   startedAt: string | null,
