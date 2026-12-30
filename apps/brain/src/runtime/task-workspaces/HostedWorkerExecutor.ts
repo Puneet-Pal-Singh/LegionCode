@@ -39,6 +39,7 @@ export function hostedWorkerExecutor(
   physical: SecureExecutionWorkspaceScope,
   lifetime: AbortSignal,
   writable: boolean,
+  assertLease: () => Promise<void>,
 ): RuntimeExecutionService {
   if (parent.runId !== physical.runId || parent.workspaceId !== physical.workspaceId ||
       parent.threadId !== physical.threadId || parent.turnId !== physical.turnId ||
@@ -53,6 +54,8 @@ export function hostedWorkerExecutor(
       if (!options?.scope || !sameWorkspaceScope(options.scope, parent) ||
           !permitted(plugin, action, payload, writable) || (plugin === "bash" && verificationRequested)) throw new Error("WORKER_EXECUTION_DENIED");
       if (plugin === "bash") verificationRequested = true;
+      await assertLease();
+      signal.throwIfAborted();
       return service.execute(plugin, action, payload, {
         scope: physical, onOutput: options.onOutput,
         signal,
