@@ -8,10 +8,10 @@ import {
 } from "@repo/platform-protocol";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 
-type Store = Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents">;
+type Store = Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "reviewTasks">;
 
-export function reviewTaskId(parent: TurnAdmission, target: HarnessNextSelection) {
-  return createHash("sha256").update(JSON.stringify([parent.runAttemptId, target.harness])).digest("hex");
+export function reviewTaskId(parent: TurnAdmission, target: HarnessNextSelection, previous?: string) {
+  return createHash("sha256").update(JSON.stringify(previous ? [parent.runAttemptId, target.harness, previous] : [parent.runAttemptId, target.harness])).digest("hex");
 }
 
 // A review is bounded and has no intermediate tool activity. Commit its answer
@@ -33,23 +33,40 @@ async function commitReview(store: Store["lifecycleEvents"], events: readonly Li
 
 /** Runtime-local controls. The admission and result live in the canonical store.
  * Restart reconciliation can settle a lost child, but never resends its patch. */
+const controllers = new WeakMap<Store, Map<TurnId, AbortController>>();
+
+export function interruptReview(store: Store, turn: TurnId) {
+  const controller = controllers.get(store)?.get(turn);
+  if (!controller) return false;
+  controller.abort();
+  return true;
+}
+
 export class ReviewChildren {
-  private readonly active = new Map<TurnId, AbortController>();
+  private readonly active: Map<TurnId, AbortController>;
   constructor(
     private readonly persistence: Store,
     private readonly profileId: TurnAdmission["run"]["permissionProfileId"],
-  ) {}
+  ) {
+    this.active = controllers.get(persistence) ?? new Map<TurnId, AbortController>();
+    controllers.set(persistence, this.active);
+  }
+
+  control(parent: TurnAdmission, harness: string, cancel: boolean) {
+    const entry = this.persistence.reviewTasks.list(parent.run.threadId).find(t =>
+      t.attempt === parent.runAttemptId && t.parent === parent.turn.id && t.target.harness === harness);
+    if (!entry) return "unknown";
+    if (cancel && this.interrupt(entry.child)) return "cancelling";
+    return entry.state;
+  }
 
   interrupt(id: TurnId) {
-    const control = this.active.get(id);
-    if (!control) return false;
-    control.abort();
-    return true;
+    return interruptReview(this.persistence, id);
   }
 
   async open(parent: TurnAdmission, target: HarnessNextSelection, focus: string,
-    controller: AbortController) {
-    const key = reviewTaskId(parent, target);
+    controller: AbortController, patch: string, account: string | null, previous?: string) {
+    const key = reviewTaskId(parent, target, previous);
     const now = new Date().toISOString();
     const thread = ThreadSchema.parse({
       id: "thr_" + key, parentThreadId: parent.run.threadId, userId: parent.run.userId,
@@ -69,9 +86,10 @@ export class ReviewChildren {
       run: { ...base.run, harnessSelection: { ...parent.run.harnessSelection, selection: target } },
       userMessage: { ...base.userMessage, content: { ...base.userMessage.content, reviewSource: parent.turn.id } },
     });
-    const { admission, newlyAdmitted } = await this.persistence.turnAdmissions.admitReviewChild(parent.turn.id, candidate);
+    const { admission, newlyAdmitted } = await this.persistence.turnAdmissions.admitReviewChild(parent.turn.id, candidate, { patch, account, focus, ...(previous ? { previous } : {}) });
     if (!newlyAdmitted) throw new Error("Review already admitted. Refusing to repeat provider delivery.");
     const { run, turn, runAttemptId } = admission;
+    const journal = this.persistence.reviewTasks;
     const store = this.persistence.lifecycleEvents;
     const pending: LifecycleEvent[] = [];
     const owner = new RuntimeLifecycleCoordinator({
@@ -90,12 +108,15 @@ export class ReviewChildren {
       throw error;
     }
     return {
+      dispatch: () => journal.dispatch(turn.id),
+      started: (receipt: string) => journal.started(turn.id, receipt),
       scope: { threadId: run.threadId, turnId: turn.id, runId: run.id, runAttemptId },
-      async finish(outcome: { answer: string } | { failure: string; interrupted: boolean }) {
+      async finish(outcome: { answer: string } | { failure: string; interrupted: boolean; retryable: boolean }) {
         // Claim the terminal decision synchronously. Stop cannot be accepted
         // after this point, including while the SQLite receipt is in flight.
         if (!release()) throw new Error("Review settlement already claimed");
         const cancelled = controller.signal.aborted;
+        if ("failure" in outcome) journal.failure(turn.id, outcome.failure, outcome.retryable);
         if (cancelled || ("interrupted" in outcome && outcome.interrupted)) {
           await owner.interrupt("Review cancelled");
         } else if ("answer" in outcome) {

@@ -1,6 +1,7 @@
 import { LocalFilesystemWorkspaceIdentitySchema } from "./local-workspace-grant.js";
 import { LocalWorkspaceGrantRecords } from "./local-workspace-grants.js";
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
+import { LocalReviewTasks } from "./local-review-tasks.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -117,7 +118,8 @@ export class LocalTurnAdmissions {
 
   /** External reviewers have their own provider identity. Never copy a native
    * credential into their admission or relax the native child graph checks. */
-  admitReviewChild(parentTurnId: TurnAdmission["turn"]["id"], input: TurnAdmission) {
+  admitReviewChild(parentTurnId: TurnAdmission["turn"]["id"], input: TurnAdmission,
+    review: { patch: string; account: string | null; focus: string; previous?: string }) {
     return this.database.transaction(() => {
       const parent = this.getByTurn(parentTurnId);
       const child = TurnAdmissionSchema.parse(input);
@@ -142,7 +144,16 @@ export class LocalTurnAdmissions {
           !isDeepStrictEqual(child.userMessage.content.configuration, { mode: "plan", productMode: "ask_always" }) ||
           child.userMessage.content.reviewSource !== parentTurnId)
         throw new EventStoreError("idempotency_conflict", "Review is outside its parent admission");
-      const key = reviewKey(parent.runAttemptId, route.harness);
+      const journal = new LocalReviewTasks(this.database);
+      const key = reviewKey(parent.runAttemptId, route.harness, review.previous);
+      if (review.previous) {
+        const prior = journal.list(parent.run.threadId).find(t => t.id === review.previous);
+        if (!prior || prior.parent !== parentTurnId || prior.attempt !== parent.runAttemptId ||
+            !isDeepStrictEqual(prior.target, route) || !prior.account || prior.account !== review.account ||
+            prior.patch !== review.patch || prior.focus !== review.focus ||
+            !(prior.state === "completed" && prior.receipt && prior.answer || prior.state === "failed" && prior.retryable))
+          throw new EventStoreError("idempotency_conflict", "Review is not eligible for another attempt");
+      }
       if (child.run.threadId !== "thr_" + key || child.clientRequestId !== "review-" + key)
         throw new EventStoreError("idempotency_conflict", "Review identity changed");
       const previous = this.findRow(child.run.threadId, child.clientRequestId);
@@ -167,8 +178,8 @@ export class LocalTurnAdmissions {
       const update = saved && LifecycleEventSchema.parse(JSON.parse(saved.event_json));
       const diff = update?.type === "turn.diff_updated" && TurnDiffPayloadSchema.safeParse(update.payload.diff);
       if (!event || event.runAttemptId !== parent.runAttemptId || event.threadId !== parent.run.threadId ||
-          event.producer.id !== parent.run.workerId || event.type === "turn.completed" ||
-          event.type === "turn.interrupted" || event.type === "turn.failed" ||
+          event.producer.id !== parent.run.workerId ||
+          Boolean(review.previous) !== ["turn.completed", "turn.interrupted", "turn.failed"].includes(event.type) ||
           !diff || !diff.success || diff.data.turnId !== source.turn.id || !diff.data.patch.trim() ||
           update?.producer.kind !== "runtime_kernel" || update.producer.id !== source.run.workerId ||
           update.runAttemptId !== source.runAttemptId || update.threadId !== source.run.threadId)
@@ -180,7 +191,14 @@ export class LocalTurnAdmissions {
         status: "active", pinnedAt: null, archivedAt: null, activeRunId: null, activeLeafItemId: null,
         createdAt: child.run.createdAt, updatedAt: child.run.createdAt, lastEventSequence: 1,
       });
+      if (createHash("sha256").update(diff.data.patch).digest("hex") !== review.patch)
+        throw new EventStoreError("idempotency_conflict", "Review patch changed");
       this.appendChildThread(thread);
+      journal.insert({
+        ...review, id: key, parent: parentTurnId, attempt: parent.runAttemptId, source: source.turn.id,
+        user: parent.run.userId, thread: parent.run.threadId, workspace: parent.run.workspaceId,
+        target: route, child: child.turn.id, childAttempt: child.runAttemptId, state: "queued",
+      });
       return this.admitWithin(child);
     }).immediate();
   }
@@ -626,8 +644,8 @@ export class LocalTurnAdmissions {
   }
 }
 
-function reviewKey(attempt: TurnAdmission["runAttemptId"], provider: string): string {
-  return createHash("sha256").update(JSON.stringify([attempt, provider])).digest("hex");
+function reviewKey(attempt: TurnAdmission["runAttemptId"], provider: string, previous?: string): string {
+  return createHash("sha256").update(JSON.stringify(previous ? [attempt, provider, previous] : [attempt, provider])).digest("hex");
 }
 
 function nativeSelectionReceiptKey(row: AdmissionRow): string {

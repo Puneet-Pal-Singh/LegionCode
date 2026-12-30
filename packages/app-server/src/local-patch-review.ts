@@ -26,14 +26,16 @@ export async function createLocalPatchReview(
   const controls = await Promise.all(targets.map(async target => {
     const controller = new AbortController();
     const taskId = reviewTaskId(admission, target);
+    let account: string | undefined;
     let launch: RunPatchReview;
     try {
       const expectedAccount = await run(target, "", binding, signal, { expectedAccount: null });
+      account = JSON.stringify([expectedAccount, binding.workspace.grantedAt, binding.metadataIdentity]);
       launch = (prompt, active, started) => run(target, prompt, binding, active, { expectedAccount }, started);
     } catch (error) {
       launch = async () => { throw error; };
     }
-    return { target, taskId, controller, run: launch };
+    return { target, taskId, controller, run: launch, ...(account ? { account } : {}) };
   }));
   let dispatched = false;
   function assertPending() {
@@ -57,9 +59,12 @@ export async function createLocalPatchReview(
       return { reviewers: controls.map(describe) };
     },
     control(action, taskId): ReturnType<Tools["control"]> {
-      assertPending();
+      signal.throwIfAborted();
+      binding.assertCurrent();
       const task = controls.find(entry => entry.taskId === taskId);
       if (!task) return { status: "unknown" };
+      if (dispatched) return { ...describe(task),
+        status: children.control(admission, task.target.harness, action === "task_cancel") };
       if (action === "task_cancel") task.controller.abort();
       return describe(task);
     },

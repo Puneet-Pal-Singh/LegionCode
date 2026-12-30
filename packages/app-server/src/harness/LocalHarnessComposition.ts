@@ -736,10 +736,20 @@ export async function runClaudePatchReview(
 ): Promise<string> {
   const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
   try {
-    return await runClaudeReview(executable, scratch, apiKey, modelId, prompt, signal, onStarted);
+    const binary = await verifyBinary("claude", executable);
+    const answer = await runClaudeReview(binary.path, scratch, apiKey, modelId, prompt, signal, onStarted);
+    await binary.assertCurrent();
+    return answer;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+}
+
+export async function verifiedCodexCatalog<T>(executable: string, read: (path: string) => Promise<T>) {
+  const binary = await verifyBinary("codex", executable);
+  const catalog = await read(binary.path);
+  await binary.assertCurrent();
+  return catalog;
 }
 
 export async function codexPatchReview(
@@ -749,7 +759,10 @@ export async function codexPatchReview(
 ): Promise<string> {
   const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
   try {
-    return await runCodexReview(executable, scratch, env, modelId, prompt, signal, expectedAccount, onStarted);
+    const binary = await verifyBinary("codex", executable);
+    const answer = await runCodexReview(binary.path, scratch, env, modelId, prompt, signal, expectedAccount, onStarted);
+    await binary.assertCurrent();
+    return answer;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
