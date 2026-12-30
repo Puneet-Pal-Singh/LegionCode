@@ -8,6 +8,7 @@ import type {
   TurnId,
   WorkspaceId,
 } from "@repo/platform-protocol";
+import { buildHostedWorkerSettlement, type ReadWorkerResults } from "./HostedWorkerSettlement";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 
 export interface RuntimeLifecycleSettlementIdentity {
@@ -31,6 +32,7 @@ export interface OwnedStartupFailureIdentity extends RuntimeLifecycleSettlementI
 export type RuntimeLifecycleSettlementResult =
   | { readonly status: "settled"; readonly terminalEvent: LifecycleEvent }
   | { readonly status: "history_exists" }
+  | { readonly status: "superseded" }
   | {
       readonly status: "terminal_exists";
       readonly terminalEvent: LifecycleEvent;
@@ -117,24 +119,26 @@ interface EmptySettlement extends SettlementTarget {
     | { readonly type: "interrupted"; readonly reason: string };
 }
 
-/** The Stop owner holds the run lock and has verified the exact admission
- * fence. A startup failure alone never authorizes closing started work. */
-export async function settleFencedNativeStop(input: SettlementTarget & {
-  readonly reason: string;
+/** The run lock and admission fence are prerequisites. Owner loss alone
+ * authorizes settlement only for an observed Native worker attempt. */
+export async function settleFencedNativeLifecycle(input: SettlementTarget & {
+  readonly stopReason?: string;
+  readonly readResults: ReadWorkerResults;
+  readonly stillCurrent?: () => boolean;
 }): Promise<RuntimeLifecycleSettlementResult> {
   const history = await readLifecycleHistory(input.store, input.identity.turnId);
   const terminalEvent = history.find(isTerminalEvent);
   if (terminalEvent) return { status: "terminal_exists", terminalEvent };
-  if (!history.length) {
+  if (!input.stopReason && !history.some(event => event.type === "delegation.observed"))
+    return { status: "history_exists" };
+  if (!history.length && input.stopReason) {
     return appendEmptySettlement({
-      ...input, outcome: { type: "interrupted", reason: input.reason },
+      ...input, outcome: { type: "interrupted", reason: input.stopReason },
     });
   }
-  const events = await RuntimeLifecycleCoordinator.buildFencedNativeInterruption({
-    ...input.identity,
-    producerId: "runtime-kernel-native",
-    clock: { now: () => new Date().toISOString() },
-  }, history, input.reason);
+  const events = await buildHostedWorkerSettlement(input.identity, history, input.readResults, input.stopReason);
+  // Stop can replace the durable identity while replay or result reads await I/O.
+  if (input.stillCurrent && !input.stillCurrent()) return { status: "superseded" };
   return appendSettlement(input, events);
 }
 
@@ -200,9 +204,8 @@ async function appendSettlement(
     if (terminalEvent) {
       return { status: "terminal_exists", terminalEvent };
     }
-    if (afterConflict.length > 0) {
-      return { status: "history_exists" };
-    }
+    // Only a pre-append history check can intentionally skip settlement.
+    // A nonterminal replay cannot confirm any part of this atomic batch.
     return { status: "append_conflict" };
   }
 
