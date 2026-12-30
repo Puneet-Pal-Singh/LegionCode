@@ -839,7 +839,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         : await this.resume(this.reference);
     }
     const internalSecret = this.requireInternalSecret();
-    const maximumAttempts = this.executionDomain
+    const maximumAttempts = this.executionDomain || this.requireRetirement
       ? 1
       : LOCAL_DEV_SESSION_RETRY_ATTEMPTS;
     for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {

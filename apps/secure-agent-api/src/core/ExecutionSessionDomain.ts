@@ -107,6 +107,11 @@ export async function assertExecutionDomainAdmission(
       stored.workspaceScope.runAttemptId ===
         incoming.workspaceScope.runAttemptId;
     if (existingKey !== key && !sameAttempt) continue;
+    // A worker attempt owns exactly one physical sandbox. Neither a concurrent
+    // open nor a late retry may attach another session to its deterministic ID.
+    if (sameAttempt && /^attempt_worker_[a-f0-9]{64}$/u.test(incoming.workspaceScope.runAttemptId) &&
+        (existingKey !== key || !sameWorkspaceScope(stored.workspaceScope, incoming.workspaceScope) ||
+          stored.lease.leaseId !== incoming.lease.leaseId || isRetiredExecutionSession(stored))) throw denied();
     if (isRetiredExecutionSession(stored)) {
       // Legacy remains unmarked, including its established one-generation
       // recovery. History still rejects later marked reclassification under
