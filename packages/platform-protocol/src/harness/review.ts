@@ -7,7 +7,8 @@ export const reviewWords = (text: string) => text.toLowerCase().split(/[^a-z0-9]
 function reviewerList(clause: string) {
   const command = clause.replace(/^(?:(?:then|please|also)\s+)+/, "")
     .replace(/^(?:ask|have)\s+(?:it|them|the agent)\s+(?:to\s+)?(?:do\s+(?:a\s+)?)?review\s+/, "review ")
-    .replace(/\s+(?:in parallel|independently)$/, "")
+    .replace(/(?:,? (?:in parallel|independently|read-only))+$/, "")
+    .replace(/ (?:to )?(?:independently|in parallel) review\b/, " to review")
     .replace(/\breview(?: (?:it|this|these|the|my|our))?(?: (?:code|diff|patch|pr|changes?))?(?= (?:with|using|by|from) |$)/, "review");
   return command.match(/^review (?:with|using|by|from) (.+)$/)?.[1]
     ?? command.match(/^(?:ask|have|use|let) (.+?) (?:(?:to|for) )?(?:a )?(?:read-only )?review$/)?.[1];
@@ -31,12 +32,16 @@ export function requestedReviews(input: string): ReviewRequest[] {
   const draft = input.split(/\r?\n\r?\nBrowser annotation\r?\n/, 1)[0]!
     .replace(/```[\s\S]*?(?:```|$)/g, "\n")
     .replace(/^(?:[ \t]*>|[ \t]{4}).*$/gm, "").toLowerCase();
-  if (/\b(?:never|not|no|don['’]t|cannot|can['’]t|avoid|without|skip|cancel|stop|disable|refrain|instead|unless|if|maybe|when|would|could|might|should|examples?|sample|e\.g|prompt|pretend|hypothetically|suppose|imagine)\b/.test(draft)
-      || /["“”‘`]|(?:^|\s)'|\?/.test(draft)) return [];
+  // A restriction on implementation ("No backend") is not a refusal
+  // to run a separately requested review. Explicit revocations apply globally.
+  if (/\b(?:examples?|sample|e\.g|pretend|hypothetically|suppose|imagine)\b/.test(draft) ||
+      /\b(?:never|not|no|don['’]t|cannot|can['’]t|avoid|without|skip|cancel|stop|disable|refrain)\b[^.!;\n]*\b(?:share|send|delegate|use|ask|have|invoke|reviewers?|codex|claude|open\s*code|deepseek|subagents?)\b/.test(draft) ||
+      /\b(?:no|skip|cancel|stop|avoid|without|never|don['’]t|not) (?:the |any |parallel )?reviews?\b/.test(draft)) return [];
 
   const requests: ReviewRequest[] = [];
   for (const sentence of draft.split(/[.!;]+(?=\s|$)|\n/)) {
     const line = sentence.trim().replace(/\s+/g, " ");
+    if (/["“”‘\x60]|(?:^|\s)'|\?|\b(?:never|not|no|don['’]t|without|instead|unless|if|maybe|when|would|could|might|should|prompt)\b/.test(line)) continue;
     if (!/^(?:(?:please|then|also) )*(?:build|implement|fix|update|write|create|ask|have|use|let|review) /.test(line)) continue;
     for (const clause of line.split(/(?:, ?(?:and )?| (?:and|then) )(?=(?:(?:then|please|also) )*(?:ask|have|review|use|let) )/)) {
       const list = reviewerList(clause);
@@ -58,6 +63,9 @@ export function matchesReviewRequest({ kind, query }: ReviewRequest, modelId: st
   const requested = query.join(" ");
   const id = reviewWords(modelId).join(" ");
   if (requested === id) return true;
+  // A family nickname must resolve to exactly one visible model in the picker.
+  if (kind === "codex" && query.length === 1 && /^[a-z]+$/.test(requested))
+    return /^gpt [0-9 ]+ [a-z]+$/.test(id) && id.endsWith(" " + requested);
   if (kind === "opencode") {
     if (!modelId.startsWith("opencode/")) return false;
     // The picker must still find exactly one model on exactly one account.
