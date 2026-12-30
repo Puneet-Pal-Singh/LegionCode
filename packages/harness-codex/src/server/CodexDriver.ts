@@ -228,7 +228,7 @@ export class CodexDriver implements HarnessDriver {
       omitEnvironment: ["OPENAI_API_KEY"],
     });
     const reviews = command.mode === "start" ? this.options.reviews : undefined;
-    const review = reviews && createReviewHandler(reviews);
+    const review = reviews ? createReviewHandler(reviews) : null;
     let stopped = false;
     const stopRequest = new AbortController();
     let externalTurnId: string | null = null;
