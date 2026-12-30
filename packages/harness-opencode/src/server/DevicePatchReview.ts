@@ -154,17 +154,20 @@ export async function runOpenCodeReview(
       void host.terminateProcesses(stop);
     };
     active.addEventListener("abort", cancel, { once: true });
+    let result: string;
+    let quiesced = false;
     try {
       owner = await OpenCodeServerOwner.start({ host, executable, signal: active });
-      const result = await review(owner, host.workspaceRoot, id, prompt, active);
-      active.throwIfAborted();
-      return result;
+      result = await review(owner, host.workspaceRoot, id, prompt, active);
     } finally {
       active.removeEventListener("abort", cancel);
       host.fence();
       const [groups] = await Promise.all([host.terminateProcesses(stop), owner?.transport.close()]);
-      if (groups.some(group => group.kind !== "process_group_quiesced")) throw new Error("Review cleanup failed");
+      quiesced = groups.every(group => group.kind === "process_group_quiesced");
     }
+    active.throwIfAborted();
+    if (!quiesced) throw new Error("Review cleanup failed");
+    return result;
   } catch {
     if (signal.aborted) throw new DOMException("OpenCode review cancelled", "AbortError");
     if (deadline.aborted) throw new Error("OpenCode review timed out");
