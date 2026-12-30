@@ -205,7 +205,7 @@ Choose your name in the menu to open **Settings → Account**. Review your name 
 
 To permanently delete your LegionCode account, stop any active Cloud tasks. In **Settings → Account**, expand **Advanced settings**, choose **Delete**, type `DELETE`, then choose **Delete account**. This ends all hosted sessions and removes Cloud chats and workspaces. Cloud file cleanup runs separately and retries on the daily schedule. Local files stay on disk. A new account gets a separate local profile and cannot reopen the old profile’s history.
 
-Web and Desktop use the same Settings sections. On Desktop, **Storage**, **Skills** and **MCP servers** use this computer and its local project even when you open Settings from Cloud. Web explains which controls require Desktop. Provider connections and archived chats follow the active workspace.
+Web and Desktop use the same Settings sections. On Desktop, **Storage**, locally installed skills and **MCP servers** use this computer and its local project even when you open Settings from Cloud. Web explains which controls require Desktop. Provider connections and archived chats follow the active workspace.
 
 Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. Under **Coding agents → Codex → Authentication**, choose **ChatGPT**, **CLI** or **API key**. Claude Code and Antigravity offer **CLI** and **API key**. OpenCode uses its provider chooser. Desktop shows the same device profile from Local and Cloud chats. Choose **Advanced** to manage agent preferences. For interactive CLI sign-in, choose **Open local settings** from a Cloud chat and use a local project.
 
@@ -239,10 +239,16 @@ A connection check runs a local command with your permissions or contacts a remo
 - Type `/mcp` in the composer to select tools for a message. Each call requires approval. Use `/prompts` to preview text or `/webmcp` for compatible tools on an open page.
 - On Web and Desktop, open **Settings → Skills** to read the bundled Cloud skills. Type `$cloud` in a Cloud chat to select Cloud Desktop or Cloud Environment Runtime. The environment setup flow attaches Setup automatically. Pasting its name into an ordinary chat does not start a build.
 - On Desktop, open **Settings → Skills → Installed** to search and preview skills or commands. Use **Plugins & imports** to create a skill or command, browse workspace plugins, or review a local or public GitHub file. A plugin’s proposed MCP servers require a separate import. Removing the plugin leaves those servers in MCP settings.
-- Type `$` or `/skill:` to select a skill. Use `$plugin:skill` or `[$label](skill://plugin:skill)` to choose the source. A short name selects a plugin skill only when it is unique and no standalone skill owns the name. Disabled skills still reserve their names. Desktop plugin installs stay local to the workspace. Cloud chats use the bundled Cloud catalog.
+- Type `$` or `/skill:` to select a skill. Use `$plugin:skill` or `[$label](skill://plugin:skill)` to choose the source. A short name selects a plugin skill only when it is unique and no standalone skill owns the name. Disabled skills still reserve their names. Desktop plugin installs stay local to the workspace. Cloud chats can use bundled and personal skills.
 - Start a line with `/` to browse commands. Command instructions can use `$ARGUMENTS` for the rest of the line or `$1` and `$2` for individual arguments.
 
 ### Add a skill
+
+For a skill that travels with your account, open **Settings → Skills → New skill** on Web or Desktop. Write or import a `SKILL.md` with YAML `name` and `description` fields and instructions below the front matter. Save it, then open the `$` picker in a new turn on any signed-in client. Choose `$personal:<name>` to use that version. Reopen the picker to refresh after editing on another device. No rebuild is needed.
+
+From the CLI, use `legioncode skills add path/to/SKILL.md`, `legioncode skills list`, `legioncode skills show NAME`, `legioncode skills update path/to/SKILL.md` or `legioncode skills remove NAME`. Quote the task to preserve the dollar sign, for example `legioncode exec --cloud '$personal:review review my changes'` for a skill named `review`.
+
+Personal skills sync only the selected Markdown document (up to 24 KiB encoded). Companion scripts, linked files and local workspace plugins stay on disk. Use explicit mentions and keep secrets out of instructions. Desktop saves the selected document with the local turn for retries. Edits and deletion affect future selections.
 
 For a repository skill on Desktop, put a `SKILL.md` in `.agents/skills/<name>/` and select **Reload** in Skills settings. Start the file with YAML front matter containing a lowercase, hyphenated `name` and a `description` that says when to use it. Write the instructions below the closing `---`. Set `disable-model-invocation: true` to require explicit selection.
 
