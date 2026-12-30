@@ -37,9 +37,15 @@ import {
   CodexAuthentication,
   type CodexSelectedApiKeyLease,
 } from "./CodexAuthentication.js";
+import {
+  createReviewHandler,
+  reviewTools,
+  type CodexReviews,
+} from "./CodexReviewTools.js";
 
 type CodexOpen = Parameters<HarnessDriver["open"]>[0];
-type CodexDriverOptions = {
+export type CodexDriverOptions = {
+  reviews?: CodexReviews;
   experimentalQuestions?: boolean;
   modelProvider?: string;
   policy?: Readonly<{ id: string; revision: string }>;
@@ -90,9 +96,17 @@ export class CodexDriver implements HarnessDriver {
     private readonly executable: string,
     options: CodexDriverOptions = {},
   ) {
-    const { apiKeyCustody } = options;
+    const { apiKeyCustody, reviews } = options;
     this.options = Object.freeze({
       ...options,
+      ...(reviews
+        ? {
+            reviews: Object.freeze({
+              list: reviews.list.bind(reviews),
+              request: reviews.request.bind(reviews),
+            }),
+          }
+        : {}),
       ...(options.accountBinding
         ? { accountBinding: Object.freeze({ ...options.accountBinding }) }
         : {}),
@@ -207,6 +221,9 @@ export class CodexDriver implements HarnessDriver {
       // API-key login sends the bound key over private stdio after initialization.
       omitEnvironment: ["OPENAI_API_KEY"],
     });
+    const review = this.options.reviews && command.mode === "start"
+      ? createReviewHandler(this.options.reviews)
+      : null;
     let stopped = false;
     const stopRequest = new AbortController();
     let externalTurnId: string | null = null;
@@ -403,6 +420,8 @@ export class CodexDriver implements HarnessDriver {
         return;
       const terminalFrame =
         method === "turn/completed" ? nativeTerminalEvent.safeParse(raw) : null;
+      // A terminal can share a chunk with turn/start before its promise resumes.
+      if (review && terminalFrame) foregroundRepliesFenced = true;
       // Native foreground requests are no longer actionable once their terminal
       // arrives. Keep their origins for later serverRequest/resolved notifications.
       if (
@@ -531,7 +550,38 @@ export class CodexDriver implements HarnessDriver {
       });
     };
     const request = (raw: CodexServerRequest) => {
-      // Internal-only auth, dynamic-tool and unsupported permission/question APIs are never exposed.
+      if (review && raw.method === "item/tool/call") {
+        const active = () =>
+          !!raw.isPending?.() &&
+          !foregroundRepliesFenced &&
+          !stopped &&
+          !stopRequest.signal.aborted &&
+          !signal.aborted &&
+          !host.mutationsFenced;
+        if (!startIssued || !active()) {
+          raw.reject(-32600);
+          return;
+        }
+        enqueue(raw.params, async () => {
+          if (!session || !externalTurnId || !active()) return;
+          const check = await authorizeEffect();
+          const result = await review(
+            raw.params,
+            session.externalSessionId,
+            externalTurnId,
+            () => {
+              if (!active()) return false;
+              check();
+              return true;
+            },
+          );
+          if (active()) {
+            check();
+            raw.reply(result);
+          }
+        });
+        return;
+      }
       if (
         raw.method === "item/tool/requestUserInput" &&
         this.options.experimentalQuestions === true
@@ -690,7 +740,8 @@ export class CodexDriver implements HarnessDriver {
         transport,
         "0.0.0",
         // The pinned account/read workspace evidence is marked experimental.
-        this.options.experimentalQuestions === true ||
+        review !== null ||
+          this.options.experimentalQuestions === true ||
           selection.billingSource === "subscription",
       );
       if (initialized.codexHome !== host.instanceDirectory)
@@ -745,7 +796,11 @@ export class CodexDriver implements HarnessDriver {
             threadId: command.resumeSession.externalSessionId,
             excludeTurns: true,
           })
-        : await native.open({ ...common, ephemeral: false });
+        : await native.open({
+            ...common,
+            ephemeral: false,
+            ...(review ? { dynamicTools: reviewTools } : {}),
+          });
       session = HarnessSessionSchema.parse({
         runAttemptId: selection.runAttemptId,
         instanceId: selection.instanceId,

@@ -10,7 +10,7 @@ export type {
 export { initializeCodex } from "./server/initialize.js";
 export { codexRuntime, codexRuntimePin } from "./server/runtime.js";
 export { CodexNativeSession } from "./server/CodexNativeSession.js";
-export { CodexDriver } from "./server/CodexDriver.js";
+export { CodexDriver, type CodexDriverOptions } from "./server/CodexDriver.js";
 export { codexApiKeyIdentityFingerprint } from "./server/CodexAuthentication.js";
 export type { CodexSelectedApiKeyLease } from "./server/CodexAuthentication.js";
 export {

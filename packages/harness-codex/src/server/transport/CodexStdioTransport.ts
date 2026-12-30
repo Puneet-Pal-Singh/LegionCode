@@ -43,6 +43,8 @@ export interface CodexServerRequest {
   readonly id: RequestId;
   readonly method: string;
   readonly params: unknown;
+  /** Recheck after asynchronous work before acting on a native request. */
+  isPending?(): boolean;
   /** Single-use capability for this exact transport. Never reconnects or retries. */
   reply(result: unknown): void;
   reject(code: number): void;
@@ -326,6 +328,7 @@ export class CodexStdioTransport {
             id,
             method: value.method,
             params: value.params,
+            isPending: () => !this.writingClosed && this.replies.get(key) === reply,
             reply: (result: unknown) => settle({ result }),
             reject: (code: number) => {
               if (!Number.isSafeInteger(code))
