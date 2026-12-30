@@ -136,6 +136,8 @@ function PrivateReply({ text, truncated, unconfirmed }: { text: string; truncate
 function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagent[] }) {
   const { report } = agent;
   const uncertain = report.inboxReceipts?.filter(receipt => receipt.state === "uncertain").length ?? 0;
+  const cancelled = report.inboxReceipts?.filter(receipt => receipt.state === "cancelled").length ?? 0;
+  const remaining = Math.max(0, (report.undeliveredMessages ?? 0) - uncertain - cancelled);
   const { saved, issue, retry, loading } = useWorkerReplies(agent);
   const answer = report.childTurnId && saved?.get(report.childTurnId);
   const current = report.replies.filter(reply => reply.childTurnId === report.childTurnId);
@@ -190,13 +192,17 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
       {issue && <p role="status" className="text-zinc-400">{issue}{" "}
         <button type="button" className="underline" onClick={retry}>Retry</button>
       </p>}
-      {uncertain > 0 ? (
+      {uncertain > 0 && (
         <p role="status" className="mb-3 text-xs text-amber-200">
           Message application unconfirmed · {uncertain}. Do not resend.
         </p>
-      ) : report.undeliveredMessages && (
+      )}
+      {cancelled > 0 && <p role="status" className="mb-3 text-xs text-zinc-400">
+        Cancelled before dispatch · {cancelled}
+      </p>}
+      {remaining > 0 && (
         <p role="status" className="mb-3 text-xs text-zinc-400">
-          {report.undeliveredMessages === 1 ? "One queued message was" : `${report.undeliveredMessages} queued messages were`} not applied before this worker stopped.
+          {remaining === 1 ? "One queued message was" : `${remaining} queued messages were`} not applied before this worker stopped.
         </p>
       )}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
