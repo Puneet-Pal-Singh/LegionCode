@@ -25,6 +25,13 @@ type CredentialScope = {
   credentialGeneration: Map<string, number>;
 };
 type ModelVisibility = Record<string, string[]>;
+type VisibilityEdit = (current: ModelVisibility) => string[];
+function applyVisibilityEdits(base: ModelVisibility, providerId: string, edits: VisibilityEdit[]) {
+  const draft = { ...base };
+  for (const edit of edits) draft[providerId] = edit(draft);
+  return draft[providerId]!;
+}
+
 type Scope = {
   client: AppServerClient | null;
   credentials: CredentialScope;
@@ -32,8 +39,7 @@ type Scope = {
   inventoryGeneration: Map<string, number>;
   modelReads: Map<string, Promise<ProviderSettingsModel[]>>;
   visibility: ModelVisibility | null;
-  visibilityQueue: Promise<void>;
-  visibilityPending: number;
+  visibilityEdits: Map<string, VisibilityEdit[]>;
 };
 type Selection = Awaited<ReturnType<AppServerClient["getProviderSelection"]>>;
 const unsupportedValidation =
@@ -139,7 +145,7 @@ export function useDesktopProviderSettings(
     setVisibilityError(undefined);
     setVisibilitySaveError(undefined);
     if (!credentialScope) return;
-    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map(), visibility: null, visibilityQueue: Promise.resolve(), visibilityPending: 0 };
+    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map(), visibility: null, visibilityEdits: new Map() };
     active.current = scope;
     const capturedGenerations = new Map(credentialScope.credentialGeneration);
     const loadRuntimeSettings = async (client: AppServerClient) => {
@@ -441,33 +447,58 @@ export function useDesktopProviderSettings(
   );
 
   const queueVisibility = useCallback(
-    (providerId: string, change: (current: ModelVisibility) => string[]) => {
+    (providerId: string, change: VisibilityEdit) => {
       const scope = requireScope();
       if (!scope.visibility) return;
-      // Admit synchronously, before React can render the busy state. Every admitted
-      // edit uses its original profile or workspace scope and a fresh visibility read.
-      if (scope.visibilityPending === 0) setVisibilitySaveError(undefined);
-      scope.visibilityPending += 1;
+      const edits = scope.visibilityEdits;
+      const saving = edits.size > 0;
+      const pending = edits.get(providerId) ?? [];
+      pending.push(change);
+      edits.set(providerId, pending);
+      const previous = scope.visibility;
+      scope.visibility = { ...previous, [providerId]: change(previous) };
+      setVisibility(scope.visibility);
+      if (saving) return;
+
+      setVisibilitySaveError(undefined);
       setVisibilityBusy(true);
-      scope.visibilityQueue = scope.visibilityQueue.then(async () => {
-        assertCurrent(scope);
-        const grant = await currentPreferenceScope(scope, assertCurrent);
-        const runtime = requireRuntime(scope);
-        const current = await runtime.getLocalModelVisibility(grant);
-        assertCurrent(scope);
-        await currentPreferenceScope(scope, assertCurrent);
-        const value = await runtime.setLocalProviderVisibleModels(providerId, change(current), grant);
-        if (active.current === scope) {
-          scope.visibility = value;
-          setVisibility(value);
+      // Keep the in-flight edits in the map. Changes made during the write
+      // are projected on top of its receipt, never replaced by that receipt.
+      void (async () => {
+        let confirmed = previous;
+        while (edits.size && active.current === scope) {
+          const [id, batch] = edits.entries().next().value!;
+          let sent = batch.length;
+          try {
+            const runtime = requireRuntime(scope);
+            const grant = await currentPreferenceScope(scope, assertCurrent);
+            const fresh = await runtime.getLocalModelVisibility(grant);
+            assertCurrent(scope);
+            confirmed = fresh;
+            await currentPreferenceScope(scope, assertCurrent);
+            sent = batch.length;
+            const desired = applyVisibilityEdits(fresh, id, batch);
+            confirmed = await runtime.setLocalProviderVisibleModels(id, desired, grant);
+            batch.splice(0, sent);
+          } catch {
+            if (active.current !== scope) return;
+            // A newer edit can still save the full intended selection. Never
+            // automatically replay a failed write without a new user action.
+            if (batch.length === sent) {
+              batch.length = 0;
+              setVisibilitySaveError("Could not confirm model visibility. Try again or reopen settings if project access changed.");
+            }
+          }
+          if (active.current !== scope) return;
+          if (!batch.length) edits.delete(id);
+          const projected = { ...confirmed };
+          for (const [key, remaining] of edits)
+            projected[key] = applyVisibilityEdits(confirmed, key, remaining);
+          scope.visibility = projected;
+          setVisibility(projected);
         }
-      }).catch(() => {
-        if (active.current === scope)
-          setVisibilitySaveError("Could not confirm model visibility. Try again or reopen settings if project access changed.");
-      }).finally(() => {
-        scope.visibilityPending -= 1;
-        if (active.current === scope) setVisibilityBusy(scope.visibilityPending > 0);
-      });
+        if (active.current === scope) setVisibilityBusy(false);
+      })();
     },
     [requireScope, assertCurrent],
   );
@@ -483,7 +514,7 @@ export function useDesktopProviderSettings(
       const discovered = (manageModels[providerId] ?? models[providerId] ?? [])
         .filter((model) => (model.availability ?? "available") === "available")
         .map((model) => model.id);
-      const displayed = visibility?.[providerId];
+      const displayed = requireScope().visibility?.[providerId];
       const desiredVisible = !(displayed?.includes(modelId) ?? true);
       queueVisibility(providerId, (currentVisibility) => {
         const current = new Set(currentVisibility[providerId] ?? discovered);
@@ -493,7 +524,7 @@ export function useDesktopProviderSettings(
         return [...current];
       });
     },
-    [visibility, manageModels, models, queueVisibility],
+    [requireScope, manageModels, models, queueVisibility],
   );
 
   const visibleModelIds = useMemo(
@@ -547,9 +578,7 @@ export function useDesktopProviderSettings(
     setProviderVisibleModels: saveVisibility,
     visibilityBusy,
     visibilitySaveError,
-    visibilityUnavailableReason: visibilityBusy
-      ? "Saving model visibility…"
-      : visibilityError ?? (client && !visibility ? "Loading model visibility…" : undefined),
+    visibilityUnavailableReason: visibilityError ?? (client && !visibility ? "Loading model visibility…" : undefined),
     credentialValidationUnavailableReason: unsupportedValidation,
   };
 }
