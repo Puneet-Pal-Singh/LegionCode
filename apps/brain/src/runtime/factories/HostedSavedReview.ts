@@ -1,7 +1,13 @@
 import type { NativeProviderBindingScope } from "@repo/persistence";
-import { runIdFromTurnId, TurnIdSchema, type HarnessTeamCommand, type HarnessTeamRun } from "@repo/platform-protocol";
+import { containsTeamCredential, runIdFromTurnId, TurnIdSchema, type HarnessTeamCommand, type HarnessTeamRun } from "@repo/platform-protocol";
 import { withTurnAdmissionRepository } from "../../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import type { Env } from "../../types/ai";
+
+export function unsafeReport(value: string) {
+  return containsTeamCredential(value) ||
+    /(?:authorization|cookie|api[-_]?key|password|secret|token)["']?\s*[:=]\s*\S+/iu.test(value) ||
+    /\b(?:Bearer|Basic)\s+\S+|:\/\/[^/\s:@]+:[^/\s@]+@|\bAKIA[A-Z0-9]{16}\b/iu.test(value);
+}
 
 export async function savedReviewReadiness(env: Env, claimed: NativeProviderBindingScope, environmentId: string) {
   const { sessionId, runId, turnId, threadId, runAttemptId, workspaceId, userId } = claimed;

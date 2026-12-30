@@ -1,6 +1,6 @@
 import type { RunEngineDependencies } from "@legioncode/execution-engine/runtime";
 import type { NativeProviderBindingScope } from "@repo/persistence";
-import { RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema, runIdFromTurnId } from "@repo/platform-protocol";
+import { RunAttemptIdSchema, ThreadIdSchema, ToolCallIdSchema, TurnIdSchema, runIdFromTurnId } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
 import { readWriterStatus } from "./HostedWriterStatus";
 import { dispatchHostedWriter } from "./HostedWriterDispatch";
@@ -37,7 +37,11 @@ export function createWriterTools(env: Env, claim: NativeProviderBindingScope, p
     signal.throwIfAborted();
     if (request.type === "task_writer_status") {
       if (++reads > 8) return JSON.stringify({ state: "read_limit" });
-      return JSON.stringify(await readWriterStatus(env, claim, project, request.childSessionId, signal));
+      // Only the internal gateway may attach a call ID after consuming approval.
+      const approved = "toolCallId" in request ? ToolCallIdSchema.parse(request.toolCallId) : undefined;
+      const status = await readWriterStatus(env, claim, project, request.childSessionId, signal, approved);
+      signal.throwIfAborted();
+      return JSON.stringify(status);
     }
     if (request.type === "task_writer_models") {
       if (++discoveries > 8 || started.size >= 4) return JSON.stringify({ unavailable: "writer_limit" });

@@ -2,9 +2,9 @@ import type { RunEngineDependencies } from "@legioncode/execution-engine/runtime
 import type { NativeProviderBindingScope } from "@repo/persistence";
 import {
   HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessTeamCommandSchema, type HarnessTeamScope,
-  AppServerEnvironmentIdSchema, containsTeamCredential, HarnessTeamResponseSchema, HarnessTeamScopeSchema,
+  AppServerEnvironmentIdSchema, HarnessTeamResponseSchema, HarnessTeamScopeSchema,
 } from "@repo/platform-protocol";
-import { savedReviewReadiness, savedReviewReceipt } from "./HostedSavedReview";
+import { savedReviewReadiness, savedReviewReceipt, unsafeReport } from "./HostedSavedReview";
 import { createWriterTools } from "./HostedWriterTools";
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
 import { z } from "zod";
@@ -29,12 +29,6 @@ function ownedRuns(response: unknown, threadId: string) {
   return runs.filter(run => id.safeParse(run.id).success &&
     run.children.every(child => id.safeParse(child.id).success) &&
     (run.sourceTurnId ? run.sourceAttempt?.threadId === threadId : !run.sourceAttempt));
-}
-
-function unsafeReport(value: string) {
-  return containsTeamCredential(value) ||
-    /(?:authorization|cookie|api[-_]?key|password|secret|token)["']?\s*[:=]\s*\S+/iu.test(value) ||
-    /\b(?:Bearer|Basic)\s+\S+|:\/\/[^/\s:@]+:[^/\s@]+@|\bAKIA[A-Z0-9]{16}\b/iu.test(value);
 }
 
 async function fingerprint(parts: readonly unknown[]) {
