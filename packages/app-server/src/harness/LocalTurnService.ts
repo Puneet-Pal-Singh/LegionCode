@@ -177,7 +177,8 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
         policyId: binding.permissionProfileId, policyRevision: binding.policyRevision, billingSource: binding.billingSource });
       // Revalidate after protected metadata resolution; writer independently validates Thread ownership.
       const current = await this.authorizeThread(thread.id, thread.workspaceId);
-      if (origin && (current.lastTerminalTurnId !== origin.parent.turn.id || current.activeRunId))
+      if (origin && (current.lastTerminalTurnId !== origin.parent.turn.id ||
+          (current.activeRunId !== null && current.activeRunId !== origin.parent.run.id)))
         throw new AppServerOperationError(409, "conflict", "The conversation changed before review");
       this.assertAccepting();
       const stored = await this.options.leases.admit(admission);

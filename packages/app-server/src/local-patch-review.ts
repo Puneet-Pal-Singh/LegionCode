@@ -53,8 +53,11 @@ export async function startPatchReview(
           binding.workspace.repositoryIdentity !== released.workspace.repositoryIdentity) return false;
       const source = await readPatch(reads, build);
       const thread = await threads.get(threadId);
+      // The projector retains the last item’s run ID even after turn.completed.
+      // Reject a different run and still require the exact latest completed build.
       if (thread.id !== threadId || thread.userId !== run.userId || thread.workspaceId !== workspaceId ||
-          thread.status !== "active" || thread.activeRunId || thread.lastTerminalTurnId !== turn.id) return false;
+          thread.status !== "active" || thread.lastTerminalTurnId !== turn.id ||
+          (thread.activeRunId !== null && thread.activeRunId !== run.id)) return false;
       const latest = await persistence.turnAdmissions.listByThread({ threadId, latest: true, limit: 1, afterCursor: null });
       if (!isDeepStrictEqual(latest.admissions.at(-1), build)) return false;
 
