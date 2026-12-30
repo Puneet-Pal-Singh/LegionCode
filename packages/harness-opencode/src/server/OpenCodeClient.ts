@@ -48,7 +48,7 @@ export class OpenCodeClient {
   private observationSealed = false;
   private observationLost = false;
   private processingObservation = false;
-  private mutationRevision = 0;
+  private barrierRevision = 0;
   private activeMutations = 0;
   private disconnectedResolve!: (reason: "gap" | "closed") => void;
   readonly disconnected = new Promise<"gap" | "closed">((resolve) => {
@@ -163,6 +163,9 @@ export class OpenCodeClient {
           this.processingObservation = true;
           try {
             await commit(event);
+            if (this.barrierRevision >= Number.MAX_SAFE_INTEGER)
+              this.invalidate("observation revision bound");
+            this.barrierRevision++;
           } finally {
             this.processingObservation = false;
           }
@@ -193,12 +196,12 @@ export class OpenCodeClient {
   ): Promise<T> {
     if (this.state !== "ready" || this.observationSealed)
       throw new OpenCodeTransportError(operation, true);
-    if (this.mutationRevision >= Number.MAX_SAFE_INTEGER)
+    if (this.barrierRevision >= Number.MAX_SAFE_INTEGER)
       return this.invalidate("native mutation bound");
     // Reject before recording dispatch intent when the lease is already fenced.
     // A refusal here has no HTTP outcome to reconcile and leaves SSE intact.
     dispatch?.authorize?.();
-    this.mutationRevision++;
+    this.barrierRevision++;
     this.activeMutations++;
     let dispatched = false;
     try {
@@ -246,7 +249,7 @@ export class OpenCodeClient {
     return this.observationLost;
   }
 
-  /** Bind host drain proof to a period without native mutation dispatch. */
+  /** Bind host drain proof to a period without mutations or observations. */
   observationBarrierRevision(): number | undefined {
     if (
       this.state !== "ready" ||
@@ -256,10 +259,10 @@ export class OpenCodeClient {
       this.activeMutations !== 0
     )
       return undefined;
-    return this.mutationRevision;
+    return this.barrierRevision;
   }
 
-  /** Only after the host supplies an actual ordered stream/drain barrier. */
+  /** Seal only the idle revision whose ordered native log was drained. */
   sealObservationStream(expectedRevision: number): boolean {
     const revision = this.observationBarrierRevision();
     if (revision === undefined || revision !== expectedRevision) return false;
