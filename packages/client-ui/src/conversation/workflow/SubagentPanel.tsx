@@ -1,3 +1,5 @@
+import { SectionHeading, summaryActionClass, summaryRowClass } from "../../workspace/SummaryRows.js";
+import { cn } from "../../classnames.js";
 import { ParentUpdates, SubagentReply } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
@@ -16,17 +18,23 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
   if (!workspace?.agents.length) return null;
   const agents = workspace.agents;
   return (
-    <button type="button" onClick={() => { dismiss(); workspace.open(null); }}
-      className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-white/5">
-      <span className="flex -space-x-1">{agents.slice(0, 3).map(agent =>
-        <SubagentMark key={agent.id} name={agent.id} size={16} />)}</span>
-      <span>Subagents</span>
-      <span className="ml-auto truncate text-zinc-400 tabular-nums">
-        {activityCounts(agents).summary}
-      </span>
-      <ChevronRight size={14} aria-hidden />
-    </button>
+    <section aria-label="Subagents">
+      <SectionHeading>Subagents</SectionHeading>
+      <button type="button" onClick={() => { dismiss(); workspace.open(null); }}
+        className={cn(summaryRowClass, summaryActionClass, "gap-1 text-zinc-400")}>
+        <span className="flex gap-1">{agents.slice(0, 3).map(agent =>
+          <SubagentMark key={agent.id} name={agent.id} size={16} />)}</span>
+        <span className="truncate tabular-nums">{activityCounts(agents).summary}</span>
+      </button>
+    </section>
   );
+}
+
+function latestPreview(agent: Subagent) {
+  if (agent.replyPreview) return agent.replyPreview;
+  const { replies, childTurnId } = agent.report;
+  const answer = replies.findLast(reply => reply.childTurnId === childTurnId)?.text;
+  return answer?.trimStart().split(/\r?\n/, 1)[0]?.trim();
 }
 
 function CurrentActivity({ agent }: { agent: Subagent }) {
@@ -196,21 +204,23 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         if (!agents.length) return [];
         // Keep the same keyed button under one parent when its group changes.
         return [
-          <h4 key={group} className="mb-2 mt-2 px-2 py-1 text-xs font-medium text-zinc-400">{group} · {agents.length}</h4>,
-          ...agents.map(agent => {
+          <h4 key={group} className="mb-2 mt-2 px-2 text-[13px] font-normal text-zinc-500">{group} · {agents.length}</h4>,
+          ...agents.sort((a, b) => (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0)).map(agent => {
+            const preview = group === "Done" && latestPreview(agent);
             return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
               onClick={() => workspace.open(agent.id)}
-              className="flex w-full items-center gap-3 rounded-lg px-2 py-3 text-left hover:bg-white/5 focus-visible:outline-2">
+              className="flex w-full items-center min-h-16 gap-3 rounded-lg px-2 py-2 text-left text-[13px] leading-5 hover:bg-white/5 focus-visible:outline-2">
               <SubagentMark name={agent.id} size={23} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-center justify-between gap-2">
-                  <span className="truncate text-sm font-medium">{agent.name}</span>
+                  <span className="truncate font-normal">{agent.name}</span>
                   {group === "Active" ? (
                     <span className="shrink-0 text-xs text-zinc-400"><Elapsed agent={agent} visible={visible} /></span>
                   ) : <LastActivity at={agent.report.lastObservedAt} now={now} />}
                 </span>
+                {preview && <span className="mt-0.5 block truncate text-zinc-400">{preview}</span>}
                 {group === "Active" && (
-                  <span className="mt-2 flex items-center gap-1.5 text-xs text-zinc-400">
+                  <span className="mt-0.5 flex items-center gap-1.5 text-zinc-400">
                     <CurrentActivity agent={agent} />
                   </span>
                 )}
