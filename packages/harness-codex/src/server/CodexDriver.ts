@@ -113,6 +113,8 @@ export class CodexDriver implements HarnessDriver {
             reviews: Object.freeze({
               list: reviews.list.bind(reviews),
               request: reviews.request.bind(reviews),
+              ...(reviews.createThreads && { createThreads: reviews.createThreads.bind(reviews) }),
+              ...(reviews.send && { send: reviews.send.bind(reviews) }),
               ...(reviews.status && { status: reviews.status.bind(reviews) }),
               ...(reviews.cancel && { cancel: reviews.cancel.bind(reviews) }),
             }),

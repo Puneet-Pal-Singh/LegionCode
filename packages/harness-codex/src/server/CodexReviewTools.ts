@@ -16,6 +16,8 @@ const target = z
   .strict();
 const focus = z.enum(["general", "correctness", "accessibility", "performance", "security"]);
 const request = target.extend({ focus });
+const batch = z.strictObject({ requests: z.array(request).min(1).max(3) });
+const followUp = request.extend({ previousFocus: focus });
 
 type Reviewer = z.infer<typeof target>;
 type ReviewControl = (input: Reviewer) => Promise<{ status: string }>;
@@ -23,18 +25,30 @@ type ReviewControl = (input: Reviewer) => Promise<{ status: string }>;
 export type CodexReviews = {
   list: () => Promise<readonly Reviewer[]>;
   request: (input: z.infer<typeof request>) => Promise<void>;
+  createThreads?: (input: readonly z.infer<typeof request>[]) => Promise<void>;
+  send?: (input: z.infer<typeof followUp>) => Promise<void>;
   status?: ReviewControl;
   cancel?: ReviewControl;
 };
 
 const listTool = "orchestrator_capabilities";
 const requestTool = "delegate_task";
+const createTool = "create_threads";
+const sendTool = "thread_send";
 const statusTool = "task_status";
 const cancelTool = "task_cancel";
 
 const reviewerProperties = {
   harness: { type: "string", enum: harness.options },
   modelId: { type: "string", minLength: 1, maxLength: 512 },
+};
+
+const focusProperty = { type: "string", enum: focus.options };
+const assignmentSchema = {
+  type: "object",
+  properties: { ...reviewerProperties, focus: focusProperty },
+  required: ["harness", "modelId", "focus"],
+  additionalProperties: false,
 };
 
 function controlTool(name: string, description: string): DynamicToolSpec {
@@ -65,17 +79,32 @@ export function reviewTools(reviews: CodexReviews): DynamicToolSpec[] {
       description:
         "Schedule one listed reviewer on the saved patch after the build finishes. " +
         "Select the requested focus or general. Finish without waiting. A receipt is not a review result.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          ...reviewerProperties,
-          focus: { type: "string", enum: focus.options },
-        },
-        required: ["harness", "modelId", "focus"],
-        additionalProperties: false,
-      },
+      inputSchema: assignmentSchema,
     },
   ];
+  if (reviews.createThreads)
+    tools.push({
+      type: "function",
+      name: createTool,
+      description: "Queue one to three distinct listed read-only reviews with a focus for each. Dispatch follows the build.",
+      inputSchema: {
+        type: "object",
+        properties: { requests: { type: "array", minItems: 1, maxItems: 3, items: assignmentSchema } },
+        required: ["requests"],
+        additionalProperties: false,
+      },
+    });
+  if (reviews.send)
+    tools.push({
+      type: "function",
+      name: sendTool,
+      description: "Update a queued review before dispatch only if previousFocus matches its pending focus.",
+      inputSchema: {
+        ...assignmentSchema,
+        properties: { ...assignmentSchema.properties, previousFocus: focusProperty },
+        required: [...assignmentSchema.required, "previousFocus"],
+      },
+    });
   if (reviews.status)
     tools.push(controlTool(statusTool, "Get the host status of a listed review for this build."));
   if (reviews.cancel)
@@ -94,6 +123,8 @@ const call = z
 const reviewCall = z.discriminatedUnion("tool", [
   call.extend({ tool: z.literal(listTool), arguments: z.object({}).strict() }),
   call.extend({ tool: z.literal(requestTool), arguments: request }),
+  call.extend({ tool: z.literal(createTool), arguments: batch }),
+  call.extend({ tool: z.literal(sendTool), arguments: followUp }),
   call.extend({ tool: z.literal(statusTool), arguments: target }),
   call.extend({ tool: z.literal(cancelTool), arguments: target }),
 ]);
@@ -105,7 +136,7 @@ function result(success: boolean, text: string): DynamicToolCallResponse {
 /** One instance per native turn. The host owns consent, persistence and later dispatch. */
 export function createReviewHandler(reviews: CodexReviews) {
   const seen = new Map<string, string>();
-  const requests = new Map<string, { focus: string; receipt: Promise<void> }>();
+  const requests = new Map<string, Promise<void>>();
   return async (
     raw: unknown,
     threadId: string,
@@ -138,14 +169,24 @@ export function createReviewHandler(reviews: CodexReviews) {
       if (!active()) return denied;
       if (params.tool === listTool)
         return result(true, JSON.stringify({ reviewers: available }));
+      const authorized = (input: Reviewer) =>
+        available.some(entry => entry.harness === input.harness && entry.modelId === input.modelId);
+      if (params.tool === createTool) {
+        const { requests } = params.arguments;
+        if (!reviews.createThreads || !requests.every(authorized) ||
+            new Set(requests.map(entry => entry.harness)).size !== requests.length) return denied;
+        await reviews.createThreads(requests);
+        if (!active()) return denied;
+        return result(true, JSON.stringify({ requests, receipt: "Reviews queued for after the build." }));
+      }
       const input = params.arguments;
-      if (
-        !available.some(
-          (entry) =>
-            entry.harness === input.harness && entry.modelId === input.modelId,
-        )
-      )
-        return denied;
+      if (!authorized(input)) return denied;
+      if (params.tool === sendTool) {
+        if (!reviews.send) return denied;
+        await reviews.send(params.arguments);
+        if (!active()) return denied;
+        return result(true, JSON.stringify({ ...input, receipt: "Queued review focus updated." }));
+      }
       if (params.tool !== requestTool) {
         const control = params.tool === statusTool ? reviews.status : reviews.cancel;
         if (!control) return denied;
@@ -155,18 +196,14 @@ export function createReviewHandler(reviews: CodexReviews) {
       }
 
       const assignment = params.arguments;
-      const key = JSON.stringify([assignment.harness, assignment.modelId]);
-      let pending = requests.get(key);
-      if (pending && pending.focus !== assignment.focus) return denied;
+      // Only replay an identical call. A later call must check the host's
+      // current focus and cancellation state after a thread_send.
+      let pending = requests.get(params.callId);
       if (!pending) {
-        const receipt = reviews.request(assignment).catch((error) => {
-          requests.delete(key);
-          throw error;
-        });
-        pending = { focus: assignment.focus, receipt };
-        requests.set(key, pending);
+        pending = reviews.request(assignment);
+        requests.set(params.callId, pending);
       }
-      await pending.receipt;
+      await pending;
       if (!active()) return denied;
       return result(
         true,
