@@ -4,7 +4,7 @@ import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, isDeviceChat, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
+import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, isDeviceChat, TurnDiffPayloadSchema, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
 import type Database from "better-sqlite3";
 import { EVENT_SCHEMA_VERSION, EventCursorSchema, type EventCursor, PlatformEventSchema, ThreadIdSchema, TurnIdSchema, UserIdSchema, WorkspaceIdSchema, type PlatformEvent } from "@repo/platform-protocol";
 import { ThreadSchema, type Thread, TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
@@ -131,6 +131,7 @@ export class LocalTurnAdmissions {
           child.run.workerId !== parent.run.workerId || child.run.mode !== "plan" ||
           child.run.providerId !== route.harness || child.run.modelId !== route.modelId ||
           child.userMessage.type !== "user_message" || child.userMessage.content.reviewTargets !== undefined ||
+          !isDeepStrictEqual(child.userMessage.content.configuration, { mode: "plan", productMode: "ask_always" }) ||
           child.userMessage.content.reviewSource !== parentTurnId)
         throw new EventStoreError("idempotency_conflict", "Review is outside its parent admission");
       const key = createHash("sha256").update(JSON.stringify([parent.runAttemptId, route.harness])).digest("hex");
@@ -147,11 +148,17 @@ export class LocalTurnAdmissions {
       this.assertActiveOwnedThread(parent);
       const row = this.database.prepare(READ_LAST_TURN_EVENT).get(parentTurnId) as { event_json: string } | undefined;
       const event = row && LifecycleEventSchema.parse(JSON.parse(row.event_json));
+      const saved = this.database.prepare(`SELECT event_json FROM events
+        WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? AND turn_id=stream_id
+          AND json_extract(event_json,'$.type')='turn.diff_updated'
+        ORDER BY sequence DESC LIMIT 1`).get(parentTurnId) as { event_json: string } | undefined;
+      const update = saved && LifecycleEventSchema.parse(JSON.parse(saved.event_json));
+      const diff = update?.type === "turn.diff_updated" && TurnDiffPayloadSchema.safeParse(update.payload.diff);
       if (!event || event.runAttemptId !== parent.runAttemptId || event.threadId !== parent.run.threadId ||
           event.producer.id !== parent.run.workerId || event.type === "turn.completed" ||
           event.type === "turn.interrupted" || event.type === "turn.failed" ||
-          !this.database.prepare(`SELECT 1 FROM events WHERE family='lifecycle' AND stream_type='turn'
-            AND stream_id=? AND turn_id=stream_id AND json_extract(event_json,'$.type')='turn.diff_updated' LIMIT 1`).get(parentTurnId))
+          !diff || !diff.success || diff.data.turnId !== parentTurnId || !diff.data.patch.trim() ||
+          update?.producer.kind !== "runtime_kernel" || update.producer.id !== parent.run.workerId)
         throw new EventStoreError("idempotency_conflict", "Review requires an active build with a saved diff");
       const thread = ThreadSchema.parse({
         id: child.run.threadId, parentThreadId: parent.run.threadId,
