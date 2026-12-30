@@ -33,7 +33,7 @@ import { claudeProcessAdapter } from "./sdk/ClaudeProcessAdapter.js";
 import { ClaudeQueryRunner } from "./sdk/ClaudeQueryRunner.js";
 
 type Opening = Parameters<HarnessDriver["open"]>[0] &
-  Pick<ClaudeDriverOptions, "proveQuiescence" | "executable">;
+  Pick<ClaudeDriverOptions, "proveQuiescence" | "executable" | "assertProcess">;
 interface NativePermission {
   readonly reply: ScopedRequestReply<boolean>;
   readonly committed: Promise<void>;
@@ -52,6 +52,7 @@ export class ClaudeSession implements HarnessLiveSession {
   private readonly permissions = new Map<string, NativePermission>();
   private readonly fingerprint: string;
   private readonly promptId = randomUUID();
+  private nativePid: number | undefined;
   private runner: ClaudeQueryRunner | undefined;
   private execution: Promise<void> | undefined;
   private stopped = false;
@@ -117,6 +118,15 @@ export class ClaudeSession implements HarnessLiveSession {
     }
   }
 
+  private async assertCurrent(signal: AbortSignal): Promise<void> {
+    if (this.opening.assertProcess) {
+      if (!this.nativePid) throw new HarnessHostError("invalid_launch");
+      await this.opening.assertProcess(this.opening.host, this.nativePid, signal);
+    }
+    if (!this.active || signal.aborted)
+      throw new HarnessHostError("stale_session");
+  }
+
   private async run(signal: AbortSignal): Promise<void> {
     let result: SDKResultMessage | undefined;
     let backgroundFailure = false;
@@ -171,6 +181,7 @@ export class ClaudeSession implements HarnessLiveSession {
             if (!this.active || options.signal.aborted)
               throw new HarnessHostError("stale_session");
             if (!supervised.child) throw new HarnessHostError("invalid_launch");
+            this.nativePid = supervised.nativePid;
             return supervised.child;
           }, this.opening.host.environment),
         });
@@ -207,8 +218,7 @@ export class ClaudeSession implements HarnessLiveSession {
       // Rejection can precede startup completion; attach immediately, never replay input.
       void foreground.catch(() => undefined);
       await this.runner!.initialize();
-      if (!this.active || signal.aborted)
-        throw new HarnessHostError("stale_session");
+      await this.assertCurrent(signal);
       this.runner!.submit({
         type: "user",
         message: { role: "user", content: this.opening.command.prompt },
@@ -348,6 +358,7 @@ export class ClaudeSession implements HarnessLiveSession {
     const approved = await this.interact(context.signal, () =>
       this.ask(replyTo, input.tool_name, context.signal),
     );
+    if (approved) await this.assertCurrent(context.signal);
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",

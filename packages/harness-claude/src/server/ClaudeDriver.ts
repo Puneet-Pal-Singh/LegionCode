@@ -3,6 +3,7 @@ import { readdir, realpath } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 import type {
   HarnessDriver,
+  HarnessHost,
   HarnessLiveSession,
 } from "@repo/harness-core/server";
 import { HarnessHostError } from "@repo/harness-core/server";
@@ -41,6 +42,12 @@ export interface ClaudeDriverOptions {
     readonly processGeneration: string;
     readonly signal: AbortSignal;
   }) => Promise<z.infer<typeof Binding>>;
+  /** Local custody check after the SDK handshake and before releasing a grant. */
+  readonly assertProcess?: (
+    host: HarnessHost,
+    nativePid: number,
+    signal: AbortSignal,
+  ) => Promise<void>;
   /** Host must attest the entire execution boundary, including escaped descendants. */
   readonly proveQuiescence: (input: {
     readonly session: HarnessSession;
@@ -59,6 +66,7 @@ export class ClaudeDriver implements HarnessDriver {
       throw new HarnessHostError("invalid_launch");
     this.options = Object.freeze({
       executable: options.executable,
+      assertProcess: options.assertProcess?.bind(options),
       resolveBinding: options.resolveBinding.bind(options),
       proveQuiescence: options.proveQuiescence.bind(options),
     });
@@ -149,6 +157,7 @@ export class ClaudeDriver implements HarnessDriver {
       ...input,
       command,
       executable: options.executable,
+      assertProcess: options.assertProcess,
       proveQuiescence: options.proveQuiescence,
     });
   }
