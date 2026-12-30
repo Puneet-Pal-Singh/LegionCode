@@ -178,7 +178,7 @@ export async function inspectIndependently(
       ? controls.limits.output - (start.output_tokens - remaining.output_tokens)
       : remaining.output_tokens - (terminal ? 256 : 0);
     if (steps <= 0 || outputLeft <= 0) throw new Error("Worker budget exhausted");
-    const final = steps === 1 || !toolsLeft || seen.size >= 12 || !controls.canInspect(1) || outputLeft < 512;
+    const final = steps === 1 || toolsLeft <= 0 || !controls.canInspect(1) || outputLeft < 512;
     controls.sealed = final;
     const canDelegate = !final && steps >= 3 && !terminal && controls.budget.canDelegate;
     const canSpawn = canDelegate && !controls.local && steps >= 4 && toolsLeft >= 2 &&
@@ -231,7 +231,7 @@ export async function inspectIndependently(
       controls.sealed = true;
       return response;
     }
-    if (final || calls.length > toolsLeft || calls.length > 3 || seen.size + calls.length > 12)
+    if (final || calls.length > toolsLeft || calls.length > 3)
       throw new Error("Invalid cloud inspection batch");
     const first = calls[0]!;
     if (calls.length === 1 && controls.contact && Object.hasOwn(workerMessageTools, first.toolName)) {

@@ -579,7 +579,7 @@ export class KernelAgenticProvider implements ProviderPort {
         }
       }
     } else tasks = parseAgentTasks(call.input);
-    const steps = Math.min(12, Math.floor((this.options.maxSteps - this.spent - (workspace ? 2 : 1)) / tasks.length));
+    const steps = Math.floor((this.options.maxSteps - this.spent - (workspace ? 2 : 1)) / tasks.length);
     if (steps < (workspace ? 2 : 1) || (workspace && !this.execution.hasToolCapacity(2))) {
       return { error: "Insufficient capacity. Finish the remaining work directly." };
     }
