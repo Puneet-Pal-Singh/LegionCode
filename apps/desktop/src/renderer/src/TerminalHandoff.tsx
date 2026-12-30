@@ -16,7 +16,7 @@ export function TerminalHandoff({ agent, selection, lines, launch, close }: {
 }) {
   const title = useId();
   const { preferredHarness, handoffBudget } = useDevicePreferences();
-  const agents = useDesktopPickerHarnesses(null, true, 0, launch)
+  const agents = useDesktopPickerHarnesses(true, 0, launch)
     .filter(item => item.openTerminal)
     .sort((a, b) => Number(b.id === preferredHarness) - Number(a.id === preferredHarness));
   const [target, setTarget] = useState("");

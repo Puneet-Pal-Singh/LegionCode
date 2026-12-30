@@ -302,7 +302,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     [sdkReady, initialization, appServerClient, environment, workspace],
   );
   const launchAgent = useCallback<OpenLocalAgent>((...args) => agentLauncher.current?.(...args) ?? false, []);
-  const pickerHarnesses = useDesktopPickerHarnesses(harnessScope, active && sdkReady, providerRevision, launchAgent);
+  const pickerHarnesses = useDesktopPickerHarnesses(active && sdkReady, providerRevision, launchAgent);
 
   const [unboundGrant, setUnboundGrant] = useState<typeof workspace>(null);
   const projectless = Boolean(unboundGrant && !selectedThread && unboundGrant.workspaceId === workspace?.workspaceId &&

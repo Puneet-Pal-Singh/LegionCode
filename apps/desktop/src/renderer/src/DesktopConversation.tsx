@@ -26,7 +26,6 @@ import {
   buildConversationTurns,
   projectConversationHistoryMessages,
 } from "@legioncode/sdk";
-import { DesktopAgentPicker } from "./DesktopAgentPicker";
 import type { Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
@@ -252,7 +251,7 @@ function SelectedConversation({
         ? execution.reason
         : conversation.submissionUnavailableReason ??
           (agent.changing ? "Saving the agent selection…" : undefined) ??
-          routeUnavailable ?? undefined);
+          agent.changeError ?? routeUnavailable ?? undefined);
 
   const inputs = useDesktopThreadInputs({
     client, thread, conversation, openSideChat,
@@ -447,15 +446,6 @@ function SelectedConversation({
           {delegation && active && <DesktopLocalDelegation controls={delegation} thread={thread}
             draft={draft.value} disabled={workspaceControlsReason ?? (imageDraft.isReading ? "Wait for attachments." : undefined)} />}
           <div hidden={composerHidden}>
-            {showAgentSelection && !draft.value.harnessChoice && (
-              <DesktopAgentPicker
-                agent={agent}
-                disabled={!active || conversation.executionActive || conversation.deliveryPending ||
-                  Boolean(conversation.pendingConfiguration)}
-                unavailableReason={routeUnavailable}
-                onManageAgents={onManageAgents}
-              />
-            )}
             {browserDraft && <PreviewComparisonStatus
               canStart={active && !conversation.executionActive && !unavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
@@ -491,8 +481,7 @@ function SelectedConversation({
               layout={layout}
               isHidden={!active || composerHidden}
               viewActive={active}
-              externalAgent={Boolean(selectedHarness)}
-              showNativeRoute={agent.state === "ready" && !selectedHarness}
+              agent={showAgentSelection ? agent : undefined}
               deliveryPending={conversation.deliveryPending}
               recoveredPrompt={conversation.recoveredPrompt}
               client={client}

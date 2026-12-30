@@ -67,7 +67,7 @@ export async function sendWorktree(input: Send): Promise<boolean> {
   if (!launch || !options?.modes.includes("build") || configuration.mode !== "build" ||
       !(options.productModesByMode?.build ?? options.productModes).includes("ask_always"))
     throw new WorktreeBlocked("Use /worktree in an idle local Build chat with Git and Ask Always available.");
-  if (agent.selection !== null || !provider || draft.harnessChoice)
+  if (agent.selection !== null || !provider)
     throw new WorktreeBlocked("Select Native and a connected provider model for this worktree.");
   if (!input.textOnly || draft.input !== input.prompt || draft.goal || draft.mcpTools ||
       configuration.contextAction || configuration.mcpTools)
