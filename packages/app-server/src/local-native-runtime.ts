@@ -399,7 +399,7 @@ export function createLocalNativeRuntime(
           signal.throwIfAborted();
           const user = admission.userMessage;
           const text = user.type === "user_message" ? user.content.text : undefined;
-          const personal = !report && text && configuration.personalSkills
+          const personal = !report && typeof text === "string" && configuration.personalSkills
             ? personalInstructions(text, configuration.personalSkills, configuration.mode) : undefined;
           const context = !report && options.skills && typeof text === "string"
             ? await options.skills.withCatalog(bound, signal, access =>
