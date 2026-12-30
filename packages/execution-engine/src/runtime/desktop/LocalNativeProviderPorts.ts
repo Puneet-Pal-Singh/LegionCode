@@ -48,6 +48,7 @@ export function createLocalNativeProviderPorts(options: {
   readonly metadata?: RunInput["metadata"];
   readonly repositoryContext?: RunInput["repositoryContext"];
   readonly childInspection?: boolean;
+  readonly workerLimit?: string;
   readonly childChannel?: KernelAgenticProviderOptions["childChannel"];
   readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
   readonly maxSteps?: number;
@@ -151,6 +152,8 @@ export function createLocalNativeProviderPorts(options: {
     tools,
     workspaceReadiness: [
       tools.run_executable && commandReadiness(Boolean(shell)),
+      options.workerLimit && "If asked for local workers, explain this before proceeding. " + options.workerLimit +
+        " Do not switch providers, accounts or destinations without permission.",
       tools.subagent_spawn && "Local children can also discover and read eligible sources you have never opened. They receive only their assignment and their own tool results.",
     ].filter(Boolean).join("\n") || undefined,
     llmGateway: options.gateway,
