@@ -12,7 +12,7 @@ type Delivery = NonNullable<ProviderCallInput["workerDelivery"]>;
 type Message = Awaited<ReturnType<Delivery>>[number];
 type Id = ObservedDelegation["delegationId"];
 type Destination = NonNullable<ObservedDelegation["messageTarget"]>;
-type Contact = { name: string; receive: (text: string) => boolean };
+type Contact = { name: string; receive: (text: string, messageId: string) => boolean | Promise<boolean> };
 type Receipt = (target: Destination) => Promise<void>;
 
 export const workerMessageTools = {
@@ -241,7 +241,7 @@ export class WorkerMailbox {
         const match = target === "parent" ? owner : siblings.find(([key]) => key === target)?.[0] ??
           (named.length === 1 ? named[0]?.[0] : undefined);
         if (!match && named.length > 1) return { error: "Ambiguous worker name. Use a sibling ID." };
-        if (!match || !this.active.get(match)?.receive(text))
+        if (!match || !await this.active.get(match)?.receive(text, messageId))
           return { error: "Recipient unavailable or queue full." };
         if (target !== "parent") destination = match;
       }

@@ -190,7 +190,8 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     if (cloud) {
       cloud.contact = cloud.workspace.mailbox.connect(child.delegationId, {
         name: child.title,
-        receive(text) {
+        receive(text, messageId) {
+          if (inbox) return inbox.enqueue(messageId, text);
           if (cloud.sealed || signal.aborted || cloud.inbox.length >= 4) return false;
           cloud.inbox.push({ peer: text });
           return true;

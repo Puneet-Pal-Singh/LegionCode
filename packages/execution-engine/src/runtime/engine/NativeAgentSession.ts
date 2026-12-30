@@ -144,7 +144,7 @@ export class NativeAgentSession {
     }
     const target = call.input.target;
     const nested = this.commands.controlNested(call.toolName, typeof target === "string" ? target : undefined,
-      typeof call.input.message === "string" ? call.input.message : undefined);
+      typeof call.input.message === "string" ? call.input.message : undefined, call.toolCallId);
     if (nested) return nested;
     const worker = typeof target === "string" ? this.lookup(target) : undefined;
     if (!worker || worker.closed) return { error: "Unknown or closed agent." };
@@ -153,8 +153,10 @@ export class NativeAgentSession {
         return { error: "This worker did not complete successfully. Start a new worker if capacity permits." };
       if (worker.result || !worker.acceptsMessage?.())
         return { error: "Read the result with wait_agent, then use followup_task." };
-      if (worker.inbox.length >= 4) return { error: "Message queue full." };
-      worker.inbox.push(agentControls.send_message.parameters.parse(call.input).message);
+      const id = worker.identity.delegationId;
+      const { message } = agentControls.send_message.parameters.parse(call.input);
+      if (!await this.commands.message(id, id + "_" + worker.generation, call.toolCallId, message))
+        return { error: "Worker queue full or unavailable." };
       return { queued: true, ...describe(worker) };
     }
     if (call.toolName !== "close_agent" && call.toolName !== "interrupt_agent")

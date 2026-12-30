@@ -131,15 +131,16 @@ export function createChildCommands() {
       return [...active].flatMap(([agent_id, worker]) => worker.nested && !worker.controller.signal.aborted
         ? [{ agent_id, ...worker.nested, status: "working" }] : []);
     },
-    controlNested(name: string, id?: string, text?: string): JsonRecord | undefined {
+    controlNested(name: string, id?: string, text?: string, messageId?: string): JsonRecord | Promise<JsonRecord> | undefined {
       if (!id) return;
       const worker = active.get(id);
       if (!worker?.nested) return;
       if (name === "interrupt_agent") return { agent_id: id, requested: this.interrupt(id, worker.childTurnId) };
       if (name !== "send_message") return { error: "Collect nested reports through the owning agent." };
-      if (!text?.trim() || text.length > 2048 || this.message(id, worker.childTurnId, crypto.randomUUID(), text) !== true)
-        return { error: "Nested worker is no longer accepting messages or the queue is full." };
-      return { agent_id: id, queued: true };
+      if (!text?.trim() || text.length > 2048) return { error: "Invalid worker message." };
+      return Promise.resolve(this.message(id, worker.childTurnId, messageId ?? crypto.randomUUID(), text))
+        .then((queued): JsonRecord => queued ? { agent_id: id, queued }
+          : { error: "Nested worker is no longer accepting messages or the queue is full." });
     },
   };
 }
