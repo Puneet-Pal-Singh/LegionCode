@@ -48,6 +48,7 @@ export class WorkerInbox {
   private tail = Promise.resolve();
   private waiting = 0;
   private pending = false;
+  private readonly unpublished = new Set<string>();
   private notify?: () => void;
 
   get hasPending() { return this.pending; }
@@ -92,8 +93,17 @@ export class WorkerInbox {
         } });
         if (inserted.length) {
           this.pending = true;
+          this.unpublished.add(messageId);
           this.notify?.();
-          await this.record({ messageId, state: "queued" });
+        }
+        if (this.unpublished.has(messageId)) {
+          try {
+            await this.publishQueued(messageId);
+          } catch {
+            // Admission committed. Retry the receipt on a duplicate submission
+            // or before dispatch, never report rejection for accepted work.
+            return true;
+          }
         }
         return true;
       });
@@ -104,10 +114,17 @@ export class WorkerInbox {
     }
   }
 
+  private async publishQueued(messageId: string) {
+    await this.record({ messageId, state: "queued" });
+    this.unpublished.delete(messageId);
+  }
+
   claim(final: boolean) {
     return this.serialize(async () => {
       this.signal.throwIfAborted();
       this.sealed = final;
+      for (const id of this.unpublished) await this.publishQueued(id);
+      this.signal.throwIfAborted();
       const claim = crypto.randomUUID();
       const batch = await this.delivery({ type: "claim", recipient: this.recipient, claim });
       this.pending = false;
