@@ -27,11 +27,15 @@ export async function workerCheckoutAttempt(parent: TaskCheckout, delegationId: 
     Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join(""));
 }
 
-function matches(current: TaskCheckout, issued: TaskCheckout) {
+function sameCheckout(current: TaskCheckout, issued: TaskCheckout) {
   return current.status === "active" && current.checkoutId === issued.checkoutId &&
     current.runAttemptId === issued.runAttemptId && current.snapshotId === issued.snapshotId &&
     current.startTreeId === issued.startTreeId && current.filesystemRoot === issued.filesystemRoot &&
-    current.secureSessionId === issued.secureSessionId && current.leaseId === issued.leaseId &&
+    current.secureSessionId === issued.secureSessionId && current.workingBranch === issued.workingBranch;
+}
+
+function matches(current: TaskCheckout, issued: TaskCheckout) {
+  return sameCheckout(current, issued) && current.leaseId === issued.leaseId &&
     current.generation === issued.generation && current.sandboxId === issued.sandboxId;
 }
 
@@ -93,7 +97,15 @@ export class HostedWorkerLeases {
   private async provision(delegation: string, lifetime: AbortSignal, ownership: { uncertain: boolean }): Promise<HostedWorkerLease> {
     const { payload, parent, orchestrator } = this;
     const { userId, sessionId, runId, correlationId } = payload;
-    const source = parent.checkout;
+    const signed = this.authority === "signed";
+    // Workspace recovery can rotate the lease once without changing the
+    // authorized checkout. A signed parent must retain its original lease.
+    const source = signed ? parent.checkout :
+      await orchestrator.resolveActiveCheckout(parent.workspaceScope, correlationId);
+    if (!signed && !matches(source, parent.checkout) &&
+        !(sameCheckout(source, parent.checkout) && source.generation === parent.checkout.generation + 1 &&
+          source.leaseId !== parent.checkout.leaseId && source.sandboxId !== parent.checkout.sandboxId))
+      throw new Error("WORKER_PARENT_MISMATCH");
     const check = () => lifetime.throwIfAborted();
     if (!userId || source.status !== "active" || parent.workspaceScope.runId !== runId)
       throw new Error("WORKER_PARENT_UNAVAILABLE");
@@ -101,7 +113,6 @@ export class HostedWorkerLeases {
     check();
     const original = await parent.executionSession.acquire();
     const leaseExpiry = "expiresAt" in original.lease ? original.lease.expiresAt : undefined;
-    const signed = this.authority === "signed";
     if (signed !== Boolean(original.nativeSandboxBinding) || signed !== Boolean(original.lease.executionDomainDigest) ||
         original.sessionId !== source.secureSessionId || original.lease.leaseId !== source.leaseId ||
         original.lease.sandboxId !== source.sandboxId || original.lease.generation !== source.generation ||
@@ -138,7 +149,7 @@ export class HostedWorkerLeases {
               threadId: source.threadId, turnId: source.turnId, runAttemptId,
             } };
           },
-      });
+        });
     const { checkout, executionSession, workspaceScope } = issued;
     let ready = false;
     let active = false;
@@ -167,7 +178,7 @@ export class HostedWorkerLeases {
         if (!matches(recovered, checkout)) throw new Error("WORKER_CLAIM_UNCONFIRMED");
       }
       const failureCode = retirement.status === "rejected" ? "WORKER_CLEANUP_UNKNOWN" :
-        !active ? "WORKER_CLAIM_UNCONFIRMED" : "WORKER_INTERRUPTED";
+        !active ? "WORKER_CLAIM_UNCONFIRMED" : lifetime.aborted ? "WORKER_INTERRUPTED" : "WORKER_BOOTSTRAP_FAILED";
       await orchestrator.settleExecution(checkout.checkoutId,
         retirement.status === "fulfilled" && ready && !lifetime.aborted
           ? { status: "settled" } : { status: "failed", failureCode });
@@ -207,7 +218,7 @@ export class HostedWorkerLeases {
         const repositoryContext = payload.input.repositoryContext;
         if (!repositoryContext?.owner || !repositoryContext.repo) throw new Error("WORKER_REPOSITORY_REQUIRED");
         const bootstrapper = WorkspaceBootstrapService.fromEnv(this.env, sessionId, runId, userId,
-          workspaceScope, service, { authorizedCommitId: parent.authorizedCommitId, workingBranch: checkout.workingBranch });
+          workspaceScope, service, { authorizedCommitId: parent.authorizedCommitId, workingBranch: checkout.workingBranch }, lifetime);
         const result = await bootstrapper.bootstrap({ runId, repositoryContext, mode: "read_only" });
         if (result.status !== "ready" || !result.clonedDuringBootstrap ||
             handle.lease.expiresAt <= Date.now() || handle.expiresAt <= Date.now() ||

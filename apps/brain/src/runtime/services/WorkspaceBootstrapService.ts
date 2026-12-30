@@ -30,7 +30,7 @@ interface GitExecutionClient {
     plugin: string,
     action: string,
     payload: Record<string, unknown>,
-    options?: { scope?: SecureExecutionWorkspaceScope },
+    options?: { scope?: SecureExecutionWorkspaceScope; signal?: AbortSignal },
   ): Promise<unknown>;
 }
 
@@ -116,6 +116,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       readonly authorizedCommitId: string;
       readonly workingBranch: string;
     },
+    private readonly signal?: AbortSignal,
   ) {}
 
   static fromEnv(
@@ -129,6 +130,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       readonly authorizedCommitId: string;
       readonly workingBranch: string;
     },
+    signal?: AbortSignal,
   ): WorkspaceBootstrapService {
     if (!workspaceScope) {
       throw new Error("workspaceScope is required for workspace bootstrap");
@@ -141,6 +143,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       DEFAULT_SYNC_TTL_MS,
       workspaceScope,
       pinnedCheckout,
+      signal,
     );
   }
 
@@ -513,20 +516,24 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
   ): Promise<GitPluginResult> {
     const startedAt = Date.now();
     try {
+      this.signal?.throwIfAborted();
       const result = await this.executionClient.execute(
         "git",
         action,
         payload,
         {
           scope: this.workspaceScope,
+          signal: this.signal,
         },
       );
+      this.signal?.throwIfAborted();
       const parsedResult = toGitPluginResult(result);
       console.log(
         `[workspace/bootstrap/timing] run=${runId} action=${action} success=${parsedResult.success} elapsedMs=${Date.now() - startedAt}`,
       );
       return parsedResult;
     } catch (error) {
+      this.signal?.throwIfAborted();
       const errorMessage =
         error instanceof Error && error.message.trim().length > 0
           ? error.message
