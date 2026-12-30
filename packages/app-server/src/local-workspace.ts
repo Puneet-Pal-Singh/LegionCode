@@ -280,7 +280,18 @@ export class LocalWorkspaceService {
     await this.workspaceGrants.hideProject(id);
   }
 
-  async grant(input: unknown): Promise<LocalWorkspaceGrant> {
+  grant(input: unknown): Promise<LocalWorkspaceGrant> {
+    return this.acquireGrant(input);
+  }
+
+  /** Only the host's managed creation path may retain an unselected writer grant. */
+  grantDelegatedWorktree(path: string, operationId: string, source: LocalWorkspaceGrant, assertCurrent: () => Promise<void>) {
+    return this.acquireGrant({ path }, { operationId, source, assertCurrent });
+  }
+
+  private async acquireGrant(input: unknown, delegated?: {
+    operationId: string; source: LocalWorkspaceGrant; assertCurrent: () => Promise<void>;
+  }): Promise<LocalWorkspaceGrant> {
     let stage: LocalWorkspaceGrantStage = "validation";
     try {
       this.assertProbingAvailable();
@@ -304,6 +315,7 @@ export class LocalWorkspaceService {
         let stored: Extract<StoredLocalWorkspaceGrant, { version: 2 | 3 }>;
         let remounted: Extract<StoredLocalWorkspaceGrant, { version: 2 }> | undefined;
         if (filesystemOnly) {
+          if (delegated) throw new Error("Delegation requires a managed Git worktree");
           const filesystemIdentity = await readFilesystemWorkspaceIdentity(pin);
           const previous = (await this.workspaceGrants.list()).find((value) => value.version === 3 &&
             value.filesystemIdentity.device === filesystemIdentity.device && value.filesystemIdentity.inode === filesystemIdentity.inode &&
@@ -334,6 +346,16 @@ export class LocalWorkspaceService {
           }
           const workspaceId = previous?.grant.workspaceId ?? knownWorkspaceId ?? remounted?.grant.workspaceId ??
             WorkspaceIdSchema.parse(workspaceIdFromExternalId(`local-${randomUUID()}`));
+          if (delegated) {
+            const { operationId, source } = delegated;
+            if (!/^[0-9a-f]{32}$/.test(operationId) || repoRoot !== path ||
+                basename(path) !== "legioncode-delegate-" + operationId || previous || knownWorkspaceId || remounted ||
+                !source.repositoryIdentity || source.repositoryIdentity !== probe.repositoryIdentity ||
+                workspaceId === source.workspaceId || probe.branch !== "legioncode/worktree-" + operationId ||
+                !probe.headSha || probe.isDirty) throw new Error("Managed worktree identity changed");
+            await delegated.assertCurrent();
+            await this.assertIdentity(pin, gitMetadataIdentity);
+          }
           stored = { version: 2, path: repoRoot, grant: buildGrant(repoRoot, probe, workspaceId), gitMetadataIdentity };
         }
         if (this.profileAnchor && onProfileVolume(stored, this.profileAnchor.device))
@@ -347,7 +369,7 @@ export class LocalWorkspaceService {
           throw new Error("Workspace was revoked during grant acquisition");
         this.invalidateExecutionBindings(workspaceId);
         const publishedGeneration = this.generationFor(workspaceId);
-        await this.workspaceGrants.write(stored, true, remounted);
+        await this.workspaceGrants.write(stored, !delegated, remounted);
         stage = "final_validation";
         if (stored.version === 3) await assertFilesystemWorkspaceIdentity(pin, stored);
         else await pin.assertPathCurrent();
