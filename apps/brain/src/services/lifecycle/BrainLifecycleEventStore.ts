@@ -12,7 +12,10 @@ export class BrainLifecycleEventStore implements LifecycleEventStore {
   constructor(private readonly env: Env) {}
 
   readonly workerDelivery: NonNullable<LifecycleEventStore["workerDelivery"]> = (parent, command) =>
-    this.withStore(store => store.workerDelivery(parent, command));
+    this.withStore(store => {
+      if (!store.workerDelivery) throw new Error("Private worker custody unavailable");
+      return store.workerDelivery(parent, command);
+    });
 
   async append(event: LifecycleEvent): Promise<LifecycleEvent> {
     return (await this.appendBatch([event]))[0] as LifecycleEvent;
@@ -31,7 +34,7 @@ export class BrainLifecycleEventStore implements LifecycleEventStore {
   }
 
   private async withStore<T>(
-    callback: (store: PostgresLifecycleEventStore) => Promise<T>,
+    callback: (store: LifecycleEventStore) => Promise<T>,
   ): Promise<T> {
     return await withBrainPersistenceRepository(
       this.env,
