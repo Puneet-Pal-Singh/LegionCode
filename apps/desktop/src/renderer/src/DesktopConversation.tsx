@@ -343,7 +343,7 @@ function SelectedConversation({
     }
   }, [draft.value.input, draft.value.goal, browserDraft?.entries, selectedHarness]);
   const sharing = useLocalAgentReview({
-    client, thread, selection: agent.selection, admission, prompt: sharePrompt,
+    client, thread, selection: agent.selection, admission, prompt: sharePrompt, draft: draft.value.input,
     completed: Boolean(admission && latest?.turnId === admission.turn.id &&
       latest.runtimeAttempt?.runAttemptId === admission.runAttemptId && latest.terminal?.state === "completed" &&
       !latest.recovery && !conversation.hasNewerPages),
@@ -623,10 +623,11 @@ function SelectedConversation({
                   ? inputs.submit(delivery, prompt, configuration, provider, images)
                   : Promise.resolve(false);
                 setSendError(null);
-                sideMove?.setMoving(true);
                 const reviewed = sharing.preparePrompt(prompt);
-                if (sharing.panel && prompt !== sharePrompt)
+                if ((sharing.panel || sharing.resolveTargets) && prompt !== sharePrompt)
                   return Promise.resolve(false);
+                const targets = reviewers ?? sharing.resolveTargets?.();
+                sideMove?.setMoving(true);
                 if (reviewed !== prompt && draft.outstanding)
                   draft.outstanding.current = { sent: reviewed, raw: draft.value.input,
                     annotationIds: draft.outstanding.current?.annotationIds ?? [] };
@@ -634,7 +635,7 @@ function SelectedConversation({
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
                   selection: device ?? agent.selection.selection,
-                }, images, sideMove?.source, draftImageIds, undefined, reviewers ?? sharing.reviewTargets).catch((error: unknown) => {
+                }, images, sideMove?.source, draftImageIds, undefined, targets).catch((error: unknown) => {
                   // The welcome composer unmounts on send. Keep a rejection with its thread.
                   setSendError(error instanceof Error ? error.message : "Could not send the message.");
                   return false;

@@ -416,8 +416,9 @@ const ReviewTargetsSchema = z.array(HarnessNextSelectionSchema).min(1).max(2)
   .refine(targets => new Set(targets.map(target => target.harness)).size === targets.length,
     "Choose one model per reviewer.");
 export const NativeReviewTargetsSchema = ReviewTargetsSchema.refine(targets =>
-  targets.every(target => isDeviceChat(target) && (target.harness === "codex" || target.harness === "opencode")),
-  "Native builds support only Codex and OpenCode device reviewers.");
+  targets.every(target => isDeviceChat(target) && (target.harness === "codex" ||
+    (target.harness === "opencode" && /^opencode\/[a-z0-9][a-z0-9._-]*-free$/.test(target.modelId)))),
+  "Native builds support only Codex and free OpenCode device reviewers.");
 
 /** Local operations carry intent; the runtime supplies canonical admission records. */
 export const LocalTurnStartParamsSchema = z.object({

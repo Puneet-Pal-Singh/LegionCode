@@ -438,6 +438,8 @@ function ThreadComposer({
       const message = !prompt.trim() && attached?.length && !annotations.length && !images?.length
         ? "Use the attached MCP tools. Ask for any missing details before calling them." : prompt;
       const sent = desktopDraftPrompt(goal ? "Task goal\n" + goal + "\n\n" + message : message, annotations);
+      const reviewers = build && threadId && showNativeRoute && !device && !delivery
+        ? devicePatchReviewTargets(input, harnesses) : undefined;
       if (outstanding && !delivery && !pendingConfiguration) {
         outstanding.current = { sent, raw: prompt, annotationIds: annotations.map(entry => entry.id) };
       }
@@ -453,7 +455,7 @@ function ThreadComposer({
         delivery,
         attachments?.imageAttachments.map((item) => item.id),
         device,
-        build && threadId && showNativeRoute && !delivery ? devicePatchReviewTargets(input, harnesses) : undefined,
+        reviewers,
       );
       if (accepted) {
         if (outstanding) outstanding.current = null;
