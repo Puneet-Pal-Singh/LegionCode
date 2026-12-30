@@ -1,6 +1,6 @@
 import { access, lstat, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
-import { isAbsolute, sep } from "node:path";
+import { dirname, isAbsolute, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
@@ -302,9 +302,20 @@ export function sandboxArguments(
   ]
     .join("|")
     .replace(/[a-z]/g, (letter) => "[" + letter + letter.toUpperCase() + "]");
+  // dyld resolves the system shared cache before vendor code can run.
+  // realpath needs metadata on parents, without permission to list their contents.
+  const ancestors = new Set<string>(["/", "/private", "/tmp", "/etc", "/var", "/usr", "/usr/bin"]);
+  for (const path of [scope.workspaceRoot, scope.instanceDirectory, executable]) {
+    requireLaunch(isAbsolute(path));
+    for (let parent = dirname(path); parent !== "/"; parent = dirname(parent))
+      ancestors.add(parent);
+  }
+  const metadata = [...ancestors].map((path, index) => ({ name: "PARENT_" + index, path }));
   const rules = [
     "(version 1)",
     "(deny default)",
+    '(import "dyld-support.sb")',
+    ...metadata.map(({ name }) => '(allow file-read-metadata (literal (param "' + name + '")))'),
     "(deny process-fork)",
     '(allow process-exec (literal (param "BIN")))',
     '(allow file-read* file-map-executable (literal (param "BIN")) (subpath "/usr/lib") (subpath "/System/Library"))',
@@ -335,6 +346,7 @@ export function sandboxArguments(
   return [
     "-D",
     "BIN=" + executable,
+    ...metadata.flatMap(({ name, path }) => ["-D", name + "=" + path]),
     "-D",
     "WORK=" + scope.workspaceRoot,
     "-D",

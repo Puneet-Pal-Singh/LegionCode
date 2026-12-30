@@ -19,8 +19,8 @@ import { LocalWorkspaceService } from "../local-workspace.js";
 
 import { HarnessHostError, ProcessSupervisor, pinHarnessExecutable, resolveInstanceDirectory, type HarnessLaunchPolicy } from "@repo/harness-core/server";
 import { codexRuntimePin } from "@repo/harness-codex/server";
-import { selectedClaudeEnvironment } from "@repo/harness-claude/server";
-import { OPENCODE_SERVER_ARGUMENTS, openCodeServerEnvironment } from "@repo/harness-opencode/server";
+import { selectedClaudeEnvironment as sandboxClaudeEnvironment } from "@repo/harness-claude/server";
+import { OPENCODE_SERVER_ARGUMENTS, openCodeServerEnvironment as sandboxOpenCodeEnvironment } from "@repo/harness-opencode/server";
 import { bindSingleProcessHost } from "./LocalSingleProcessHost.js";
 import type { LocalScope } from "./LocalSingleProcessPolicy.js";
 
@@ -34,8 +34,8 @@ async function createLocalSingleProcessHost(input: LocalScope) {
     pinHarnessExecutable,
     codexPin: codexRuntimePin("darwin", "arm64"),
     openCodeArguments: OPENCODE_SERVER_ARGUMENTS,
-    openCodeServerEnvironment,
-    selectedClaudeEnvironment,
+    openCodeServerEnvironment: sandboxOpenCodeEnvironment,
+    selectedClaudeEnvironment: sandboxClaudeEnvironment,
   });
   const launchPolicy: HarnessLaunchPolicy = host.launchPolicy;
   return { ...host, launchPolicy };
