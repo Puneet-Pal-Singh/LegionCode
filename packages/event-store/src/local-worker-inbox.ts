@@ -11,6 +11,10 @@ const Report = z.object({
   reply: z.string().min(1).max(4096), truncated: z.boolean(),
 }).strict();
 
+// The first local inbox could leave a pre-acknowledgement report on disk
+// after a crash. Only recovery reads that exact shape. New writes require Report.
+const InterruptedReport = Report.omit({ childTurnId: true, truncated: true });
+
 function reportBody(body: string, sender: string) {
   const report = Report.parse(JSON.parse(body));
   if (report.agent_id !== sender || report.childTurnId !== sender + "_1")
@@ -81,6 +85,14 @@ export class LocalWorkerInbox {
     })]).parse(rows);
     if (entry.digest !== fingerprint(target, "report", entry.id, entry.text))
       throw new Error("Nested report changed");
+    if (entry.state === "cancelled" || entry.state === "uncertain") {
+      // The caller verified the matching completion event and sole generation.
+      // Never infer truncation or re-enqueue an interrupted report.
+      const saved = InterruptedReport.safeParse(JSON.parse(entry.text));
+      if (saved.success && saved.data.agent_id === sender) {
+        return { childTurnId: sender + "_1", text: saved.data.reply, truncated: null, unconfirmed: true };
+      }
+    }
     const { childTurnId, reply, truncated } = reportBody(entry.text, sender);
     return { childTurnId, text: reply, truncated, unconfirmed: entry.state !== "accepted" };
   }

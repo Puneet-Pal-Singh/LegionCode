@@ -3,7 +3,7 @@ import { DelegationIdSchema, RunAttemptIdSchema, TurnIdSchema } from "@repo/plat
 import { z } from "zod";
 import { useWorkerReplyReader, type Subagent } from "./SubagentWorkspace.js";
 
-type SavedReply = { text: string; truncated: boolean; unconfirmed: boolean };
+type SavedReply = { text: string; truncated: boolean | null; unconfirmed: boolean };
 
 // Only the open detail panel owns private text. Never enrich workflow projections.
 export function useWorkerReplies(agent: Subagent) {

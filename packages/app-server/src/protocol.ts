@@ -765,7 +765,7 @@ const WorkerRepliesResult = WorkerRepliesQuery.omit({ childTurnIds: true }).exte
   replies: z.array(z.object({
     childTurnId: InterruptSubagentParamsSchema.shape.childTurnId,
     text: z.string().min(1).max(16384),
-    truncated: z.boolean(), unconfirmed: z.boolean(),
+    truncated: z.boolean().nullable(), unconfirmed: z.boolean(),
   }).strict()).max(16),
 });
 export type WorkerRepliesResponse = z.infer<typeof WorkerRepliesResult>;
