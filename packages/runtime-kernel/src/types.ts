@@ -155,6 +155,7 @@ export interface StartTurnResult {
 }
 
 export interface ProviderCallInput {
+  readonly workerDelivery?: import("@repo/event-store").WorkerDelivery;
   readonly onLocalWorkerMessage?: (receipt: Pick<ObservedDelegation, "delegationId" | "title"> & {
     childTurnId: string;
     messageTarget: NonNullable<ObservedDelegation["messageTarget"]>;

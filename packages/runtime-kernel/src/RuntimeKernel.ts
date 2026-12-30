@@ -719,7 +719,15 @@ export class RuntimeKernel {
         : undefined;
       let dispatchedContext = queuedContext ?? await refreshContext();
       let previewId: ProviderStepItemId | undefined;
+      const store = this.dependencies.lifecycleEvents;
       const providerInput = {
+        workerDelivery: store.workerDelivery ? async command => {
+          prepared.executionSignal.throwIfAborted();
+          return store.workerDelivery!({
+            userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
+            runId: run.id, turnId: turn.id, runAttemptId,
+          }, command);
+        } : undefined,
         steeringPending: () => prepared.lifecycle.hasPendingThreadInputs(),
         executeWorkerAction: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
           ? async (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation,

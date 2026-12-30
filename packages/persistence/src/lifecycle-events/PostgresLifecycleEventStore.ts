@@ -11,7 +11,7 @@ import {
   LifecycleEventSchema,
   type LifecycleEvent,
 } from "@repo/platform-protocol/lifecycle";
-import { ThreadInputReceiptSchema } from "@repo/platform-protocol";
+import { userIdFromExternalId, workspaceIdFromExternalId, ThreadInputReceiptSchema } from "@repo/platform-protocol";
 import { ChatImageAttachmentRefSchema } from "@repo/shared-types";
 import type { SqlClient, SqlQueryResult, SqlRow } from "../sql.js";
 import { PostgresTranscriptRepository } from "../sessions/PostgresTranscriptRepository.js";
@@ -65,13 +65,16 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
   readonly workerDelivery: WorkerDeliveryStore = (value, command) => this.client.transaction(async tx => {
     const parent = WorkerParentSchema.parse(value);
     await lockCanonicalLifecycleTurn(tx, parent.turnId);
-    const owner = await tx.query(`SELECT a.turn_id FROM canonical_turn_admissions a
+    const owner = await tx.query(`SELECT s.user_id, a.workspace_id FROM canonical_turn_admissions a
       JOIN sessions s ON s.id=a.session_id AND s.current_turn_id=a.turn_id AND s.active_run_id=a.run_id
       WHERE a.turn_id=$1 AND a.run_attempt_id=$2 AND a.run_id=$3 AND a.thread_id=$4
-      AND s.user_id=$5 AND s.workspace_id=$6 AND a.admission_state='admitted'
+      AND a.admission_state='admitted'
       AND a.execution_state='running' FOR UPDATE OF s, a`,
-      [parent.turnId, parent.runAttemptId, parent.runId, parent.threadId, parent.userId, parent.workspaceId]);
-    if (!owner.rows.length) throw new Error("Worker parent is no longer active");
+      [parent.turnId, parent.runAttemptId, parent.runId, parent.threadId]);
+    const row = owner.rows[0];
+    if (typeof row?.user_id !== "string" || typeof row.workspace_id !== "string" ||
+        userIdFromExternalId(row.user_id) !== parent.userId ||
+        workspaceIdFromExternalId(row.workspace_id) !== parent.workspaceId) throw new Error("Worker parent is no longer active");
     return updateDelivery(tx, parent.turnId, parent.runAttemptId, command);
   });
 
