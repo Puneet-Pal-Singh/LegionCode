@@ -1,6 +1,7 @@
 import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
+import { workerMessageId } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
 import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
 import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
 import { randomUUID } from "node:crypto";
@@ -227,6 +228,8 @@ export function createSubagentSupervisor(options: Options) {
       worker.channel.nested = {
         parentDelegationId: DelegationIdSchema.parse(agentId),
         workspace: (tools, editor) => localNestedWorkspace({
+          owner: receipt.binding, deliver: results.workerDeliveryForNested,
+          ownerActive: () => !stopping && live.get(agentId) === worker && worker.active && !worker.closed,
           tools, editor, child, policy, binding, lifetime: childLifetime, checkouts, active: nested, commands,
         }),
       };
@@ -444,7 +447,9 @@ export function createSubagentSupervisor(options: Options) {
           agent_id, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
         if (name === "list_agents") return { agents: [...agents, ...commands.listNested()] };
-        const childControl = commands.controlNested(name, target, message);
+        const messageId = name === "send_message" ? await workerMessageId("root", "root", callId) : undefined;
+        assertActive();
+        const childControl = commands.controlNested(name, target, message, messageId);
         if (childControl) return childControl;
         const id = target && lookup(target);
         const worker = id && live.get(id);

@@ -14,7 +14,7 @@ import { workerTools, type WorkerEditor } from "./WorkerEdits.js";
 type Usage = LLMTextResponse["usage"];
 
 export interface CloudChildControls {
-  workspace: CloudChildWorkspace;
+  workspace: CloudChildWorkspace & { localInbox?: CloudChildWorkspace["mailbox"]["inbox"] };
   parentDelegationId?: ObservedDelegation["delegationId"];
   local?: boolean;
   progress?: (signal: AbortSignal) => Promise<void> | undefined;

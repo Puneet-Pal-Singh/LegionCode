@@ -1049,7 +1049,7 @@ export class KernelAgenticProvider implements ProviderPort {
               await input.onLocalWorkerMessage?.({
                 delegationId: owner, childTurnId: input.turn.id, title: "Local worker", messageTarget,
               });
-            }) : undefined;
+            }, { childTurnId: input.turn.id, callId: call.id }) : undefined;
         const result = call.toolName === "interrupt_agent" && workers
           ? workers.interrupt(call.args)
           : reply ?? await channel.contact.handle(call.toolName, call.args, input.turn.id, call.id);
