@@ -1,3 +1,4 @@
+import type { LocalWorkerRepliesRequest } from "./protocol.js";
 import { randomBytes } from "node:crypto";
 import { EventIdSchema, type LifecycleEvent } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
@@ -25,7 +26,7 @@ type PageValidator = {
 const validatorLifetimeMs = 30_000;
 const validatorCapacity = 128;
 
-type GraphReader = Pick<GraphStore, "resolveGraphRoot" | "readGraph" | "readGraphPendingRequests" | "resolveGraphTranscript">;
+type GraphReader = Pick<GraphStore, "resolveGraphRoot" | "readGraph" | "readGraphPendingRequests" | "resolveGraphTranscript" | "readNestedReply">;
 // The HTTP adapter is request-scoped. The graph owner lives for the Local server.
 const validatorsByGraph = new WeakMap<GraphReader, Map<string, PageValidator>>();
 
@@ -109,6 +110,18 @@ export class LocalSubagentGraphReads {
     });
   }
 
+  async readWorkerReplies({ transcript, turnId, runAttemptId, delegationId, childTurnIds }: LocalWorkerRepliesRequest) {
+    const { child, ...root } = transcript;
+    const result = await this.read(root, async input => {
+      const authorization = this.transcriptScope(input, child);
+      const reply = this.graph.readNestedReply(input, authorization.scope, child.delegationId, delegationId, childTurnIds[0]!);
+      await authorization.reauthorize();
+      return { transcript, turnId, runAttemptId, delegationId, replies: reply ? [reply] : [] };
+    });
+    if ("status" in result) throw notFound();
+    return result;
+  }
+
   async replayLifecycleEvents({ child, afterSequence, limit, ...root }: LocalSubagentLifecycleEventsParams) {
     const result = await this.read(root, async (input) => {
       const scope = this.transcriptScope(input, child);
@@ -134,6 +147,7 @@ export class LocalSubagentGraphReads {
     const admitted = resolve();
     if (!admitted) throw notFound();
     return {
+      scope,
       validate: (event: LifecycleEvent) => {
         if (event.turnId !== scope.turnId || event.threadId !== scope.threadId ||
             event.runAttemptId !== scope.runAttemptId || event.producer.id !== admitted.workerId)

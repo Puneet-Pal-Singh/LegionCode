@@ -192,7 +192,7 @@ export type AppServerComposition = {
   hostedThreadInputOperationsService?: {
     execute(command: ThreadInputCommand): Promise<AppServerMethodOutcome>;
   };
-  localSubagentGraphReadsService?: Pick<LocalSubagentGraphReads, "readGraph" | "readRequests" | "replayLifecycleEvents" | "readLifecycleEventChunk">;
+  localSubagentGraphReadsService?: Pick<LocalSubagentGraphReads, "readWorkerReplies" | "readGraph" | "readRequests" | "replayLifecycleEvents" | "readLifecycleEventChunk">;
   localLifecycleReplayService?: {
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     readLifecycleEventChunk?(params: ReadLifecycleEventChunkRequest): Promise<ReadLifecycleEventChunkResponse>;
@@ -589,6 +589,10 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Lifecycle event byte reads are unavailable", undefined, false);
       }
       return composition.localLifecycleReplayService.readLifecycleEventChunk(request.params);
+    }
+    case "turn/localWorkerReplies": {
+      if (composition.environment !== "local" || !composition.localSubagentGraphReadsService) throw new Error("unsupported");
+      return composition.localSubagentGraphReadsService.readWorkerReplies(request.params);
     }
     case "turn/workerReplies": {
       const service = composition.hostedLifecycleOperationsService;
