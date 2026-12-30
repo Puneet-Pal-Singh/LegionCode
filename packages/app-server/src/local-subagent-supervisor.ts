@@ -97,6 +97,22 @@ export function createSubagentSupervisor(options: Options) {
   const waits = new Set<ToolCallId>();
   const proposed = new Map<ToolCallId, ToolCallId>();
 
+  function assignmentIssue(input: unknown, continuing: boolean) {
+    const parsed = LocalSubagentAssignmentSchema.safeParse(input);
+    if (!parsed.success) return "Invalid worker options.";
+    const assignment = parsed.data;
+    if (assignment.context === "history" && (!options.workerHistory || continuing))
+      return "No authorized worker history available. Use fresh context.";
+    // Both the gateway and durable child binding are pinned to the parent.
+    if (assignment.model !== undefined && assignment.model !== admission.run.modelId)
+      return "Worker model unavailable on this provider binding. Use the inherited model.";
+    try {
+      assertLocalTurnReasoningEffort(options.modelSnapshot, assignment.reasoning_effort);
+    } catch {
+      return "Unsupported worker reasoning effort. Use the inherited effort.";
+    }
+  }
+
   function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[], resume?: string,
       assigned?: readonly Worker["channel"]["editor"][], record?: ProviderCallInput["onLocalWorkerMessage"]) {
     assertActive();
@@ -112,12 +128,8 @@ export function createSubagentSupervisor(options: Options) {
       if (calls.has(callId) || ids.has(callId)) throw new Error("Duplicate assignment.");
       ids.add(callId);
       const assignment = LocalSubagentAssignmentSchema.parse(args);
-      if (assignment.context === "history" && (!options.workerHistory || agentId))
-        throw new Error("No authorized worker history available.");
-      // Both the gateway and durable child binding are pinned to the parent.
-      if (assignment.model !== undefined && assignment.model !== admission.run.modelId)
-        throw new Error("Worker model unavailable on this provider binding.");
-      assertLocalTurnReasoningEffort(options.modelSnapshot, assignment.reasoning_effort);
+      const issue = assignmentIssue(assignment, Boolean(agentId));
+      if (issue) throw new Error(issue);
       const editor = agentId ? live.get(agentId)?.channel.editor : assigned?.[index];
       if (assignment.verification !== editor?.verification) throw new Error("Worker verification changed");
       if (editor && (assignment.role !== "worker" || admission.run.mode !== "auto_edit" ||
@@ -366,7 +378,7 @@ export function createSubagentSupervisor(options: Options) {
     },
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
-      gateway, custody: bindCustody(results, scope), schedule, mailbox: commands.mailbox,
+      gateway, custody: bindCustody(results, scope), schedule, assignmentIssue, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {
         const waitId = proposed.get(id);
         if (!waitId || waitId !== wait) throw new Error("Cannot withdraw an attached or unknown assignment.");

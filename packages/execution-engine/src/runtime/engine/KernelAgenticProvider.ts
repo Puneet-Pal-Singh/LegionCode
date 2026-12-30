@@ -262,6 +262,7 @@ export class KernelAgenticProvider implements ProviderPort {
         withdraw?: (id: ToolResult["toolCallId"], waitId: string) => void;
         ready?: (all: boolean) => Promise<void>;
         mailbox?: CloudChildWorkspace["mailbox"];
+        assignmentIssue?: (input: unknown, continuing: boolean) => string | undefined;
         schedule?: (assignments: readonly AgenticLoopToolCall[], resume?: string, editors?: readonly (WorkerEditor | undefined)[],
           record?: ProviderCallInput["onLocalWorkerMessage"]) => AgenticLoopToolCall[];
       };
@@ -948,7 +949,9 @@ export class KernelAgenticProvider implements ProviderPort {
           assignments = [{ ...follow, toolName: "subagent_spawn", args }];
         }
       }
-      const invalidDelegation = invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
+      const issue = assignments.map(call =>
+        this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
+      const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
           assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
           !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerAction && this.options.tools.edit_file), false) ||
@@ -964,7 +967,7 @@ export class KernelAgenticProvider implements ProviderPort {
           throw new RuntimeKernelError("invalid_tool_input", "Invalid or unavailable subagent batch.");
         }
         await this.checkCost();
-        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, within the offered limits, with distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly.";
+        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, within the offered limits, with distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly." + (issue ? " " + issue : "");
         continue;
       }
       if (schedule && assignments.length) {
