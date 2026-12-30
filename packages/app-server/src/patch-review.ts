@@ -6,8 +6,7 @@ import {
   type ObservedDelegation, type TurnAdmission,
 } from "@repo/platform-protocol";
 import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
-import type { DeviceChatRunner } from "./device-chat.js";
-import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+
 import { ReviewQueueFullError, withReviewPermit } from "./patch-review-queue.js";
 
 const failureMessages: Record<PatchReviewError["reason"], string> = {
@@ -50,12 +49,16 @@ function reviewerIdentity(attempt: string, target: HarnessNextSelection, session
   } satisfies Omit<ObservedDelegation, "status">;
 }
 
-// One durable task owns cancellation, but each reviewer has its own provider
-// session and terminal evidence. No chat history or sibling output is shared.
+export type RunPatchReview = (prompt: string, signal: AbortSignal,
+  onStarted: (session: string, turn: string) => Promise<void>) => Promise<string>;
+
+type Assignment = { target: HarnessNextSelection; controller: AbortController; run: RunPatchReview };
+
+// A scoped launcher owns its frozen account and rechecks it before sending.
 export function orchestratePatchReview(
-  run: DeviceChatRunner, tasks: readonly { target: HarnessNextSelection; controller: AbortController }[],
-  focus: ReadonlyMap<string, string>,
-  binding: LocalWorkspaceExecutionBinding, admission: TurnAdmission, children: ReviewChildren,
+  tasks: readonly Assignment[], focus: ReadonlyMap<string, string>,
+  binding: { workspace: { workspaceId: string }; signal: AbortSignal; assertCurrent(): void; assertReadCurrent(): Promise<void> },
+  admission: TurnAdmission, children: ReviewChildren,
 ): PatchReview {
   const attempt = admission.runAttemptId;
   let dispatched = false;
@@ -77,7 +80,7 @@ export function orchestratePatchReview(
     ].join("\n");
 
     let completed = 0;
-    async function review({ target, controller }: typeof tasks[number]) {
+    async function review({ target, controller, run }: Assignment) {
       const heading = "**" + reviewerLabel(target) + "**\n\n";
       if (controller.signal.aborted) return heading + "Review cancelled before launch.";
       const signal = AbortSignal.any([parentSignal, controller.signal]);
@@ -104,7 +107,7 @@ export function orchestratePatchReview(
           await binding.assertReadCurrent();
           signal.throwIfAborted();
           const assignment = "Review focus: " + topic + "\n" + prompt;
-          return (await run(target, assignment, binding, signal, "patch-review", started)).trim();
+          return (await run(assignment, signal, started)).trim();
         });
         binding.assertCurrent();
         signal.throwIfAborted();

@@ -3,7 +3,7 @@ import type { createLocalNativeProviderPorts } from "@legioncode/execution-engin
 import type { TurnAdmission } from "@repo/platform-protocol";
 import type { DeviceChatRunner } from "./device-chat.js";
 import type { LocalWorkspaceNativeTurnBinding } from "./local-workspace.js";
-import { orchestratePatchReview } from "./patch-review.js";
+import { orchestratePatchReview, type RunPatchReview } from "./patch-review.js";
 import { NativeReviewTargetsSchema } from "./protocol.js";
 
 type Tools = NonNullable<Parameters<typeof createLocalNativeProviderPorts>[0]["patchReview"]>;
@@ -21,6 +21,7 @@ export function createLocalPatchReview(
   const targets = NativeReviewTargetsSchema.parse(userMessage.content.reviewTargets);
   const focus = new Map<string, string>();
   const controls = targets.map(target => ({
+    run: ((prompt, signal, started) => run(target, prompt, binding, signal, "patch-review", started)) satisfies RunPatchReview,
     target, taskId: reviewTaskId(admission, target), controller: new AbortController(),
   }));
   const tools: Tools = {
@@ -57,6 +58,6 @@ export function createLocalPatchReview(
       "Implement the request here. Scheduled reviewers run in parallel on the saved patch when your edits finish.",
       "Finish with your implementation summary. The runtime will attach the real reviews. Never simulate them.",
     ].join(" "),
-    dispatch: orchestratePatchReview(run, controls, focus, binding, admission, children),
+    dispatch: orchestratePatchReview(controls, focus, binding, admission, children),
   };
 }
