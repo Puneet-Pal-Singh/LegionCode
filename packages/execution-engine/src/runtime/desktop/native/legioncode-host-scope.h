@@ -175,7 +175,10 @@ static inline bool lc_host_actor_access_busy(const lc_host_scope *scopes, const 
 }
 static inline lc_host_command_preparation lc_host_prepare_command_internal(int state, const lc_host_approval *approval,
     lc_host_scope *scope, xpc_object_t request, lc_host_resource_purpose purpose, lc_host_scope *scopes,
-    lc_host_requested_command *requested, bool codex_probe) {
+    lc_host_requested_command *requested, lc_host_launch_mode mode) {
+  const bool codex = mode != LC_HOST_SHELL;
+  const bool interactive = mode > LC_HOST_CODEX_PROBE;
+  if (interactive && purpose != LC_HOST_RESOURCE_NATIVE) return LC_HOST_COMMAND_REJECTED;
   static const char *const fields[] = { "version", "operation", "generation", "capability", "commandId", "command", "cwd", LC_HOST_METADATA_FIELDS };
   static const char *const probe_fields[] = {
     "version", "operation", "generation", "capability", "commandId", LC_HOST_METADATA_FIELDS };
@@ -184,22 +187,29 @@ static inline lc_host_command_preparation lc_host_prepare_command_internal(int s
   if (scopes) for (size_t i = 0; i < LC_HOST_MAX_SCOPES; i++) if (&scopes[i] == scope) member = true;
   if (!member || !requested || scope->record.purpose != purpose ||
       (purpose != LC_HOST_RESOURCE_NATIVE && purpose != LC_HOST_RESOURCE_SETUP_QUALIFICATION) ||
-      (codex_probe ? ((purpose == LC_HOST_RESOURCE_NATIVE && (scope->record.command_count || !approval->codex_qualified)) ||
+      (codex ? ((purpose == LC_HOST_RESOURCE_NATIVE && (scope->record.command_count || !approval->codex_qualified)) ||
         !approval->codex_installed || !lc_host_fields(request, probe_fields, sizeof(probe_fields) / sizeof(probe_fields[0]))) :
-        (scope->bootstrap.codex_probe || !lc_host_fields(request, fields, sizeof(fields) / sizeof(fields[0])))) || scope->sealed || scope->access_epoch_active ||
+        (scope->bootstrap.mode || !lc_host_fields(request, fields, sizeof(fields) / sizeof(fields[0])))) || scope->sealed || scope->access_epoch_active ||
       scope->record.phase != LC_HOST_IDLE || scope->record.command_count >= 256 || !lc_host_scope_current(scope) || !lc_host_scope_path_current(scope) ||
       !lc_host_uid_zero(scope->record.principal.uid) || !lc_host_get(request, "commandId", id, sizeof(id)) ||
       lc_host_command_seen(scope, id) || !lc_host_metadata_read(request, &metadata) ||
       memcmp(metadata.digest, scope->record.metadata.digest, 32) ||
       !lc_host_metadata_current(&scope->record.metadata, &scope->metadata_pins) ||
       !lc_host_metadata_receipt_matches(&scope->record.metadata, &scope->metadata_pins, scope->root)) return LC_HOST_COMMAND_REJECTED;
-  if (codex_probe) {
-    strcpy(command, "LegionCode:CodexInitialize");
+  if (codex) {
+    switch (mode) {
+      case LC_HOST_CODEX_PROBE: strcpy(command, "LegionCode:CodexInitialize"); break;
+      case LC_HOST_CODEX_API_READ: strcpy(command, "LegionCode:CodexApiRead"); break;
+      case LC_HOST_CODEX_API_WRITE: strcpy(command, "LegionCode:CodexApiWrite"); break;
+      case LC_HOST_CODEX_ACCOUNT_READ: strcpy(command, "LegionCode:CodexAccountRead"); break;
+      case LC_HOST_CODEX_ACCOUNT_WRITE: strcpy(command, "LegionCode:CodexAccountWrite"); break;
+      default: return LC_HOST_COMMAND_REJECTED;
+    }
     strcpy(cwd, ".");
   } else if (!lc_host_get(request, "command", command, sizeof(command)) ||
              !lc_host_get(request, "cwd", cwd, sizeof(cwd))) return LC_HOST_COMMAND_REJECTED;
   lc_host_policy_buffer policy;
-  if (!lc_host_build_policy(approval, scope->record.root_path, scope->record.work_path, &scope->record.metadata, codex_probe, &policy) ||
+  if (!lc_host_build_policy(approval, scope->record.root_path, scope->record.work_path, &scope->record.metadata, mode, &policy) ||
       !lc_host_command_path(approval, path, sizeof(path))) return LC_HOST_COMMAND_REJECTED;
   CC_SHA256_CTX digest; unsigned char hash[32]; CC_SHA256_Init(&digest);
   CC_SHA256_Update(&digest, command, (CC_LONG)strlen(command) + 1); CC_SHA256_Update(&digest, cwd, (CC_LONG)strlen(cwd) + 1);
@@ -210,7 +220,7 @@ static inline lc_host_command_preparation lc_host_prepare_command_internal(int s
   if (lc_host_actor_access_busy(scopes, scope)) return LC_HOST_COMMAND_BUSY;
   scope->access_epoch_active = true;
   lc_host_bootstrap *bootstrap = &scope->bootstrap; memset(bootstrap, 0, sizeof(*bootstrap));
-  bootstrap->codex_probe = codex_probe;
+  bootstrap->mode = mode;
   bootstrap->magic = LC_HOST_BOOTSTRAP_MAGIC; bootstrap->uid = scope->record.principal.uid;
   bootstrap->gid = scope->record.principal.gid; bootstrap->root = scope->record.binding.root; bootstrap->fence = scope->record.binding.fence;
   strcpy(bootstrap->command, command); strcpy(bootstrap->cwd, cwd); strcpy(bootstrap->work, scope->record.work_path);
@@ -237,7 +247,7 @@ static inline lc_host_command_preparation lc_host_prepare_command_internal(int s
 
 static inline lc_host_command_preparation lc_host_prepare_command(int state, const lc_host_approval *approval,
     lc_host_scope *scope, xpc_object_t request, lc_host_scope *scopes, lc_host_requested_command *requested) {
-  return lc_host_prepare_command_internal(state, approval, scope, request, LC_HOST_RESOURCE_NATIVE, scopes, requested, false);
+  return lc_host_prepare_command_internal(state, approval, scope, request, LC_HOST_RESOURCE_NATIVE, scopes, requested, LC_HOST_SHELL);
 }
 
 static inline bool lc_host_pipe(int pair[2]) {
@@ -254,15 +264,16 @@ static inline bool lc_host_release_command_internal(int state, const lc_host_app
       (purpose != LC_HOST_RESOURCE_NATIVE && purpose != LC_HOST_RESOURCE_SETUP_QUALIFICATION) || scope->sealed || scope->record.phase != LC_HOST_PREPARED || !scope->access_ready || !lc_host_scope_current(scope) || !lc_host_scope_path_current(scope) ||
       !lc_host_metadata_current(&scope->record.metadata, &scope->metadata_pins) ||
       !lc_host_metadata_receipt_matches(&scope->record.metadata, &scope->metadata_pins, scope->root)) return false;
-  const bool codex_probe = scope->bootstrap.codex_probe;
-  if (codex_probe && (!approval->codex_installed || !lc_host_codex_installation_matches(approval))) return false;
+  const lc_host_launch_mode mode = scope->bootstrap.mode;
+  const bool codex = mode != LC_HOST_SHELL;
+  if (codex && (!approval->codex_installed || !lc_host_codex_installation_matches(approval))) return false;
   lc_host_policy_buffer policy;
   CFArrayRef verified_executables;
   if (!lc_host_installed_broker_valid(approval) || !lc_host_paths(approval->executables, &verified_executables, true) ||
-      !lc_host_build_policy(approval, scope->record.root_path, scope->record.work_path, &scope->record.metadata, codex_probe, &policy)) return false;
+      !lc_host_build_policy(approval, scope->record.root_path, scope->record.work_path, &scope->record.metadata, mode, &policy)) return false;
   scope->launch_closed = false;
   int output[2] = {-1,-1}, error[2] = {-1,-1}, payload[2] = {-1,-1}, codex_input[2] = {-1,-1};
-  if (!lc_host_pipe(output) || !lc_host_pipe(error) || !lc_host_pipe(payload) || (codex_probe && !lc_host_pipe(codex_input))) goto failed;
+  if (!lc_host_pipe(output) || !lc_host_pipe(error) || !lc_host_pipe(payload) || (codex && !lc_host_pipe(codex_input))) goto failed;
   int root = fcntl(scope->root, F_DUPFD_CLOEXEC, 20), fence = fcntl(scope->fence, F_DUPFD_CLOEXEC, 20);
   int input = fcntl(payload[0], F_DUPFD_CLOEXEC, 20), out = fcntl(output[1], F_DUPFD_CLOEXEC, 20), err = fcntl(error[1], F_DUPFD_CLOEXEC, 20);
   if (root < 0 || fence < 0 || input < 0 || out < 0 || err < 0) {
@@ -277,7 +288,7 @@ static inline bool lc_host_release_command_internal(int state, const lc_host_app
   scope->stdout_size = scope->stderr_size = 0; scope->stdout_closed = scope->stderr_closed = false;
   pid_t child = fork();
   if (child == 0) {
-    int null = codex_probe ? codex_input[0] : open("/dev/null", O_RDONLY | O_CLOEXEC); long maximum = sysconf(_SC_OPEN_MAX);
+    int null = codex ? codex_input[0] : open("/dev/null", O_RDONLY | O_CLOEXEC); long maximum = sysconf(_SC_OPEN_MAX);
     if (null < 0 || maximum < 21 || maximum > INT_MAX || dup2(null, 0) < 0 || fcntl(0, F_SETFD, 0) || dup2(out, 1) < 0 || dup2(err, 2) < 0 ||
         dup2(root, 5) < 0 || dup2(fence, 6) < 0 || dup2(input, 8) < 0) _exit(126);
     for (int fd = 3; fd < maximum; fd++) if (fd != 5 && fd != 6 && fd != 8) {
@@ -291,7 +302,7 @@ static inline bool lc_host_release_command_internal(int state, const lc_host_app
   }
   if (child > 0) scope->child = child;
   bool parent_closed = true;
-  if (codex_probe) {
+  if (codex) {
     scope->codex_input_fd = codex_input[1]; codex_input[1] = -1;
     if (!lc_host_launch_close(&codex_input[0])) parent_closed = false;
   }
@@ -330,7 +341,10 @@ static inline bool lc_host_release_command_internal(int state, const lc_host_app
   }
   if (!lc_host_launch_close(&payload[1])) parent_closed = false;
   if (!sent || !parent_closed) { lc_host_scope_unknown(state, scope); return false; }
-  if (codex_probe) {
+  if (mode > LC_HOST_CODEX_PROBE && fcntl(scope->codex_input_fd, F_SETFL, O_NONBLOCK)) {
+    lc_host_scope_unknown(state, scope); return false;
+  }
+  if (mode == LC_HOST_CODEX_PROBE) {
     /* The pinned server otherwise emits a device identity notification
      * after initialize. Keep qualification strictly one response and EOF. */
     static const char initialize[] =
@@ -424,13 +438,13 @@ static inline void lc_host_scope_tick(int state, lc_host_scope *scope) {
   if (scope->record.phase == LC_HOST_RUNNING && !scope->access.cleanup_started && now >= scope->deadline) { scope->timed_out = true; (void)lc_host_scope_seal(state, scope); }
   bool cleanup = scope->sealed || (scope->child && scope->reaped);
   if (!cleanup) return;
-  if (scope->bootstrap.codex_probe && scope->codex_input_fd >= 0 && !lc_host_launch_close(&scope->codex_input_fd))
+  if (scope->bootstrap.mode && scope->codex_input_fd >= 0 && !lc_host_launch_close(&scope->codex_input_fd))
     lc_host_scope_unknown(state, scope);
   /* A pre-drop bootstrap is not yet represented by the UID census. Its exact
    * unreaped direct-child PID remains stable and must be reaped separately. */
   if (scope->child && !scope->reaped && !scope->child_identity_lost) (void)kill(scope->child, SIGKILL);
   if (!scope->signaler && now >= scope->next_signal && !lc_host_uid_zero(scope->record.principal.uid)) {
-    if (scope->bootstrap.codex_probe) scope->codex_probe_forced = true;
+    if (scope->bootstrap.mode) scope->codex_probe_forced = true;
     scope->signaler = lc_host_signal_uid(&scope->record.principal, scope->fence, SIGKILL);
     if (scope->signaler < 0) { scope->signaler = 0; lc_host_scope_unknown(state, scope); return; }
     scope->next_signal = now + 100;

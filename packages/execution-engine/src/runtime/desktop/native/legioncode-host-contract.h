@@ -39,6 +39,12 @@
 #define LC_HOST_WORK "/private/var/legioncode-native-work"
 #define LC_HOST_INSTALLED_BROKER "/Library/PrivilegedHelperTools/dev.legioncode.desktop.native-host"
 #define LC_HOST_ABI 1U
+typedef enum {
+  LC_HOST_SHELL, LC_HOST_CODEX_PROBE,
+  LC_HOST_CODEX_API_READ, LC_HOST_CODEX_API_WRITE,
+  LC_HOST_CODEX_ACCOUNT_READ, LC_HOST_CODEX_ACCOUNT_WRITE
+} lc_host_launch_mode;
+
 #define LC_HOST_MAX_FIELDS 32U
 #define LC_HOST_MAX_FRAME (128U * 1024U)
 #define LC_HOST_MAX_SCOPES 4U

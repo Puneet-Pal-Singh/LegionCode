@@ -59,7 +59,7 @@ static xpc_object_t scope_reply(lc_host_scope *scope) {
   lc_host_put(reply, "truncated", scope->truncated || scope->stdout_size > 32768 || scope->stderr_size > 32768 ? "true" : "false");
   lc_host_put_number(reply, "exitCode", scope->reaped && WIFEXITED(scope->wait_status) ? (uint64_t)WEXITSTATUS(scope->wait_status) : 256);
   lc_host_put_number(reply, "signal", scope->reaped && WIFSIGNALED(scope->wait_status) ? (uint64_t)WTERMSIG(scope->wait_status) : 0);
-  if (scope->bootstrap.codex_probe) {
+  if (scope->bootstrap.mode) {
     lc_host_put(reply, "codexHome", scope->record.work_path);
     lc_host_put(reply, "codexNaturalEOF", scope->record.phase == LC_HOST_IDLE && scope->reaped &&
       scope->stdout_closed && scope->stderr_closed && !scope->codex_probe_forced ? "true" : "false");
@@ -72,7 +72,7 @@ static xpc_object_t scope_reply(lc_host_scope *scope) {
  * deliver tails when observing the original command via scopeStatus. */
 static xpc_object_t command_status(lc_host_scope *scope) {
   xpc_object_t reply = scope_reply(scope);
-  if (!scope->bootstrap.codex_probe && scope->stdout_closed && scope->stderr_closed && scope->reaped) {
+  if (!scope->bootstrap.mode && scope->stdout_closed && scope->stderr_closed && scope->reaped) {
     command_tail(reply, "stdoutTail", scope->stdout_bytes, scope->stdout_size, scope->stdout_total);
     command_tail(reply, "stderrTail", scope->stderr_bytes, scope->stderr_size, scope->stderr_total);
   }
@@ -158,7 +158,7 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
     if (codex_probe && owners[scope - scopes] != peer) return lc_host_reply("unavailable", "resourceOwnerConflict");
     lc_host_requested_command requested;
     lc_host_command_preparation prepared = codex_probe
-      ? lc_host_prepare_command_internal(state_directory, &approval, scope, request, LC_HOST_RESOURCE_NATIVE, scopes, &requested, true)
+      ? lc_host_prepare_command_internal(state_directory, &approval, scope, request, LC_HOST_RESOURCE_NATIVE, scopes, &requested, LC_HOST_CODEX_PROBE)
       : lc_host_prepare_command(state_directory, &approval, scope, request, scopes, &requested);
     if (prepared == LC_HOST_COMMAND_REJECTED) return lc_host_reply("unknown", "commandPreparationRejected");
     xpc_object_t reply = scope_reply(scope);
@@ -171,7 +171,7 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
   if (!strcmp(operation, "releaseCommand") || !strcmp(operation, "releaseCodexProbe") ||
       !strcmp(operation, "closeCodexProbeInput")) {
     bool codex_probe = strcmp(operation, "releaseCommand") != 0;
-    if (codex_probe != (scope->bootstrap.codex_probe != 0) ||
+    if (codex_probe != (scope->bootstrap.mode != 0) ||
         (codex_probe && owners[scope - scopes] != peer)) return lc_host_reply("unavailable", "resourceOwnerConflict");
     static const char *const fields[] = { "version", "operation", "generation", "capability", "commandId", "commandDigest" };
     char id[257], digest[65];
@@ -191,7 +191,7 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
     return scope_reply(scope);
   }
   if (!strcmp(operation, "scopeStatus") || !strcmp(operation, "seal")) {
-    if (scope->bootstrap.codex_probe && owners[scope - scopes] != peer)
+    if (scope->bootstrap.mode && owners[scope - scopes] != peer)
       return lc_host_reply("unavailable", "resourceOwnerConflict");
     static const char *const fields[] = { "version", "operation", "generation", "capability" };
     if (!lc_host_fields(request, fields, 4)) return lc_host_reply("unavailable", "invalidRequest");

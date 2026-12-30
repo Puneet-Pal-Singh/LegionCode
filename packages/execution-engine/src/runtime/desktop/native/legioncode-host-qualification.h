@@ -284,7 +284,7 @@ static inline lc_host_command_preparation lc_qualification_command(int state, co
     lc_host_put(request, keys[i], i == 0 ? job->resource->record.metadata.identity : i == 1 ? job->resource->record.metadata.storage_identity : job->resource->record.metadata.paths[i - 2]);
   lc_host_requested_command requested;
   lc_host_command_preparation prepared = lc_host_prepare_command_internal(state, approval, job->resource, request,
-    LC_HOST_RESOURCE_SETUP_QUALIFICATION, scopes, &requested, codex_probe);
+    LC_HOST_RESOURCE_SETUP_QUALIFICATION, scopes, &requested, codex_probe ? LC_HOST_CODEX_PROBE : LC_HOST_SHELL);
   xpc_release(request);
   if (prepared != LC_HOST_COMMAND_PREPARED) return prepared;
   return lc_host_release_command_internal(state, approval, job->resource, LC_HOST_RESOURCE_SETUP_QUALIFICATION)
@@ -716,7 +716,7 @@ static inline void lc_host_qualification_tick(int state, lc_host_approval *appro
       job->phase = LC_QUAL_CLOSING; return;
     }
     job->codex_probe_passed = true;
-    scope->bootstrap.codex_probe = 0;
+    scope->bootstrap.mode = LC_HOST_SHELL;
     job->phase = LC_QUAL_AFTER_CODEX;
   }
   if (job->phase == LC_QUAL_AFTER_CODEX) {
