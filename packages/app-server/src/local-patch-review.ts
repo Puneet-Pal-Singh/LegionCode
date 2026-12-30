@@ -1,3 +1,4 @@
+import type { ReviewChildren } from "./review-child.js";
 import type { createLocalNativeProviderPorts } from "@legioncode/execution-engine/runtime/desktop/LocalNativeProviderPorts";
 import type { TurnAdmission } from "@repo/platform-protocol";
 import type { DeviceChatRunner } from "./device-chat.js";
@@ -10,7 +11,7 @@ type Tools = NonNullable<Parameters<typeof createLocalNativeProviderPorts>[0]["p
 // Admission freezes the recipients. Tool calls can specialize a pending task,
 // never add an account, send arbitrary text, or start duplicate paid requests.
 export function createLocalPatchReview(
-  admission: TurnAdmission, binding: LocalWorkspaceNativeTurnBinding, run: DeviceChatRunner | undefined,
+  admission: TurnAdmission, binding: LocalWorkspaceNativeTurnBinding, run: DeviceChatRunner | undefined, children: ReviewChildren,
 ) {
   const { runAttemptId, userMessage } = admission;
   if (!run || "folderAnchor" in binding || admission.run.mode !== "auto_edit" ||
@@ -43,6 +44,6 @@ export function createLocalPatchReview(
       "Implement the request here. Scheduled reviewers run in parallel on the saved patch when your edits finish.",
       "Finish with your implementation summary. The runtime will attach the real reviews. Never simulate them.",
     ].join(" "),
-    dispatch: orchestratePatchReview(run, targets, focus, binding, admission),
+    dispatch: orchestratePatchReview(run, targets, focus, binding, admission, children),
   };
 }

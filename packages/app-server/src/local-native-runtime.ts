@@ -1,3 +1,4 @@
+import { ReviewChildren } from "./review-child.js";
 import { createLocalPatchReview } from "./local-patch-review.js";
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
@@ -140,6 +141,7 @@ export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialP
 export function createLocalNativeRuntime(
   options: LocalNativeRuntimeOptions,
 ): LocalTurnRuntime & LocalNativeCredentialRuntime {
+  const reviews = new ReviewChildren(options.persistence);
   const workerId = WorkerIdSchema.parse(options.workerId);
   const permissionProfileId = PermissionProfileIdSchema.parse(
     options.permissionProfileId,
@@ -426,7 +428,7 @@ export function createLocalNativeRuntime(
               }),
           };
           const review = user.type === "user_message" && user.content.reviewTargets !== undefined
-            ? createLocalPatchReview(admission, bound, options.runDeviceChat) : undefined;
+            ? createLocalPatchReview(admission, bound, options.runDeviceChat, reviews) : undefined;
           if (!review && childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             supervisor = createSubagentSupervisor({
               admission, configuration, childReader, binding: bound, manifest, signal, results: childResults,
@@ -598,6 +600,7 @@ export function createLocalNativeRuntime(
   };
   return {
     runDeviceChat: options.runDeviceChat,
+    interruptReview: id => reviews.interrupt(id),
     createTitleGenerator(admission, model, credentialReference) {
       return createLocalNativeThreadTitleGenerator({
         admission, model, credentialReference, acquireRuntimeCredential: options.acquireRuntimeCredential,

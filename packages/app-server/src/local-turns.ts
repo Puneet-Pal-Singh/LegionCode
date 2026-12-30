@@ -97,6 +97,7 @@ export type LocalTurnServiceOptions = {
   onResourcesReleased?(admission: TurnAdmission): Promise<void>;
   runtime?: {
     readonly runDeviceChat?: DeviceChatRunner;
+    interruptReview?(id: TurnId): boolean;
     readonly configurationOptions: LocalTurnConfigurationOptions;
     readonly folderPlanAvailable?: true;
     /** Private metadata captured once and persisted by the sole admission owner. */
@@ -156,8 +157,9 @@ export class LocalTurnService {
       turnAdmissions: options.persistence.turnAdmissions,
       lifecycleEvents: options.persistence.lifecycleEvents,
       executor: {
-        interrupt: (turnId, reason) =>
-          this.requireControl(turnId).interrupt(turnId, reason),
+        interrupt: async (turnId, reason) => {
+          if (!options.runtime?.interruptReview?.(turnId)) await this.requireControl(turnId).interrupt(turnId, reason);
+        },
       },
     });
     this.resources = new LocalTurnResources({

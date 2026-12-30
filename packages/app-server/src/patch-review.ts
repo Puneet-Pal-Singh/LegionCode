@@ -1,3 +1,4 @@
+import type { ReviewChildren } from "./review-child.js";
 import { PatchReviewError } from "@repo/harness-core/server";
 import { createHash } from "node:crypto";
 import {
@@ -53,7 +54,7 @@ function reviewerIdentity(attempt: string, target: HarnessNextSelection, session
 // session and terminal evidence. No chat history or sibling output is shared.
 export function orchestratePatchReview(
   run: DeviceChatRunner, targets: readonly HarnessNextSelection[], focus: ReadonlyMap<string, string>,
-  binding: LocalWorkspaceExecutionBinding, admission: TurnAdmission,
+  binding: LocalWorkspaceExecutionBinding, admission: TurnAdmission, children: ReviewChildren,
 ): PatchReview {
   const attempt = admission.runAttemptId;
   let dispatched = false;
@@ -63,7 +64,7 @@ export function orchestratePatchReview(
     dispatched = true;
     if (!diff || diff.turnId !== admission.turn.id || !diff.patch.trim())
       return "No saved patch was available. No reviewers were started.";
-    const signal = AbortSignal.any([executionSignal, binding.signal]);
+    const parentSignal = AbortSignal.any([executionSignal, binding.signal]);
     const truncated = diff.patch.length > patchLimit;
     const prompt = [
       "Read-only code review. Report concrete defects with file and line references.",
@@ -76,6 +77,11 @@ export function orchestratePatchReview(
 
     async function review(target: HarnessNextSelection) {
       const heading = "**" + reviewerLabel(target) + "**\n\n";
+      const controller = new AbortController();
+      const signal = AbortSignal.any([parentSignal, controller.signal]);
+      const topic = focus.get(target.harness) ?? "general";
+      signal.throwIfAborted();
+      const task = await children.open(admission, target, topic, controller);
       let child: ReturnType<typeof reviewerIdentity> | undefined;
       let observationFailed = false;
       const started = async (session: string, turn: string) => {
@@ -95,22 +101,26 @@ export function orchestratePatchReview(
         answer = await withReviewPermit(target, signal, async () => {
           await binding.assertReadCurrent();
           signal.throwIfAborted();
-          const assignment = "Review focus: " + (focus.get(target.harness) ?? "general") + "\n" + prompt;
+          const assignment = "Review focus: " + topic + "\n" + prompt;
           return (await run(target, assignment, binding, signal, "patch-review", started)).trim();
         });
         binding.assertCurrent();
         signal.throwIfAborted();
         if (!answer || !child) throw new Error("Missing reviewer result");
       } catch (error) {
+        const reason = signal.aborted ? "Review cancelled."
+          : error instanceof ReviewQueueFullError ? error.message
+          : error instanceof PatchReviewError ? failureMessages[error.reason]
+          : child ? "The reviewer started but did not return a verified review."
+          : "Could not confirm that this reviewer started.";
+        await task.finish({ failure: reason, interrupted: signal.aborted });
         if (observationFailed) throw new Error("Reviewer start could not be recorded");
-        if (!child && error instanceof ReviewQueueFullError) return heading + error.message;
-        const reason = error instanceof PatchReviewError ? failureMessages[error.reason] : undefined;
-        if (!child) return heading + (reason ?? "Could not confirm that this reviewer started.");
-        await observe({ ...child, status: signal.aborted ? "interrupted" : "failed" });
-        return heading + (reason ?? "The reviewer started but did not return a verified review.");
+        if (child) await observe({ ...child, status: signal.aborted ? "interrupted" : "failed" });
+        return heading + reason;
       }
       const text = answer.slice(0, answerLimit);
       const clipped = text.length < answer.length;
+      await task.finish({ answer: text });
       await observe({
         ...child, status: "completed",
         reportedReply: { id: child.childTurnId, text, truncated: clipped },
@@ -121,7 +131,7 @@ export function orchestratePatchReview(
     // A persistence failure must not release the workspace while a sibling
     // still owns a process. Ordinary provider failures are reported separately.
     const settled = await Promise.allSettled(targets.map(review));
-    signal.throwIfAborted();
+    parentSignal.throwIfAborted();
     binding.assertCurrent();
     const results = settled.map(result => {
       if (result.status === "rejected") throw new Error("Review history could not be recorded");
