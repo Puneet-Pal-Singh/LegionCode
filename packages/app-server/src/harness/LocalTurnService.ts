@@ -182,7 +182,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
             destination.scope.connectionId !== target.connectionId || destination.scope.workspaceGrantId !== scope.workspaceGrantId)
           throw new AppServerOperationError(409, "conflict", "Review destination changed");
         const run = destination.reviewPatch;
-        return { selection: target, run: async (...args: Parameters<RunPatchReview>) => {
+        return { selection: target, account: JSON.stringify(destination.scope), run: async (...args: Parameters<RunPatchReview>) => {
           await destination.assertReviewerCurrent();
           const result = await run(...args);
           await destination.assertReviewerCurrent();

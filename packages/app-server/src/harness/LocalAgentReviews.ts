@@ -4,7 +4,7 @@ import type { ReviewChildren } from "../review-child.js";
 
 type Assignment = { harness: "opencode" | "claude" | "codex"; modelId: string; focus: string };
 const supportedFocus = new Set(["general", "correctness", "accessibility", "performance", "security"]);
-type Destination = { selection: HarnessNextSelection; run: RunPatchReview };
+type Destination = { account: string; selection: HarnessNextSelection; run: RunPatchReview };
 
 /** A single submission authorizes at most one read-only turn per destination.
  * Model tool calls can refine the focus, never expand the approved recipient list. */
@@ -59,8 +59,8 @@ export class LocalAgentReviews {
 
   dispatch(lead: TurnAdmission, binding: Parameters<typeof orchestratePatchReview>[2], children: ReviewChildren,
     summarize?: (prompt: string, signal: AbortSignal) => Promise<string>) {
-    const tasks = this.targets.map(({ selection, run }) => ({
-      target: selection, run, controller: new AbortController(),
+    const tasks = this.targets.map(({ selection, run, account }) => ({
+      target: selection, run, account, controller: new AbortController(),
     }));
     const review = orchestratePatchReview(tasks, this.focus, binding, lead, children);
     return (input: Parameters<typeof review>[0]) => {

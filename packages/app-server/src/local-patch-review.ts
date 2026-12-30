@@ -26,14 +26,16 @@ export async function createLocalPatchReview(
   const controls = await Promise.all(targets.map(async target => {
     const controller = new AbortController();
     const taskId = reviewTaskId(admission, target);
+    let account: string | undefined;
     let launch: RunPatchReview;
     try {
       const expectedAccount = await run(target, "", binding, signal, { expectedAccount: null });
+      account = expectedAccount;
       launch = (prompt, active, started) => run(target, prompt, binding, active, { expectedAccount }, started);
     } catch (error) {
       launch = async () => { throw error; };
     }
-    return { target, taskId, controller, run: launch };
+    return { target, taskId, controller, run: launch, ...(account ? { account } : {}) };
   }));
   let dispatched = false;
   function assertPending() {

@@ -52,7 +52,7 @@ function reviewerIdentity(attempt: string, target: HarnessNextSelection, session
 export type RunPatchReview = (prompt: string, signal: AbortSignal,
   onStarted: (session: string, turn: string) => Promise<void>) => Promise<string>;
 
-type Assignment = { target: HarnessNextSelection; controller: AbortController; run: RunPatchReview };
+type Assignment = { account?: string; target: HarnessNextSelection; controller: AbortController; run: RunPatchReview };
 
 // A scoped launcher owns its frozen account and rechecks it before sending.
 export function orchestratePatchReview(
@@ -81,19 +81,20 @@ export function orchestratePatchReview(
     ].join("\n");
 
     let completed = 0;
-    async function review({ target, controller, run }: Assignment) {
+    async function review({ target, controller, run, account }: Assignment) {
       const heading = "**" + reviewerLabel(target) + "**\n\n";
       if (controller.signal.aborted) return heading + "Review cancelled before launch.";
       const signal = AbortSignal.any([parentSignal, controller.signal]);
       const topic = focus.get(target.harness) ?? "general";
       signal.throwIfAborted();
-      const task = await children.open(admission, target, topic, controller);
+      const task = await children.open(admission, target, topic, controller, digest(diff!.patch), account ? digest(account) : null);
       let child: (ReturnType<typeof reviewerIdentity> & { reviewChild: typeof task.scope }) | undefined;
       let observationFailed = false;
       const started = async (session: string, turn: string) => {
         if (child) throw new Error("Duplicate reviewer receipt");
         const identity = { ...reviewerIdentity(attempt, target, session, turn), reviewChild: task.scope };
         try {
+          task.started(identity.childTurnId);
           await observe({ ...identity, status: "working", childTurnStarted: true });
         } catch (error) {
           // An adapter may sanitize this exception. Preserve the persistence failure.
@@ -108,6 +109,7 @@ export function orchestratePatchReview(
           await binding.assertReadCurrent();
           signal.throwIfAborted();
           const assignment = "Review focus: " + topic + "\n" + prompt;
+          task.dispatch();
           return (await run(assignment, signal, started)).trim();
         });
         await binding.assertReadCurrent();
@@ -119,7 +121,9 @@ export function orchestratePatchReview(
           : error instanceof PatchReviewError ? failureMessages[error.reason]
           : child ? "The reviewer started but did not return a verified review."
           : "Could not confirm that this reviewer started.";
-        await task.finish({ failure: reason, interrupted: signal.aborted });
+        await task.finish({ failure: reason, interrupted: signal.aborted,
+          retryable: !signal.aborted && !observationFailed && (error instanceof ReviewQueueFullError ||
+            (error instanceof PatchReviewError && error.reason === "rate_limited")) });
         if (observationFailed) throw new Error("Reviewer start could not be recorded");
         if (child) await observe({ ...child, status: signal.aborted ? "interrupted" : "failed" });
         return heading + reason;
@@ -127,12 +131,13 @@ export function orchestratePatchReview(
       const text = answer.slice(0, answerLimit);
       const clipped = text.length < answer.length;
       await task.finish({ answer: text });
-      await observe({
+      const recorded = await observe({
         ...child, status: "completed",
         reportedReply: { id: child.childTurnId, text, truncated: clipped },
-      });
+      }).then(() => true, () => false);
       completed++;
-      return heading + text + (clipped ? "\n\nReview truncated." : "");
+      return heading + text + (clipped ? "\n\nReview truncated." : "") +
+        (recorded ? "" : "\n\nThe result was saved but the parent observation could not be confirmed.");
     }
 
     // A persistence failure must not release the workspace while a sibling
@@ -140,8 +145,9 @@ export function orchestratePatchReview(
     const settled = await Promise.allSettled(tasks.map(review));
     parentSignal.throwIfAborted();
     await binding.assertReadCurrent();
-    const results = settled.map(result => {
-      if (result.status === "rejected") throw new Error("Review history could not be recorded");
+    const results = settled.map((result, index) => {
+      if (result.status === "rejected")
+        return "**" + reviewerLabel(tasks[index]!.target) + "**\n\nReview delivery could not be confirmed. No automatic retry.";
       return result.value;
     });
     if (truncated) results.unshift("Review limited to the first " + patchLimit + " characters of the saved patch.");

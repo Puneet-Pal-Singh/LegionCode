@@ -1,6 +1,7 @@
 import { LocalFilesystemWorkspaceIdentitySchema } from "./local-workspace-grant.js";
 import { LocalWorkspaceGrantRecords } from "./local-workspace-grants.js";
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
+import { LocalReviewTasks } from "./local-review-tasks.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -117,7 +118,8 @@ export class LocalTurnAdmissions {
 
   /** External reviewers have their own provider identity. Never copy a native
    * credential into their admission or relax the native child graph checks. */
-  admitReviewChild(parentTurnId: TurnAdmission["turn"]["id"], input: TurnAdmission) {
+  admitReviewChild(parentTurnId: TurnAdmission["turn"]["id"], input: TurnAdmission,
+    review: { patch: string; account: string | null; focus: string }) {
     return this.database.transaction(() => {
       const parent = this.getByTurn(parentTurnId);
       const child = TurnAdmissionSchema.parse(input);
@@ -180,7 +182,14 @@ export class LocalTurnAdmissions {
         status: "active", pinnedAt: null, archivedAt: null, activeRunId: null, activeLeafItemId: null,
         createdAt: child.run.createdAt, updatedAt: child.run.createdAt, lastEventSequence: 1,
       });
+      if (createHash("sha256").update(diff.data.patch).digest("hex") !== review.patch)
+        throw new EventStoreError("idempotency_conflict", "Review patch changed");
       this.appendChildThread(thread);
+      new LocalReviewTasks(this.database).insert({
+        ...review, id: key, parent: parentTurnId, attempt: parent.runAttemptId, source: source.turn.id,
+        user: parent.run.userId, thread: parent.run.threadId, workspace: parent.run.workspaceId,
+        target: route, child: child.turn.id, childAttempt: child.runAttemptId, state: "queued",
+      });
       return this.admitWithin(child);
     }).immediate();
   }

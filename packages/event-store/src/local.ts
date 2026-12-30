@@ -15,6 +15,7 @@ import { hasLocalApprovalGrant, type LocalApprovalGrantQuery } from "./local-app
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { LocalHarnessControlPlane, LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "./local/harness-control-plane.js";
 import { LocalHarnessObservationCommitPort } from "./local/harness-observation-port.js";
+import { LocalReviewTasks } from "./local-review-tasks.js";
 import { LocalChildResults } from "./local-child-results.js";
 export type { LocalChildResultArtifact, LocalChildResultBinding, LocalChildResultInput } from "./local-child-result-types.js";
 export type { LocalTurnArtifactScope } from "./local-turn-artifact-scope.js";
@@ -118,6 +119,7 @@ type EventRow = {
 export class LocalPersistence {
   readonly events: EventStore & { listAll(threadId?: PlatformEvent["threadId"]): Promise<readonly PlatformEvent[]> };
   readonly lifecycleEvents: LifecycleEventStore;
+  readonly reviewTasks: LocalReviewTasks;
   readonly childResults: LocalChildResults;
   private readonly appendHarnessLifecycle: (event: LifecycleEvent) => LifecycleEvent;
   readonly threadInputs: ThreadInputRepository & {
@@ -284,6 +286,7 @@ export class LocalPersistence {
       const inputs = new LocalThreadInputRepository(this.database, admissions, (input) => this.appendPlatformWithin(input));
       inputs.initialize();
       this.inputQueue = inputs;
+      this.reviewTasks = new LocalReviewTasks(this.database);
       this.childResults = new LocalChildResults(
         this.database, admissions, inputs,
         (event, bindingId) => this.appendLifecycleWithin(event, bindingId),
@@ -692,6 +695,7 @@ export class LocalPersistence {
     this.inputQueue?.projectLifecycleWithin(event);
     this.childResults.projectWaitSettlementWithin(event);
     this.childResults.projectChildGraphWithin(event);
+    this.reviewTasks.projectWithin(event);
     tails?.set(event.turnId, event);
     return event;
   }
