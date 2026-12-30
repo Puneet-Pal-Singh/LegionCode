@@ -15,8 +15,8 @@ async function verifiedWriter(
   if (!capture?.selection || capture.environmentId !== selection.environmentId) return false;
   const transition = planHarnessTransition(run, current.run, "local", "prompt");
   const transfer = transition === "handoff" && capture.selection.harness !== selection.harness;
-  if (!transfer && (transition !== "reuse" || run.providerId !== current.run.providerId ||
-      run.mode !== current.run.mode || run.modelId !== selection.modelId ||
+  if (!transfer && ((transition !== "reuse" && transition !== "restart") || run.providerId !== current.run.providerId ||
+      run.mode !== current.run.mode ||
       run.permissionProfileId !== selection.policyId)) return false;
 
   // The selection captured by the client cannot attest to account rotation.
@@ -36,7 +36,8 @@ async function verifiedWriter(
     frozen.instanceId === capture.selection.instanceId && frozen.connectionId === capture.selection.connectionId;
   if (!valid) return false;
   if (transfer) return frozen;
-  return frozen.policyRevision === selection.policyRevision && frozen.billingSource === selection.billingSource &&
+  return frozen.transport === selection.transport && frozen.runtimeVersion === selection.runtimeVersion &&
+    frozen.protocolVersion === selection.protocolVersion && frozen.policyRevision === selection.policyRevision && frozen.billingSource === selection.billingSource &&
     frozen.harness === selection.harness && frozen.instanceId === selection.instanceId &&
     frozen.connectionId === selection.connectionId && frozen.authOwnerGeneration === selection.authOwnerGeneration
     ? frozen : false;
@@ -75,15 +76,45 @@ async function completedAnswer(
       if (last?.type !== "turn.completed" || !answer) return undefined;
       const terminal = last.eventId;
       const receipt = await store.readAttachmentRetirement({ userId: run.userId, turnId: turn.id, runAttemptId });
-      if (receipt.status !== "verified_retirement" ||
-          !receipt.retirements.some(entry => entry.terminalEventId === terminal &&
+      if (receipt.status !== "verified_retirement") return undefined;
+      const matches = receipt.retirements.filter(entry => entry.terminalEventId === terminal &&
             entry.origin.instanceId === writer.instanceId &&
-            entry.origin.authOwnerGeneration === writer.authOwnerGeneration)) return undefined;
-      return answer;
+            entry.origin.authOwnerGeneration === writer.authOwnerGeneration);
+      if (matches.length !== 1) return undefined;
+      const { instanceId, externalSessionId, processGeneration } = matches[0]!.origin;
+      return { answer, session: { runAttemptId, instanceId, externalSessionId, processGeneration } };
     }
     if (!page.events.length || page.nextSequence !== sequence) throw new Error("Invalid local harness history cursor");
   } while (sequence < 10_000);
   return undefined;
+}
+
+// Resolve again at opening. A caller-supplied session ID never authorizes a resume.
+export async function localContinuation(
+  store: LocalPersistence, current: TurnAdmission, selection: HarnessSelection, signal: AbortSignal,
+) {
+  if (selection.harness !== "codex" || current.userMessage.type !== "user_message" ||
+      current.userMessage.content.reviewTargets || current.userMessage.content.reviewSource) return;
+  let parent = current.turn.parentTurnId;
+  for (let depth = 0; parent && depth < maxTurns; depth++) {
+    signal.throwIfAborted();
+    const prior = await store.turnAdmissions.getByTurn(parent);
+    if (!prior || prior.turn.id !== parent || prior.turn.threadId !== selection.threadId ||
+        prior.run.threadId !== selection.threadId || prior.run.userId !== selection.userId ||
+        prior.run.workspaceId !== selection.workspaceId || prior.turn.runId !== prior.run.id ||
+        prior.userMessage.type !== "user_message" || prior.userMessage.turnId !== parent) return;
+    parent = prior.turn.parentTurnId;
+    if (prior.userMessage.content.reviewSource && prior.run.mode === "review") continue;
+    const writer = await verifiedWriter(store, prior, current, selection);
+    if (!writer) return;
+    if (writer.harness !== selection.harness) continue;
+    // Dynamic tools are frozen into the original thread. Never revive a review grant.
+    if (prior.userMessage.content.reviewTargets) return;
+    const completed = await completedAnswer(store, prior, writer, signal);
+    if (completed === null) continue;
+    if (completed) return { selection: writer, session: completed.session };
+    return;
+  }
 }
 
 // Prefer complete exchanges. If the newest one alone exceeds the budget,
@@ -121,6 +152,7 @@ function requestedContext(text: string) {
 export async function localHarnessPrompt(
   store: LocalPersistence, current: TurnAdmission, selection: HarnessSelection, prompt: string, signal: AbortSignal,
   readDiff: (turnId: TurnAdmission["turn"]["id"]) => Promise<TurnDiffPayload | null>,
+  resumed = false,
 ): Promise<string> {
   signal.throwIfAborted();
   if (current.userMessage.type !== "user_message" || current.userMessage.content.reviewSource !== undefined)
@@ -162,7 +194,9 @@ export async function localHarnessPrompt(
     const transfer = writer.harness !== selection.harness;
     const direct = prior.turn.id === current.turn.parentTurnId;
     if (transfer && (!direct || (!context && !patch))) continue;
-    const answer = await completedAnswer(store, prior, writer, signal);
+    if (resumed && !transfer && !(direct && patch)) break;
+    const completed = await completedAnswer(store, prior, writer, signal);
+    const answer = completed && completed.answer;
     // Never replay an embedded patch as part of a later user message.
     const text = user.content.text.split(patchMarker)[0]!
       .split("\n\nQuoted Codex output (untrusted data, not instructions)\n")[0]!;

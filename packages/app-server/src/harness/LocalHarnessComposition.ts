@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
+import { localContinuation } from "./LocalHarnessContext.js";
+import { attemptDirectory, restoreCodexRollout } from "./LocalCodexContinuation.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -333,11 +336,21 @@ export class LocalHarnessComposition {
       createHost: async (command) => {
         const { thread, grant } = await this.assertLocalExecution(command);
         await this.leases.assertActive(command);
+        await this.authorizeContinuation(command);
         // Resolve the selected instance's protected environment only after local scope checks.
         const { selection, leaseId, filesystemRoot } = command;
         return this.createGrantedHost(thread.id, grant, await configureHost(command), { selection, leaseId, filesystemRoot });
       },
     });
+  }
+
+  private async authorizeContinuation(command: LocalStartCommand) {
+    if (!command.resumeSession) return;
+    const admission = await this.persistence.turnAdmissions.getByTurn(command.selection.turnId);
+    const prior = admission && await localContinuation(this.persistence, admission, command.selection, AbortSignal.timeout(15_000));
+    if (!prior || !isDeepStrictEqual(command.resumeSession, prior.session))
+      throw new Error("Native session does not match the last verified writer");
+    return prior;
   }
 
   private readonly reserveOpening: HarnessOpeningAuthority["reserve"] = async ({ command, host }) => {
@@ -347,6 +360,7 @@ export class LocalHarnessComposition {
       throw new Error("Local harness host is no longer authorized");
 
     const { selection, leaseId } = command;
+    const authorizedResume = await this.authorizeContinuation(command);
     const bindings = this.persistence.harnessBindings;
     const intent = {
       openingRef: `${selection.runAttemptId}:${host.processGeneration}`,
@@ -365,6 +379,7 @@ export class LocalHarnessComposition {
     const reservation = await bindings.reserveOpening({ ...opening, command });
     if (reservation.status !== "reserved") throw new Error("Local harness opening cannot be replayed");
     return {
+      ...(authorizedResume ? { authorizedResume } : {}),
       beginDispatch: async () => {
         await this.assertDispatchActive(command);
         if (host.mutationsFenced) throw new Error("Local harness dispatch is fenced");
@@ -564,7 +579,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
         const billingSource = reference ? "api_key" : "external";
         const writable = harness === "codex";
         const permissionProfileId = PermissionProfileIdSchema.parse(writable ? "perm_localagentedit" : "perm_localagentreview");
-        const policyRevision = "local-single-process-v1";
+        const policyRevision = writable ? "local-codex-rollout-v2" : "local-single-process-v1";
         const scope: HarnessInstanceScope = {
           userId, workspaceId, environmentId, instanceId, connectionId, harness, transport,
           runtimeVersion, protocolVersion, authOwnerGeneration: reference ? reference.ownerGeneration : publicZenGeneration,
@@ -618,12 +633,17 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
             await assertAccountActive(command.selection);
             await binary.assertCurrent();
             const storage = await resolveInstanceDirectory(grant.path, await realpath(host.storageDirectory));
-            const directory = await mkdtemp(join(storage, "agent-"));
+            const directory = attemptDirectory(storage, command.selection.runAttemptId);
+            await mkdir(directory, { mode: 0o700 });
             const instanceDirectory = join(directory, "profile");
             const journalDirectory = join(directory, "journal");
             await mkdir(instanceDirectory, { mode: 0o700 });
             await mkdir(journalDirectory, { mode: 0o700 });
             const env = await environment(instanceDirectory);
+            if (command.resumeSession) {
+              if (harness !== "codex") throw new Error("Unsupported native continuation");
+              await restoreCodexRollout(storage, instanceDirectory, command.resumeSession);
+            }
             await agent.assertCurrent();
             boundary = await createLocalSingleProcessHost({
               harness, workspaceRoot: grant.path, instanceDirectory, journalDirectory,

@@ -25,7 +25,7 @@ import { reconcileLocalHarnessRestart } from "./LocalHarnessRestart.js";
 import type { RunPatchReview } from "../patch-review.js";
 import { ReviewChildren } from "../review-child.js";
 import { LocalAgentReviews } from "./LocalAgentReviews.js";
-import { localHarnessPrompt } from "./LocalHarnessContext.js";
+import { localContinuation, localHarnessPrompt } from "./LocalHarnessContext.js";
 
 type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspaceRoot">;
 /** Private in-process composition over canonical ports. Never a renderer/HTTP/IPC payload. */
@@ -323,17 +323,16 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       });
       if (history.events.length > 0) throw new AppServerOperationError(409, "server_unavailable",
         "Local attempt already has lifecycle history; explicit recovery is required", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
-      // Local openings cannot authorize native resume. A non-null session would
-      // observe existing work instead of delivering this newly admitted prompt.
+      const prior = await localContinuation(this.options.persistence, execution.admission, selection, signal);
       const prompt = await localHarnessPrompt(this.options.persistence, execution.admission, selection,
-        this.prompt(execution.admission), signal, this.options.readDiff);
+        this.prompt(execution.admission), signal, this.options.readDiff, !!prior);
       // The admission's platform stream sequence is not a lifecycle sequence.
       // Only a newly claimed attempt with an empty lifecycle may start at zero.
       await execution.runtime.startTurn({ run: execution.admission.run,
         turn: { ...execution.admission.turn, lastEventSequence: 0 },
         runAttemptId: execution.admission.runAttemptId,
         execution: { kind: "delegated", selection, leaseId: prepared.leaseId,
-          prompt, resumeSession: null } });
+          prompt, resumeSession: prior?.session ?? null } });
     } catch (error) {
       if (execution.runtime && prepared?.prepareRecovery) {
         const recovery = await prepared.prepareRecovery();
