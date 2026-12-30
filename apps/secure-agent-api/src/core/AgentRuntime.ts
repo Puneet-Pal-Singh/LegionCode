@@ -1283,17 +1283,21 @@ export class AgentRuntime extends DurableObject<Env> {
   async deleteExecutionSession(
     sessionId: string,
     expectedLease: SandboxExecutionLease,
-    requireRetirement = false,
+    requireRetirement: boolean | "workspace" = false,
   ): Promise<void | true> {
     this.assertProductPlane();
     return await this.ctx.blockConcurrencyWhile(async () => {
       const key = this.getExecutionSessionKey(sessionId);
       const existing = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
-      // Signed callers must be able to distinguish destruction from a missing
+      // Workers must be able to distinguish destruction from a missing
       // row, a stale lease, or a release that only dropped a shared reference.
       if (requireRetirement) {
-        if (!existing || isQualificationRecord(existing) || existing.executionDomain?.domain !== "legioncode_native" ||
-            !expectedLease.executionDomainDigest || !this.matchesLease(existing.lease, expectedLease) || sessionId !== expectedLease.owner)
+        if (!existing || isQualificationRecord(existing) ||
+            !this.matchesLease(existing.lease, expectedLease) || sessionId !== expectedLease.owner)
+          throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
+        if (requireRetirement === "workspace"
+          ? hasExecutionDomain(existing) || existing.nativeSandboxBinding || expectedLease.executionDomainDigest
+          : existing.executionDomain?.domain !== "legioncode_native" || !expectedLease.executionDomainDigest)
           throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
         if (!isRetiredExecutionSession(existing)) await this.releaseLeaseInLock(expectedLease.leaseId);
         const retired = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);

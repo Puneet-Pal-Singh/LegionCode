@@ -116,7 +116,7 @@ interface RuntimeSessionStore {
   deleteExecutionSession: (
     sessionId: string,
     expectedLease: SandboxExecutionLease,
-    requireRetirement?: boolean,
+    requireRetirement?: boolean | "workspace",
   ) => Promise<void | true>;
 }
 
@@ -1406,7 +1406,8 @@ export async function handleDeleteSession(
       );
     }
 
-    const confirm = request.headers.get("X-Confirm-Native-Retirement") === "1";
+    const confirm = request.headers.get("X-Confirm-Native-Retirement") === "1" ||
+      (request.headers.get("X-Confirm-Workspace-Retirement") === "1" && "workspace");
     const retired = await sessionStore.deleteExecutionSession(sessionId, auth.session.lease, confirm);
     if (confirm) {
       if (retired !== true) throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
