@@ -196,6 +196,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private receivedLocalResult = false;
   private childSteps = 0;
   private collectingLastReports = false;
+  private skippedForCollection = 0;
   private get spent() { return this.stepsExecuted + this.childSteps; }
 
   async stopAgents() {
@@ -912,6 +913,11 @@ export class KernelAgenticProvider implements ProviderPort {
       const reserved = this.localWaits.length + (this.agents?.pending ? 1 : 0);
       if (reserved && (!this.execution.canRequestModel(this.spent + 1) ||
           !this.execution.hasToolCapacity(reserved + toolCalls.length))) {
+        // The host will issue collection calls below. Never let synthesis
+        // mistake the model's replaced batch for work that actually ran.
+        if (toolCalls.length && !(toolCalls.length === 1 && toolCalls[0]?.toolName === "wait_agent")) {
+          this.skippedForCollection += toolCalls.length;
+        }
         toolCalls = [];
       }
       let assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
@@ -1247,7 +1253,10 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private reportGuidance() {
-    return this.collectionGuidance() + this.edits.reviewGuidance();
+    const skipped = this.skippedForCollection
+      ? "\nThe runtime skipped " + this.skippedForCollection + " proposed tool calls to reserve worker collection and final synthesis. Those calls did not run. Disclose this limit and any unfinished work."
+      : "";
+    return this.collectionGuidance() + this.edits.reviewGuidance() + skipped;
   }
 
   private collectionGuidance() {
