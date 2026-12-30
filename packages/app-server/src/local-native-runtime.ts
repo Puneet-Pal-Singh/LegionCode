@@ -435,7 +435,12 @@ export function createLocalNativeRuntime(
             admission,
             messages,
             settledCallIds,
-            skillContext: [personal, context].filter(Boolean).join("\n\n") || undefined,
+            skillContext: [
+              user.type === "user_message" && Array.isArray(user.content.reviewTargets)
+                ? "LegionCode will dispatch the approved patch reviews after a successful build. Complete only the implementation. Do not launch, simulate or report those reviews yourself."
+                : undefined,
+              personal, context,
+            ].filter(Boolean).join("\n\n") || undefined,
             gateway,
             metadata: {
               ...(report ? { featureFlags: { agenticLoopMaxToolCalls: 0 } } : {}),
