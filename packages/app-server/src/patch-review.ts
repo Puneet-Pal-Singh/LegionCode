@@ -83,11 +83,11 @@ export function orchestratePatchReview(
       const topic = focus.get(target.harness) ?? "general";
       signal.throwIfAborted();
       const task = await children.open(admission, target, topic, controller);
-      let child: ReturnType<typeof reviewerIdentity> | undefined;
+      let child: (ReturnType<typeof reviewerIdentity> & { reviewChild: typeof task.scope }) | undefined;
       let observationFailed = false;
       const started = async (session: string, turn: string) => {
         if (child) throw new Error("Duplicate reviewer receipt");
-        const identity = reviewerIdentity(attempt, target, session, turn);
+        const identity = { ...reviewerIdentity(attempt, target, session, turn), reviewChild: task.scope };
         try {
           await observe({ ...identity, status: "working", childTurnStarted: true });
         } catch (error) {

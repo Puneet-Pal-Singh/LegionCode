@@ -141,13 +141,13 @@ export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialP
 export function createLocalNativeRuntime(
   options: LocalNativeRuntimeOptions,
 ): LocalTurnRuntime & LocalNativeCredentialRuntime {
-  const reviews = new ReviewChildren(options.persistence);
   const workerId = WorkerIdSchema.parse(options.workerId);
   const permissionProfileId = PermissionProfileIdSchema.parse(
     options.permissionProfileId,
   );
   const profileFor = (configuration: LocalTurnConfiguration) =>
     PermissionProfileIdSchema.parse(`${permissionProfileId}_${configuration.productMode}`);
+  const reviews = new ReviewChildren(options.persistence, profileFor({ mode: "plan", productMode: "ask_always" }));
   const helperPath = options.nativeFilesystemHelperPath;
   if (!isAbsolute(helperPath) || helperPath.includes("\0")) {
     throw new Error(

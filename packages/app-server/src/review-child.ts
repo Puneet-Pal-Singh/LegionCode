@@ -17,7 +17,10 @@ export function reviewTaskId(parent: TurnAdmission, target: HarnessNextSelection
  * Restart reconciliation can settle a lost child, but never resends its patch. */
 export class ReviewChildren {
   private readonly active = new Map<TurnId, AbortController>();
-  constructor(private readonly persistence: Store) {}
+  constructor(
+    private readonly persistence: Store,
+    private readonly profileId: TurnAdmission["run"]["permissionProfileId"],
+  ) {}
 
   interrupt(id: TurnId) {
     const control = this.active.get(id);
@@ -40,7 +43,7 @@ export class ReviewChildren {
       thread, workspaceId: thread.workspaceId, clientRequestId: "review-" + key,
       prompt: "Review the saved parent patch. Focus on " + focus + ". Read only.",
       configuration: { mode: "plan", productMode: "ask_always" },
-      workerId: parent.run.workerId, permissionProfileId: parent.run.permissionProfileId,
+      workerId: parent.run.workerId, permissionProfileId: this.profileId,
       providerId: ProviderIdSchema.parse(target.harness), modelId: target.modelId,
     }, "plan");
     const candidate = TurnAdmissionSchema.parse({
@@ -65,7 +68,7 @@ export class ReviewChildren {
       throw error;
     }
     return {
-      turnId: turn.id,
+      scope: { threadId: run.threadId, turnId: turn.id, runId: run.id, runAttemptId },
       async finish(outcome: { answer: string } | { failure: string; interrupted: boolean }) {
         release();
         if ("answer" in outcome) {
