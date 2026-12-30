@@ -71,7 +71,7 @@ export function matchesReviewRequest({ kind, query }: ReviewRequest, modelId: st
   if (kind === "opencode") {
     if (!free) return false;
     const zen = reviewWords(localId).join(" ");
-    if (requested === "deepseek free") return zen.startsWith("deepseek ");
+    if (requested === "deepseek" || requested === "deepseek free") return zen.startsWith("deepseek ");
     return requested === zen || requested === "opencode " + zen;
   }
   return id === kind + " " + requested;
