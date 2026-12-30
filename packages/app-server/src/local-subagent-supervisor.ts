@@ -43,6 +43,7 @@ type Options = {
   admission: TurnAdmission;
   configuration: LocalTurnConfiguration;
   modelSnapshot: BYOKDiscoveredProviderModel;
+  workerHistory?: string;
   binding: LocalWorkspaceExecutionBinding;
   manifest: WorkspaceManifest;
   signal: AbortSignal;
@@ -111,6 +112,8 @@ export function createSubagentSupervisor(options: Options) {
       if (calls.has(callId) || ids.has(callId)) throw new Error("Duplicate assignment.");
       ids.add(callId);
       const assignment = LocalSubagentAssignmentSchema.parse(args);
+      if (assignment.context === "history" && (!options.workerHistory || agentId))
+        throw new Error("No authorized worker history available.");
       // Both the gateway and durable child binding are pinned to the parent.
       if (assignment.model !== undefined && assignment.model !== admission.run.modelId)
         throw new Error("Worker model unavailable on this provider binding.");
@@ -142,7 +145,7 @@ export function createSubagentSupervisor(options: Options) {
     if (stopping) throw new Error("The parent has stopped accepting tasks.");
   }
 
-  async function spawn({ role, title, task, budget, reasoning_effort }: LocalSubagentAssignment, callId: ToolCallId) {
+  async function spawn({ role, title, task, budget, reasoning_effort, context }: LocalSubagentAssignment, callId: ToolCallId) {
     childLifetime.throwIfAborted();
     await results.openRoot(scope);
     opened = true;
@@ -234,7 +237,12 @@ export function createSubagentSupervisor(options: Options) {
           }));
           return {
             ...createLocalNativeProviderPorts({
-              admission: child, messages: [{ role: "user", content: prompt }], signal: childSignal, gateway,
+              admission: child, signal: childSignal, gateway,
+              messages: [
+                ...(context === "history" && options.workerHistory
+                  ? [{ role: "user" as const, content: options.workerHistory }] : []),
+                { role: "user", content: prompt },
+              ],
               metadata: {
                 modelCapabilities: options.modelSnapshot.capabilities,
                 ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
@@ -324,6 +332,7 @@ export function createSubagentSupervisor(options: Options) {
     }
     const call = calls.get(toolCallId);
     if (call && toolName === "subagent_spawn" && input.toolCall.input.role === call.role &&
+        input.toolCall.input.context === call.context &&
         input.toolCall.input.model === call.model && input.toolCall.input.reasoning_effort === call.reasoning_effort &&
         JSON.stringify(input.toolCall.input.budget) === JSON.stringify(call.budget) &&
         input.toolCall.input.verification === call.verification &&

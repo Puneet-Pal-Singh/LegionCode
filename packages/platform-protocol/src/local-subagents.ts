@@ -35,6 +35,7 @@ export const WorkerShellCommandSchema = z.object({
 }).strict();
 
 export const LocalSubagentAssignmentSchema = z.object({
+  context: z.enum(["fresh", "history"]).optional(),
   model: ModelIdSchema.optional(),
   reasoning_effort: ReasoningEffortSchema.optional(),
   budget: WorkerBudgetSchema.optional(),
