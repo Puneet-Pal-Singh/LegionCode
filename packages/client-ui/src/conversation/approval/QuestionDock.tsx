@@ -1,7 +1,7 @@
 import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
 import { normalizeUserInputResponse, UserInputResponseSchema, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle, MessageCircleQuestion, Pencil, Square } from "lucide-react";
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../../classnames.js";
 import { ICON_BUTTON, PRIMARY_BUTTON, REQUEST_PANEL, SECONDARY_BUTTON } from "./approvalStyles.js";
 
@@ -250,10 +250,21 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
   const [reply, setReply] = useState<string>();
   const [error, setError] = useState(false);
   const sending = useRef(false);
-  const [original] = useState(() => host);
-  const sameParent = host && original && host.owner === original.owner && host.client === original.client &&
-    host.workspaceId === original.workspaceId && host.source.kind === original.source.kind &&
-    host.source.id === original.source.id;
+  const parent = host?.source.kind === "hosted" ? host.sessions.find(s => s.id === host.source.id) : undefined;
+  const unavailable = !host?.owner ? "Connect a Cloud account to delegate work."
+    : !host.workspaceId ? "Link this project to a Cloud repository before requesting workers."
+    : parent?.dispatch ? "A Cloud worker cannot delegate further."
+    : !attempt || (host.source.kind === "local" ? host.source.id !== attempt.threadId :
+        !parent || parent.archivedAt || parent.userId !== host.owner || parent.workspaceId !== host.workspaceId ||
+        parent.threadId !== attempt.threadId)
+      ? "This proposal is unavailable outside its original parent turn." : undefined;
+  // Hydration can deliver the account, workspace and parent in separate renders.
+  const identity = host && !unavailable
+    ? JSON.stringify([host.owner, host.workspaceId, host.source.kind, host.source.id]) : undefined;
+  const [original, setOriginal] = useState(identity);
+  useLayoutEffect(() => {
+    if (identity && !original) setOriginal(identity);
+  }, [identity, original]);
   const existing = host?.sessions.filter(session => session.userId === host.owner &&
     session.workspaceId === host.workspaceId && session.dispatch?.owner === host.owner &&
     session.dispatch.source.kind === host.source.kind && session.dispatch.source.id === host.source.id &&
@@ -284,16 +295,11 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
     {error ? <button type="button" onClick={() => void answer(reply)}>Retry sending the result to this chat</button> : "Returning the result to this chat…"}
   </div>;
   const decline = () => void answer("Declined. Do not start this work.");
-  const unavailable = !host || !host.owner ? "Connect a Cloud account to delegate work."
-    : !sameParent ? "Return to the original Cloud account and project to review this proposal."
-    : !host.workspaceId ? "Link this project to a Cloud repository before requesting workers."
-    : !attempt || (host.source.kind === "local" && host.source.id !== attempt.threadId)
-      ? "This proposal is unavailable outside its original parent turn."
-    : host.source.kind === "hosted" && host.sessions.some(s => s.id === host.source.id && s.dispatch)
-      ? "A Cloud worker cannot delegate further." : undefined;
-  if (!host || !attempt || unavailable) return <div className={REQUEST_PANEL}>
-    <p role="alert">{unavailable}</p>
-    <button type="button" onClick={() => void answer("Cloud unavailable. " + unavailable + " Do not start this work.")}>
+  const issue = unavailable ?? (original !== identity
+    ? "Return to the original Cloud account and project to review this proposal." : undefined);
+  if (!host || !attempt || issue) return <div className={REQUEST_PANEL}>
+    <p role="alert">{issue}</p>
+    <button type="button" onClick={() => void answer("Cloud unavailable. " + issue + " Do not start this work.")}>
       Continue without workers
     </button>
   </div>;
