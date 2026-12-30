@@ -1052,7 +1052,7 @@ const subagentResults = {
   "turn/subagentLifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
 } as const;
 
-const serverResults = {
+const harnessResults = {
   "harness/connections/list": HarnessConnectionsListResponseSchema,
   "harness/opencode-go/quota": HarnessOpenCodeGoQuotaResponseSchema,
   "harness/setup": HarnessSetupResponseSchema,
@@ -1063,6 +1063,9 @@ const serverResults = {
   "harness/generate": HarnessGenerateResponseSchema,
   "harness/selection/read": HarnessSelectionResponseSchema,
   "harness/selection/select": HarnessSelectionResponseSchema,
+} as const;
+
+const serverResults = {
   "workspace/configuration/read": HostedWorkspaceConfigurationSchema,
   "workspace/configuration/update": HostedWorkspaceConfigurationSchema,
   "workspace/list": HostedWorkspaceListResponseSchema,
@@ -1110,6 +1113,9 @@ const serverResults = {
   "turn/messageSubagent": MessageSubagentResultSchema,
   "turn/permissions": TurnPermissionsResultSchema,
   "turn/compact": CompactTurnResponseSchema,
+} as const;
+
+const workspaceResults = {
   "artifact/reviewLatest": ArtifactReviewLookupResultSchema,
   "artifact/reviewByMessage": ArtifactReviewLookupResultSchema,
   "artifact/diff": EditArtifactDiffResponseSchema,
@@ -1160,6 +1166,9 @@ const serverResults = {
   "thread/archive": z.object({ thread: ThreadSchema }).strict(),
   "thread/activityReview": z.object({ thread: ThreadSchema }).strict(),
   "thread/unarchive": z.object({ thread: ThreadSchema }).strict(),
+} as const;
+
+const providerResults = {
   "provider/catalog": z.object({ providers: ProviderRegistryEntrySchema.array() }).strict(),
   "provider/models": BYOKDiscoveredProviderModelsResponseSchema,
   "provider/models/refresh": BYOKDiscoveredProviderModelsRefreshResponseSchema,
@@ -1180,8 +1189,12 @@ const serverResults = {
   "provider/clear": z.object({ selection: z.null() }).strict(),
 } as const;
 
-export const AppServerResultSchemas: typeof serverResults & typeof subagentResults = {
+export const AppServerResultSchemas: typeof harnessResults & typeof serverResults &
+  typeof workspaceResults & typeof providerResults & typeof subagentResults = {
+  ...harnessResults,
   ...serverResults,
+  ...workspaceResults,
+  ...providerResults,
   ...subagentResults,
 };
 
