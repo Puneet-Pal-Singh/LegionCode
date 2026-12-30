@@ -1,12 +1,11 @@
 import type { ReviewChildren } from "./review-child.js";
-import { PatchReviewError } from "@repo/harness-core/server";
+import { PatchReviewError } from "@repo/harness-core/client";
 import { createHash } from "node:crypto";
 import {
   DelegationIdSchema, observedDelegationIdentityInput, type HarnessNextSelection,
   type ObservedDelegation, type TurnAdmission,
 } from "@repo/platform-protocol";
 import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
-
 import { ReviewQueueFullError, withReviewPermit } from "./patch-review-queue.js";
 
 const failureMessages: Record<PatchReviewError["reason"], string> = {
