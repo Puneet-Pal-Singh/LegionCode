@@ -16,7 +16,8 @@ export async function readWorkerReplies(
   const scope = await resolveHostedResourceScope(request, env, userId, crypto.randomUUID(), runId);
   request.signal.throwIfAborted();
   const { rows } = await withBrainPersistenceRepository(env, undefined, client => client, client =>
-    client.query(`SELECT entry->>'childTurnId' AS generation, entry->>'content' AS reply
+    client.query(`SELECT entry->>'childTurnId' AS generation, entry->>'content' AS reply,
+        entry->>'state' AS delivery
       FROM canonical_turn_admissions a
       JOIN sessions s ON s.id=a.session_id AND s.user_id=$1 AND s.thread_id=a.thread_id
       JOIN runs r ON r.id=a.run_id AND r.session_id=s.id AND r.user_id=s.user_id
@@ -36,14 +37,14 @@ export async function readWorkerReplies(
             AND e.event_json->'payload'->>'status'='completed')
       LIMIT 17`, [userId, scope.workspaceId, runId, turnId, runAttemptId, delegationId, JSON.stringify(childTurnIds)]));
   const remaining = new Set(childTurnIds);
-  const replies = rows.map(({ generation, reply }) => {
+  const replies = rows.map(({ generation, reply, delivery }) => {
     if (typeof generation !== "string" || !remaining.delete(generation) || typeof reply !== "string") {
       throw new AppServerOperationError(500, "server_unavailable", "Invalid worker reply");
     }
     const text = sanitizeLogText(reply)
       .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, "[REDACTED]")
       .replace(/^.*(?:authorization|cookie|credential|password|secret|token|(?:api|access)[_-]?key)["']?\s*[:=].*$/gim, "[REDACTED]");
-    return { childTurnId: generation, text };
+    return { childTurnId: generation, text, accepted: delivery === "accepted" };
   });
   return { turnId, runAttemptId, delegationId, replies };
 }

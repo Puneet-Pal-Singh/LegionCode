@@ -124,8 +124,9 @@ function Report({ report, replies, nested, current = false, turn }: {
   );
 }
 
-function PrivateReply({ text }: { text: string }) {
+function PrivateReply({ text, unconfirmed }: { text: string; unconfirmed: boolean }) {
   return <article className="mb-4 last:mb-0">
+    {unconfirmed && <p className="text-xs text-amber-200">Report delivery unconfirmed</p>}
     <p className="whitespace-pre-wrap">{text}</p>
     <MessageActions content={text} isUser={false} />
   </article>;
@@ -178,11 +179,11 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
             <WorkspaceActivity inspections={task.inspections} />
           </details>}
           <Report report={report} replies={replies} turn={turn} />
-          {text && <PrivateReply text={text} />}
+          {text && <PrivateReply {...text} />}
         </div>;
       })}
       <Report report={report} replies={current} nested={nested} current />
-      {answer && <PrivateReply text={answer} />}
+      {answer && <PrivateReply {...answer} />}
       {loading && <p role="status" className="text-zinc-400">Loading worker replies…</p>}
       {issue && <p role="status" className="text-zinc-400">{issue}{" "}
         <button type="button" className="underline" onClick={retry}>Retry</button>

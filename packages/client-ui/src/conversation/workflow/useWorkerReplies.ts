@@ -3,6 +3,8 @@ import { DelegationIdSchema, RunAttemptIdSchema, TurnIdSchema } from "@repo/plat
 import { z } from "zod";
 import { useWorkerReplyReader, type Subagent } from "./SubagentWorkspace.js";
 
+type SavedReply = { text: string; unconfirmed: boolean };
+
 // Only the open detail panel owns private text. Never enrich workflow projections.
 export function useWorkerReplies(agent: Subagent) {
   const reader = useWorkerReplyReader();
@@ -25,7 +27,7 @@ export function useWorkerReplies(agent: Subagent) {
     if (!reader || provider !== "native" || !turnId || !attemptId || !delegationId || generations === "[]") return;
     return { reader, turnId, attemptId, delegationId, generations, attemptEnded, revision };
   }, [reader, provider, turnId, attemptId, delegationId, generations, attemptEnded, revision]);
-  const [result, setResult] = useState<{ query: typeof query; texts?: Map<string, string>; issue?: string }>();
+  const [result, setResult] = useState<{ query: typeof query; texts?: Map<string, SavedReply>; issue?: string }>();
   useEffect(() => {
     if (!query) return;
     const controller = new AbortController();
@@ -37,14 +39,16 @@ export function useWorkerReplies(agent: Subagent) {
         runAttemptId: RunAttemptIdSchema.parse(target.attemptId),
         delegationId: DelegationIdSchema.parse(target.delegationId),
       };
-      const texts = new Map<string, string>();
+      const texts = new Map<string, SavedReply>();
       // The endpoint accepts at most 16 unique generations per read.
       for (let start = 0; start < childTurnIds.length; start += 16) {
         signal.throwIfAborted();
         const page = await target.reader.readWorkerReplies({
           ...scope, childTurnIds: childTurnIds.slice(start, start + 16),
         }, signal);
-        for (const reply of page.replies) texts.set(reply.childTurnId, reply.text);
+        for (const reply of page.replies) texts.set(reply.childTurnId, {
+          text: reply.text, unconfirmed: target.attemptEnded === true && !reply.accepted,
+        });
       }
       if (!signal.aborted) setResult({ query, texts,
         issue: texts.size < childTurnIds.length ? "A worker reply is unavailable." : undefined });
