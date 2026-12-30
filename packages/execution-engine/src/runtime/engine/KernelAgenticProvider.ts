@@ -624,7 +624,7 @@ export class KernelAgenticProvider implements ProviderPort {
           const lease = channel.nested.workspace(this.options.tools, nestedEditor);
           try {
             output = await runChild({ ...batch, cloud: {
-              local: true, parentDelegationId: channel.nested.parentDelegationId,
+              local: true, parentDelegationId: channel.nested.parentDelegationId, inbox: [],
               workspace: lease, budget: nested, steps: available, editor: nestedEditor, generation: 1,
               reserve: childReservations(estimate.synthesis, new Map(), allowed),
               admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",

@@ -57,7 +57,7 @@ export class NativeAgentSession {
       worker.identity.title.toLowerCase() === target.toLowerCase());
   }
 
-  async start(batch: Batch & { cloud: CloudChildControls; steeringPending?: () => boolean }, target?: string, role?: string): Promise<JsonRecord> {
+  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox">; steeringPending?: () => boolean }, target?: string, role?: string): Promise<JsonRecord> {
     this.check();
     const task = batch.tasks[0]!;
     let worker = target ? this.lookup(target) : undefined;
@@ -87,7 +87,7 @@ export class NativeAgentSession {
     current.job = job.then(result => {
       // A failed assignment must never seed a later request with unconfirmed instructions.
       if (result.status === "completed") current.history = cloud.history;
-      current.result = current.inbox.length ? { ...result, undeliveredMessages: current.inbox.length } : result;
+      current.result = result;
       current.inbox.length = 0;
       current.unread = true;
     }, cause => {

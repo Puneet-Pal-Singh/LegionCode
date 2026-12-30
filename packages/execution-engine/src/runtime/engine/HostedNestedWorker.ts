@@ -27,7 +27,7 @@ export function hostedNestedWorker(
   return {
     task: { name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" },
     cloud: {
-      parentDelegationId: owner.delegationId, generation: 1, editor,
+      parentDelegationId: owner.delegationId, generation: 1, editor, inbox: [],
       workspace: parent.workspace, budget: parent.budget, reserve: parent.reserve,
       admit: parent.admit, countStep: parent.countStep, steps: available,
       limits: { output, tools: Math.min(remaining.tools, budget?.max_tools ?? remaining.tools) },
