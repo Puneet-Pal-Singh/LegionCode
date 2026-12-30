@@ -127,7 +127,7 @@ export function createLocalNativeProviderPorts(options: {
   if (options.childResultInference?.schedule) {
     tools.subagent_spawn = {
       description: [
-        "Optional. Only when the user or trusted project instructions explicitly request delegation, consider independent assignments.",
+        "Optional. Follow the system delegation policy. Assign only independent work.",
         "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
         "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
