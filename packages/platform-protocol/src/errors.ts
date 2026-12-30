@@ -91,7 +91,8 @@ const PublicErrorDetailsSchema = z.object({
   reason: z.enum(["steering_received", "observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale", "github_repository_access_required",
     "approval_denied", "approval_timed_out",
     "provider_cooldown", "provider_quota", "provider_connection", "provider_payload_too_large", "provider_context_limit",
-    "provider_timeout", "provider_invalid_response", "provider_stream_interrupted", "provider_after_tools"]).optional(),
+    "provider_timeout", "provider_invalid_response", "provider_stream_interrupted", "provider_after_tools",
+    "subagent_report_unconfirmed"]).optional(),
 });
 
 // Never relay arbitrary stderr, host paths or command strings through public
@@ -148,6 +149,8 @@ function providerFailureMessage(details: NonNullable<ProtocolError["details"]>):
       return "The model returned an invalid response. Check saved edits before requesting the remaining work.";
     case "provider_stream_interrupted":
       return "The model response stopped before completion. Check saved edits before continuing.";
+    case "subagent_report_unconfirmed":
+      return "Couldn’t confirm delivery of a subagent report. Open the subagent to review its work before continuing.";
     case "provider_after_tools":
       return "The model request failed after tool activity. Review completed steps before continuing.";
     default:
