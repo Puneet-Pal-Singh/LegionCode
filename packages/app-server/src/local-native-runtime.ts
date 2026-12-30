@@ -428,7 +428,7 @@ export function createLocalNativeRuntime(
               }),
           };
           const review = user.type === "user_message" && user.content.reviewTargets !== undefined
-            ? createLocalPatchReview(admission, bound, options.runDeviceChat, reviews) : undefined;
+            ? await createLocalPatchReview(admission, bound, options.runDeviceChat, reviews, signal) : undefined;
           if (!review && childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             supervisor = createSubagentSupervisor({
               admission, configuration, childReader, binding: bound, manifest, signal, results: childResults,

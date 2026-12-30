@@ -10,8 +10,8 @@ type Tools = NonNullable<Parameters<typeof createLocalNativeProviderPorts>[0]["p
 
 // Admission freezes the recipients. Tool calls can specialize a pending task,
 // never add an account, send arbitrary text, or start duplicate paid requests.
-export function createLocalPatchReview(
-  admission: TurnAdmission, binding: LocalWorkspaceNativeTurnBinding, run: DeviceChatRunner | undefined, children: ReviewChildren,
+export async function createLocalPatchReview(
+  admission: TurnAdmission, binding: LocalWorkspaceNativeTurnBinding, run: DeviceChatRunner | undefined, children: ReviewChildren, signal: AbortSignal,
 ) {
   const { runAttemptId, userMessage } = admission;
   if (!run || "folderAnchor" in binding || admission.run.mode !== "auto_edit" ||
@@ -20,10 +20,23 @@ export function createLocalPatchReview(
     throw new Error("Patch reviews require an admitted local repository build");
   const targets = NativeReviewTargetsSchema.parse(userMessage.content.reviewTargets);
   const focus = new Map<string, string>();
-  const controls = targets.map(target => ({
-    run: ((prompt, signal, started) => run(target, prompt, binding, signal, "patch-review", started)) satisfies RunPatchReview,
-    target, taskId: reviewTaskId(admission, target), controller: new AbortController(),
+  // Capture private account identities before the writer sees the prompt.
+  // Keep each failure local to its reviewer. No fingerprint enters a tool,
+  // admission, event, or diagnostic, and recovery never redelivers a patch.
+  const controls = await Promise.all(targets.map(async target => {
+    const controller = new AbortController();
+    const taskId = reviewTaskId(admission, target);
+    let launch: RunPatchReview;
+    try {
+      const expectedAccount = await run(target, "", binding, signal, { expectedAccount: null });
+      launch = (prompt, active, started) => run(target, prompt, binding, active, { expectedAccount }, started);
+    } catch (error) {
+      launch = async () => { throw error; };
+    }
+    return { target, taskId, controller, run: launch };
   }));
+  signal.throwIfAborted();
+  binding.assertCurrent();
   const tools: Tools = {
     attempt: runAttemptId,
     list: () => ({ reviewers: controls.map(({ target, taskId, controller }) => ({

@@ -602,7 +602,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
             await agent.assertCurrent();
             await binary.assertCurrent();
             if (harness === "opencode" && connectionId === publicZenConnection && !reference)
-              return runDevicePatchReview(harness, binary.path, {}, "opencode/" + modelId, prompt, signal, started);
+              return runOpenCodePatchReview(binary.path, {}, "opencode/" + modelId, prompt, signal, started);
             if (harness !== "claude" || !reference) throw new Error("Unsupported review destination");
             const key = await host.acquire(reference, signal);
             await agent.assertCurrent();
@@ -682,15 +682,27 @@ export async function runClaudePatchReview(
   }
 }
 
-export async function runDevicePatchReview(
-  harness: "codex" | "opencode", executable: string, env: NodeJS.ProcessEnv,
+export async function codexPatchReview(
+  executable: string, env: NodeJS.ProcessEnv, modelId: string, prompt: string, signal: AbortSignal,
+  expectedAccount: string | null,
+  onStarted?: (sessionId: string, turnId: string) => Promise<void>,
+): Promise<string> {
+  const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
+  try {
+    return await runCodexReview(executable, scratch, env, modelId, prompt, signal, expectedAccount, onStarted);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+export async function runOpenCodePatchReview(
+  executable: string, env: NodeJS.ProcessEnv,
   modelId: string, prompt: string, signal: AbortSignal,
   onStarted?: (sessionId: string, turnId: string) => Promise<void>,
 ): Promise<string> {
   const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
   try {
-    const review = harness === "codex" ? runCodexReview : runOpenCodeReview;
-    return await review(executable, scratch, env, modelId, prompt, signal, onStarted);
+    return await runOpenCodeReview(executable, scratch, env, modelId, prompt, signal, onStarted);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

@@ -4,6 +4,7 @@ import { mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { CodexStdioTransport } from "./transport/CodexStdioTransport.js";
+import { CodexUsageReader } from "./CodexUsageReader.js";
 import { initializeCodex } from "./initialize.js";
 import { z } from "zod";
 
@@ -92,6 +93,7 @@ export async function runCodexReview(
   modelId: string,
   prompt: string,
   signal: AbortSignal,
+  expectedAccount: string | null,
   onStarted?: (sessionId: string, turnId: string) => Promise<void>,
 ): Promise<string> {
   try {
@@ -104,7 +106,7 @@ export async function runCodexReview(
       !isAbsolute(cwd) ||
       !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/u.test(modelId) ||
       prompt.length > 512_000 ||
-      !prompt.trim()
+      (expectedAccount === null ? prompt !== "" : !prompt.trim())
     )
       throw new Error();
 
@@ -122,6 +124,7 @@ export async function runCodexReview(
         modelId,
         prompt,
         signal,
+        expectedAccount,
         onStarted,
       );
     } finally {
@@ -142,6 +145,7 @@ async function review(
   model: string,
   prompt: string,
   signal: AbortSignal,
+  expectedAccount: string | null,
   onStarted?: (sessionId: string, turnId: string) => Promise<void>,
 ): Promise<string> {
   const group = process.platform !== "win32";
@@ -233,11 +237,15 @@ async function review(
     stop();
   }, 120_000);
   try {
-    await initializeCodex(rpc, "0.1");
+    await initializeCodex(rpc, "0.1", true);
     rpc.notify("initialized");
-    const account = await rpc.request("account/read", { refreshToken: false });
-    if (!z.object({ account: z.object({ type: z.literal("chatgpt") }) }).safeParse(account).success)
+    const account = await new CodexUsageReader(rpc).account();
+    if (account.route !== "subscription" || !account.identityFingerprint || failed)
       throw new PatchReviewError("account");
+    // The first, prompt-free opening only binds this attempt to a workspace.
+    // No thread or model request is created by the account check.
+    if (expectedAccount === null) return account.identityFingerprint;
+    if (account.identityFingerprint !== expectedAccount) throw new PatchReviewError("account");
     accountVerified = true;
     const result = threadResult.parse(
       await rpc.request("thread/start", {
@@ -253,6 +261,8 @@ async function review(
     );
     if (result.model !== model) throw new PatchReviewError("model");
     if (result.cwd !== cwd) throw new Error();
+    signal.throwIfAborted();
+    if (failed) throw new PatchReviewError("account");
     threadId = result.thread.id;
     const { turn } = turnResult.parse(
       await rpc.request("turn/start", {

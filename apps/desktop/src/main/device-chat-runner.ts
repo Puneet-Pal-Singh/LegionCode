@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -5,7 +6,7 @@ import type { LocalNativeRuntimeOptions } from "@legioncode/app-server/local-nat
 import type { HarnessNextSelection } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
-import { PatchReviewError, runClaudePatchReview, runDevicePatchReview } from "@legioncode/app-server/local-harness";
+import { PatchReviewError, runClaudePatchReview, codexPatchReview, runOpenCodePatchReview } from "@legioncode/app-server/local-harness";
 import { bundledAgentPath } from "./local-harness-turns";
 import { agentBinary, readDeviceProfile } from "./device-profile";
 import { resolveLocalAgent } from "./local-agent-executable";
@@ -45,14 +46,15 @@ function finalAnswer(harness: HarnessNextSelection["harness"], stdout: string) {
 // Prompt text travels on stdin only. Neither provider keys nor the parent's
 // environment, transcript, or Cloud assignment are handed to a CLI.
 export function deviceChatRunner(root: string, credentials: RuntimeCredentialClient): NonNullable<LocalNativeRuntimeOptions["runDeviceChat"]> {
-  return async (route, prompt, binding, signal, purpose, onStarted) => {
+  return async (route, prompt, binding, signal, review, onStarted) => {
     const { harness } = route;
     const { homedir, username } = userInfo();
     const expand = (name: string) => name.startsWith("~/") ? join(homedir, name.slice(2)) : name;
     const { prefs } = readDeviceProfile(root, harness);
-    if (purpose === "patch-review") {
+    if (review) {
       binding.assertCurrent();
       signal.throwIfAborted();
+      if (review.expectedAccount === null && prompt !== "") throw new PatchReviewError("account");
       if (!prefs.enabled) throw new PatchReviewError("disabled");
       if (prefs.hidden.includes(route.modelId)) throw new PatchReviewError("hidden");
       if (harness === "claude") {
@@ -60,6 +62,9 @@ export function deviceChatRunner(root: string, credentials: RuntimeCredentialCli
         const provider = ProviderIdSchema.parse("anthropic");
         const reference = await credentials.captureRuntimeCredentialReference(provider, signal);
         if (!reference || reference.providerId !== provider) throw new PatchReviewError("account");
+        const fingerprint = createHash("sha256").update(JSON.stringify(reference)).digest("hex");
+        if (review.expectedAccount === null) return fingerprint;
+        if (fingerprint !== review.expectedAccount) throw new PatchReviewError("account");
         const credential = await credentials.acquireRuntimeCredential(reference, signal);
         if (!credential?.apiKey || credential.connectionConfig !== undefined) throw new PatchReviewError("account");
         await binding.assertReadCurrent();
@@ -74,28 +79,30 @@ export function deviceChatRunner(root: string, credentials: RuntimeCredentialCli
         } catch {
           throw new PatchReviewError("runtime");
         }
-        return runDevicePatchReview(harness, executable, {}, route.modelId, prompt, signal, onStarted);
+        if (review.expectedAccount === null) return "public-free";
+        if (review.expectedAccount !== "public-free") throw new PatchReviewError("account");
+        return runOpenCodePatchReview(executable, {}, route.modelId, prompt, signal, onStarted);
       }
       if (harness !== "codex") throw new PatchReviewError("runtime");
     }
     const binary = agentBinary(harness, homedir, expand(prefs.binary));
     if (!prefs.enabled || !binary || prefs.hidden.includes(route.modelId)) {
-      if (purpose === "patch-review") throw new PatchReviewError("runtime");
+      if (review) throw new PatchReviewError("runtime");
       throw new Error("Agent unavailable");
     }
     const agent = await resolveLocalAgent(harness, homedir, process.env.PATH, binding.filesystemRoot, {
       binary, codexHome: harness === "codex" ? expand(prefs.shadow || prefs.home) || undefined : undefined,
     });
     if (!agent) {
-      if (purpose === "patch-review") throw new PatchReviewError("runtime");
+      if (review) throw new PatchReviewError("runtime");
       throw new Error("Agent unavailable");
     }
     const env: NodeJS.ProcessEnv = { HOME: homedir, USER: username, LOGNAME: username, PATH: agent.path,
       LANG: "en_US.UTF-8", TMPDIR: process.env.TMPDIR, NO_COLOR: "1", CODEX_HOME: agent.codexHome };
-    if (purpose === "patch-review") {
+    if (review) {
       binding.assertCurrent();
       signal.throwIfAborted();
-      return runDevicePatchReview("codex", agent.executable, env, route.modelId, prompt, signal, onStarted);
+      return codexPatchReview(agent.executable, env, route.modelId, prompt, signal, review.expectedAccount, onStarted);
     }
     const args = command(route, env);
     binding.assertCurrent();
