@@ -1,3 +1,4 @@
+import type { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 import type { LocalSubagentGraphReads } from "./local-subagent-graph-reads.js";
 import { LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES, LOCAL_SUBAGENT_REQUESTS_MAX_RESPONSE_BYTES } from "./local-subagent-graph-schema.js";
 import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
@@ -106,6 +107,7 @@ export type AppServerComposition = {
     readImage(params: Extract<ChatImageReadParams, { sessionId: string }>): Promise<ChatImageReadResult>;
   };
   hostedWorkspaceService?: {
+    personalSkills(params: PersonalSkillRequest): Promise<PersonalSkillResult>;
     readConfiguration(params: HostedWorkspaceConfigurationReadRequest): Promise<HostedWorkspaceConfiguration>;
     updateConfiguration(params: HostedWorkspaceConfigurationUpdateRequest): Promise<HostedWorkspaceConfiguration>;
     list(): Promise<HostedWorkspaceListResponse>;
@@ -838,6 +840,10 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Grant-scoped workspace reads are unavailable");
       }
       return composition.localWorkspaceFilesService.listFiles(request.params);
+    }
+    case "account/skills": {
+      if (!composition.hostedWorkspaceService) throw new Error("unsupported");
+      return composition.hostedWorkspaceService.personalSkills(request.params);
     }
     case "workspace/skills": {
       if (composition.environment !== "local" || !composition.localSkills) {
