@@ -4,7 +4,7 @@ import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
+import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, isDeviceChat, TurnDiffPayloadSchema, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
 import type Database from "better-sqlite3";
 import { EVENT_SCHEMA_VERSION, EventCursorSchema, type EventCursor, PlatformEventSchema, ThreadIdSchema, TurnIdSchema, UserIdSchema, WorkspaceIdSchema, type PlatformEvent } from "@repo/platform-protocol";
 import { ThreadSchema, type Thread, TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
@@ -115,18 +115,83 @@ export class LocalTurnAdmissions {
     }
   }
 
+  /** External reviewers have their own provider identity. Never copy a native
+   * credential into their admission or relax the native child graph checks. */
+  admitReviewChild(parentTurnId: TurnAdmission["turn"]["id"], input: TurnAdmission) {
+    return this.database.transaction(() => {
+      const parent = this.getByTurn(parentTurnId);
+      const child = TurnAdmissionSchema.parse(input);
+      const route = child.run.harnessSelection?.selection;
+      const targets = parent?.userMessage.type === "user_message" && parent.userMessage.content.reviewTargets;
+      const lead = parent?.run.harnessSelection?.selection;
+      const nativeBuild = lead === null && parent?.run.mode === "auto_edit" && isDeviceChat(route);
+      const codexBuild = lead?.harness === "codex" && parent?.run.mode === "ask" &&
+        (route?.harness === "opencode" || route?.harness === "claude") &&
+        route.instanceId !== "desktop-cli" && child.run.permissionProfileId === "perm_localagentreview";
+      if (!parent || !route || !(nativeBuild || codexBuild) || !Array.isArray(targets) ||
+          !targets.some(value => isDeepStrictEqual(value, route)) ||
+          !isDeepStrictEqual(child.run.harnessSelection, { ...parent.run.harnessSelection, selection: route }) ||
+          child.run.userId !== parent.run.userId || child.run.workspaceId !== parent.run.workspaceId ||
+          child.run.workerId !== parent.run.workerId || child.run.mode !== "plan" ||
+          child.run.providerId !== route.harness || child.run.modelId !== route.modelId ||
+          child.userMessage.type !== "user_message" || child.userMessage.content.reviewTargets !== undefined ||
+          !isDeepStrictEqual(child.userMessage.content.configuration, { mode: "plan", productMode: "ask_always" }) ||
+          child.userMessage.content.reviewSource !== parentTurnId)
+        throw new EventStoreError("idempotency_conflict", "Review is outside its parent admission");
+      const key = reviewKey(parent.runAttemptId, route.harness);
+      if (child.run.threadId !== "thr_" + key || child.clientRequestId !== "review-" + key)
+        throw new EventStoreError("idempotency_conflict", "Review identity changed");
+      const previous = this.findRow(child.run.threadId, child.clientRequestId);
+      if (previous) {
+        const admission = this.reconstruct(previous);
+        if (previous.fingerprint !== requestFingerprint(child) ||
+            !isDeepStrictEqual(admission.run.harnessSelection, child.run.harnessSelection))
+          throw new EventStoreError("idempotency_conflict", "Review assignment changed");
+        return { admission, newlyAdmitted: false };
+      }
+      this.assertActiveOwnedThread(parent);
+      const row = this.database.prepare(READ_LAST_TURN_EVENT).get(parentTurnId) as { event_json: string } | undefined;
+      const event = row && LifecycleEventSchema.parse(JSON.parse(row.event_json));
+      const saved = this.database.prepare(`SELECT event_json FROM events
+        WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? AND turn_id=stream_id
+          AND json_extract(event_json,'$.type')='turn.diff_updated'
+        ORDER BY sequence DESC LIMIT 1`).get(parentTurnId) as { event_json: string } | undefined;
+      const update = saved && LifecycleEventSchema.parse(JSON.parse(saved.event_json));
+      const diff = update?.type === "turn.diff_updated" && TurnDiffPayloadSchema.safeParse(update.payload.diff);
+      if (!event || event.runAttemptId !== parent.runAttemptId || event.threadId !== parent.run.threadId ||
+          event.producer.id !== parent.run.workerId || event.type === "turn.completed" ||
+          event.type === "turn.interrupted" || event.type === "turn.failed" ||
+          !diff || !diff.success || diff.data.turnId !== parentTurnId || !diff.data.patch.trim() ||
+          update?.producer.kind !== "runtime_kernel" || update.producer.id !== parent.run.workerId)
+        throw new EventStoreError("idempotency_conflict", "Review requires an active build with a saved diff");
+      const thread = ThreadSchema.parse({
+        id: child.run.threadId, parentThreadId: parent.run.threadId,
+        userId: parent.run.userId, workspaceId: parent.run.workspaceId,
+        title: route.harness + " review · " + route.modelId, titleSource: "user",
+        status: "active", pinnedAt: null, archivedAt: null, activeRunId: null, activeLeafItemId: null,
+        createdAt: child.run.createdAt, updatedAt: child.run.createdAt, lastEventSequence: 1,
+      });
+      this.appendChildThread(thread);
+      return this.admitWithin(child);
+    }).immediate();
+  }
+
   createChildWithin(thread: Thread, admission: TurnAdmission, parent: LocalTurnArtifactScope) {
     if (!this.database.inTransaction) throw new LocalPersistenceError("unavailable", "Child creation requires the admission transaction");
     const credential = this.readCredentialAcquisition(parent);
     if (!credential || admission.run.threadId !== thread.id || admission.run.mode !== "plan" ||
         thread.userId !== parent.userId || thread.workspaceId !== parent.workspaceId)
       throw new EventStoreError("idempotency_conflict", "Child admission must inherit its Native parent");
+    this.appendChildThread(thread);
+    return this.admitWithin(admission, credential);
+  }
+
+  private appendChildThread(thread: Thread) {
     this.append({
       threadId: thread.id, workspaceId: thread.workspaceId, runId: null, scopeType: "thread", scopeId: thread.id,
       type: "thread.created", payload: { thread: ThreadSchema.parse(thread) }, idempotencyKey: `thread-created:${thread.id}`,
       producer: { kind: "runtime_kernel", id: "local-subagent" }, schemaVersion: EVENT_SCHEMA_VERSION,
     });
-    return this.admitWithin(admission, credential);
   }
 
   admit(input: TurnAdmission, credentialAcquisition?: RuntimeCredentialReference | null, folderAnchor?: LocalFolderAnchor): { admission: TurnAdmission; newlyAdmitted: boolean } {
@@ -448,6 +513,14 @@ export class LocalTurnAdmissions {
     if (row && (row.thread_id !== event.threadId || row.run_attempt_id !== event.runAttemptId)) {
       throw new EventStoreError("corrupt_event_stream", "Lifecycle envelope does not match the admitted Thread and Run Attempt");
     }
+    if (event.type === "delegation.observed" && event.payload.reviewChild) {
+      const child = event.payload.reviewChild;
+      const key = reviewKey(event.runAttemptId, event.payload.provider);
+      const saved = this.findRow("thr_" + key, "review-" + key);
+      if (!row || !saved || saved.thread_id !== child.threadId || saved.turn_id !== child.turnId ||
+          saved.run_id !== child.runId || saved.run_attempt_id !== child.runAttemptId)
+        throw new EventStoreError("corrupt_event_stream", "Review receipt does not match the admitted child attempt");
+    }
     if (event.type === "run_attempt.started" &&
         (event.payload.executionCapability === "folder_read_only") !== Boolean(row && this.readFolderAnchor(event.turnId)))
       throw new EventStoreError("corrupt_event_stream", "Folder opening event does not match its original admission");
@@ -542,6 +615,10 @@ export class LocalTurnAdmissions {
       return Object.freeze(reference);
     } catch { throw corrupt("Stored credential reference does not match its canonical Native admission"); }
   }
+}
+
+function reviewKey(attempt: TurnAdmission["runAttemptId"], provider: string): string {
+  return createHash("sha256").update(JSON.stringify([attempt, provider])).digest("hex");
 }
 
 function nativeSelectionReceiptKey(row: AdmissionRow): string {

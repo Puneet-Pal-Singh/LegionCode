@@ -204,45 +204,6 @@ export function useDesktopConversation(
   const active = useConversationTurnLifecycle(admittedTurnId ?? latest?.turn.id, followsLatest && !settled, lifecycleClient);
   const activeProjection = settled ?? (followsLatest && active.isReplayReady && active.projection?.turnId === latest?.turn.id
     ? active.projection : null);
-  // Only the host dispatches approved reviews. A newly admitted turn is
-  // discovered through canonical history, including after reopening a chat.
-  const reviewContent = latest?.userMessage.type === "user_message" ? latest.userMessage.content : undefined;
-  const remaining = Array.isArray(reviewContent?.reviewTargets)
-    ? reviewContent.reviewTargets.length : reviewContent?.reviewsRemaining;
-  const terminalState = activeProjection?.terminal?.state;
-  useEffect(() => {
-    if (!followsLatest || !terminalState || typeof remaining !== "number" || !latest) return;
-    const controller = new AbortController();
-    let timer: number | undefined;
-    let tries = 0;
-    const check = async () => {
-      if (!remaining || terminalState !== "completed") {
-        refreshHarnessSelection?.();
-        return;
-      }
-      try {
-        const saved = await client.getThread(thread.id, controller.signal);
-        if (controller.signal.aborted) return;
-        if (saved.workspaceId !== thread.workspaceId || saved.id !== thread.id) throw new Error();
-        if ((saved.activeRunId && saved.activeRunId !== latest.run.id) ||
-            (saved.lastTerminalTurnId && saved.lastTerminalTurnId !== latest.turn.id)) {
-          refreshHarnessSelection?.();
-          setReload(value => value + 1);
-          return;
-        }
-      } catch {
-        if (controller.signal.aborted) return;
-      }
-      if (++tries < 30) timer = window.setTimeout(check, 1000);
-      else {
-        refreshHarnessSelection?.();
-        setError("The next review could not be confirmed. Check the saved patch and agent access before retrying.");
-      }
-    };
-    timer = window.setTimeout(check, 750);
-    return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [client, thread.id, thread.workspaceId, latest, terminalState, followsLatest, remaining, refreshHarnessSelection]);
-
   const projections = useMemo(
     () => mergeLifecycleProjections(replayedProjections, {}, activeProjection),
     [replayedProjections, activeProjection],

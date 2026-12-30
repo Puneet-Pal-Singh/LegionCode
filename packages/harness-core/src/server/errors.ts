@@ -18,3 +18,5 @@ export class HarnessHostError extends Error {
     this.name = "HarnessHostError";
   }
 }
+
+export { PatchReviewError } from "../PatchReviewError.js";

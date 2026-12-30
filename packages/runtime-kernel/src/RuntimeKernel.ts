@@ -78,6 +78,13 @@ export interface RuntimeKernelDependencies {
   readonly toolAuthorization?: ToolAuthorizationPort;
   readonly approvals?: ApprovalWaitPort;
   readonly hooks?: RuntimeHookOrchestrationPort;
+  /** Read-only delegates see only the immutable diff from this attempt. */
+  readonly reviewSettledPatch?: (input: {
+    readonly diff: TurnArtifactSettlementResult["turnDiff"];
+    readonly signal: AbortSignal;
+    readonly observe: (event: ObservedDelegation) => Promise<void>;
+    readonly summarize: (reports: readonly string[]) => Promise<string>;
+  }) => Promise<string>;
   readonly producerId: string;
   readonly maxToolCalls?: number;
   readonly clock?: RuntimeKernelClock;
@@ -440,17 +447,44 @@ export class RuntimeKernel {
           "turn was interrupted before successful settlement",
         );
       }
-      // Native output is fixed by reserveCompletion. Delegated output still
-      // requires the harness to quiesce before its final item can be published.
-      const publishBeforeCapture = !prepared.delegated && prepared.artifacts !== null;
-      if (!publishBeforeCapture) await this.settleWorkspace(prepared);
+      // Seal the writer before releasing the patch to reviewers. Keep their
+      // lifecycle on this attempt so Stop and replay cover the entire request.
+      const review = prepared.artifacts && this.dependencies.reviewSettledPatch;
+      const publishBeforeCapture = !review && !prepared.delegated && prepared.artifacts !== null;
+      let output = result.output;
+      if (!publishBeforeCapture) {
+        const settlement = await this.settleWorkspace(prepared);
+        if (review) {
+          const reports = await review({
+            diff: settlement.turnDiff,
+            signal: prepared.executionSignal,
+            observe: event => lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse(event)),
+            summarize: async reviews => {
+              const provider = this.dependencies.provider;
+              const unavailable = "The lead could not summarize the reviews. Individual results are shown above.";
+              if (!provider?.summarizeReviews) return unavailable;
+              const signal = prepared.executionSignal;
+              signal.throwIfAborted();
+              const summary = await provider.summarizeReviews({
+                run: prepared.run, turn, runAttemptId: prepared.runAttemptId, signal,
+              }, reviews).catch(() => null);
+              signal.throwIfAborted();
+              if (!summary) return unavailable;
+              await lifecycle.updateUsage(summary.usage);
+              return summary.text || unavailable;
+            },
+          });
+          prepared.executionSignal.throwIfAborted();
+          output = [output, reports].filter(Boolean).join("\n\n");
+        }
+      }
       await lifecycle.complete(
-        result.output, result.finalItemId, () => !prepared.executionSignal.aborted,
-        publishBeforeCapture ? () => this.settleWorkspace(prepared) : undefined,
+        output, result.finalItemId, () => !prepared.executionSignal.aborted,
+        publishBeforeCapture ? async () => { await this.settleWorkspace(prepared); } : undefined,
       );
       return {
         status: result.status,
-        output: result.output,
+        output,
         toolCallCount: result.toolCallCount,
         workspace,
       };
@@ -957,7 +991,12 @@ export class RuntimeKernel {
         toolResults.push({ toolCallId, output });
         continue;
       }
-      if (isAgentTool(step.content.toolName)) {
+      // Hosted team tools also own task_status. Only an admitted local review
+      // can route these controls to the native lead instead of its tool worker.
+      const reviewControl = step.content.toolName === "orchestrator_capabilities" ||
+        step.content.toolName === "delegate_task" || (this.dependencies.reviewSettledPatch !== undefined &&
+          (step.content.toolName === "task_status" || step.content.toolName === "task_cancel"));
+      if (reviewControl || isAgentTool(step.content.toolName)) {
         const { provider } = this.requireNativePorts();
         if (!provider.spawnAgents) {
           throw new RuntimeKernelError("tool_policy_denied", "Provider delegation is unavailable.");
@@ -968,6 +1007,16 @@ export class RuntimeKernel {
             cancelled: true, reason: "steering_received",
           } });
           continue;
+        }
+        if (reviewControl) {
+          if (!this.dependencies.reviewSettledPatch || !prepared.artifacts)
+            throw new RuntimeKernelError("tool_policy_denied", "No saved-patch review on this attempt.");
+          // Record the actual tool invocation separately from provider execution.
+          // Only the validated receipt identifies the approved route. Do not
+          // persist raw arguments supplied by a model that may be rejected.
+          await prepared.lifecycle.startToolCall(
+            step.itemId, step.content.toolCallId, step.content.toolName, {}, step.content.callBatchId,
+          );
         }
         const output = await provider.spawnAgents(providerInput, step.content, event => {
           const payload = ObservedDelegationSchema.parse(event);
@@ -987,6 +1036,7 @@ export class RuntimeKernel {
           return prepared.lifecycle.recordObservedDelegation(payload);
         });
         prepared.executionSignal.throwIfAborted();
+        if (reviewControl) await prepared.lifecycle.completeToolCall(step.content.toolCallId, output);
         toolResults.push({ toolCallId: step.content.toolCallId, output });
         continue;
       }
@@ -1338,16 +1388,17 @@ export class RuntimeKernel {
     }
   }
 
-  private async settleWorkspace(prepared: PreparedTurn): Promise<void> {
+  private async settleWorkspace(prepared: PreparedTurn): Promise<TurnArtifactSettlementResult> {
     const { turn, lifecycle, artifacts, executionSignal, delegated } = prepared;
     executionSignal.throwIfAborted();
     if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
       await this.awaitGuardedQuiescence(turn.id);
       executionSignal.throwIfAborted();
     }
-    await this.settleArtifacts(turn.id, lifecycle, artifacts);
+    const settlement = await this.settleArtifacts(turn.id, lifecycle, artifacts);
     executionSignal.throwIfAborted();
     if (delegated) await delegated.requireQuiescence();
+    return settlement;
   }
 
   private async settleArtifacts(

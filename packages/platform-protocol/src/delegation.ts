@@ -1,13 +1,17 @@
 import { z } from "zod";
-import { DelegationIdSchema, TurnIdSchema } from "./ids.js";
+import { DelegationIdSchema, RunAttemptIdSchema, RunIdSchema, ThreadIdSchema, TurnIdSchema } from "./ids.js";
 
 /** Provider evidence attached to the admitted parent attempt. */
 export const ObservedDelegationSchema = z
   .object({
     delegationId: DelegationIdSchema,
     parentDelegationId: DelegationIdSchema.optional(),
-    provider: z.enum(["native", "codex", "opencode"]),
+    provider: z.enum(["native", "codex", "opencode", "claude"]),
     providerChildId: z.string().min(1).max(256),
+    // Local controls address the admitted turn, never the opaque provider session.
+    reviewChild: z.object({
+      threadId: ThreadIdSchema, turnId: TurnIdSchema, runId: RunIdSchema, runAttemptId: RunAttemptIdSchema,
+    }).strict().optional(),
     // A turn belongs to the same worker. Only a start can advance its lifecycle.
     childTurnId: z.string().min(1).max(256).regex(/^\S+$/u).optional(),
     childTurnStarted: z.boolean().optional(),
@@ -50,7 +54,8 @@ export const ObservedDelegationSchema = z
   })
   .strict()
   .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection, messagesApplied,
-    providerChildId, delegationId, parentDelegationId, workerAction }) =>
+    providerChildId, delegationId, parentDelegationId, workerAction, reviewChild, reportedAgentRole }) =>
+    (!reviewChild || (provider !== "native" && childTurnId && reportedAgentRole === "reviewer")) &&
     (!parentDelegationId || (provider === "native" && parentDelegationId !== delegationId)) &&
     (!workerAction || (provider === "native" && childTurnId && status === "working" &&
       (cloudTask || (providerChildId === delegationId && TurnIdSchema.safeParse(childTurnId).success)) &&

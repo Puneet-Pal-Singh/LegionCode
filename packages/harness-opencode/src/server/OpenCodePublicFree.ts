@@ -38,7 +38,7 @@ export class OpenCodePublicFree {
   private established = false;
 
   constructor(
-    selection: HarnessStartCommand["selection"],
+    selection: Pick<HarnessStartCommand["selection"], "connectionId" | "billingSource" | "authOwnerGeneration" | "modelId">,
     private readonly directory: string,
     private readonly model: Readonly<ModelRef>,
     agent: string | undefined,

@@ -1,3 +1,5 @@
+import { ReviewChildren } from "./review-child.js";
+import { createLocalPatchReview } from "./local-patch-review.js";
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
@@ -145,6 +147,7 @@ export function createLocalNativeRuntime(
   );
   const profileFor = (configuration: LocalTurnConfiguration) =>
     PermissionProfileIdSchema.parse(`${permissionProfileId}_${configuration.productMode}`);
+  const reviews = new ReviewChildren(options.persistence, profileFor({ mode: "plan", productMode: "ask_always" }));
   const helperPath = options.nativeFilesystemHelperPath;
   if (!isAbsolute(helperPath) || helperPath.includes("\0")) {
     throw new Error(
@@ -424,18 +427,24 @@ export function createLocalNativeRuntime(
                 return protectedGateway.generateText(request);
               }),
           };
-          if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
+          const review = user.type === "user_message" && user.content.reviewTargets !== undefined
+            ? await createLocalPatchReview(admission, bound, options.runDeviceChat, reviews, signal) : undefined;
+          if (!review && childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             supervisor = createSubagentSupervisor({
               admission, configuration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, toolAuthorization, approvals,
             });
           }
           const provider = createLocalNativeProviderPorts({
+            patchReview: review?.tools,
             childResultInference: supervisor?.childResultInference,
             admission,
             messages,
             settledCallIds,
-            skillContext: [personal, context].filter(Boolean).join("\n\n") || undefined,
+            skillContext: [
+              review?.instructions,
+              personal, context,
+            ].filter(Boolean).join("\n\n") || undefined,
             gateway,
             metadata: {
               ...(report ? { featureFlags: { agenticLoopMaxToolCalls: 0 } } : {}),
@@ -468,6 +477,7 @@ export function createLocalNativeRuntime(
           const kernelPorts = {
             ...provider,
             delegate: supervisor?.delegate,
+            reviewSettledPatch: review?.dispatch,
             ...(hooks ? { hooks } : {}),
             ...("folderAnchor" in bound ? { folderReadScope: Object.freeze({
               kind: "folder_read_only" as const,
@@ -590,6 +600,7 @@ export function createLocalNativeRuntime(
   };
   return {
     runDeviceChat: options.runDeviceChat,
+    interruptReview: id => reviews.interrupt(id),
     createTitleGenerator(admission, model, credentialReference) {
       return createLocalNativeThreadTitleGenerator({
         admission, model, credentialReference, acquireRuntimeCredential: options.acquireRuntimeCredential,

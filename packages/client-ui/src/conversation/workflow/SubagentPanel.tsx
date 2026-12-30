@@ -9,7 +9,7 @@ import { formatTurnDuration } from "./workflowPresentation.js";
 import { SubagentMark } from "./SubagentMark.js";
 import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 
-const providers = { native: "Native", codex: "Codex", opencode: "OpenCode" };
+const providers = { native: "Native", codex: "Codex", opencode: "OpenCode", claude: "Claude" };
 
 export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
   const workspace = useSubagentWorkspace();

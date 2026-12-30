@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { LocalAgentCatalog, type LocalAgentSource } from "./LocalAgentCatalog.js";
@@ -17,9 +18,9 @@ import { publicZenConnection, publicZenGeneration, publicZenProvider } from "./L
 import { localOpenCode } from "./LocalAgentOpenCode.js";
 import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-claude/settings";
 import { resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
-import { CodexDriver, codexRuntime } from "@repo/harness-codex/server";
-import { ClaudeDriver, type ClaudeDriverOptions } from "@repo/harness-claude/server";
-import { OpenCodeV2Driver } from "@repo/harness-opencode/server";
+import { CodexDriver, codexRuntime, runCodexReview } from "@repo/harness-codex/server";
+import { ClaudeDriver, runClaudeReview, type ClaudeDriverOptions } from "@repo/harness-claude/server";
+import { OpenCodeV2Driver, runOpenCodeReview } from "@repo/harness-opencode/server";
 import { RuntimeKernel, type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { HarnessSelectionSchema, type HarnessSelection, type ThreadId } from "@repo/platform-protocol";
@@ -36,6 +37,7 @@ import { settleLocalHarnessAttachment } from "./LocalHarnessSettlement.js";
 import type { LocalThreadService } from "../local-threads.js";
 import { LocalWorkspaceService } from "../local-workspace.js";
 
+export { PatchReviewError } from "@repo/harness-core/server";
 import { HarnessHostError, ProcessSupervisor, type HarnessLaunchPolicy } from "@repo/harness-core/server";
 import { OPENCODE_SERVER_ARGUMENTS } from "@repo/harness-opencode/server";
 import { bindSingleProcessHost } from "./LocalSingleProcessHost.js";
@@ -593,6 +595,20 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
         const { environment, ...options } = drivers;
         return {
           ...options, scope, providerId, permissionProfileId, policyRevision,
+          // Capture the selected account at admission. An isolated reviewer
+          // never acquires a second checkout lease or changes the lead picker.
+          reviewPatch: writable ? undefined : async (prompt, signal, started) => {
+            signal.throwIfAborted();
+            await agent.assertCurrent();
+            await binary.assertCurrent();
+            if (harness === "opencode" && connectionId === publicZenConnection && !reference)
+              return runOpenCodePatchReview(binary.path, {}, "opencode/" + modelId, prompt, signal, started);
+            if (harness !== "claude" || !reference) throw new Error("Unsupported review destination");
+            const key = await host.acquire(reference, signal);
+            await agent.assertCurrent();
+            signal.throwIfAborted();
+            return runClaudePatchReview(binary.path, key, modelId, prompt, signal, started);
+          },
           ...(options.claudeOptions ? { claudeOptions: { ...options.claudeOptions, executable: binary.path } } : {}),
           workerId: WorkerIdSchema.parse("worker_localdesktop"),
           mode: writable ? "ask" : "review", billingSource,
@@ -652,4 +668,42 @@ function localAgentDrivers(input: LocalAgentInput): Promise<LocalDrivers> {
         throw new Error("Unsupported local agent");
     }
   });
+}
+
+export async function runClaudePatchReview(
+  executable: string, apiKey: string, modelId: string, prompt: string, signal: AbortSignal,
+  onStarted?: (sessionId: string, turnId: string) => Promise<void>,
+): Promise<string> {
+  const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
+  try {
+    return await runClaudeReview(executable, scratch, apiKey, modelId, prompt, signal, onStarted);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+export async function codexPatchReview(
+  executable: string, env: NodeJS.ProcessEnv, modelId: string, prompt: string, signal: AbortSignal,
+  expectedAccount: string | null,
+  onStarted?: (sessionId: string, turnId: string) => Promise<void>,
+): Promise<string> {
+  const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
+  try {
+    return await runCodexReview(executable, scratch, env, modelId, prompt, signal, expectedAccount, onStarted);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+export async function runOpenCodePatchReview(
+  executable: string, env: NodeJS.ProcessEnv,
+  modelId: string, prompt: string, signal: AbortSignal,
+  onStarted?: (sessionId: string, turnId: string) => Promise<void>,
+): Promise<string> {
+  const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
+  try {
+    return await runOpenCodeReview(executable, scratch, env, modelId, prompt, signal, onStarted);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
