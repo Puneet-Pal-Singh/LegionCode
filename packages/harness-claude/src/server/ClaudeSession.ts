@@ -26,6 +26,7 @@ import type {
   HookCallback,
   SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { ClaudeReviewTools } from "./ClaudeReviewTools.js";
 import { ClaudeQuestionRequests } from "./ClaudeQuestionMapper.js";
 import { ClaudeEventMapper } from "./ClaudeEventMapper.js";
 import { claudePermissionObservation } from "./ClaudePermissionMapper.js";
@@ -33,7 +34,7 @@ import { claudeProcessAdapter } from "./sdk/ClaudeProcessAdapter.js";
 import { ClaudeQueryRunner } from "./sdk/ClaudeQueryRunner.js";
 
 type Opening = Parameters<HarnessDriver["open"]>[0] &
-  Pick<ClaudeDriverOptions, "proveQuiescence" | "executable" | "assertProcess">;
+  Pick<ClaudeDriverOptions, "proveQuiescence" | "executable" | "assertProcess" | "reviews">;
 interface NativePermission {
   readonly reply: ScopedRequestReply<boolean>;
   readonly committed: Promise<void>;
@@ -44,6 +45,7 @@ interface NativePermission {
 export class ClaudeSession implements HarnessLiveSession {
   readonly session: HarnessSession;
   private readonly mapper: ClaudeEventMapper;
+  private readonly reviewTools?: ClaudeReviewTools;
   private readonly questions: ClaudeQuestionRequests;
   private interactionTail: Promise<unknown> = Promise.resolve();
   private pendingInteractions = 0;
@@ -74,6 +76,13 @@ export class ClaudeSession implements HarnessLiveSession {
       this.session,
       opening.command.selection,
     );
+    if (opening.reviews) {
+      this.reviewTools = new ClaudeReviewTools(opening.reviews, async () => {
+        await this.assertCurrent(this.stoppedSignal.signal);
+        if (this.foregroundTerminalStarted)
+          throw new HarnessHostError("stale_session");
+      });
+    }
     this.questions = new ClaudeQuestionRequests({
       session: this.session,
       authOwnerGeneration: opening.command.selection.authOwnerGeneration,
@@ -148,6 +157,7 @@ export class ClaudeSession implements HarnessLiveSession {
           resume: this.opening.command.resumeSession !== null,
           // Mandatory policy lives in PreToolUse, including calls the SDK would auto-allow.
           beforeTool: this.beforeTool,
+          reviewTools: this.reviewTools,
           canUseTool: async (name, input, origin) => {
             if (
               name === "AskUserQuestion" &&
@@ -336,6 +346,18 @@ export class ClaudeSession implements HarnessLiveSession {
       await this.emit(payload);
     if (!this.active || context.signal.aborted)
       return { continue: false, decision: "block" };
+    if (input.mcp_server || input.tool_name.startsWith("mcp__")) {
+      // No external MCP server or child inherits the lead's review grant.
+      const authorized = !this.foregroundTerminalStarted &&
+        input.cwd === this.opening.host.workspaceRoot && this.reviewTools?.authorize(input);
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: authorized ? "allow" : "deny",
+          permissionDecisionReason: "Scoped local review tools only",
+        },
+      };
+    }
     if (input.tool_name === "AskUserQuestion") {
       this.questionInputs.set(
         input.tool_use_id,

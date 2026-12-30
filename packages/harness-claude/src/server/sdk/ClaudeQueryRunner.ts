@@ -1,3 +1,4 @@
+import { reviewServerName, type ClaudeReviewTools } from "../ClaudeReviewTools.js";
 import { ClaudeOwnedWork } from "./ClaudeOwnedWork.js";
 import { claudeSandbox } from "./ClaudeSandbox.js";
 import { frozenClaudeLaunchEnvironment } from "../ClaudeAuthentication.js";
@@ -91,6 +92,7 @@ type RunnerOptions = Required<
   readonly sessionId: string;
   readonly resume: boolean;
   readonly beforeTool: HookCallback;
+  readonly reviewTools?: ClaudeReviewTools;
   readonly instanceDirectory: string;
   readonly journalDirectory: string;
 };
@@ -104,6 +106,7 @@ export class ClaudeQueryRunner {
   private readonly selectedModel: string;
   private readonly sessionId: string;
   private readonly cwd: string;
+  private readonly reviewsEnabled: boolean;
   private initObserved = false;
   private observing = false;
   private drained = false;
@@ -122,7 +125,8 @@ export class ClaudeQueryRunner {
   }>();
 
   constructor(options: RunnerOptions) {
-    const { beforeTool, instanceDirectory, journalDirectory, sessionId, resume, ...sdkOptions } = options;
+    const { beforeTool, reviewTools, instanceDirectory, journalDirectory, sessionId, resume, ...sdkOptions } = options;
+    this.reviewsEnabled = reviewTools !== undefined;
     const launchEnvironment = frozenClaudeLaunchEnvironment(options.env);
     this.selectedModel = options.model;
     this.sessionId = sessionId;
@@ -189,7 +193,7 @@ export class ClaudeQueryRunner {
         },
         settingSources: [],
         strictMcpConfig: true,
-        mcpServers: {},
+        mcpServers: reviewTools ? { [reviewServerName]: reviewTools.server() } : {},
         plugins: [],
         perTaskStopAffordance: false,
         permissionMode: "default",
@@ -244,7 +248,9 @@ export class ClaudeQueryRunner {
             message.cwd !== this.cwd ||
             message.permissionMode !== "default" ||
             !Array.isArray(message.mcp_servers) ||
-            message.mcp_servers.length !== 0 ||
+            message.mcp_servers.length !== (this.reviewsEnabled ? 1 : 0) ||
+            message.mcp_servers.some(server => server.source !== "sdk" ||
+              server.name !== reviewServerName || server.status !== "connected") ||
             !builtins.safeParse(message.plugins).success ||
             message.apiKeySource !== "ANTHROPIC_API_KEY" ||
             message.claude_code_version !== CLAUDE_CODE_VERSION ||

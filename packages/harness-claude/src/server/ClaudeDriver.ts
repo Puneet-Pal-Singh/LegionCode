@@ -20,6 +20,7 @@ import {
   CLAUDE_TRANSPORT_FAMILY,
 } from "../settings.js";
 import { frozenClaudeLaunchEnvironment } from "./ClaudeAuthentication.js";
+import type { ClaudeReviews } from "./ClaudeReviewTools.js";
 import { ClaudeSession } from "./ClaudeSession.js";
 
 /** No inherited hooks, helpers, memory, child transcripts, or credentials. */
@@ -56,6 +57,7 @@ const Binding = z
 export interface ClaudeDriverOptions {
   /** Private, verified platform binary selected by the execution host. */
   readonly executable?: string;
+  readonly reviews?: ClaudeReviews;
   /** Independent vault evidence for the admitted account, policy and protected launch. */
   readonly resolveBinding: (input: {
     readonly selection: HarnessSelection;
@@ -86,6 +88,7 @@ export class ClaudeDriver implements HarnessDriver {
       throw new HarnessHostError("invalid_launch");
     this.options = Object.freeze({
       executable: options.executable,
+      reviews: options.reviews,
       assertProcess: options.assertProcess?.bind(options),
       resolveBinding: options.resolveBinding.bind(options),
       proveQuiescence: options.proveQuiescence.bind(options),
@@ -186,6 +189,7 @@ export class ClaudeDriver implements HarnessDriver {
       ...input,
       command,
       executable: options.executable,
+      reviews: options.reviews,
       assertProcess: options.assertProcess,
       proveQuiescence: options.proveQuiescence,
     });
