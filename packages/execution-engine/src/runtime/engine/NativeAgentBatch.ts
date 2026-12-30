@@ -24,6 +24,7 @@ import {
 
 export interface Batch {
   cloud?: CloudChildControls;
+  resultMailbox?: CloudChildControls["workspace"]["mailbox"];
   tasks: NativeAssignment[];
   attempt: ProviderCallInput["runAttemptId"];
   callId: ToolResult["toolCallId"];
@@ -130,12 +131,12 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     ...(parentDelegationId ? ancestry(parentDelegationId, identity) : {}),
   };
   const controller = worker?.controller ?? new AbortController();
-  const generation = batch.cloud?.generation ?? (parentDelegationId ? 1 : undefined);
+  const generation = batch.cloud?.generation ?? (parentDelegationId || batch.resultMailbox ? 1 : undefined);
   const receipt = generation ? child.delegationId + "_" + generation : child.delegationId;
   const handle = { name: task.name, agent_id: child.delegationId };
   const signal = batch.cloud ? AbortSignal.any([parent, controller.signal]) : parent;
   if (batch.cloud) {
-    child.cloudTask = sanitizeChildText(task.task).slice(0, 512).replace(/[\uD800-\uDBFF]$/u, "");
+    child.cloudTask = "Private worker assignment";
     const effort = batch.route.reasoningEffort;
     if (effort && /^[a-z0-9_-]{1,48}$/u.test(effort)) child.reportedReasoningEffort = effort;
   }
@@ -234,9 +235,22 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     await batch.observe({ ...child, status: "failed", ...undelivered() });
     return { ...handle, status: "failed", ...undelivered() };
   }
-  await batch.observe({ ...child, status: "completed", reportedReply: reply });
+  // Persist before publishing completion so reconnecting readers cannot
+  // observe a successful worker whose report is still only in memory.
+  const mailbox = worker ? batch.cloud?.workspace.mailbox : batch.resultMailbox;
+  if (mailbox) {
+    try {
+      await mailbox.enqueue({ workerId: child.delegationId, childTurnId: receipt,
+        kind: "result", messageId: "final", content: reply.text });
+    } finally {
+      // A report write failure must fail the handoff, not the child work.
+      await batch.observe({ ...child, status: "completed" });
+    }
+  } else {
+    await batch.observe({ ...child, status: "completed" });
+  }
   batch.cloud?.history?.push({ role: "assistant", content: reply.text });
-  return { ...handle, status: "completed", reply: reply.text, truncated: reply.truncated };
+  return { ...handle, status: "completed", ...(!mailbox ? { reply: reply.text } : {}), truncated: reply.truncated };
 }
 
 export async function runNativeAgentBatch(batch: Batch) {

@@ -1,3 +1,4 @@
+import { transitionWorkerDelivery, type WorkerDeliveryStore } from "./worker-delivery.js";
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -76,6 +77,33 @@ export class LocalChildResults {
     })());
   }
 
+  readonly workerDelivery: WorkerDeliveryStore = async (value, command) => this.write(() => {
+    const root = LocalTurnArtifactScopeSchema.parse(value);
+    const registered = this.readRoot(root.turnId);
+    if (!registered && command.type === "claim") return [];
+    const scope = { root, rootEpoch: root.runAttemptId };
+    if (this.requireRoot(scope).seal === "stopped") throw conflict("Stopped worker parent");
+    this.requireRunningRoot(root);
+    if (command.type === "enqueue") {
+      const binding = this.readBinding(BINDING_PREFIX + command.message.childTurnId);
+      if (command.message.kind !== "progress" || !binding || !same(binding.root, root) ||
+          binding.rootEpoch !== root.runAttemptId || binding.worker?.id !== command.message.workerId ||
+          isTerminal(this.latest(binding.child))) throw conflict("Invalid worker progress binding");
+    }
+    return this.updateDelivery(root.turnId, command);
+  });
+
+  private updateDelivery(turnId: LocalTurnArtifactScope["turnId"], command: Parameters<WorkerDeliveryStore>[1] | null, completing = false) {
+    const key = "private_worker_delivery_v1:" + turnId;
+    const row = this.database.prepare("SELECT value FROM metadata WHERE key=?").get(key) as StoredValue | undefined;
+    const { entries, messages } = transitionWorkerDelivery(row ? JSON.parse(row.value) : [], command);
+    if (completing && entries.some(entry => entry.state !== "accepted"))
+      throw conflict("Parent cannot complete with unconfirmed worker deliveries");
+    if (entries.length) this.database.prepare("INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)")
+      .run(key, JSON.stringify(entries));
+    return messages;
+  }
+
   async openRoot(value: RootInput): Promise<void> {
     const input = RootInputSchema.parse(value);
     this.write(() => {
@@ -102,6 +130,7 @@ export class LocalChildResults {
         .run(JSON.stringify({ ...saved, seal: reason }), ROOT_PREFIX + input.root.turnId);
       this.graph.advance(input.root.turnId);
       if (reason === "stopped") {
+        this.updateDelivery(input.root.turnId, null);
         this.abandonPreparedProviderRequest(input, "root_stopped");
         this.inputs.disposeChildResultsWithin(input.root, "root_stopped");
       }
@@ -847,6 +876,7 @@ export class LocalChildResults {
         if (!same(receipt.evidence, evidence)) throw conflict("Immutable provider response evidence changed");
         return publicProviderReceipt(receipt);
       }
+      this.requireProviderOpen(exact, input.requestId);
       const results = this.readProviderClaims(receipt).map(({ input: result }) => result);
       this.inputs.acknowledgeChildResultsWithin(results, childProviderReceiptKey(exact, input.requestId));
       if (results.length > 0) this.graph.advance(exact.root.turnId);
@@ -880,12 +910,14 @@ export class LocalChildResults {
   }
 
   assertProviderSuccessAllowedWithin(event: LifecycleEvent): void {
+    if (isTerminal(event) && event.type !== "turn.completed") this.updateDelivery(event.turnId, null);
     if (event.type !== "run_attempt.succeeded" && event.type !== "turn.completed") return;
     const registered = this.readRoot(event.turnId);
     if (!registered) return;
     const { root, rootEpoch } = registered;
     const scope = { root, rootEpoch };
     this.assertEvents(root, [event]);
+    this.updateDelivery(event.turnId, null, true);
     if (registered.seal === "stopped") throw conflict("Stopped root cannot append successful terminal evidence");
     if (this.activeProviderRequest(scope) !== null) throw conflict("Root cannot complete with an unresolved provider request");
     this.assertChildTerminalsWithin(scope);

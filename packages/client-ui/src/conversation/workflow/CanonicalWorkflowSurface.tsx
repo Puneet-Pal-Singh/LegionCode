@@ -47,7 +47,7 @@ function NativeWorkflowTitle({ projection, duration, attemptId }: {
   duration: string;
   attemptId: string;
 }) {
-  const count = useSubagentWorkspace()?.agents.filter(agent => agent.attemptId === attemptId).length;
+  const count = useSubagentWorkspace()?.agents.filter(agent => agent.turnId === projection.turnId && agent.attemptId === attemptId).length;
   return resolveWorkflowTitle(projection, duration, count);
 }
 
@@ -130,7 +130,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   );
   const title = subagents && projection.runtimeAttempt
     ? <NativeWorkflowTitle projection={projection} duration={duration} attemptId={projection.runtimeAttempt.runAttemptId} />
-    : resolveWorkflowTitle(projection, duration, workerActivity ? 0 : undefined);
+    : resolveWorkflowTitle(projection, duration, agents?.length);
 
   const canExpand = Boolean(workerActivity) || hasTools || hasAgents || activity.length > visible.length;
   if (!showLive && !showSummary && !imageActivity && !segments.length && !workerActivity && !local && !agents?.length) return null;

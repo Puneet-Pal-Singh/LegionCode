@@ -84,7 +84,7 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
     ? new Set(activeTrace.consumedSegmentKeys)
     : null;
   return (
-    <div className="min-w-0 space-y-2" data-testid="workflow-tool-viewport">
+    <div className="min-w-0 space-y-0.5" data-testid="workflow-tool-viewport">
       {segments.map((segment) =>
         consumed?.has(segment.key) ? null : (
           <WorkflowSegment
@@ -183,7 +183,7 @@ function WorkflowSegment({
 
   if (commentary) {
     return (
-      <div className="py-2.5 text-[length:var(--lc-text-body)] leading-7 text-zinc-100">
+      <div className="py-1 text-[length:var(--lc-text-body)] leading-6 text-zinc-100">
         <MarkdownMessageContent content={itemDisplayText(commentary) ?? ""} isReply />
       </div>
     );

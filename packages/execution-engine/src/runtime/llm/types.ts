@@ -31,6 +31,7 @@ export interface LLMCallContext {
 }
 
 export interface LLMTextRequest {
+  beforeWorkerDispatch?: () => Promise<void>;
   /** Internal reservation fence. Never forwarded to provider adapters. */
   onTransport?: (receipt: Promise<unknown>) => void;
   onVisibleDelta?: VisibleDeltaSink;
@@ -124,6 +125,7 @@ export interface LLMRuntimeAIService {
   getProvider(): string;
   getDefaultModel(): string;
   generateText(input: {
+    beforeWorkerDispatch?: () => Promise<void>;
     onVisibleDelta?: VisibleDeltaSink;
     maxOutputTokens?: number;
     messages: CoreMessage[];
