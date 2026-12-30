@@ -1,3 +1,4 @@
+import { openCodeReviewPermissions } from "./OpenCodeReviewTools.js";
 import { isDeepStrictEqual } from "node:util";
 import type {
   ModelRef,
@@ -43,6 +44,7 @@ export class OpenCodePublicFree {
     private readonly model: Readonly<ModelRef>,
     agent: string | undefined,
     permissions: NonNullable<SessionCreateInput["permissions"]>,
+    reviews = false,
   ) {
     if (
       selection.connectionId !== "opencode-public-free" ||
@@ -56,7 +58,7 @@ export class OpenCodePublicFree {
       }) ||
       agent !== undefined ||
       !sameNativePermissions(
-        [{ action: "*", resource: "*", effect: "deny" }],
+        openCodeReviewPermissions(reviews),
         permissions,
       )
     )

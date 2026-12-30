@@ -20,3 +20,4 @@ export type { OpenCodeSelectedApiKeyLease } from "./server/OpenCodeSelectedApiKe
 export { pinOpenCodeExecutable } from "./server/OpenCodeExecutable.js";
 export { OpenCodeServerOwner } from "./server/OpenCodeServerOwner.js";
 export { discoverOpenCodeFreeModels, runOpenCodeReview } from "./server/DevicePatchReview.js";
+export { openCodeReviewPermissions } from "./server/OpenCodeReviewTools.js";

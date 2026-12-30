@@ -1,5 +1,6 @@
+import { openCodeReviewPermissions, reviewServer, reviewTools, type OpenCodeReviews } from "./OpenCodeReviewTools.js";
 import { exportSession, verifiedTransfer, type OpenCodeContinuation } from "./OpenCodeContinuation.js";
-import { captureNativePermissions } from "./OpenCodePermissionPolicy.js";
+import { captureNativePermissions, sameNativePermissions } from "./OpenCodePermissionPolicy.js";
 import { HarnessSelectionSchema } from "@repo/platform-protocol";
 import { setTimeout as delay } from "node:timers/promises";
 import { questionAnswer } from "./OpenCodeQuestionMapper.js";
@@ -42,6 +43,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
     private readonly options: {
       readonly executable: string;
       readonly continuation?: OpenCodeContinuation;
+      readonly reviews?: OpenCodeReviews;
       /** Exact canonical compatibility tag from the pinned runtime manifest. */
       readonly protocolVersion: HarnessStartCommand["selection"]["protocolVersion"];
       /** Resolve only the admitted connection/model/policy through existing authorities. */
@@ -57,7 +59,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
         readonly signal: AbortSignal;
       }) => Promise<OpenCodeSelectedApiKeyLease>;
       /** Existing policy authority resolves this exact frozen selection; never renderer/provider input. */
-      readonly resolvePolicy: (command: HarnessStartCommand) => Promise<{
+      readonly resolvePolicy: (command: HarnessStartCommand, reviews: boolean) => Promise<{
         readonly selection: HarnessStartCommand["selection"];
         readonly permissions: NonNullable<SessionCreateInput["permissions"]>;
       }>;
@@ -100,7 +102,8 @@ export class OpenCodeV2Driver implements HarnessDriver {
     const { host, signal: attemptSignal, observe } = input;
     const publicFree =
       command.selection.connectionId === "opencode-public-free";
-    if ((command.resumeSession && !this.options.continuation) || command.mode !== "start")
+    const reviews = this.options.reviews;
+    if ((command.resumeSession && (!this.options.continuation || reviews)) || command.mode !== "start")
       throw new OpenCodeTransportError("resume capability unavailable", false);
     if (
       command.selection.harness !== this.kind ||
@@ -140,7 +143,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
       configuration.priorThreadTokens < 0
     )
       throw new OpenCodeTransportError("canonical usage baseline", false);
-    const policy = structuredClone(await this.options.resolvePolicy(command));
+    const policy = structuredClone(await this.options.resolvePolicy(command, Boolean(reviews)));
     if (
       JSON.stringify(HarnessSelectionSchema.parse(policy.selection)) !==
       JSON.stringify(command.selection)
@@ -161,7 +164,9 @@ export class OpenCodeV2Driver implements HarnessDriver {
         nativePid,
         externalSessionId,
       });
-    const continuation = this.options.continuation;
+    if (reviews && !sameNativePermissions(openCodeReviewPermissions(true), nativePermissions))
+      throw new OpenCodeTransportError("review policy", false);
+    const continuation = reviews ? undefined : this.options.continuation;
     const binding = (session: HarnessSession) => ({
       session, instanceDirectory: host.instanceDirectory, selection: command.selection,
     });
@@ -180,6 +185,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
           model,
           configuration.agent,
           nativePermissions,
+          Boolean(reviews),
         );
       } else {
         payer = new OpenCodeSelectedApiKey(
@@ -393,6 +399,18 @@ export class OpenCodeV2Driver implements HarnessDriver {
         }
       };
 
+      if (reviews) {
+        const tools = reviewTools(reviews, capturedNative.id, async () => {
+          const authorize = await assertPolicy();
+          return () => {
+            if (!executing || host.mutationsFenced || !mapper || mapper.foregroundEnded ||
+                owner.transport.continuity !== "ready")
+              throw new OpenCodeTransportError("review outside active session", true);
+            authorize();
+          };
+        });
+        await owner.transport.attachTools(reviewServer, host.workspaceRoot, tools, signal);
+      }
       const capturedMapper = mapper;
       const fingerprint = JSON.stringify(command);
       void owner.process.exited.then((exit) => {
