@@ -33,7 +33,8 @@ export async function initializeWorkerGit(root: string, template: string, paths:
 
 const options = new Map([
   ["status", new Set(["--short", "--branch", "--porcelain", "--porcelain=v1", "-s", "-b", "-sb"])],
-  ["diff", new Set(["--cached", "--staged", "--stat", "--name-only", "--name-status", "--check", "--no-color", "HEAD"])],
+  ["diff", new Set(["--cached", "--staged", "--stat", "--name-only", "--name-status", "--check", "--no-color"])],
+  ["show", new Set(["--oneline", "--stat", "--name-only", "--name-status", "--no-color", "--no-patch"])],
   ["log", new Set(["--oneline", "--stat", "--name-only", "--no-color", "--decorate"])],
 ]);
 
@@ -58,14 +59,21 @@ export function parseWorkerCommand(command: string, files: ReadonlySet<string>):
   const flags = options.get(verb);
   if (!add && !flags) throw denied();
   const args = [add ? "add" : verb];
+  // Only private HEAD ancestry is eligible. Keep paths behind the separator.
+  const revisions: string[] = [];
+  const limit = verb === "diff" ? 2 : verb === "show" || verb === "log" ? 1 : 0;
   while (values.length && !add) {
     const arg = values[0]!;
-    if (flags?.has(arg) || (verb === "log" && /^-(?:n)?[1-9]\d{0,2}$/u.test(arg))) {
+    if (revisions.length < limit && /^HEAD(?:~[1-9]\d{0,2}|\^)?$/u.test(arg)) {
+      revisions.push(values.shift()!);
+    } else if (flags?.has(arg) || (verb === "log" && /^-(?:n)?[1-9]\d{0,2}$/u.test(arg))) {
       args.push(values.shift()!);
     } else if (verb === "log" && arg === "-n" && /^[1-9]\d{0,2}$/u.test(values[1] ?? "")) {
       args.push(...values.splice(0, 2));
     } else break;
   }
+  if (verb === "show" && !revisions.length) revisions.push("HEAD");
+  args.push(...revisions);
   if (values[0] === "--") values.shift();
   if (add && values.length === 1 && values[0] === ".") return { kind: "git", args: ["add", "-u"] };
   if ((add && !values.length) || values.some(path => !files.has(path))) throw denied();
