@@ -6,7 +6,7 @@
   "bin": { "legioncode": "dist/legioncode.mjs" },
   "engines": { "node": ">=20" },
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/legioncode.mjs",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/legioncode.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
