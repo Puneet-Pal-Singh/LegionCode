@@ -5,7 +5,7 @@ import {
   useComposerPreferences, useThreadInputQueue, type ComposerDelivery,
 } from "@legioncode/client-ui";
 import {
-  createChatThreadInputConfiguration, createConversationInputCommands, readChatImage,
+  createChatThreadInputConfiguration, createConversationInputCommands, readChatImage, threadInputRetryConfiguration,
   type AppServerClient, type LocalTurnConfiguration, type LocalTurnStartParams,
   type ThreadInputQueueSnapshot,
 } from "@legioncode/sdk";
@@ -93,7 +93,9 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
     const content = { text, images: images ?? [] };
     const receipt = await commands.submitFollowUp(client, {
       scope: { ...target, threadId: thread.id, workspaceId: thread.workspaceId, sessionId: thread.id, runId: admission.run.id },
-      fingerprint: JSON.stringify([target, delivery, content, delivery === "queue" ? captured : null]),
+      fingerprint: JSON.stringify([
+        target, delivery, content, delivery === "queue" ? threadInputRetryConfiguration(captured) : null,
+      ]),
       configuration: captured, content, delivery,
     });
     void queue.refresh();

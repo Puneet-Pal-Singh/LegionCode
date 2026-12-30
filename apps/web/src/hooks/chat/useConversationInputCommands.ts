@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } 
 import {
   createConversationInputCommands,
   createChatThreadInputConfiguration,
+  threadInputRetryConfiguration,
 } from "@legioncode/sdk";
 import type { ProductMode, RunMode, ReasoningEffort } from "@repo/shared-types";
 import type { ThreadInputReceipt } from "@legioncode/sdk";
@@ -75,7 +76,7 @@ export function useConversationInputCommands(input: {
         runAttemptId: capturedScope.runAttemptId,
         delivery,
         capturedDraftVersion,
-        ...(delivery === "queue" ? { configuration } : {}),
+        ...(delivery === "queue" ? { configuration: threadInputRetryConfiguration(configuration) } : {}),
         text: capturedText,
         images: (attachments?.imageAttachments ?? []).map((image) => ({
           id: image.id,

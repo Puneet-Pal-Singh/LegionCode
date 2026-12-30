@@ -31,6 +31,16 @@ export function createChatThreadInputConfiguration(input: Pick<ChatRequestBody,
   });
 }
 
+/**
+ * Fingerprint the user's draft selections, excluding the device preference.
+ * The retained SDK command owns the full configuration until its receipt matches.
+ */
+export function threadInputRetryConfiguration(configuration: ThreadInputConfiguration) {
+  const identity = { ...configuration };
+  delete identity.proactiveDelegation;
+  return identity;
+}
+
 /** Reconnection may show an older terminal while a new attempt is loading.
  * Offer Resume only for the current attempt and its own saved snapshot. */
 export function canResumeConversationTurn(
