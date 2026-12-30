@@ -19,6 +19,7 @@ export interface Subagent {
   delegationId?: string;
   workerId?: string;
   localTurns?: readonly string[];
+  localReplyReader?: Reader;
   replyPreview?: string;
   reportUnconfirmed?: boolean;
   detail?: ReactNode;

@@ -7,14 +7,16 @@ type SavedReply = { text: string; truncated: boolean; unconfirmed: boolean };
 
 // Only the open detail panel owns private text. Never enrich workflow projections.
 export function useWorkerReplies(agent: Subagent) {
-  const reader = useWorkerReplyReader();
+  const hosted = useWorkerReplyReader();
+  const reader = agent.localReplyReader ?? hosted;
   const { turnId, attemptId, delegationId, report } = agent;
   const { completedTasks, childTurnId, status, attemptEnded, provider, replies } = report;
   // Replay retains up to 16 completed assignments in addition to the current one.
-  const ids = new Set(completedTasks?.map(task => task.childTurnId));
+  const ids = new Set(agent.localReplyReader ? [] : completedTasks?.map(task => task.childTurnId));
   if (childTurnId) {
     ids.delete(childTurnId);
-    if (status === "completed") ids.add(childTurnId);
+    if (status === "completed" && (!agent.localReplyReader ||
+        (report.parentDelegationId && childTurnId === delegationId + "_1"))) ids.add(childTurnId);
   }
   for (const reply of replies) {
     if (reply.childTurnId) ids.delete(reply.childTurnId);
@@ -29,6 +31,7 @@ export function useWorkerReplies(agent: Subagent) {
   }, [reader, provider, turnId, attemptId, delegationId, generations, attemptEnded, revision]);
   const [result, setResult] = useState<{ query: typeof query; texts?: Map<string, SavedReply>; issue?: string }>();
   useEffect(() => {
+    setResult(undefined);
     if (!query) return;
     const controller = new AbortController();
     const { signal } = controller;
