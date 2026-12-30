@@ -45,6 +45,7 @@ export class LocalAgentReviews {
     if (original?.harness !== "codex" || !(await input.completed(lead))) return;
     if (lead.userMessage.type !== "user_message") throw new Error("Missing user review request");
     const request = lead.userMessage.content.text;
+    if (typeof request !== "string" || !request.trim()) throw new Error("Invalid user review request");
     const diff = await input.readDiff(lead.turn.id);
     if (!diff || diff.turnId !== lead.turn.id || !diff.patch.trim()) return;
     const { workspaceId, threadId, environmentId } = selection;
