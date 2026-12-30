@@ -49,16 +49,24 @@ export interface ProviderInferenceConfiguration {
   readonly headers?: Record<string, string>;
 }
 
+// Guarded requests must reach the concrete transport with their pre-dispatch
+// callback intact. The general ProviderAdapter only forwards generation params.
+export async function createResponsesAdapter(config: ProviderInferenceConfiguration) {
+  if (config.transport !== "openai-responses") {
+    throw new ProviderError(config.providerId, "Responses transport required", undefined,
+      { code: "INVALID_PROVIDER_CONFIGURATION", retryable: false });
+  }
+  const { OpenAIResponsesAdapter } = await transports["openai-responses"]();
+  return new OpenAIResponsesAdapter(config);
+}
+
 export function createProviderInferenceAdapter(
   config: ProviderInferenceConfiguration,
 ): ProviderAdapter {
   const { providerId, apiKey, defaultModel, endpoint } = config;
   switch (config.transport) {
     case "openai-responses":
-      return deferredAdapter(providerId, async () => {
-        const { OpenAIResponsesAdapter } = await transports["openai-responses"]();
-        return new OpenAIResponsesAdapter({ providerId, apiKey, defaultModel, endpoint });
-      });
+      return deferredAdapter(providerId, () => createResponsesAdapter({ providerId, apiKey, defaultModel, endpoint, transport: "openai-responses" }));
     case "anthropic-messages":
       return deferredAdapter(providerId, async () => {
         const { AnthropicMessagesAdapter } = await transports["anthropic-messages"]();
@@ -105,8 +113,7 @@ export function createStructuredProviderInferenceAdapter(
   const settings = { ...config };
   return {
     async generate<T>({ schema, onUsage, ...params }: StructuredParams<T>) {
-      const { OpenAIResponsesAdapter } = await transports["openai-responses"]();
-      return new OpenAIResponsesAdapter(settings).generateStructured(params, schema, onUsage);
+      return (await createResponsesAdapter(settings)).generateStructured(params, schema, onUsage);
     },
   };
 }
