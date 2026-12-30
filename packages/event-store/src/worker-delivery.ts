@@ -23,14 +23,15 @@ const Command = z.discriminatedUnion("type", [
     z.object({ type: z.literal(type), claim: key }).strict()),
 ]);
 export type DeliveryCommand = z.infer<typeof Command>;
-export type WorkerDelivery = (command: DeliveryCommand) => Promise<readonly z.infer<typeof Message>[]>;
+type DeliveryMessage = z.infer<typeof Message> & { disposition?: "cancelled" | "uncertain" };
+export type WorkerDelivery = (command: DeliveryCommand) => Promise<readonly DeliveryMessage[]>;
 export type WorkerDeliveryStore = (parent: z.infer<typeof WorkerParentSchema>, command: DeliveryCommand) => ReturnType<WorkerDelivery>;
 
 // Called under the same writer lock as terminal settlement. A replacement
 // claim fences an abandoned claimant, but can never reclaim a dispatched batch.
 export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand | null) {
   const entries = Journal.parse(saved);
-  const messages: z.infer<typeof Message>[] = [];
+  const messages: DeliveryMessage[] = [];
   const result = { entries, messages };
   if (!input) {
     for (const entry of entries) {
@@ -68,8 +69,8 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
       for (const entry of scoped) {
         if (entry.state === "accepted") continue;
         entry.state = entry.state === "dispatched" || entry.state === "uncertain" ? "uncertain" : "cancelled";
-        messages.push(Message.parse({ workerId: entry.workerId, childTurnId: entry.childTurnId,
-          messageId: entry.messageId, kind: entry.kind, content: entry.content }));
+        messages.push({ workerId: entry.workerId, childTurnId: entry.childTurnId, disposition: entry.state,
+          messageId: entry.messageId, kind: entry.kind, content: entry.content });
       }
       return result;
     }

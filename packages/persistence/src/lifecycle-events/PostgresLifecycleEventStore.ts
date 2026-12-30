@@ -488,8 +488,12 @@ async function appendOne(
 async function updateDelivery(tx: SqlClient, turn: string, attempt: string, command: Parameters<WorkerDeliveryStore>[1] | null, completing = false) {
   const { rows } = await tx.query(`SELECT entries FROM private_worker_deliveries
     WHERE turn_id=$1 AND run_attempt_id=$2 FOR UPDATE`, [turn, attempt]);
-  const { entries, messages } = transitionWorkerDelivery(rows[0]?.entries ?? [], command);
-  if (completing && entries.some(entry => entry.state !== "accepted"))
+  const saved = rows[0]?.entries ?? [];
+  const { entries, messages } = transitionWorkerDelivery(saved, command);
+  // Only a child that explicitly closed its inbox before parent settlement can
+  // retire an unsent message. Never waive an uncertain provider dispatch.
+  if (completing && entries.some((entry, index) => entry.state !== "accepted" &&
+      !(entry.kind === "inbox" && saved[index]?.state === "cancelled")))
     throw new Error("Parent cannot complete with unconfirmed worker deliveries");
   if (entries.length) {
     const args = [turn, attempt, JSON.stringify(entries)];
