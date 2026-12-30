@@ -30,7 +30,7 @@ import {
   APP_SERVER_PROTOCOL_VERSION,
   ChatRequestBodySchema,
   ChatImageAttachmentRefSchema,
-  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema, isDeviceChat, matchesReviewRequest, requestedReviews,
+  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema, isDeviceChat, matchesReviewRequest, requestedReviews, requestsPreviousPatchReview,
   LocalTurnConfigurationSchema,
   HostedChatSubmissionResultSchema,
   ConversationHistoryRequestSchema,
@@ -454,11 +454,13 @@ export const LocalTurnStartParamsSchema = z.object({
 }).strict().superRefine((value, context) => {
   if (value.reviewTargets) {
     const lead = value.harnessSelection?.selection;
-    const codex = lead?.harness === "codex" &&
-      value.reviewTargets.every(target => target.harness === "opencode" || target.harness === "claude");
+    const integrated = lead && !isDeviceChat(lead) && (lead.harness === "codex" ||
+      ((lead.harness === "claude" || lead.harness === "opencode") && requestsPreviousPatchReview(value.prompt))) &&
+      value.reviewTargets.every(target => !isDeviceChat(target) && target.harness !== lead.harness &&
+        (target.harness === "codex" || target.harness === "opencode" || target.harness === "claude"));
     const native = lead === null && value.expectedSelection && value.mode === "build" && !value.queuedSource &&
       NativeReviewTargetsSchema.safeParse(value.reviewTargets).success;
-    if (!(codex || native) || !matchesReviewPrompt(value.prompt, value.reviewTargets)) {
+    if (!(integrated || native) || !matchesReviewPrompt(value.prompt, value.reviewTargets)) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["reviewTargets"],
         message: "Choose one model per supported reviewer for this turn." });
     }

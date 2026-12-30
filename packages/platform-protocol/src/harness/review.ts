@@ -76,3 +76,10 @@ export function matchesReviewRequest({ kind, query }: ReviewRequest, modelId: st
   }
   return id === kind + " " + requested;
 }
+
+// A read-only lead cannot produce a patch. Require the user to identify the
+// preceding saved change before admitting any additional recipients.
+export function requestsPreviousPatchReview(prompt: string) {
+  return /^(?:please +)?review (?:the +)?(?:previous|prior|last|saved) (?:patch|changes|diff)(?:[.,!]| +(?:and|then) +)/i.test(prompt.trim()) &&
+    requestedReviews(prompt).length > 0;
+}

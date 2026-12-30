@@ -20,7 +20,7 @@ export function useLocalAgentReview({
   const saved = !busy && thread.status === "active" && selection?.threadId === thread.id &&
     selection.sessionId === thread.id && selection.workspaceId === thread.workspaceId ? selection : null;
   const destination = saved?.selection;
-  const reviewers = destination?.harness === "codex" ? requestedReviews(draft) : [];
+  const reviewers = destination ? requestedReviews(draft) : [];
   const active = reviewers.length ? saved : null;
 
   const [revision, refresh] = useState(0);
@@ -36,9 +36,9 @@ export function useLocalAgentReview({
   if (!active || !destination) return;
   return () => {
     const lead = catalog.choices.find(item => selectionKey(item.selection) === selectionKey(destination));
-    if (!lead || catalog.reason) throw new Error("Could not verify the selected Codex account.");
-    if (reviewers.some(({ kind }) => kind === "codex"))
-      throw new Error("Choose a different reviewer for a Codex build.");
+    if (!lead || catalog.reason) throw new Error("Could not verify the selected lead account.");
+    if (reviewers.some(({ kind }) => kind === destination.harness))
+      throw new Error("Choose a different reviewer from the lead agent.");
     return resolveReviewers(reviewers, catalog.choices.map(({ selection }) => ({
       selection, name: selection.modelId,
     })));
