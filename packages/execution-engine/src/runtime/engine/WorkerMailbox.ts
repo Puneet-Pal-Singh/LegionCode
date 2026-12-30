@@ -56,12 +56,14 @@ export class WorkerInbox {
   }
 
   async enqueue(messageId: string, content: string) {
-    if (this.waiting >= 4 || this.sealed || this.signal.aborted) return false;
+    if (this.waiting >= 4 || this.signal.aborted) return false;
     this.waiting++;
     try {
       return await this.serialize(async () => {
-        if (this.sealed || this.signal.aborted) return false;
-        const inserted = await this.delivery({ type: "enqueue", message: {
+        if (this.signal.aborted) return false;
+        // A lost admission receipt can be retried even during the last request.
+        // The journal still checks identity and content, without admitting new work.
+        const inserted = await this.delivery({ type: "enqueue", existingOnly: this.sealed, message: {
           ...this.recipient, kind: "inbox", messageId, content,
         } });
         if (inserted.length) {

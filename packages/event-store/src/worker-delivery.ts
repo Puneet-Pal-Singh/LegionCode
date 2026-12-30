@@ -16,7 +16,7 @@ const Entry = Message.extend({
 });
 const Journal = z.array(Entry).max(128);
 const Command = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("enqueue"), message: Message }).strict(),
+  z.object({ type: z.literal("enqueue"), message: Message, existingOnly: z.boolean().optional() }).strict(),
   z.object({ type: z.literal("claim"), claim: key, recipient: Recipient.optional() }).strict(),
   z.object({ type: z.literal("closeInbox"), recipient: Recipient }).strict(),
   ...(["dispatch", "accept", "release", "uncertain"] as const).map(type =>
@@ -47,10 +47,11 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
     const prior = entries.find(e => (e.kind === "inbox") === (m.kind === "inbox") &&
       e.workerId === m.workerId && e.childTurnId === m.childTurnId && e.messageId === m.messageId);
     if (prior) {
-      if (["cancelled", "uncertain", "dispatched"].includes(prior.state)) throw new Error("Delivery not confirmed");
+      if (prior.state === "cancelled" || prior.state === "uncertain") throw new Error("Delivery not confirmed");
       if (prior.kind !== m.kind || prior.content !== m.content) throw new Error("Conflicting worker delivery identity");
       return result;
     }
+    if (command.existingOnly) throw new Error("Worker inbox sealed");
     const outstanding = entries.filter(e => e.state !== "accepted" && e.state !== "cancelled");
     if (entries.length >= (m.kind === "result" ? 128 : 96) ||
         (m.kind === "progress" && outstanding.filter(e => e.kind === "progress").length >= 8) ||
