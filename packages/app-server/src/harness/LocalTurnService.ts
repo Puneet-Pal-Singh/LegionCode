@@ -21,7 +21,6 @@ import type { LocalThreadService } from "../local-threads.js";
 import type { LocalWorkspaceService } from "../local-workspace.js";
 import type { LocalWorkspaceLease } from "./LocalWorkspaceLease.js";
 import type { LocalHarnessOperations } from "./LocalHarnessOperations.js";
-import type { HarnessOperations } from "./HarnessOperations.js";
 import { reconcileLocalHarnessRestart } from "./LocalHarnessRestart.js";
 import { LocalAgentReviews, type ReviewOrigin } from "./LocalAgentReviews.js";
 import { localHarnessPrompt } from "./LocalHarnessContext.js";
@@ -61,7 +60,7 @@ export interface LocalHarnessRuntimeServices<Binding extends LocalHarnessRuntime
    * Setup/selection and durable identities belong to the constructor's actual
    * same-writer control-plane module, independently of credential bootstrap.
    */
-  readonly operations: Partial<Pick<HarnessOperations, "models" | "status">>;
+  readonly operations: Parameters<LocalHarnessOperations["bindServices"]>[0];
   /** Existing main/vault or provider-owned local reference authority. Safe metadata reads only. */
   resolveBinding(input: { readonly selection: HarnessNextSelection; readonly thread: Thread;
     readonly grant: StoredLocalWorkspaceGrant }): Promise<Binding>;
