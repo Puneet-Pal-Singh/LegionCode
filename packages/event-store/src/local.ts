@@ -328,6 +328,7 @@ export class LocalPersistence {
     }
 
     const live = withLiveLifecycleReads({
+      workerDelivery: this.childResults.workerDelivery,
       append: async (event) => this.appendLifecycle(event),
       appendBatch: async (events) => this.appendLifecycleBatch(events),
       replay: async (input) => this.replayLifecycle(input),

@@ -1,3 +1,4 @@
+import { transitionWorkerDelivery, type WorkerDeliveryStore } from "./worker-delivery.js";
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -76,6 +77,31 @@ export class LocalChildResults {
     })());
   }
 
+  readonly workerDelivery: WorkerDeliveryStore = async (value, command) => this.write(() => {
+    const root = LocalTurnArtifactScopeSchema.parse(value);
+    const registered = this.readRoot(root.turnId);
+    if (!registered && command.type === "claim") return [];
+    const scope = { root, rootEpoch: root.runAttemptId };
+    if (this.requireRoot(scope).seal === "stopped") throw conflict("Stopped worker parent");
+    this.requireRunningRoot(root);
+    if (command.type === "enqueue") {
+      const binding = this.readBinding(BINDING_PREFIX + command.message.childTurnId);
+      if (command.message.kind !== "progress" || !binding || !same(binding.root, root) ||
+          binding.rootEpoch !== root.runAttemptId || binding.worker?.id !== command.message.workerId ||
+          isTerminal(this.latest(binding.child))) throw conflict("Invalid worker progress binding");
+    }
+    return this.updateDelivery(root.turnId, command);
+  });
+
+  private updateDelivery(turnId: LocalTurnArtifactScope["turnId"], command: Parameters<WorkerDeliveryStore>[1] | null) {
+    const key = "private_worker_delivery_v1:" + turnId;
+    const row = this.database.prepare("SELECT value FROM metadata WHERE key=?").get(key) as StoredValue | undefined;
+    const { entries, messages } = transitionWorkerDelivery(row ? JSON.parse(row.value) : [], command);
+    if (entries.length) this.database.prepare("INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)")
+      .run(key, JSON.stringify(entries));
+    return messages;
+  }
+
   async openRoot(value: RootInput): Promise<void> {
     const input = RootInputSchema.parse(value);
     this.write(() => {
@@ -102,6 +128,7 @@ export class LocalChildResults {
         .run(JSON.stringify({ ...saved, seal: reason }), ROOT_PREFIX + input.root.turnId);
       this.graph.advance(input.root.turnId);
       if (reason === "stopped") {
+        this.updateDelivery(input.root.turnId, null);
         this.abandonPreparedProviderRequest(input, "root_stopped");
         this.inputs.disposeChildResultsWithin(input.root, "root_stopped");
       }
@@ -1035,6 +1062,7 @@ export class LocalChildResults {
   }
 
   assertLifecycleOwnerWithin(event: LifecycleEvent, bindingId?: string): void {
+    if (isTerminal(event)) this.updateDelivery(event.turnId, null);
     const binding = this.readBinding(bindingKey(event.turnId));
     if (binding?.bindingId !== bindingId)
       throw conflict("Child lifecycle append requires its exact indexed binding");
