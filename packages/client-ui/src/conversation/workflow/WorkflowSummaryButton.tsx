@@ -31,7 +31,7 @@ export function WorkflowSummaryButton({
     return (
       <div
         role="status"
-        className="flex w-full max-w-full items-center py-2 text-left text-[length:var(--lc-text-body)] text-zinc-400"
+        className="flex w-full max-w-full items-center py-1 text-left text-[length:var(--lc-text-body)] text-zinc-400"
       >
         {content}
       </div>
@@ -41,7 +41,7 @@ export function WorkflowSummaryButton({
   return (
     <button
       type="button"
-      className="group flex w-full max-w-full items-center gap-2 py-2 text-left text-[length:var(--lc-text-body)] text-zinc-400 transition-colors hover:text-zinc-200"
+      className="group flex w-full max-w-full items-center gap-2 py-1 text-left text-[length:var(--lc-text-body)] text-zinc-400 transition-colors hover:text-zinc-200"
       aria-expanded={expanded}
       onClick={onToggle}
     >

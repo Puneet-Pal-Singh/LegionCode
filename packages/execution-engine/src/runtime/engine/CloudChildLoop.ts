@@ -1,3 +1,4 @@
+import { accountForWorkers, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
 import { workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { projectVisibleTranscriptText, type ObservedDelegation } from "@repo/platform-protocol";
@@ -157,7 +158,7 @@ export async function inspectIndependently(
       ? controls.limits.output - (start.output_tokens - remaining.output_tokens)
       : remaining.output_tokens - (terminal ? 256 : 0);
     if (steps <= 0 || outputLeft <= 0) throw new Error("Worker budget exhausted");
-    const final = steps === 1 || !toolsLeft || seen.size >= 12 || !controls.canInspect(1) || outputLeft < 512;
+    const final = steps === 1 || toolsLeft <= 0 || !controls.canInspect(1) || outputLeft < 512;
     controls.sealed = final;
     const canDelegate = !final && steps >= 3 && !terminal && controls.budget.canDelegate;
     const canSpawn = canDelegate && !controls.local && steps >= 4 && toolsLeft >= 2 &&
@@ -169,7 +170,8 @@ export async function inspectIndependently(
       tools: final ? undefined : canDelegate ? {
         ...tools, spawn_agents: nestedReviewTool, ...(canSpawn ? { spawn_agent: hostedSpawn } : {}),
       } : tools,
-      system: instructions + (final ? "" : workerMessageGuidance) + (final ? " Finish now with the evidence available. No tools remain."
+      system: instructions + " " + accountForWorkers +
+        (canDelegate ? " " + workerAssignmentGuidance : "") + (final ? "" : workerMessageGuidance) + (final ? " Finish now with the evidence available. No tools remain."
         : canSpawn ? " Only for an explicitly authorized nested assignment, use spawn_agent alone for independent file access. Pass on scope, rules and acceptance criteria. spawn_agents can only review supplied evidence."
         : ""),
     };
@@ -206,7 +208,7 @@ export async function inspectIndependently(
       controls.sealed = true;
       return response;
     }
-    if (final || calls.length > toolsLeft || calls.length > 3 || seen.size + calls.length > 12)
+    if (final || calls.length > toolsLeft || calls.length > 3)
       throw new Error("Invalid cloud inspection batch");
     const first = calls[0]!;
     if (calls.length === 1 && controls.contact && Object.hasOwn(workerMessageTools, first.toolName)) {

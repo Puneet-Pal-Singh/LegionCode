@@ -178,61 +178,77 @@ const spawn = z.object({
   receiverThreadIds: z.tuple([childId]),
   agentsStates: z.record(z.object({ status: z.string() })),
 });
-const spawnStatuses: Readonly<Record<string, ObservedDelegation["status"]>> = {
+const childStatuses: Readonly<Record<string, ObservedDelegation["status"]>> = {
   pendingInit: "working",
   running: "working",
   completed: "completed",
   errored: "failed",
   interrupted: "interrupted",
+  shutdown: "interrupted",
+  notFound: "failed",
 };
 
 const waitState = z.object({
   status: z.enum(["pendingInit", "running", "interrupted", "completed", "errored", "shutdown", "notFound"]),
   message: z.string().nullable().optional(),
 });
+const waitItem = z.object({
+  id: z.string().min(1).max(256),
+  type: z.literal("collabAgentToolCall"),
+  tool: z.literal("wait"),
+  senderThreadId: childId,
+  receiverThreadIds: z.array(childId).max(256),
+});
+function validWaitTargets({ threadId, item }: { threadId: string; item: z.infer<typeof waitItem> }) {
+  const targets = new Set(item.receiverThreadIds);
+  return item.senderThreadId === threadId && !targets.has(threadId) &&
+    targets.size === item.receiverThreadIds.length;
+}
+const waitStart = nativeIdentity.extend({
+  item: waitItem.extend({ status: z.literal("inProgress") }),
+}).refine(validWaitTargets);
 const wait = nativeIdentity.extend({
-  item: z.object({
-    id: z.string().min(1).max(256),
-    type: z.literal("collabAgentToolCall"),
-    tool: z.literal("wait"),
+  item: waitItem.extend({
     status: z.enum(["completed", "failed"]),
-    senderThreadId: childId,
-    receiverThreadIds: z.array(childId).max(256),
     agentsStates: z.unknown(),
   }),
-});
+}).refine(validWaitTargets);
 
-export function codexWaitDelegations(raw: unknown, attempt: string): ObservedDelegation[] {
+export function codexWaitStart(raw: unknown) {
+  const start = waitStart.safeParse(raw);
+  return start.success ? start.data.item : null;
+}
+
+export function codexWaitDelegations(raw: unknown, attempt: string) {
   const evidence = wait.safeParse(raw);
-  if (!evidence.success) return [];
-  const { threadId, item } = evidence.data;
-  const { senderThreadId, receiverThreadIds, agentsStates } = item;
-  if (typeof agentsStates !== "object" || agentsStates === null || Array.isArray(agentsStates)) return [];
-  const targets = new Set(receiverThreadIds);
+  if (!evidence.success) return null;
+  const { item } = evidence.data;
+  const { agentsStates } = item;
+  if (typeof agentsStates !== "object" || agentsStates === null || Array.isArray(agentsStates)) return null;
   const entries = Object.entries(agentsStates);
-  if (senderThreadId !== threadId || targets.has(threadId) ||
-      targets.size !== receiverThreadIds.length || entries.length !== targets.size)
-    return [];
+  if (entries.length > 256) return null;
 
+  // A wait may return after just one receiver settles. The tool outcome is
+  // separate from each child's outcome and says nothing about absent targets.
   const delegations: ObservedDelegation[] = [];
-  let failed = false;
   for (const [id, rawState] of entries) {
+    if (id === item.senderThreadId || !childId.safeParse(id).success) continue;
     const state = waitState.safeParse(rawState);
-    if (!targets.has(id) || !state.success) return [];
-    const { status } = state.data;
-    if (status === "errored" || status === "notFound") failed = true;
-    if (status === "completed" || status === "errored" || status === "interrupted") {
-      const message = status === "completed" ? state.data.message?.trim() : undefined;
-      delegations.push({
-        ...observedCodexChild(attempt, id, status === "errored" ? "failed" : status, null),
-        ...(message ? { reportedReply: {
-          id: item.id, text: message.slice(0, 16_384), truncated: message.length > 16_384,
-        } } : {}),
-      });
-    }
+    if (!state.success) continue;
+    const status = childStatuses[state.data.status];
+    if (!status || status === "working") continue;
+    const message = status === "completed" ? state.data.message?.trim() : undefined;
+    delegations.push({
+      ...observedCodexChild(attempt, id, status, null),
+      ...(message ? { reportedReply: {
+        id: item.id,
+        text: message.slice(0, 16_384).replace(/[\uD800-\uDBFF]$/u, ""),
+        truncated: message.length > 16_384,
+      } } : {}),
+    });
   }
-  if (failed !== (item.status === "failed")) return [];
-  return delegations.sort((a, b) => a.providerChildId < b.providerChildId ? -1 : 1);
+  delegations.sort((a, b) => a.providerChildId < b.providerChildId ? -1 : 1);
+  return { id: item.id, delegations };
 }
 
 function codexDelegation(
@@ -265,8 +281,8 @@ function codexDelegation(
           Object.keys(rawStates).length !== 1) return null;
     }
     status =
-      childStatus && Object.hasOwn(spawnStatuses, childStatus)
-        ? (spawnStatuses[childStatus] ?? "unknown")
+      childStatus && Object.hasOwn(childStatuses, childStatus)
+        ? (childStatuses[childStatus] ?? "unknown")
         : "unknown";
   } else {
     return null;

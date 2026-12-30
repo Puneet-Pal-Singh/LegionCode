@@ -7,7 +7,7 @@ import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { CurrentOperation, WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { formatModelDisplayName } from "../../provider/modelDisplayName.js";
 import { activityCounts, outcome, SubagentActivity } from "./SubagentActivity.js";
 import { formatTurnDuration } from "./workflowPresentation.js";
@@ -46,26 +46,44 @@ function CurrentActivity({ agent }: { agent: Subagent }) {
   return <CurrentOperation tool={operation.tool} />;
 }
 
-function Elapsed({ agent, visible }: {
-  agent: Subagent;
-  visible: boolean;
-}) {
+// Only visible elapsed labels subscribe. One clock serves the whole directory.
+const ticks = new Set<() => void>();
+let clock: number | undefined;
+let timestamp = Date.now();
+function tick() {
+  timestamp = Date.now();
+  for (const listener of ticks) listener();
+}
+function syncClock() {
+  window.clearInterval(clock);
+  if (ticks.size && !document.hidden) {
+    tick();
+    clock = window.setInterval(tick, 1000);
+  }
+}
+function subscribe(listener: () => void) {
+  ticks.add(listener);
+  if (ticks.size === 1) {
+    document.addEventListener("visibilitychange", syncClock);
+    syncClock();
+  }
+  return () => {
+    ticks.delete(listener);
+    if (!ticks.size) {
+      document.removeEventListener("visibilitychange", syncClock);
+      syncClock();
+    }
+  };
+}
+const snapshot = () => timestamp;
+const inactive = () => () => {};
+
+function Elapsed({ agent }: { agent: Subagent }) {
   const { firstObservedAt, lastObservedAt, status } = agent.report;
   const running = status === "working";
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!running || !visible) return;
-    const tick = () => setNow(Date.now());
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
-  }, [running, visible]);
-
-  if (!firstObservedAt || status === "unknown") return null;
-  const end = running ? now : Date.parse(lastObservedAt ?? "");
-  const seconds = Math.round((end - Date.parse(firstObservedAt)) / 1000);
-  if (!Number.isFinite(seconds) || seconds < 0) return null;
-  const duration = seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
+  const now = useSyncExternalStore(running && firstObservedAt ? subscribe : inactive, snapshot, snapshot);
+  if (!firstObservedAt || status === "unknown" || (!running && !lastObservedAt)) return null;
+  const duration = formatTurnDuration(firstObservedAt, running ? null : lastObservedAt!, now);
   return <span className="tabular-nums"><span className="sr-only">Elapsed </span>{duration}</span>;
 }
 
@@ -81,6 +99,7 @@ function Report({ report, replies, nested, current = false, turn }: {
   const start = latest?.startedAt ?? (current ? report.firstObservedAt : undefined);
   const end = latest?.settledAt ?? (current ? report.lastObservedAt : latest?.createdAt);
   const updates = report.sentMessages?.filter(item => item.childTurnId === (current ? report.childTurnId : turn));
+  const task = current ? report.cloudTask : latest?.cloudTask;
   const activity = <>
     {nested?.length ? <SubagentActivity agents={nested} /> : null}
     <WorkerUpdates reports={updates} />
@@ -90,6 +109,7 @@ function Report({ report, replies, nested, current = false, turn }: {
   const duration = done && start && end && formatTurnDuration(start, end, Date.now());
   return (
     <>
+      {task && <p className="mb-2 whitespace-pre-wrap text-zinc-400">{task}</p>}
       {duration && (updates?.length || inspections?.length || nested?.length) ? (
         <details className="group/work mb-3 text-zinc-400">
           <summary className="flex w-fit cursor-pointer list-none items-center gap-1 py-2 hover:text-zinc-200">
@@ -118,7 +138,7 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
   const current = report.replies.filter(reply => reply.childTurnId === report.childTurnId);
   const earlier = report.replies.filter(reply => reply.childTurnId !== report.childTurnId);
   const previousTurns = new Set([...(earlier.some(reply => !reply.childTurnId) ? [undefined] : []),
-    ...(report.retiredChildTurnIds ?? []), ...earlier.map(reply => reply.childTurnId)]);
+    ...(report.retiredChildTurnIds?.slice(-32) ?? []), ...(report.unsuccessfulTasks ?? []).map(item => item.childTurnId), ...earlier.map(reply => reply.childTurnId)]);
   const container = useRef<HTMLDivElement>(null);
   const follow = useRef(report.status === "working");
   useLayoutEffect(() => {
@@ -127,7 +147,7 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
   }, [report.replies, report.sentMessages, report.inspections, report.cloudPreview, report.childTurnId, saved]);
   return (
     <div ref={container} tabIndex={0} role="region" aria-label="Subagent replies"
-      className="min-h-0 flex-1 overflow-y-auto px-[16px] pb-4 pt-[26px] text-[length:var(--lc-text-body)] leading-relaxed [overflow-wrap:anywhere]"
+      className="min-h-0 flex-1 overflow-y-auto px-[16px] pb-4 pt-3 text-[length:var(--lc-text-body)] leading-relaxed [overflow-wrap:anywhere]"
       onScroll={({ currentTarget: node }) => {
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
       }}>
@@ -147,6 +167,8 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
           </details>}
           {task && <details className="text-zinc-400">
             <summary className="cursor-pointer">{task.status === "failed" ? "Failed" : "Interrupted"}</summary>
+            <p className="whitespace-pre-wrap">{task.task}</p>
+            {task.undeliveredMessages && <p>Queued messages left unapplied · {task.undeliveredMessages}</p>}
             <WorkspaceActivity inspections={task.inspections} />
           </details>}
           <Report report={report} replies={replies} turn={turn} />
@@ -186,10 +208,13 @@ function LastActivity({ at, now }: { at?: string; now: number }) {
 
 function owns(parent: Subagent, child: Subagent) {
   const id = child.report.parentDelegationId;
-  if (!id || !child.turnId) return false;
-  return parent.localTurns
-    ? parent.id === id && parent.localTurns.includes(child.turnId)
-    : parent.delegationId === id && parent.turnId === child.turnId && parent.attemptId === child.attemptId;
+  if (!child.turnId || parent === child) return false;
+  if (parent.localTurns) return !!id && parent.workerId === id && parent.localTurns.includes(child.turnId);
+  if (parent.turnId !== child.turnId || parent.attemptId !== child.attemptId) return false;
+  if (id) return parent.delegationId === id;
+  const path = child.report.reportedAgentPath;
+  return child.report.provider === "codex" && parent.report.provider === "codex" &&
+    !!path && parent.report.reportedAgentPath === path.slice(0, path.lastIndexOf("/"));
 }
 
 export function SubagentPanel({ visible }: { visible: boolean }) {
@@ -214,6 +239,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
     previous.current = current?.id;
   }, [visible, current?.id, workspace?.request]);
 
+  if (!visible) return null;
   if (!current) return (
     <div className="h-full overflow-y-auto p-3">
       <h3 tabIndex={-1} ref={heading} className="sr-only">Subagents</h3>
@@ -235,9 +261,10 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
                 <span className="flex items-center justify-between gap-2">
                   <span className="truncate font-normal">{agent.name}</span>
                   {group === "Active" ? (
-                    <span className="shrink-0 text-xs text-zinc-400"><Elapsed agent={agent} visible={visible} /></span>
+                    <span className="shrink-0 text-xs text-zinc-400"><Elapsed agent={agent} /></span>
                   ) : <LastActivity at={agent.report.lastObservedAt} now={now} />}
                 </span>
+                {agent.reportUnconfirmed && <span className="block text-xs text-amber-200">Report delivery unconfirmed</span>}
                 {preview && <span className="mt-0.5 block truncate text-zinc-400">{preview}</span>}
                 {group === "Active" && (
                   <span className="mt-0.5 flex items-center gap-1.5 text-zinc-400">
@@ -255,8 +282,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   const { report } = current;
   const parent = workspace?.agents.find(agent => owns(agent, current));
   const children = workspace?.agents.filter(agent => owns(current, agent));
-  // A local transcript publishes its own descendants while mounted. Preserve it
-  // and its scroll position when navigating into a nested worker.
+  // Preserve the local transcript and its scroll position while drilling down.
   const host = parent?.localTurns ? parent : current;
   const goBack = () => parent ? workspace?.open(parent.id) : workspace?.back();
   const effort = report.reportedReasoningEffort?.replace(/^./, char => char.toUpperCase());
@@ -285,8 +311,13 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
             {current.stopping ? "Stopping…" : "Stop"}
           </button>}
         </div>
+        <div role="status" className="flex items-center gap-2 pl-9 text-xs text-zinc-400">
+          {report.status === "working" ? <CurrentActivity agent={current} /> : outcome(current)}
+          <Elapsed agent={current} />
+          {current.reportUnconfirmed && <span className="text-amber-200">Report delivery unconfirmed</span>}
+        </div>
       </header>
-      {host.detail && visible && <div hidden={host !== current} className="min-h-0 flex-1 overflow-auto px-[16px] pb-4 pt-[26px]">{host.detail}</div>}
+      {host.detail && visible && <div hidden={host !== current} className="min-h-0 flex-1 overflow-auto px-[16px] pb-4 pt-3">{host.detail}</div>}
       {!current.detail && visible && <Replies key={current.id} agent={current} nested={children} />}
       <CloudChildComposer agent={current} />
     </section>

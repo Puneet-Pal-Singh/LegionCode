@@ -48,6 +48,7 @@ export function createLocalNativeProviderPorts(options: {
   readonly metadata?: RunInput["metadata"];
   readonly repositoryContext?: RunInput["repositoryContext"];
   readonly childInspection?: boolean;
+  readonly workerLimit?: string;
   readonly childChannel?: KernelAgenticProviderOptions["childChannel"];
   readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
   readonly maxSteps?: number;
@@ -135,9 +136,10 @@ export function createLocalNativeProviderPorts(options: {
       parameters: LocalSubagentAssignmentSchema.omit({ verification: true }),
     };
   }
-  const maxToolCalls = options.childInspection
-    ? Math.min(12, executionBudget.maxToolCalls)
-    : executionBudget.maxToolCalls;
+  // A follow-up uses the unspent lifetime allowance, still bounded by the
+  // admitted turn. WorkerBudget charges nested work and provider attempts.
+  const remaining = options.childChannel?.budget.remaining;
+  const maxToolCalls = Math.min(remaining?.tools ?? Infinity, executionBudget.maxToolCalls);
   const Provider = options.childInspection ? ChildInspectionProvider : KernelAgenticProvider;
   const provider = new Provider({
     localChildren: !options.childInspection,
@@ -151,6 +153,8 @@ export function createLocalNativeProviderPorts(options: {
     tools,
     workspaceReadiness: [
       tools.run_executable && commandReadiness(Boolean(shell)),
+      options.workerLimit && "If asked for local workers, explain this before proceeding. " + options.workerLimit +
+        " Do not switch providers, accounts or destinations without permission.",
       tools.subagent_spawn && "Local children can also discover and read eligible sources you have never opened. They receive only their assignment and their own tool results.",
     ].filter(Boolean).join("\n") || undefined,
     llmGateway: options.gateway,
@@ -163,7 +167,7 @@ export function createLocalNativeProviderPorts(options: {
     ...executionBudget,
     maxToolCalls,
     maxSteps: Math.min(options.maxSteps ?? executionBudget.maxSteps, executionBudget.maxSteps,
-      options.childInspection ? 8 : Infinity),
+      remaining?.steps ?? Infinity),
   });
   return {
     provider,

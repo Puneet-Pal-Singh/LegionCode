@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { DelegationIdSchema, RunAttemptIdSchema, TurnIdSchema } from "@repo/platform-protocol";
 import { z } from "zod";
-import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
+import { useWorkerReplyReader, type Subagent } from "./SubagentWorkspace.js";
 
 // Only the open detail panel owns private text. Never enrich workflow projections.
 export function useWorkerReplies(agent: Subagent) {
-  const reader = useSubagentWorkspace()?.reader;
+  const reader = useWorkerReplyReader();
   const { turnId, attemptId, delegationId, report } = agent;
   const { completedTasks, childTurnId, status, attemptEnded, provider, replies } = report;
   const ids = completedTasks?.map(task => task.childTurnId) ?? [];

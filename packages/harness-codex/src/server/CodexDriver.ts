@@ -32,6 +32,7 @@ import {
   codexItemId,
   codexThreadLabels,
   codexWaitDelegations,
+  codexWaitStart,
   nativeIdentity,
 } from "./CodexEventMapper.js";
 import { createCodexDelegationTracker } from "./CodexDelegationTracker.js";
@@ -552,11 +553,14 @@ export class CodexDriver implements HarnessDriver {
           await delegations.identify(payload.delegation);
         } else if (payload) {
           await emit(payload);
+        } else if (method === "item/started") {
+          const wait = codexWaitStart(raw);
+          if (wait) delegations.beginWait(wait.id, wait.receiverThreadIds);
         } else if (method === "item/completed") {
           const completion = codexCompletedDelegation(raw, selection.runAttemptId);
           if (completion) await delegations.observeResult(completion);
-          for (const result of codexWaitDelegations(raw, selection.runAttemptId))
-            await delegations.observeResult(result);
+          const wait = codexWaitDelegations(raw, selection.runAttemptId);
+          if (wait) await delegations.finishWait(wait.id, wait.delegations);
         }
       });
     };
