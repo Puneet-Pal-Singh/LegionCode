@@ -418,15 +418,17 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
         "Local attempt already has lifecycle history; explicit recovery is required", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
       failure = "Could not verify the saved session or requested context. No prompt was sent to the lead.";
       const prior = writer ? undefined : await localContinuation(this.options.persistence, execution.admission, selection, signal);
+      const covered: string[] = [];
       const prompt = writer?.prompt ?? await localHarnessPrompt(this.options.persistence, execution.admission, selection,
         this.prompt(execution.admission), signal, async turnId => {
           const diff = await this.options.readDiff(turnId);
           if (turnId === source) verifiedPatch = diff;
           return diff;
-        }, !!prior);
+        }, !!prior, covered);
       if (binding.reviews && binding.mode === "review" && !verifiedPatch)
         throw new Error("The authorized preceding patch could not be verified");
       failure = "Local runtime preparation failed";
+      if (!writer) this.options.persistence.prepareContext(selection, covered, prior?.selection.turnId);
       // The admission's platform stream sequence is not a lifecycle sequence.
       // Only a newly claimed attempt with an empty lifecycle may start at zero.
       await execution.runtime.startTurn({ run: execution.admission.run,

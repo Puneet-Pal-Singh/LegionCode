@@ -1,3 +1,4 @@
+import { continuationFindings, requestsReviewContinuation } from "./review-continuation.js";
 import { ReviewChildren } from "./review-child.js";
 import { createLocalPatchReview } from "./local-patch-review.js";
 import { personalInstructions } from "@repo/platform-protocol/skills";
@@ -107,7 +108,7 @@ export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialP
   readonly loadBuildObservers?: LocalBuildObservers;
   readonly persistence: Pick<
     LocalPersistence,
-    "turnAdmissions" | "lifecycleEvents" | "turnArtifacts"
+    "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "reviewTasks"
   > & Partial<Pick<LocalPersistence, "threadInputs" | "childResults">>;
   readonly workerId: WorkerId;
   readonly permissionProfileId: PermissionProfileId;
@@ -864,6 +865,12 @@ async function readConversation(
           content: event.payload.result.output,
         });
       }
+    }
+    if (admission.userMessage.type === "user_message" && admission.userMessage.content.reviewTargets &&
+        current.userMessage.type === "user_message" && typeof current.userMessage.content.text === "string" &&
+        requestsReviewContinuation(current.userMessage.content.text)) {
+      const findings = continuationFindings(persistence, admission);
+      if (findings) messages.push({ role: "assistant", content: findings });
     }
   }
   return { messages, settledCallIds };

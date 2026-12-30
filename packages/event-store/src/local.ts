@@ -48,6 +48,8 @@ import {
   type LifecycleEvent,
 } from "@repo/platform-protocol/lifecycle";
 import { z } from "zod";
+import { createHash } from "node:crypto";
+import { TurnIdSchema, type HarnessSelection } from "@repo/platform-protocol";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
 import { withLiveLifecycleReads } from "./live-lifecycle-store.js";
@@ -200,6 +202,21 @@ export class LocalPersistence {
 
   createHarnessControlPlane(userId: UserId): LocalHarnessControlPlanePort {
     return new LocalHarnessControlPlane(this.database, { environmentId: this.environmentId, userId });
+  }
+
+  // Track only the scope and source IDs. A prepared prompt is not proof of
+  // delivery. Advance coverage only in the terminal lifecycle transaction.
+  prepareContext(selection: HarnessSelection, sources: string[], resume?: string) {
+    const { environmentId, workspaceGrantId, threadId, userId, instanceId, connectionId,
+      authOwnerGeneration, modelId, policyId, policyRevision } = selection;
+    const destination = createHash("sha256").update(JSON.stringify([environmentId, workspaceGrantId,
+      threadId, userId, instanceId, connectionId, authOwnerGeneration, modelId, policyId, policyRevision])).digest("hex");
+    const covered = z.array(TurnIdSchema).max(8).parse([...new Set(sources)]);
+    this.guardStorage(() => this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)")
+      .run("context-v1:" + selection.runAttemptId, JSON.stringify({
+        destination, covered, turn: selection.turnId, resume,
+        mode: resume ? "native" : covered.length ? "reconstructed" : "fresh", state: "prepared",
+      })));
   }
 
   createHarnessObservationCommitPort(selection:StoredHarnessSelection) {
@@ -696,6 +713,11 @@ export class LocalPersistence {
     this.childResults.projectWaitSettlementWithin(event);
     this.childResults.projectChildGraphWithin(event);
     this.reviewTasks.projectWithin(event);
+    if (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted") {
+      this.database.prepare(`UPDATE metadata SET value=json_set(value,'$.state',?)
+        WHERE key=? AND json_extract(value,'$.turn')=?`)
+        .run(event.type === "turn.completed" ? "delivered" : "unconfirmed", "context-v1:" + event.runAttemptId, event.turnId);
+    }
     tails?.set(event.turnId, event);
     return event;
   }
