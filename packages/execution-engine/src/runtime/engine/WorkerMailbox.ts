@@ -17,7 +17,7 @@ type Receipt = (target: Destination) => Promise<void>;
 
 export const workerMessageTools = {
   send_message: {
-    description: "Call alone with target parent or an active sibling ID from list_agents. Send only a concise non-sensitive finding or question. Queued does not mean read.",
+    description: "Call alone with target parent or an active sibling ID or unambiguous name from list_agents. Send only a concise non-sensitive finding or question. Queued does not mean read.",
     parameters: agentControls.send_message.parameters,
   },
   list_agents: {
@@ -36,6 +36,7 @@ export interface WorkerContact {
 // Nested tasks can contact their immediate owner, never an unrelated chat.
 export class WorkerMailbox {
   private readonly active = new Map<Id, Contact>();
+  private readonly owners = new Map<Id, Id>();
   private delivery?: Delivery;
   private readonly history: string[] = [];
   private revision = 0;
@@ -114,12 +115,12 @@ export class WorkerMailbox {
   connect(id: Id, contact: Contact, record: Receipt, owner?: Id): WorkerContact {
     if (this.active.has(id)) throw new Error("Worker is already connected");
     this.active.set(id, contact);
-    const peers = () => [...this.active].filter(([key]) => key !== id && !owner && !this.nested.has(key));
-    if (owner) this.nested.add(id);
+    if (owner) this.owners.set(id, owner);
+    const peers = () => [...this.active].filter(([key]) => key !== id && this.owners.get(key) === owner);
     const disconnect = () => {
       if (this.active.get(id) !== contact) return;
       this.active.delete(id);
-      this.nested.delete(id);
+      this.owners.delete(id);
     };
     const handle = async (name: string, args: unknown, childTurnId: string, messageId: string): Promise<JsonRecord> => {
       if (this.active.get(id) !== contact) return { error: "Worker disconnected." };
@@ -139,15 +140,18 @@ export class WorkerMailbox {
           return { error: "Parent queue full or unavailable." };
         }
       } else {
-        const match = owner && target === "parent" ? owner : peers().find(([key]) => key === target)?.[0];
+        const siblings = peers();
+        const named = siblings.filter(([, peer]) => peer.name.toLowerCase() === target.toLowerCase());
+        const match = target === "parent" ? owner : siblings.find(([key]) => key === target)?.[0] ??
+          (named.length === 1 ? named[0]?.[0] : undefined);
+        if (!match && named.length > 1) return { error: "Ambiguous worker name. Use a sibling ID." };
         if (!match || !this.active.get(match)?.receive(text))
           return { error: "Recipient unavailable or queue full." };
-        if (!owner) destination = match;
+        if (target !== "parent") destination = match;
       }
       await record(destination);
       return { queued: true, target: destination };
     };
     return { handle, disconnect };
   }
-  private readonly nested = new Set<Id>();
 }
