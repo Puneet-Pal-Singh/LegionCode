@@ -355,9 +355,16 @@ export function useDesktopProviderSettings(
           setModelError(null);
           return;
         }
-        const first = discovered.find(
+        const available = discovered.filter(
           (model) => model.availability === undefined || model.availability === "available",
         );
+        if (!available.length) throw new Error("No available provider model was discovered.");
+        const grant = await currentPreferenceScope(scope, assertCurrent);
+        const saved = await client.getLocalModelVisibility(grant);
+        assertCredentialCurrent();
+        assertCurrent(scope);
+        const visible = scope.visibilityEdits.has(providerId) ? scope.visibility?.[providerId] : saved[providerId];
+        const first = available.find(model => !visible || visible.includes(model.id));
         if (first) {
           const selected = await client.selectProvider(
             providerId,
@@ -366,7 +373,7 @@ export function useDesktopProviderSettings(
           assertCredentialCurrent();
           assertCurrent(scope);
           setSelection(selected);
-        } else throw new Error("No available provider model was discovered.");
+        } else setSelection(null);
         setError(null);
         setModelError(null);
       } catch {

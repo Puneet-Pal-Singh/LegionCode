@@ -138,6 +138,10 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
         const open = expanded[id] ?? (filtered || groups.length === 1 || provider.selectedProviderId === id);
         const listId = prefix + "-" + id;
         function changeVisibility(hide: boolean) {
+          if (!filtered && hide) {
+            provider.setProviderVisibleModels(id, []);
+            return;
+          }
           const ids = new Set(provider.visibleModelIds[id] ?? models.map(model => model.id));
           for (const model of targets) {
             if (hide) ids.delete(model.id);
