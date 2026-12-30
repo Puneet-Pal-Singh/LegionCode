@@ -14,7 +14,8 @@ const target = z
       .refine((id) => id === id.trim()),
   })
   .strict();
-const request = target.extend({ focus: z.string().trim().min(1).max(4096) });
+const focus = z.enum(["general", "correctness", "accessibility", "performance", "security"]);
+const request = target.extend({ focus });
 
 type Reviewer = z.infer<typeof target>;
 type ReviewControl = (input: Reviewer) => Promise<{ status: string }>;
@@ -63,12 +64,12 @@ export function reviewTools(reviews: CodexReviews): DynamicToolSpec[] {
       name: requestTool,
       description:
         "Schedule one listed reviewer on the saved patch after the build finishes. " +
-        "Quote the user's requested focus. Finish without waiting. A receipt is not a review result.",
+        "Select the requested focus or general. Finish without waiting. A receipt is not a review result.",
       inputSchema: {
         type: "object",
         properties: {
           ...reviewerProperties,
-          focus: { type: "string", minLength: 1, maxLength: 4096 },
+          focus: { type: "string", enum: focus.options },
         },
         required: ["harness", "modelId", "focus"],
         additionalProperties: false,
