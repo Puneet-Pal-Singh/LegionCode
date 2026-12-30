@@ -20,10 +20,13 @@ export function resolveReviewers(
       : kind === "claude" ? claudeLocalModel : "";
     if (!query.length && !saved && kind !== "opencode")
       throw new Error("Name the " + kind + " model to use for review.");
-    const matches = choices.filter(({ selection }) =>
+    const candidates = choices.filter(({ selection }) =>
       selection.harness === kind && matchesReviewRequest(request, selection.modelId) &&
       (query.length || !saved || selection.modelId === saved ||
         (kind === "opencode" && "opencode/" + selection.modelId === saved)));
+    const preferred = candidates.filter(({ selection }) => selection.modelId === saved ||
+      (kind === "opencode" && "opencode/" + selection.modelId === saved));
+    const matches = preferred.length && candidates.length > 1 ? preferred : candidates;
     const selected = matches[0]?.selection;
     if (!selected || matches.length !== 1 || result.some(target => target.harness === kind))
       throw new Error("Name one available " + kind + " model for review. No patch was shared.");
@@ -39,12 +42,20 @@ export async function devicePatchReviewTargets(
   if (!requests.length) return;
   const choices: { selection: HarnessNextSelection; name: string }[] = (agents ?? []).flatMap(agent => {
     const kind = agent.id;
-    if (kind !== "codex" && kind !== "claude") return [];
+    if (kind !== "claude") return [];
     return (agent.models ?? []).flatMap(model => {
       if (!ModelIdSchema.safeParse(model.id).success) return [];
       return [{ selection: deviceChatSelection(kind, model.id), name: model.name }];
     });
   });
+  if (requests.some(request => request.kind === "codex")) {
+    const catalog = await window.desktop.localProviderCatalog("codex-review");
+    if (catalog.error) throw new Error(catalog.error);
+    for (const model of catalog.models) {
+      if (!ModelIdSchema.safeParse(model.id).success) continue;
+      choices.push({ selection: deviceChatSelection("codex", model.id), name: model.name });
+    }
+  }
   if (requests.some(request => request.kind === "opencode")) {
     const catalog = await window.desktop.localProviderCatalog("public-review");
     if (catalog.error) throw new Error(catalog.error);

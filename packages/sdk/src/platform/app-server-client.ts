@@ -38,6 +38,7 @@ import {
   type LocalWorkspaceWorktreesParams,
   type LocalWorkspaceWorktreesResult,
   LocalTurnStartParamsSchema,
+  LocalReviewParamsSchema, type LocalReviewParams, type LocalReviews,
   LocalTurnInterruptParamsSchema,
   type LocalTurnStartParams,
   type LocalTurnInterruptParams,
@@ -267,6 +268,7 @@ export type AppServerClient = {
   /** latest:true reads a chronological tail with server-measured hasEarlier.
    * limit is a row maximum; use actual nextCursor, never row count, to continue. */
   getThreadHistoryPage(params: LocalThreadHistoryParams, signal?: AbortSignal): Promise<LocalThreadHistoryResult>;
+  localReviews(params: LocalReviewParams): Promise<LocalReviews>;
   interruptLocalTurn(params: LocalTurnInterruptParams): Promise<InterruptTurnResponse>;
   initialize(
     requestedCapabilities?: readonly string[],
@@ -522,6 +524,9 @@ export function createAppServerClient(
       }
       return page;
     },
+    localReviews: (params) => request(options, {
+      method: "turn/reviews", params: LocalReviewParamsSchema.parse(params),
+    }, AppServerResultSchemas["turn/reviews"]),
     interruptLocalTurn: (params) => request(options, {
       method: "turn/interrupt", params: LocalTurnInterruptParamsSchema.parse(params),
     }, AppServerResultSchemas["turn/interrupt"]),

@@ -239,7 +239,7 @@ const desktopApi: DesktopApi = {
   },
   localProviderProfile: async (kind, command) => ProfileSnapshot.parse(await ipcRenderer.invoke(PROFILE_CHANNEL, CatalogKind.parse(kind), ProfileCommand.parse(command))),
   localProviderCatalog: async kind => CatalogResult.parse(await ipcRenderer.invoke(CATALOG_CHANNEL,
-    kind === "public-review" ? kind : CatalogKind.parse(kind))),
+    kind === "public-review" || kind === "codex-review" ? kind : CatalogKind.parse(kind))),
   mcpPicker: async request => pickerReply.parse(await ipcRenderer.invoke(MCP_PICKER, pickerRequest.parse(request))),
   mcpContent: async request => contentReply.parse(await ipcRenderer.invoke(MCP_CONTENT, contentRequest.parse(request))),
   listWebMcp: async discover => webPages.parse(await ipcRenderer.invoke(WEB_MCP_LIST, discover === true)),

@@ -542,6 +542,21 @@ export const LocalThreadHistoryResultSchema = z.object({
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Saved message continuation must match the exact snapshot window" });
 });
 export type LocalThreadHistoryResult = z.infer<typeof LocalThreadHistoryResultSchema>;
+const reviewTaskKey = z.string().regex(/^[a-f0-9]{64}$/);
+export const LocalReviewParamsSchema = z.object({
+  workspaceId: WorkspaceIdSchema, threadId: ThreadIdSchema,
+  action: z.enum(["list", "cancel", "ack", "retry", "recheck"]),
+  id: reviewTaskKey.optional(),
+}).strict().refine(p => (p.action === "list") === (p.id === undefined));
+export type LocalReviewParams = z.infer<typeof LocalReviewParamsSchema>;
+const LocalReviewsSchema = z.array(z.object({
+  id: reviewTaskKey, parent: TurnIdSchema, harness: z.string(), model: z.string(),
+  state: z.enum(["queued", "dispatching", "running", "completed", "failed", "cancelled", "uncertain"]),
+  delivery: z.enum(["waiting", "pending", "parent", "chat"]),
+  result: z.string().max(12000).optional(),
+}).strict()).max(24);
+export type LocalReviews = z.infer<typeof LocalReviewsSchema>;
+
 export const LocalTurnInterruptParamsSchema = z.object({
   // These hosted-only fields are never accepted on a local command.
   sessionId: z.never().optional(),
@@ -824,6 +839,7 @@ export const AppServerMethodSchema = z.enum([
   "turn/reserve",
   "turn/submit",
   "turn/scope",
+  "turn/reviews",
   "turn/interrupt",
   "turn/steer",
   "turn/resume",
@@ -968,6 +984,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("turn/reserve"), params: HostedTurnScopeReserveParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/submit"), params: ChatRequestBodySchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/scope"), params: HostedTurnScopeReadParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("turn/reviews"), params: LocalReviewParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/interrupt"), params: z.union([HostedTurnInterruptParamsSchema, LocalTurnInterruptParamsSchema]) }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/steer"), params: SteerTurnCommandSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/resume"), params: ResumeTurnCommandSchema }).strict(),
@@ -1120,6 +1137,7 @@ const serverResults = {
   "turn/reserve": TurnScopeBootstrapSchema,
   "turn/submit": HostedChatSubmissionResultSchema,
   "turn/scope": TurnScopeBootstrapSchema,
+  "turn/reviews": LocalReviewsSchema,
   "turn/interrupt": InterruptTurnResponseSchema,
   "turn/steer": ThreadInputReceiptSchema,
   "turn/resume": ResumeTurnReceiptSchema,
@@ -1263,6 +1281,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("turn/reserve", AppServerResultSchemas["turn/reserve"]),
   success("turn/submit", AppServerResultSchemas["turn/submit"]),
   success("turn/scope", AppServerResultSchemas["turn/scope"]),
+  success("turn/reviews", AppServerResultSchemas["turn/reviews"]),
   success("turn/interrupt", AppServerResultSchemas["turn/interrupt"]),
   success("turn/steer", AppServerResultSchemas["turn/steer"]),
   success("turn/resume", AppServerResultSchemas["turn/resume"]),

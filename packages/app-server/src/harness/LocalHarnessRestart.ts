@@ -32,7 +32,11 @@ export async function isUnboundReviewChild(persistence: LocalPersistence, admiss
       !targets.some(entry => isDeepStrictEqual(entry, target)) ||
       !isDeepStrictEqual(admission.run.harnessSelection, { ...parent.run.harnessSelection, selection: target }))
     throw new Error("Review recovery does not match its parent admission");
-  const key = reviewTaskId(parent, target);
+  const task = persistence.reviewTasks.list(parent.run.threadId).find(t => t.child === admission.turn.id);
+  const key = reviewTaskId(parent, target, task?.previous);
+  if (task && (task.id !== key || task.childAttempt !== admission.runAttemptId ||
+      task.parent !== parent.turn.id || task.attempt !== parent.runAttemptId))
+    throw new Error("Review attempt changed");
   if (admission.clientRequestId !== "review-" + key || admission.run.threadId !== "thr_" + key)
     throw new Error("Review child identity changed");
   return !await persistence.harnessBindings.read({
