@@ -7,7 +7,7 @@ import {
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
 import { WORKFLOW_CADENCE } from "./workflowPresentation.js";
 import { SubagentActivity } from "./SubagentActivity.js";
-import { usePublishSubagents, useOpenWorker, type Subagent } from "./SubagentWorkspace.js";
+import { NestedReports, usePublishSubagents, useOpenWorker, type Subagent } from "./SubagentWorkspace.js";
 import { WorkflowRequestsActive } from "./WorkflowRequestRow.js";
 import { WorkerUpdates, SubagentReply } from "./SubagentReply.js";
 import { WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
@@ -21,6 +21,10 @@ type Graph = Awaited<ReturnType<Client["readLocalSubagentGraph"]>>;
 export type Member = Extract<Graph, { status: "available" }>["children"][number];
 type Scope = Omit<GraphParams, "after" | "limit" | "validator" | "includeRequests">;
 type TranscriptDrain = { current: Promise<void> | null };
+
+function directoryId(scope: Scope, worker: string) {
+  return JSON.stringify([scope.turnId, scope.runAttemptId, worker]);
+}
 
 function groupAssignments(children: readonly Member[]) {
   const groups = new Map<string, Member[]>();
@@ -182,6 +186,20 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     if (!terminal || member.settledAt) return member;
     return { ...member, executionEvidence: terminal.state, settledAt: terminal.occurredAt };
   }) ?? [], [graph, settled]);
+  const [nested, setNested] = useState(new Map<string, readonly Subagent[]>());
+  const capture = useCallback((turn: string, agents: readonly Subagent[]) => {
+    setNested(last => {
+      const next = new Map(last);
+      next.delete(turn);
+      next.set(turn, agents);
+      // A graph page contains at most 24 assignments.
+      if (next.size > 24) next.delete(next.keys().next().value!);
+      return next;
+    });
+  }, []);
+  const descendants = useMemo(() => members.flatMap(member =>
+    nested.get(member.scope.turnId) ?? []), [members, nested]);
+  usePublishSubagents(descendants);
   const agents = useMemo(() => groupAssignments(members).map(({ id, member, previous }): Subagent => {
     const active = member.executionEvidence === "started" || member.executionEvidence === "bound";
     const status = active && live ? "working" :
@@ -201,7 +219,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     const isStopping = live && active && stopping.has(member.scope.turnId);
     const interactive = live && member.executionEvidence === "started" && !stopping.has(member.scope.turnId);
     return {
-      id, name: member.name, attemptId: scope.runAttemptId,
+      id: directoryId(scope, id), workerId: id, turnId: scope.turnId, name: member.name, attemptId: scope.runAttemptId,
       replyPreview: member.replyPreview,
       reportUnconfirmed,
       localTurns: [...previous, member].map(task => task.scope.turnId),
@@ -217,7 +235,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       },
       stop: live && active ? () => void stop(member) : undefined,
       stopping: isStopping,
-      detail: <>
+      detail: <NestedReports.Provider value={capture}>
         {previous.map(prior => (
           <div key={prior.delegationId}>
             <ChildTranscript updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
@@ -239,16 +257,16 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
           change={text => setDrafts(last => new Map(last).set(member.scope.turnId,
             { id: crypto.randomUUID(), text, state: "editing" }))}
           send={draft => void message(member, draft)} />
-      </>,
+      </NestedReports.Provider>,
     };
-  }), [members, requests, graph?.revision, settle, drafts, messages, actions, parentEnded, message, live, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
+  }), [capture, members, requests, graph?.revision, settle, drafts, messages, actions, parentEnded, message, live, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
   usePublishSubagents(agents);
 
   return (
     <div className="min-w-0">
       {live && requests?.revision === graph?.revision ? (
         <LocalSubagentRequests page={requests} members={members} rootTurnId={scope.turnId}
-          loading={loading} open={(member) => openWorker?.(member.worker?.id ?? member.delegationId)}
+          loading={loading} open={(member) => openWorker?.(directoryId(scope, member.worker?.id ?? member.delegationId))}
           load={(after) => { void following.current?.requests(after); }} />
       ) : null}
       {agents.length ? showActivity && <SubagentActivity agents={agents} /> : (

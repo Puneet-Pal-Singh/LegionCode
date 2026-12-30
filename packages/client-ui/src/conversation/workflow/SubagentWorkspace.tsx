@@ -16,6 +16,7 @@ export interface Subagent {
   attemptId?: string;
   turnId?: string;
   delegationId?: string;
+  workerId?: string;
   localTurns?: readonly string[];
   replyPreview?: string;
   reportUnconfirmed?: boolean;
@@ -62,6 +63,9 @@ export function usePublishSubagents(agents?: readonly Subagent[]) {
   }, [register, agents]);
 }
 
+// A replayed local turn belongs to its graph even after the inspector closes.
+export const NestedReports = createContext<((turn: string, agents: readonly Subagent[]) => void) | null>(null);
+
 export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[]) {
   const agents = useMemo(() => {
     const counts = new Map<string, number>();
@@ -78,7 +82,11 @@ export function useSubagents(turnId: string, reports?: readonly WorkflowDelegati
       };
     });
   }, [reports, turnId]);
-  usePublishSubagents(agents);
+  const capture = useContext(NestedReports);
+  useLayoutEffect(() => {
+    if (agents?.length) capture?.(turnId, agents);
+  }, [capture, turnId, agents]);
+  usePublishSubagents(capture ? undefined : agents);
   return agents;
 }
 

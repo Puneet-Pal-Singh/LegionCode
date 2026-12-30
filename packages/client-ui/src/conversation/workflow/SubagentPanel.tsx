@@ -163,10 +163,13 @@ function LastActivity({ at, now }: { at?: string; now: number }) {
 
 function owns(parent: Subagent, child: Subagent) {
   const id = child.report.parentDelegationId;
-  if (!id || !child.turnId) return false;
-  return parent.localTurns
-    ? parent.id === id && parent.localTurns.includes(child.turnId)
-    : parent.delegationId === id && parent.turnId === child.turnId && parent.attemptId === child.attemptId;
+  if (!child.turnId || parent === child) return false;
+  if (parent.localTurns) return !!id && parent.workerId === id && parent.localTurns.includes(child.turnId);
+  if (parent.turnId !== child.turnId || parent.attemptId !== child.attemptId) return false;
+  if (id) return parent.delegationId === id;
+  const path = child.report.reportedAgentPath;
+  return child.report.provider === "codex" && parent.report.provider === "codex" &&
+    !!path && parent.report.reportedAgentPath === path.slice(0, path.lastIndexOf("/"));
 }
 
 export function SubagentPanel({ visible }: { visible: boolean }) {
@@ -232,8 +235,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   const { report } = current;
   const parent = workspace?.agents.find(agent => owns(agent, current));
   const children = workspace?.agents.filter(agent => owns(current, agent));
-  // A local transcript publishes its own descendants while mounted. Preserve it
-  // and its scroll position when navigating into a nested worker.
+  // Preserve the local transcript and its scroll position while drilling down.
   const host = parent?.localTurns ? parent : current;
   const goBack = () => parent ? workspace?.open(parent.id) : workspace?.back();
   const effort = report.reportedReasoningEffort?.replace(/^./, char => char.toUpperCase());
