@@ -339,6 +339,20 @@ export async function localProviderProfile(
   };
 }
 
+export async function publicReviewCatalog(): Promise<z.infer<typeof CatalogResult>> {
+  try {
+    const { prefs } = read("opencode");
+    if (!prefs.enabled) return { version: null, models: [], error: "OpenCode reviews are disabled." };
+    const { bundledAgentPath } = await import("./local-harness-turns");
+    const { bundledFreeReviewModels } = await import("@legioncode/app-server/local-harness");
+    const models = await bundledFreeReviewModels(bundledAgentPath("opencode"));
+    return { version: null, error: null, models: models.filter(model => !prefs.hidden.includes(model.id))
+      .map(model => ({ ...model, efforts: [], fast: false })) };
+  } catch {
+    return { version: null, models: [], error: "Could not verify free OpenCode reviews. No patch was shared." };
+  }
+}
+
 const inFlight = new Map<string, Promise<z.infer<typeof CatalogResult>>>();
 export function localProviderCatalog(kind: CatalogKind, store?: DesktopProviderCredentialStore | null) {
   const profile = read(kind);
