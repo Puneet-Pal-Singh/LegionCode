@@ -29,7 +29,7 @@ import { LocalTurnService, type LocalTurnRuntime } from "./local-turns.js";
 import { reconcileLostLocalTurns } from "./local-turn-recovery.js";
 import { attachLocalServerShutdown, combineLocalShutdownOwners, createLocalHttpRequestDrain, type LocalShutdownOwner } from "./local-server-shutdown.js";
 import { LocalProviderPreferences } from "./local-provider-preferences.js";
-import { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
+import type { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
 import type { LocalReviewedCommitExport } from "./local-reviewed-commit-export.js";
 import { LocalChatMediaStore } from "./local-chat-media-store.js";
 import { LocalChatMediaReads } from "./local-chat-media-reads.js";
@@ -186,11 +186,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
         startQueuedTurn: turnService.startQueuedTurn.bind(turnService),
       });
     }
-    const artifactReads = turnService ? new LocalTurnArtifactReads({
-      harnessTurns,
-      turns: turnService,
-      persistence,
-    }) : undefined;
+    const artifactReads = turnService?.artifactReads;
     const imageReads = turnService ? new LocalChatMediaReads({ turns: turnService, store: media, queuedInputs: persistence.threadInputs }) : undefined;
     const artifactCommits = artifactReads ? options?.createArtifactCommitService?.({
       persistence, workspaces: workspaceService, reads: artifactReads,

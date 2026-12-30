@@ -412,6 +412,13 @@ export function assertLocalAppServerRequestBudget(request: AppServerRequest, ser
 }
 
 
+const ReviewTargetsSchema = z.array(HarnessNextSelectionSchema).min(1).max(2)
+  .refine(targets => new Set(targets.map(target => target.harness)).size === targets.length,
+    "Choose one model per reviewer.");
+export const NativeReviewTargetsSchema = ReviewTargetsSchema.refine(targets =>
+  targets.every(target => isDeviceChat(target) && (target.harness === "codex" || target.harness === "opencode")),
+  "Native builds support only Codex and OpenCode device reviewers.");
+
 /** Local operations carry intent; the runtime supplies canonical admission records. */
 export const LocalTurnStartParamsSchema = z.object({
   workspaceId: WorkspaceIdSchema,
@@ -423,7 +430,7 @@ export const LocalTurnStartParamsSchema = z.object({
   mode: LocalTurnConfigurationSchema.shape.mode.optional(),
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
   harnessSelection: HarnessAdmissionSelectionSchema.optional(),
-  reviewTargets: z.array(HarnessNextSelectionSchema).min(1).max(2).optional(),
+  reviewTargets: ReviewTargetsSchema.optional(),
   reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
   contextAction: LocalTurnConfigurationSchema.shape.contextAction,
   personalSkills: LocalTurnConfigurationSchema.shape.personalSkills,
@@ -435,13 +442,11 @@ export const LocalTurnStartParamsSchema = z.object({
 }).strict().superRefine((value, context) => {
   if (value.reviewTargets) {
     const lead = value.harnessSelection?.selection;
-    const distinct = new Set(value.reviewTargets.map(target => target.harness)).size === value.reviewTargets.length;
     const codex = lead?.harness === "codex" &&
       value.reviewTargets.every(target => target.harness === "opencode" || target.harness === "claude");
     const native = lead === null && value.expectedSelection && value.mode === "build" && !value.queuedSource &&
-      value.reviewTargets.every(target => isDeviceChat(target) &&
-        (target.harness === "codex" || target.harness === "opencode"));
-    if (!distinct || !(codex || native)) {
+      NativeReviewTargetsSchema.safeParse(value.reviewTargets).success;
+    if (!(codex || native)) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["reviewTargets"],
         message: "Choose one model per supported reviewer for this turn." });
     }
