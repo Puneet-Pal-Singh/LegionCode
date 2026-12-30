@@ -1,0 +1,94 @@
+import { MAX_NESTED_WORKERS } from "@repo/platform-protocol";
+import type { WorkerBudget } from "./WorkerBudget.js";
+
+type Reservation = NonNullable<ReturnType<WorkerBudget["reserveWorkspace"]>>;
+
+/** One owner turn. A normal failed worker returns a report. Rejected jobs
+ * carry fatal accounting, cancellation or observation errors to the owner. */
+export class NestedScheduler {
+  private readonly stop = new AbortController();
+  private readonly jobs = new Set<Promise<void>>();
+  private readonly reports: unknown[] = [];
+  private readonly paused = new Set<() => void>();
+  private wake?: () => void;
+  private failure?: { cause: unknown };
+  private collecting = false;
+  readonly signal: AbortSignal;
+
+  constructor(parent: AbortSignal) {
+    this.signal = AbortSignal.any([parent, this.stop.signal]);
+  }
+
+  get running() { return this.jobs.size > 0; }
+  get ready() { return !!(this.failure || this.reports.length || this.paused.size); }
+  get hasRoom() {
+    return !this.collecting && !this.signal.aborted && this.jobs.size + this.reports.length < MAX_NESTED_WORKERS;
+  }
+
+  start(lease: Reservation, run: (budget: WorkerBudget, signal: AbortSignal) => Promise<unknown>) {
+    if (!this.hasRoom) {
+      lease.settle();
+      throw new Error("Nested scheduler closed or full");
+    }
+    const job = Promise.resolve().then(() => {
+      this.signal.throwIfAborted();
+      return run(lease.budget, this.signal);
+    }).then(report => { this.reports.push(report); }, cause => {
+      this.failure ??= { cause };
+      this.stop.abort(cause);
+    }).finally(() => {
+      lease.settle();
+      this.jobs.delete(job);
+      this.wake?.();
+    });
+    this.jobs.add(job);
+  }
+
+  // Give the immediate owner a model boundary to answer a queued message.
+  // Snapshot before generation so a later arrival cannot be released early.
+  progress(signal: AbortSignal) {
+    if (this.collecting || signal.aborted || this.signal.aborted) return;
+    return new Promise<void>(resolve => {
+      const resume = () => {
+        this.paused.delete(resume);
+        signal.removeEventListener("abort", resume);
+        resolve();
+      };
+      this.paused.add(resume);
+      signal.addEventListener("abort", resume, { once: true });
+      this.wake?.();
+    });
+  }
+
+  boundary() {
+    const paused = [...this.paused];
+    return () => paused.forEach(resume => resume());
+  }
+
+  async wait() {
+    if (!this.running || this.ready || this.signal.aborted) return;
+    await new Promise<void>(resolve => {
+      const wake = () => {
+        this.signal.removeEventListener("abort", wake);
+        this.wake = undefined;
+        resolve();
+      };
+      this.wake = wake;
+      this.signal.addEventListener("abort", wake, { once: true });
+    });
+  }
+
+  take() {
+    if (this.failure) throw this.failure.cause;
+    this.signal.throwIfAborted();
+    return this.reports.splice(0);
+  }
+
+  async drain(cancel = false) {
+    this.collecting = true;
+    if (cancel) this.stop.abort();
+    this.boundary()();
+    await Promise.all(this.jobs);
+    if (this.failure) throw this.failure.cause;
+  }
+}
