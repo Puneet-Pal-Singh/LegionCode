@@ -1,13 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { ProviderIdSchema, TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol";
-import { admitDeviceChat, deviceChatExecutor } from "./device-chat.js";
+import { admitDeviceChat, deviceTaskExecutor } from "./device-chat.js";
 import { prepareLocalNativeSettlement } from "./local-native-settlement.js";
 import { readLocalTurnArtifactPublication } from "./local-turn-artifact-publication.js";
 import type { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
 import type { LocalTurnPreparation, LocalTurnResources } from "./local-turn-resources.js";
 import type { LocalTurnServiceOptions } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
-import { patchReviewRunner, reviewerLabel, type SavedPatch } from "./patch-review.js";
+import { orchestratePatchReview, reviewerLabel, type SavedPatch } from "./patch-review.js";
 import { NativeReviewTargetsSchema } from "./protocol.js";
 
 async function readPatch(reads: LocalTurnArtifactReads, build: TurnAdmission): Promise<SavedPatch> {
@@ -73,8 +73,8 @@ export async function startPatchReview(
         ...base, run: { ...base.run, harnessSelection: { ...intent, selection: primary } },
         userMessage: { ...base.userMessage, content: { ...base.userMessage.content, reviewers: targets } },
       });
-      const executor = deviceChatExecutor(candidate, binding, persistence.lifecycleEvents,
-        patchReviewRunner(runDeviceChat, targets, source), primary, prompt, false);
+      const executor = deviceTaskExecutor(candidate, binding, persistence.lifecycleEvents,
+        orchestratePatchReview(runDeviceChat, targets, source, binding, candidate.runAttemptId));
       // The next queued writer must verify this read-only predecessor's closure.
       executor.prepareResourceSettlement = admission => prepareLocalNativeSettlement({
         persistence, admission, binding, artifactCapture: "omitted_read_only", writerFence: { kind: "read_only" },

@@ -1,5 +1,10 @@
-import type { HarnessNextSelection } from "@repo/platform-protocol";
-import type { DeviceChatRunner } from "./device-chat.js";
+import { createHash } from "node:crypto";
+import {
+  DelegationIdSchema, observedDelegationIdentityInput, type HarnessNextSelection,
+  type ObservedDelegation, type TurnAdmission,
+} from "@repo/platform-protocol";
+import type { DeviceChatRunner, DeviceTask } from "./device-chat.js";
+import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 
 const patchLimit = 48_000;
 const answerLimit = 12_000;
@@ -10,12 +15,34 @@ export function reviewerLabel(target: HarnessNextSelection) {
 
 export type SavedPatch = { patch: string } | { issue: string };
 
-// Never forward the device chat transcript or its display prompt. Each reviewer
-// receives the same bounded, immutable input and shares the turn's cancellation.
-export function patchReviewRunner(
+function digest(value: string) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+// Only a provider receipt can establish a child identity. Keep external session
+// and turn identifiers private, even when a chat is replayed or exported.
+function reviewerIdentity(attempt: string, target: HarnessNextSelection, session: string, turn: string) {
+  const provider = target.harness;
+  if ((provider !== "codex" && provider !== "opencode") || !session || !turn)
+    throw new Error("Invalid review receipt");
+  const providerChildId = digest(JSON.stringify([attempt, provider, session]));
+  const identity = observedDelegationIdentityInput(provider, attempt, providerChildId);
+  return {
+    provider, providerChildId,
+    delegationId: DelegationIdSchema.parse("dlg_" + digest(identity)),
+    childTurnId: digest(JSON.stringify([identity, turn])),
+    title: provider === "codex" ? "Codex review" : "OpenCode review",
+    reportedAgentRole: "reviewer", reportedModel: target.modelId,
+  } satisfies Omit<ObservedDelegation, "status">;
+}
+
+// One durable task owns cancellation, but each reviewer has its own provider
+// session and terminal evidence. No chat history or sibling output is shared.
+export function orchestratePatchReview(
   run: DeviceChatRunner, targets: readonly HarnessNextSelection[], source: SavedPatch,
-): DeviceChatRunner {
-  return async (_route, _prompt, binding, signal) => {
+  binding: LocalWorkspaceExecutionBinding, attempt: TurnAdmission["runAttemptId"],
+): DeviceTask {
+  return async ({ lifecycle, signal }) => {
     if ("issue" in source) return source.issue;
     const truncated = source.patch.length > patchLimit;
     const prompt = [
@@ -24,21 +51,47 @@ export function patchReviewRunner(
       truncated ? "Only the beginning of the patch is included." : "",
       JSON.stringify({ patch: source.patch.slice(0, patchLimit) }),
     ].join("\n");
-    const results = await Promise.all(targets.map(async target => {
+
+    async function review(target: HarnessNextSelection) {
       const heading = "**" + reviewerLabel(target) + "**\n\n";
+      let child: ReturnType<typeof reviewerIdentity> | undefined;
+      const started = async (session: string, turn: string) => {
+        if (child) throw new Error("Duplicate reviewer receipt");
+        const identity = reviewerIdentity(attempt, target, session, turn);
+        await lifecycle.recordObservedDelegation({ ...identity, status: "working", childTurnStarted: true });
+        child = identity;
+      };
+      let answer: string;
       try {
+        await binding.assertReadCurrent();
+        signal.throwIfAborted();
+        answer = (await run(target, prompt, binding, signal, "patch-review", started)).trim();
         binding.assertCurrent();
         signal.throwIfAborted();
-        const answer = (await run(target, prompt, binding, signal, "patch-review")).trim();
-        if (!answer) return heading + "The reviewer returned no answer.";
-        return heading + (answer.length > answerLimit ? answer.slice(0, answerLimit) + "\n\nReview truncated." : answer);
+        if (!answer || !child) throw new Error("Missing reviewer result");
       } catch {
-        // Wait for every runner to release before the device lifecycle settles.
-        return heading + "Review failed. Check the local agent sign-in and model.";
+        if (!child) return heading + "Could not confirm that this reviewer started.";
+        await lifecycle.recordObservedDelegation({ ...child, status: signal.aborted ? "interrupted" : "failed" });
+        return heading + "The reviewer started but did not return a verified review.";
       }
-    }));
+      const text = answer.slice(0, answerLimit);
+      const clipped = text.length < answer.length;
+      await lifecycle.recordObservedDelegation({
+        ...child, status: "completed",
+        reportedReply: { id: child.childTurnId, text, truncated: clipped },
+      });
+      return heading + text + (clipped ? "\n\nReview truncated." : "");
+    }
+
+    // A persistence failure must not release the workspace while a sibling
+    // still owns a process. Ordinary provider failures are reported separately.
+    const settled = await Promise.allSettled(targets.map(review));
     signal.throwIfAborted();
     binding.assertCurrent();
+    const results = settled.map(result => {
+      if (result.status === "rejected") throw new Error("Review history could not be recorded");
+      return result.value;
+    });
     if (truncated) results.unshift("Review limited to the first " + patchLimit + " characters of the saved patch.");
     return results.join("\n\n");
   };
