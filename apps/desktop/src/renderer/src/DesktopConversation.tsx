@@ -342,12 +342,8 @@ function SelectedConversation({
       return input;
     }
   }, [draft.value.input, draft.value.goal, browserDraft?.entries, selectedHarness]);
-  const sharing = useLocalAgentReview({
-    client, thread, selection: agent.selection, admission, prompt: sharePrompt, draft: draft.value.input,
-    completed: Boolean(admission && latest?.turnId === admission.turn.id &&
-      latest.runtimeAttempt?.runAttemptId === admission.runAttemptId && latest.terminal?.state === "completed" &&
-      !latest.recovery && !conversation.hasNewerPages),
-    answer: latest?.assistantText || latest?.terminal?.content,
+  const resolveReviews = useLocalAgentReview({
+    client, thread, selection: agent.selection, draft: draft.value.input,
     busy: !active || conversation.executionActive || conversation.loading || conversation.deliveryPending,
   });
   const workspaceControlsReason = projectChangeUnavailableReason ??
@@ -530,7 +526,6 @@ function SelectedConversation({
             {browserDraft && <PreviewComparisonStatus
               canStart={active && !conversation.executionActive && !unavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
-            {sharing.panel}
             <DesktopComposer
               buildReview={admission && buildReply && !sideMove && agent.state === "ready" && !selectedHarness && !unavailableReason ? {
                 turnId: admission.turn.id, reply: buildReply, retry: conversation.reviewRetry,
@@ -589,9 +584,9 @@ function SelectedConversation({
                   }, undefined, undefined, [], undefined, undefined, requestId);
                   if (!confirmed) throw new Error("Waiting for the local chat to accept the Cloud report.");
                 } : undefined}
-              submissionUnavailableReason={unavailableReason ?? (sharing.blocked ? "Confirm what to share before sending." : undefined)}
+              submissionUnavailableReason={unavailableReason}
               onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds, device, reviewers) => {
-                if (unavailableReason || agent.state !== "ready" || sharing.blocked) return Promise.resolve(false);
+                if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
                 if (device && (!cloud?.workspaceId || thread.parentThreadId || sideMove || delivery ||
                     agent.selection.selection || !localPeer || !childChatRequest(prompt))) return Promise.resolve(false);
                 if (worktreeCommand || isWorktreeCommand(prompt)) {
@@ -623,15 +618,10 @@ function SelectedConversation({
                   ? inputs.submit(delivery, prompt, configuration, provider, images)
                   : Promise.resolve(false);
                 setSendError(null);
-                const reviewed = sharing.preparePrompt(prompt);
-                if ((sharing.panel || sharing.resolveTargets) && prompt !== sharePrompt)
-                  return Promise.resolve(false);
-                const targets = reviewers ?? sharing.resolveTargets?.();
+                if (resolveReviews && prompt !== sharePrompt) return Promise.resolve(false);
+                const targets = reviewers ?? resolveReviews?.();
                 sideMove?.setMoving(true);
-                if (reviewed !== prompt && draft.outstanding)
-                  draft.outstanding.current = { sent: reviewed, raw: draft.value.input,
-                    annotationIds: draft.outstanding.current?.annotationIds ?? [] };
-                return conversation.submit(reviewed, configuration, provider, {
+                return conversation.submit(prompt, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
                   selection: device ?? agent.selection.selection,

@@ -334,7 +334,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       // Local openings cannot authorize native resume. A non-null session would
       // observe existing work instead of delivering this newly admitted prompt.
       const prompt = await localHarnessPrompt(this.options.persistence, execution.admission, selection,
-        this.prompt(execution.admission), signal);
+        this.prompt(execution.admission), signal, this.options.readDiff);
       // The admission's platform stream sequence is not a lifecycle sequence.
       // Only a newly claimed attempt with an empty lifecycle may start at zero.
       await execution.runtime.startTurn({ run: execution.admission.run,
