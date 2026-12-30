@@ -489,7 +489,7 @@ async function updateDelivery(tx: SqlClient, turn: string, attempt: string, comm
   const { rows } = await tx.query(`SELECT entries FROM private_worker_deliveries
     WHERE turn_id=$1 AND run_attempt_id=$2 FOR UPDATE`, [turn, attempt]);
   const { entries, messages } = transitionWorkerDelivery(rows[0]?.entries ?? [], command);
-  if (completing && entries.some(entry => entry.state !== "accepted"))
+  if (completing && entries.some(entry => entry.state !== "accepted" && entry.state !== "retained"))
     throw new Error("Parent cannot complete with unconfirmed worker deliveries");
   if (entries.length) {
     const args = [turn, attempt, JSON.stringify(entries)];

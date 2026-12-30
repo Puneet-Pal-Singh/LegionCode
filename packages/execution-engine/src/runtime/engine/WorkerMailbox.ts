@@ -49,6 +49,13 @@ export class WorkerMailbox {
     this.delivery ??= delivery;
   }
 
+  async retain(workerId: Id, childTurnId: string, content: string, truncated: boolean) {
+    if (!this.delivery) throw new Error("Worker storage unavailable");
+    await this.delivery({ type: "retain", message: {
+      workerId, childTurnId, kind: "result", messageId: "final", content, truncated,
+    } });
+  }
+
   async enqueue(message: Message) {
     if (!this.delivery) throw new Error("Worker delivery unavailable");
     const inserted = await this.delivery({ type: "enqueue", message });
