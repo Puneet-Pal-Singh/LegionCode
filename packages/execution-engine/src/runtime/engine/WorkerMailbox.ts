@@ -32,6 +32,97 @@ export interface WorkerContact {
   disconnect(): void;
 }
 
+type InboxReceipt = NonNullable<ObservedDelegation["inboxReceipt"]>;
+
+// Serialize admission, claim and sealing per child. A provider call runs
+// outside this queue so later messages can still wake the next step.
+export class WorkerInbox {
+  private tail = Promise.resolve();
+  private waiting = 0;
+  private pending = false;
+  private sealed = false;
+
+  constructor(
+    private readonly delivery: Delivery,
+    private readonly recipient: { workerId: Id; childTurnId: string },
+    private readonly signal: AbortSignal,
+    private readonly record: (receipt: InboxReceipt) => Promise<void>,
+  ) {}
+
+  private serialize<T>(work: () => Promise<T>) {
+    const result = this.tail.then(work);
+    this.tail = result.then(() => {}, () => {});
+    return result;
+  }
+
+  async enqueue(messageId: string, content: string) {
+    if (this.waiting >= 4 || this.sealed || this.signal.aborted) return false;
+    this.waiting++;
+    try {
+      return await this.serialize(async () => {
+        if (this.sealed || this.signal.aborted) return false;
+        const inserted = await this.delivery({ type: "enqueue", message: {
+          ...this.recipient, kind: "inbox", messageId, content,
+        } });
+        if (inserted.length) {
+          this.pending = true;
+          await this.record({ messageId, state: "queued" });
+        }
+        return true;
+      });
+    } catch {
+      return false;
+    } finally {
+      this.waiting--;
+    }
+  }
+
+  claim(final: boolean) {
+    return this.serialize(async () => {
+      this.signal.throwIfAborted();
+      this.sealed = final;
+      const claim = crypto.randomUUID();
+      const batch = await this.delivery({ type: "claim", recipient: this.recipient, claim });
+      this.pending = false;
+      if (!batch.length) return;
+      let dispatched = false;
+      return {
+        batch,
+        beforeWorkerDispatch: async () => {
+          this.signal.throwIfAborted();
+          await this.delivery({ type: "dispatch", claim });
+          dispatched = true;
+          this.signal.throwIfAborted();
+        },
+        accept: async () => {
+          this.signal.throwIfAborted();
+          if (!dispatched) throw new Error("Missing worker dispatch");
+          await this.delivery({ type: "accept", claim });
+          for (const { messageId } of batch) await this.record({ messageId, state: "applied" });
+        },
+      };
+    });
+  }
+
+  finish() {
+    return this.serialize(async () => {
+      if (this.pending) return false;
+      this.sealed = true;
+      return true;
+    });
+  }
+
+  close() {
+    this.sealed = true;
+    return this.serialize(async () => {
+      const remaining = await this.delivery({ type: "closeInbox", recipient: this.recipient });
+      for (const { messageId, disposition } of remaining)
+        await this.record({ messageId, state: disposition ?? "uncertain" });
+      return remaining.length;
+    });
+  }
+}
+
 // One mailbox per parent attempt. Only the host binds identities and routes.
 // Nested tasks can contact their immediate owner, never an unrelated chat.
 export class WorkerMailbox {
@@ -47,6 +138,11 @@ export class WorkerMailbox {
 
   bind(delivery: ProviderCallInput["workerDelivery"]) {
     this.delivery ??= delivery;
+  }
+
+  inbox(workerId: Id, childTurnId: string, signal: AbortSignal, record: (receipt: InboxReceipt) => Promise<void>) {
+    if (!this.delivery) throw new Error("Worker delivery unavailable");
+    return new WorkerInbox(this.delivery, { workerId, childTurnId }, signal, record);
   }
 
   async enqueue(message: Message) {
