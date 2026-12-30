@@ -602,7 +602,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
             await agent.assertCurrent();
             await binary.assertCurrent();
             if (harness === "opencode" && connectionId === publicZenConnection && !reference)
-              return runDevicePatchReview(harness, binary.path, {}, modelId, prompt, signal, started);
+              return runDevicePatchReview(harness, binary.path, {}, "opencode/" + modelId, prompt, signal, started);
             if (harness !== "claude" || !reference) throw new Error("Unsupported review destination");
             const key = await host.acquire(reference, signal);
             await agent.assertCurrent();

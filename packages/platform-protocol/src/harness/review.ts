@@ -58,19 +58,21 @@ export function requestedReviews(input: string): ReviewRequest[] {
 
 // Admission sees only the model ID. Display labels cannot authorize a route.
 export function matchesReviewRequest({ kind, query }: ReviewRequest, modelId: string) {
-  const free = kind === "opencode" && /^opencode\/[a-z0-9][a-z0-9._-]*-free$/.test(modelId);
+  // Zen inventory IDs are bare, device picker IDs include the provider prefix.
+  const localId = kind === "opencode" ? modelId.replace(/^opencode\//, "") : modelId;
+  const free = kind === "opencode" && /^[a-z0-9][a-z0-9._-]*-free$/.test(localId);
   if (!query.length) return free;
   const requested = query.join(" ");
   const id = reviewWords(modelId).join(" ");
-  if (requested === id) return true;
+  if (kind !== "opencode" && requested === id) return true;
   // A family nickname must resolve to exactly one visible model in the picker.
   if (kind === "codex" && query.length === 1 && /^[a-z]+$/.test(requested))
     return /^gpt [0-9 ]+ [a-z]+$/.test(id) && id.endsWith(" " + requested);
   if (kind === "opencode") {
-    if (!modelId.startsWith("opencode/")) return false;
-    // The picker must still find exactly one model on exactly one account.
-    if (requested === "deepseek free") return free && id.startsWith("opencode deepseek ");
-    return requested === id.slice("opencode ".length);
+    if (!free) return false;
+    const zen = reviewWords(localId).join(" ");
+    if (requested === "deepseek free") return zen.startsWith("deepseek ");
+    return requested === zen || requested === "opencode " + zen;
   }
   return id === kind + " " + requested;
 }
