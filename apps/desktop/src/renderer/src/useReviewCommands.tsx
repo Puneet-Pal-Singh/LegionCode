@@ -24,21 +24,25 @@ export function useReviewCommands(client: AppServerClient, thread: Thread, activ
   const sequence = useRef(0);
   const scope = { workspaceId: thread.workspaceId, threadId: thread.id };
   const rows = state?.thread === thread.id ? state.reviews : [];
+  const outstanding = !busy && rows.some(t => t.delivery === "waiting");
   useEffect(() => {
     if (!active || busy) return;
     const current = ++sequence.current;
-    void client.localReviews({ threadId: thread.id, workspaceId: thread.workspaceId, action: "list" })
+    const refresh = () => client.localReviews({ threadId: thread.id, workspaceId: thread.workspaceId, action: "list" })
       .then(reviews => {
         if (current === sequence.current) setState({ thread: thread.id, reviews });
       }).catch(() => {
         if (current === sequence.current) setState(undefined);
       });
-    return () => { sequence.current++; };
-  }, [client, thread.id, thread.workspaceId, active, busy]);
+    void refresh();
+    const timer = outstanding ? window.setInterval(() => { void refresh(); }, 4000) : undefined;
+    return () => { sequence.current++; window.clearInterval(timer); };
+  }, [client, thread.id, thread.workspaceId, active, busy, outstanding]);
 
   async function send(command: NonNullable<ReturnType<typeof reviewCommand>>) {
     const current = ++sequence.current;
     let reviews = await client.localReviews({ ...scope, action: "list" });
+    if (current !== sequence.current) throw new Error("The active conversation changed.");
     const parent = reviews.at(-1)?.parent;
     const latest = new Map(reviews.filter(t => t.parent === parent).map(t => [t.harness, t]));
     if (command.action !== "list") {

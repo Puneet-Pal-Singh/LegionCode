@@ -673,7 +673,7 @@ function ThreadComposer({
           </div>
         ) : undefined}
         isLoading={busy && !control}
-        canStop={busy && Boolean(onStop) && !stopping}
+        canStop={busy && !control && Boolean(onStop) && !stopping}
         onSubmit={(attachments) => {
           if (control && onReviewCommand) {
             if (submittingRequest.current || isHidden || !viewActive || deliveryPending) return false;
