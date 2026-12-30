@@ -454,9 +454,15 @@ export class OpenCodeSession {
           );
           for await (const item of log) {
             if (item.type !== "log.synced") return false;
-            if (item.aggregateID !== id || item.seq !== after)
+            if (
+              item.aggregateID !== id ||
+              item.seq === undefined ||
+              !Number.isSafeInteger(item.seq) ||
+              item.seq < after
+            )
               return this.transport.invalidate("session log position");
-            return true;
+            // A newer watermark may still be in flight on the serial reader.
+            return item.seq === after;
           }
           return this.transport.invalidate("missing session log watermark");
         },

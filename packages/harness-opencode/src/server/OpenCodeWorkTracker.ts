@@ -7,6 +7,12 @@ export class OpenCodeWorkTracker {
 
   observe(event: OpenCodeEvent): void {
     switch (event.type) {
+      case "session.status":
+        this.update(
+          `session:${event.data.sessionID}`,
+          event.data.status.type !== "idle",
+        );
+        break;
       case "shell.created":
         this.update(
           `shell:${event.data.info.id}`,
