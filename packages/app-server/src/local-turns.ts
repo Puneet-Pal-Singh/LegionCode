@@ -289,6 +289,10 @@ export class LocalTurnService {
         "Local thread was not found in the granted workspace",
       );
     }
+    // Direct sends and queued starts both use the canonical thread, including receipt retries.
+    if (thread.parentThreadId && params.proactiveDelegation === true) {
+      params = { ...params, proactiveDelegation: undefined };
+    }
     const previous =
       await this.options.persistence.turnAdmissions.findByRequest(
         thread.id,

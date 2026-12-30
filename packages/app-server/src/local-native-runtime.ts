@@ -658,7 +658,7 @@ export function createLocalNativeRuntime(
       if (input.workspace.readiness !== "ready")
         throw new Error("Native workspace is unavailable");
       const configuration = LocalTurnConfigurationSchema.parse(input.configuration);
-      if (configuration.proactiveDelegation === true && isWorkerMessage(input.clientRequestId)) {
+      if (configuration.proactiveDelegation === true && (input.thread.parentThreadId || isWorkerMessage(input.clientRequestId))) {
         throw new Error("Worker messages cannot enable proactive delegation.");
       }
       if (input.folderPlan && configuration.mode !== "plan")
