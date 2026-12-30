@@ -1,4 +1,5 @@
-import { MAX_DIRECT_WORKERS, type JsonRecord, type ObservedDelegation, type ToolCallItemContent } from "@repo/platform-protocol";
+import { workerMessageId } from "./WorkerMailbox.js";
+import { DelegationIdSchema, MAX_DIRECT_WORKERS, type JsonRecord, type ObservedDelegation, type ToolCallItemContent } from "@repo/platform-protocol";
 import type { CoreMessage } from "ai";
 import { agentControls } from "../tools/NativeAgentTool.js";
 import { identify, runChild, type Batch } from "./NativeAgentBatch.js";
@@ -160,10 +161,15 @@ export class NativeAgentSession {
       return { results: ready.map(worker => worker.result!), agents: valid.map(describe), timed_out: timedOut };
     }
     const target = call.input.target;
+    const messageId = call.toolName === "send_message"
+      ? await workerMessageId("root", "root", call.toolCallId) : undefined;
+    this.check();
+    signal?.throwIfAborted();
     const nested = this.commands.controlNested(call.toolName, typeof target === "string" ? target : undefined,
-      typeof call.input.message === "string" ? call.input.message : undefined);
+      typeof call.input.message === "string" ? call.input.message : undefined, messageId);
     if (nested) return nested;
-    const worker = typeof target === "string" ? this.lookup(target) : undefined;
+    const worker = typeof target !== "string" ? undefined
+      : messageId && DelegationIdSchema.safeParse(target).success ? this.workers.get(target) : this.lookup(target);
     if (!worker || worker.closed) return { error: "Unknown or closed agent." };
     if (call.toolName === "followup_task")
       return { error: "Follow up after collecting a successful result. Use send_message to queue active steering." };
@@ -172,8 +178,10 @@ export class NativeAgentSession {
         return { error: "This worker did not complete successfully. Start a new worker if capacity permits." };
       if (worker.result || !worker.acceptsMessage?.())
         return { error: "Read the result with wait_agent, then use followup_task." };
-      if (worker.inbox.length >= 4) return { error: "Message queue full." };
-      worker.inbox.push(agentControls.send_message.parameters.parse(call.input).message);
+      const id = worker.identity.delegationId;
+      const { message } = agentControls.send_message.parameters.parse(call.input);
+      if (!messageId || !await this.commands.message(id, id + "_" + worker.generation, messageId, message))
+        return { error: "Worker queue full or unavailable." };
       return { queued: true, ...describe(worker) };
     }
     if (call.toolName !== "close_agent" && call.toolName !== "interrupt_agent")

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DelegationIdSchema, TurnIdSchema } from "./ids.js";
+import { DelegationIdSchema, ToolCallIdSchema, TurnIdSchema } from "./ids.js";
 
 /** Provider evidence attached to the admitted parent attempt. */
 export const ObservedDelegationSchema = z
@@ -26,6 +26,10 @@ export const ObservedDelegationSchema = z
     // A progress receipt carries the destination only. Message bodies stay
     // in the attempt's bounded queues and never enter delegation history.
     messageTarget: z.union([z.literal("parent"), DelegationIdSchema]).optional(),
+    inboxReceipt: z.object({
+      messageId: z.union([z.string().uuid(), ToolCallIdSchema]),
+      state: z.enum(["queued", "applied", "cancelled", "uncertain"]),
+    }).strict().optional(),
     messagesApplied: z.number().int().min(1).max(4).optional(),
     undeliveredMessages: z.number().int().min(1).max(4).optional(),
     cloudPreview: z.string().min(1).max(4096).optional(),
@@ -54,7 +58,9 @@ export const ObservedDelegationSchema = z
   })
   .strict()
   .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection, messagesApplied,
-    providerChildId, delegationId, parentDelegationId, workerAction, undeliveredMessages, messageTarget }) =>
+    providerChildId, delegationId, parentDelegationId, workerAction, undeliveredMessages, messageTarget, inboxReceipt }) =>
+    (!inboxReceipt || (provider === "native" && childTurnId && cloudTask && status === "working" &&
+      !childTurnStarted && !reportedReply && !inspection && !cloudPreview && !workerAction && !messageTarget && !messagesApplied)) &&
     (messageTarget === undefined || (provider === "native" && childTurnId && status === "working" &&
       messageTarget !== delegationId && (cloudTask || (providerChildId === delegationId && TurnIdSchema.safeParse(childTurnId).success)) &&
       !childTurnStarted && !reportedReply && !inspection && !cloudPreview && !workerAction && !messagesApplied)) &&

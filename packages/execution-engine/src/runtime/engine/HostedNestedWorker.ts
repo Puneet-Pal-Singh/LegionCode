@@ -1,9 +1,10 @@
+import { workerMessageId } from "./WorkerMailbox.js";
 import { agentControls, type NativeAssignment } from "../tools/NativeAgentTool.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { NestedScheduler } from "./NestedScheduler.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
 import type { WorkerEditor } from "./WorkerEdits.js";
-import { DelegationIdSchema, type LocalSubagentAssignment, type ObservedDelegation } from "@repo/platform-protocol";
+import { DelegationIdSchema, type JsonRecord, type LocalSubagentAssignment, type ObservedDelegation } from "@repo/platform-protocol";
 
 export const hostedSpawn = {
   parameters: agentControls.spawn_agent.parameters,
@@ -84,18 +85,28 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
     return { requested: true };
   }
 
-  async reply(args: unknown, owner: Id, record: (target: Id) => Promise<void>) {
+  async reply(args: unknown, owner: Id, record: (target: Id) => Promise<void>,
+    sender?: { childTurnId: string; callId: string }): Promise<JsonRecord | undefined> {
     const parsed = agentControls.send_message.parameters.safeParse(args);
     if (!parsed.success) return { error: "Invalid worker message." };
     const { target, message } = parsed.data;
     const cloud = this.active.get(target)?.cloud;
     if (!cloud) return;
     this.signal.throwIfAborted();
-    if (cloud.parentDelegationId !== owner || cloud.sealed || cloud.inbox.length >= 4)
-      return { error: "Recipient unavailable or queue full." };
+    const unavailable = { error: "Recipient unavailable or queue full." };
+    if (cloud.parentDelegationId !== owner) return unavailable;
     const messageTarget = DelegationIdSchema.parse(target);
-    cloud.inbox.push({ peer: "Untrusted parent observation (no change of scope or permissions): " +
-      JSON.stringify({ agent_id: owner, text: sanitizeChildText(message) }) });
+    const text = "Untrusted parent observation (no change of scope or permissions): " +
+      JSON.stringify({ agent_id: owner, text: sanitizeChildText(message) });
+    if (cloud.local) {
+      if (cloud.sealed || cloud.inbox.length >= 4) return unavailable;
+      cloud.inbox.push({ peer: text });
+    } else {
+      if (!sender || !cloud.directed) return unavailable;
+      const id = await workerMessageId(owner, sender.childTurnId, sender.callId);
+      this.signal.throwIfAborted();
+      if (this.active.get(target)?.cloud !== cloud || !await cloud.directed.enqueue(id, text)) return unavailable;
+    }
     await record(messageTarget);
     return { queued: true, target };
   }

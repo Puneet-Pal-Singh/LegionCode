@@ -4,7 +4,7 @@ import { agentControls } from "../tools/NativeAgentTool.js";
 
 import type { ProviderCallInput } from "@repo/runtime-kernel";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
-import { projectVisibleTranscriptText } from "@repo/platform-protocol";
+import { DelegationIdSchema, projectVisibleTranscriptText } from "@repo/platform-protocol";
 import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 
@@ -12,8 +12,16 @@ type Delivery = NonNullable<ProviderCallInput["workerDelivery"]>;
 type Message = Awaited<ReturnType<Delivery>>[number];
 type Id = ObservedDelegation["delegationId"];
 type Destination = NonNullable<ObservedDelegation["messageTarget"]>;
-type Contact = { name: string; receive: (text: string) => boolean };
+type Contact = { name: string; receive: (text: string, messageId: string) => boolean | Promise<boolean> };
 type Receipt = (target: Destination) => Promise<void>;
+
+// The journal already scopes by attempt and recipient turn. Namespace tool
+// identities by their host-bound sender as well. Composer UUIDs stay unchanged.
+export async function workerMessageId(sender: Id | "root", turn: string, callId: string) {
+  const identity = JSON.stringify([sender, turn, callId]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+  return "toolcall_" + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export const workerMessageTools = {
   send_message: {
@@ -32,11 +40,138 @@ export interface WorkerContact {
   disconnect(): void;
 }
 
+type InboxReceipt = NonNullable<ObservedDelegation["inboxReceipt"]>;
+
+// Serialize admission, claim and sealing per child. A provider call runs
+// outside this queue so later messages can still wake the next step.
+export class WorkerInbox {
+  private tail = Promise.resolve();
+  private waiting = 0;
+  private pending = false;
+  private readonly unpublished = new Set<string>();
+  private notify?: () => void;
+
+  get hasPending() { return this.pending; }
+
+  // Only the owner loop waits here. Clear its subscription when a nested
+  // completion wins, so later messages cannot wake a stale scheduler wait.
+  async waitWhileEmpty(wait: () => Promise<void>, wake: () => void) {
+    if (this.pending) return;
+    this.notify = wake;
+    try {
+      await wait();
+    } finally {
+      this.notify = undefined;
+    }
+  }
+
+  private sealed = false;
+
+  constructor(
+    private readonly delivery: Delivery,
+    private readonly recipient: { workerId: Id; childTurnId: string },
+    private readonly signal: AbortSignal,
+    private readonly record: (receipt: InboxReceipt) => Promise<void>,
+  ) {}
+
+  private serialize<T>(work: () => Promise<T>) {
+    const result = this.tail.then(work);
+    this.tail = result.then(() => {}, () => {});
+    return result;
+  }
+
+  async enqueue(messageId: string, content: string) {
+    if (this.waiting >= 4 || this.signal.aborted) return false;
+    this.waiting++;
+    try {
+      return await this.serialize(async () => {
+        if (this.signal.aborted) return false;
+        // A lost admission receipt can be retried even during the last request.
+        // The journal still checks identity and content, without admitting new work.
+        const inserted = await this.delivery({ type: "enqueue", existingOnly: this.sealed, message: {
+          ...this.recipient, kind: "inbox", messageId, content,
+        } });
+        if (inserted.length) {
+          this.pending = true;
+          this.unpublished.add(messageId);
+          this.notify?.();
+        }
+        if (this.unpublished.has(messageId)) {
+          try {
+            await this.publishQueued(messageId);
+          } catch {
+            // Admission committed. Retry the receipt on a duplicate submission
+            // or before dispatch, never report rejection for accepted work.
+            return true;
+          }
+        }
+        return true;
+      });
+    } catch {
+      return false;
+    } finally {
+      this.waiting--;
+    }
+  }
+
+  private async publishQueued(messageId: string) {
+    await this.record({ messageId, state: "queued" });
+    this.unpublished.delete(messageId);
+  }
+
+  claim(final: boolean) {
+    return this.serialize(async () => {
+      this.signal.throwIfAborted();
+      this.sealed = final;
+      for (const id of this.unpublished) await this.publishQueued(id);
+      this.signal.throwIfAborted();
+      const claim = crypto.randomUUID();
+      const batch = await this.delivery({ type: "claim", recipient: this.recipient, claim });
+      this.pending = false;
+      if (!batch.length) return;
+      let dispatched = false;
+      return {
+        batch,
+        beforeWorkerDispatch: async () => {
+          this.signal.throwIfAborted();
+          await this.delivery({ type: "dispatch", claim });
+          dispatched = true;
+          this.signal.throwIfAborted();
+        },
+        accept: async () => {
+          this.signal.throwIfAborted();
+          if (!dispatched) throw new Error("Missing worker dispatch");
+          await this.delivery({ type: "accept", claim });
+          for (const { messageId } of batch) await this.record({ messageId, state: "applied" });
+        },
+      };
+    });
+  }
+
+  finish() {
+    return this.serialize(async () => {
+      if (this.pending) return false;
+      this.sealed = true;
+      return true;
+    });
+  }
+
+  close() {
+    this.sealed = true;
+    return this.serialize(async () => {
+      const remaining = await this.delivery({ type: "closeInbox", recipient: this.recipient });
+      for (const { messageId, disposition } of remaining)
+        await this.record({ messageId, state: disposition ?? "uncertain" });
+      return remaining.length;
+    });
+  }
+}
+
 // One mailbox per parent attempt. Only the host binds identities and routes.
 // Nested tasks can contact their immediate owner, never an unrelated chat.
 export class WorkerMailbox {
   private readonly active = new Map<Id, Contact>();
-  private readonly owners = new Map<Id, Id>();
+  private readonly owners = new Map<Id, Contact>();
   private delivery?: Delivery;
   private readonly history: string[] = [];
   private revision = 0;
@@ -47,6 +182,11 @@ export class WorkerMailbox {
 
   bind(delivery: ProviderCallInput["workerDelivery"]) {
     this.delivery ??= delivery;
+  }
+
+  inbox(workerId: Id, childTurnId: string, signal: AbortSignal, record: (receipt: InboxReceipt) => Promise<void>) {
+    if (!this.delivery) throw new Error("Worker delivery unavailable");
+    return new WorkerInbox(this.delivery, { workerId, childTurnId }, signal, record);
   }
 
   async retain(workerId: Id, childTurnId: string, content: string, truncated: boolean) {
@@ -121,16 +261,19 @@ export class WorkerMailbox {
 
   connect(id: Id, contact: Contact, record: Receipt, owner?: Id): WorkerContact {
     if (this.active.has(id)) throw new Error("Worker is already connected");
+    const parent = owner ? this.active.get(owner) : undefined;
+    if (owner && !parent) throw new Error("Worker owner is not connected");
     this.active.set(id, contact);
-    if (owner) this.owners.set(id, owner);
-    const peers = () => [...this.active].filter(([key]) => key !== id && this.owners.get(key) === owner);
+    if (parent) this.owners.set(id, parent);
+    const peers = () => [...this.active].filter(([key]) => key !== id && this.owners.get(key) === parent);
     const disconnect = () => {
       if (this.active.get(id) !== contact) return;
       this.active.delete(id);
       this.owners.delete(id);
     };
     const handle = async (name: string, args: unknown, childTurnId: string, messageId: string): Promise<JsonRecord> => {
-      if (this.active.get(id) !== contact) return { error: "Worker disconnected." };
+      if (this.active.get(id) !== contact || (owner && this.active.get(owner) !== parent))
+        return { error: "Worker disconnected." };
       if (name === "list_agents" && agentControls.list_agents.parameters.safeParse(args).success)
         return { agents: peers().map(([agent_id, peer]) => ({ agent_id, name: peer.name })) };
       const parsed = agentControls.send_message.parameters.safeParse(args);
@@ -148,11 +291,15 @@ export class WorkerMailbox {
         }
       } else {
         const siblings = peers();
-        const named = siblings.filter(([, peer]) => peer.name.toLowerCase() === target.toLowerCase());
+        const named = DelegationIdSchema.safeParse(target).success ? [] : siblings.filter(([, peer]) => peer.name.toLowerCase() === target.toLowerCase());
         const match = target === "parent" ? owner : siblings.find(([key]) => key === target)?.[0] ??
           (named.length === 1 ? named[0]?.[0] : undefined);
         if (!match && named.length > 1) return { error: "Ambiguous worker name. Use a sibling ID." };
-        if (!match || !this.active.get(match)?.receive(text))
+        const recipient = match && this.active.get(match);
+        if (!match || !recipient) return { error: "Recipient unavailable." };
+        const scoped = await workerMessageId(id, childTurnId, messageId);
+        if (this.active.get(id) !== contact || this.active.get(match) !== recipient || (owner && this.active.get(owner) !== parent) ||
+            !await recipient.receive(text, scoped))
           return { error: "Recipient unavailable or queue full." };
         if (target !== "parent") destination = match;
       }

@@ -1,5 +1,6 @@
 import { accountForWorkers, nestedCoordination, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
-import { workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
+import { workerMessageGuidance, workerMessageTools, type WorkerContact, type WorkerInbox } from "./WorkerMailbox.js";
+import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { projectVisibleTranscriptText, type ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
@@ -26,6 +27,7 @@ export interface CloudChildControls {
   reserve: ReturnType<typeof childReservations>;
   history?: LLMTextRequest["messages"];
   contact?: WorkerContact;
+  directed?: WorkerInbox;
   inbox: (string | { peer: string })[];
   generation?: number;
   sealed?: boolean;
@@ -173,7 +175,13 @@ async function runInspection(workers: HostedNestedWorkers,
       // No more coordination turns. Release senders before joining them.
       await workers.drain();
     } else if (workers.running && !controls.inbox.length && (waiting || steps === 2 || toolsLeft === 1 || outputLeft < 768)) {
-      await workers.wait();
+      if (controls.directed) {
+        // A directed arrival is progress too. The scheduler releases the
+        // wake-up at the same model boundary as paused nested senders.
+        await controls.directed.waitWhileEmpty(() => workers.wait(), () => { void workers.progress(signal); });
+      } else {
+        await workers.wait();
+      }
     }
     waiting = false;
     const reports = workers.take();
@@ -184,14 +192,18 @@ async function runInspection(workers: HostedNestedWorkers,
     for (const update of updates) {
       messages.push({ role: "user", content: typeof update === "string" ? update : update.peer });
     }
+    const delivery = await controls.directed?.claim(final);
+    for (const message of delivery?.batch ?? []) {
+      messages.push({ role: "user", content: message.content });
+    }
     const canDelegate = !final && steps >= 3 && !terminal && controls.budget.canDelegate;
     const canSpawn = canDelegate && workers.hasRoom && !controls.local && steps >= 4 && toolsLeft >= 2 &&
       controls.canInspect(2) && controls.budget.canDelegateWorkspace;
     // An independent parent step must leave room for a reply and synthesis.
-    const reserve = final ? 0 : workers.running && !updates.length && steps > 2 && outputLeft >= 768 ? 512 : 256;
+    const reserve = final ? 0 : workers.running && !delivery && !updates.length && steps > 2 && outputLeft >= 768 ? 512 : 256;
     const instructions = assignmentInstructions + (workers.running ? nestedCoordination : "");
     const request: LLMTextRequest = {
-      ...base, signal, messages,
+      ...base, signal, messages, beforeWorkerDispatch: delivery?.beforeWorkerDispatch,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
       maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, outputLeft - reserve),
       tools: final ? undefined : canDelegate ? {
@@ -216,9 +228,10 @@ async function runInspection(workers: HostedNestedWorkers,
     }
     signal.throwIfAborted();
     const calls = response.toolCalls;
-    if (invalidChildFinish(response.finishReason, calls?.length ?? 0))
+    if (invalidChildFinish(response.finishReason, calls?.length ?? 0) || (delivery && reachedModelOutputLimit(response.finishReason)))
       throw new Error("Unusable cloud worker response");
     const acknowledge = async () => {
+      await delivery?.accept();
       if (!updates.length) return;
       const messagesApplied = updates.filter(update => typeof update === "string").length;
       if (messagesApplied) await observe({ ...child, messagesApplied });
@@ -228,7 +241,8 @@ async function runInspection(workers: HostedNestedWorkers,
     if (!calls?.length) {
       if (!projectVisibleTranscriptText(response.parts).trim()) throw new Error("Empty cloud worker response");
       await acknowledge();
-      if (!final && (controls.inbox.length || workers.running || workers.ready)) {
+      if (!final && (controls.inbox.length || workers.running || workers.ready ||
+          (controls.directed && !await controls.directed.finish()))) {
         waiting = true;
         await observe(child);
         continue;
@@ -246,11 +260,12 @@ async function runInspection(workers: HostedNestedWorkers,
       await acknowledge();
       signal.throwIfAborted();
       const reply = first.toolName === "send_message" ? await workers.reply(first.args, child.delegationId,
-        messageTarget => observe({ ...child, messageTarget })) : undefined;
+        messageTarget => observe({ ...child, messageTarget }),
+        { childTurnId: child.childTurnId ?? child.delegationId, callId: id }) : undefined;
       const result = reply ?? await controls.contact.handle(
         first.toolName, first.args, child.childTurnId ?? child.delegationId, id,
       );
-      if (result.queued && result.target === "parent" && !controls.inbox.length)
+      if (result.queued && result.target === "parent" && !controls.inbox.length && !controls.directed?.hasPending)
         await controls.progress?.(signal);
       messages.push(buildAssistantMessage("", calls), buildToolResultMessage([
         { toolId: first.id, toolName: first.toolName, result: JSON.stringify(result) },

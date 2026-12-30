@@ -1053,6 +1053,35 @@ const subagentResults = {
   "turn/subagentLifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
 } as const;
 
+// Keep the declaration emitter from expanding every response in one inferred type.
+const turnResults = {
+  "turn/start": z.object({ admission: TurnAdmissionSchema }).strict(),
+  "turn/get": z.object({ admission: TurnAdmissionSchema }).strict(),
+  "thread/history": LocalThreadHistoryResultSchema,
+  "turn/reserve": TurnScopeBootstrapSchema,
+  "turn/submit": HostedChatSubmissionResultSchema,
+  "turn/scope": TurnScopeBootstrapSchema,
+  "turn/interrupt": InterruptTurnResponseSchema,
+  "turn/steer": ThreadInputReceiptSchema,
+  "turn/resume": ResumeTurnReceiptSchema,
+  "thread/input/enqueue": ThreadInputReceiptSchema,
+  "thread/input/list": ThreadInputQueueSnapshotSchema,
+  "thread/input/update": ThreadInputReceiptSchema,
+  "thread/input/remove": ThreadInputReceiptSchema,
+  "thread/input/steer": ThreadInputReceiptSchema,
+  "thread/input/start": ThreadInputReceiptSchema,
+  "turn/lifecycleEvents": ReplayLifecycleEventsResponseSchema,
+  "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
+  "turn/diff": GetTurnDiffResponseSchema,
+  "turn/workerReplies": WorkerRepliesResult,
+  "turn/approval": ApprovalReceiptSchema,
+  "turn/userInput": UserInputReceiptSchema,
+  "turn/interruptSubagent": InterruptSubagentResultSchema,
+  "turn/messageSubagent": MessageSubagentResultSchema,
+  "turn/permissions": TurnPermissionsResultSchema,
+  "turn/compact": CompactTurnResponseSchema,
+} as const;
+
 const serverResults = {
   "harness/connections/list": HarnessConnectionsListResponseSchema,
   "harness/opencode-go/quota": HarnessOpenCodeGoQuotaResponseSchema,
@@ -1085,31 +1114,6 @@ const serverResults = {
   "session/activityReview": HostedSessionActivityReviewResponseSchema,
   "session/workspaceContext": HostedSessionWorkspaceContextSchema,
   "session/pullRequests": HostedSessionPullRequestsResponseSchema,
-  "turn/start": z.object({ admission: TurnAdmissionSchema }).strict(),
-  "turn/get": z.object({ admission: TurnAdmissionSchema }).strict(),
-  "thread/history": LocalThreadHistoryResultSchema,
-  "turn/reserve": TurnScopeBootstrapSchema,
-  "turn/submit": HostedChatSubmissionResultSchema,
-  "turn/scope": TurnScopeBootstrapSchema,
-  "turn/interrupt": InterruptTurnResponseSchema,
-  "turn/steer": ThreadInputReceiptSchema,
-  "turn/resume": ResumeTurnReceiptSchema,
-  "thread/input/enqueue": ThreadInputReceiptSchema,
-  "thread/input/list": ThreadInputQueueSnapshotSchema,
-  "thread/input/update": ThreadInputReceiptSchema,
-  "thread/input/remove": ThreadInputReceiptSchema,
-  "thread/input/steer": ThreadInputReceiptSchema,
-  "thread/input/start": ThreadInputReceiptSchema,
-  "turn/lifecycleEvents": ReplayLifecycleEventsResponseSchema,
-  "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
-  "turn/diff": GetTurnDiffResponseSchema,
-  "turn/workerReplies": WorkerRepliesResult,
-  "turn/approval": ApprovalReceiptSchema,
-  "turn/userInput": UserInputReceiptSchema,
-  "turn/interruptSubagent": InterruptSubagentResultSchema,
-  "turn/messageSubagent": MessageSubagentResultSchema,
-  "turn/permissions": TurnPermissionsResultSchema,
-  "turn/compact": CompactTurnResponseSchema,
   "artifact/reviewLatest": ArtifactReviewLookupResultSchema,
   "artifact/reviewByMessage": ArtifactReviewLookupResultSchema,
   "artifact/diff": EditArtifactDiffResponseSchema,
@@ -1180,7 +1184,8 @@ const serverResults = {
   "provider/clear": z.object({ selection: z.null() }).strict(),
 } as const;
 
-export const AppServerResultSchemas: typeof serverResults & typeof subagentResults = {
+export const AppServerResultSchemas: typeof serverResults & typeof turnResults & typeof subagentResults = {
+  ...turnResults,
   ...serverResults,
   ...subagentResults,
 };
