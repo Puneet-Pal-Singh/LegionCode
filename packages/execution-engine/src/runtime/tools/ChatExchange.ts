@@ -32,11 +32,14 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
     };
     return { tools, text };
   }
-  // A request to create workers does not grant access to existing chats.
-  const newWorkers = /\b(?:new|a|an|one|two|[12])\s+cloud\s+(?:chats?|workers?|agents?)\b/iu;
-  const offload = /^(?:please\s+)?send\s+(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(?:the\s+)?cloud\b/iu;
-  if (newWorkers.test(text) || offload.test(text)) return { tools, text };
-  const intent = /^(?:please\s+)?(?:\/chat\s+)?(read|check|wait|send|ask|message|tell|contact|review|summarize|consult)\b/iu.exec(text)?.[1]?.toLowerCase();
+  const command = /^(?:please\s+)?(?:\/chat\s+)?(read|check|wait|send|ask|message|tell|contact|review|summarize|consult)\b/iu.exec(text);
+  const intent = command?.[1]?.toLowerCase();
+  // Only the leading destination determines access. A message to a named
+  // worker may itself discuss creating a Cloud worker.
+  const target = text.slice(command?.[0].length ?? 0).trimStart();
+  if (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|[12])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
+      (intent === "send" && /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(?:the\s+|(?:a|one|two|[12])\s+)?(?:new\s+)?cloud\b/iu.test(target)))
+    return { tools, text };
   if (!intent || /^Work only in this Cloud checkout\./mu.test(text) ||
       !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return { tools, text };
 
