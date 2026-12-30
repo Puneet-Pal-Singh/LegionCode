@@ -1,4 +1,6 @@
 import type { ApprovalDecision } from "@repo/shared-types";
+import { RUN_TERMINAL_STATES } from "@repo/shared-types";
+import { approvalOutcomes } from "@repo/platform-protocol";
 import type { RunInput } from "../types.js";
 import type { PermissionDecisionResult } from "./PermissionApprovalStore.js";
 
@@ -35,6 +37,15 @@ export function extractApprovalDecision(input: RunInput): ApprovalDecision | nul
   };
 }
 
+export function approvalTerminalState(status: PermissionDecisionResult["status"] | "timed_out") {
+  switch (status) {
+    case "approved": return RUN_TERMINAL_STATES.APPROVAL_RESOLVED;
+    case "aborted": return RUN_TERMINAL_STATES.INTERRUPTED;
+    case "timed_out": return RUN_TERMINAL_STATES.APPROVAL_TIMED_OUT;
+    case "denied": return RUN_TERMINAL_STATES.APPROVAL_DENIED;
+  }
+}
+
 export function buildApprovalDecisionMessage(
   decisionResult: PermissionDecisionResult,
 ): string {
@@ -50,7 +61,7 @@ export function buildApprovalDecisionMessage(
     }
   }
   if (decisionResult.status === "aborted") {
-    return "Approval request aborted. LegionCode will stop this risky action path until you issue a new instruction.";
+    return "The approval was cancelled. The action did not run.";
   }
-  return "Approval denied. LegionCode will keep this risky action blocked.";
+  return approvalOutcomes.approval_denied.detail;
 }

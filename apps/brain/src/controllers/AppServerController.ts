@@ -158,7 +158,7 @@ export const AppServerController = {
         hostedProviderCredentialService = composeHostedProviderCredentials(request, env, auth.userId);
         hostedProviderPreferenceService = composeHostedProviderPreferences(request, env, auth.userId);
         hostedProviderDiscoveryService = composeHostedProviderDiscovery(request, env, auth.userId);
-        hostedWorkspaceService = composeHostedWorkspaceSelection(request, env, auth.userId);
+        hostedWorkspaceService = composeHostedWorkspaceSelection(request, env, auth.userId, Boolean(auth.session.encryptedToken));
         historyService = composeHostedConversationHistory(env, auth.userId);
         sessionMetadataService = composeHostedSessionMetadata(env, auth.userId);
         hostedSessionPullRequestService = composeHostedSessionPullRequests(request, env, auth.userId);
@@ -169,7 +169,7 @@ export const AppServerController = {
         hostedEditArtifactReadsService = composeHostedEditArtifactReads(env, auth.userId);
         inspectCheckout = composeCloudInspection(request, env, auth.userId);
         hostedCheckoutReadsService = composeHostedCheckoutReads(request, env, auth.userId);
-        hostedGitOperationsService = composeHostedGitOperations(request, env, auth.userId);
+        hostedGitOperationsService = composeHostedGitOperations(request, env, auth);
         hostedCodeArtifactReadsService = composeHostedCodeArtifactReads(env, auth.userId);
         hostedRepositoryReadService = composeHostedRepositoryReads(request, env, auth.userId);
         hostedChatMediaService = composeHostedChatMediaReads(request, env, auth.userId);
@@ -304,7 +304,8 @@ function turnAuthFailureDetails(method: string, statusCode: number) {
       retryable: statusCode >= 500 || statusCode === 408 || statusCode === 429,
     };
   }
-  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/approval" || method === "turn/userInput" || method === "turn/permissions" || method === "turn/compact" || method === "turn/interrupt") {
+  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/approval" || method === "turn/userInput" || method === "turn/interruptSubagent" ||
+      method === "turn/messageSubagent" || method === "turn/permissions" || method === "turn/compact" || method === "turn/interrupt") {
     return {
       statusCode,
       operationCode: "API_ERROR",

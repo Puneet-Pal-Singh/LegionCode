@@ -1,6 +1,7 @@
 import { LifecycleTransitionError, toPublicProtocolError } from "@repo/platform-protocol";
 import type {
   ApprovalRequestedPayload,
+  ObservedDelegation,
   ItemId,
   ProtocolError,
   Run,
@@ -9,7 +10,7 @@ import type {
   Turn,
 } from "@repo/platform-protocol";
 import type { WorkspaceManifest } from "@repo/workspace-core";
-import { ApprovalCoordinator } from "./ApprovalCoordinator.js";
+import { ApprovalCoordinator, WorkerApprovalWithdrawn } from "./ApprovalCoordinator.js";
 import { RuntimeKernelError, toProtocolError } from "./errors.js";
 import { isPlanInspectionTool } from "./ports.js";
 import type { RuntimeFolderReadScope, ToolAuthorizationPort, WorkerProtocolPort } from "./ports.js";
@@ -44,11 +45,14 @@ function failedToolResult(
 }
 
 export class ToolExecutionCoordinator {
+  private preparation?: Promise<void>;
+  private readonly children = new Map<string, { signal: AbortSignal; checkout: ObservedDelegation["delegationId"] }>();
   constructor(
     private readonly worker: WorkerProtocolPort,
     private readonly authorization: ToolAuthorizationPort,
     private readonly approvals: ApprovalCoordinator,
     private readonly lifecycle: RuntimeLifecycleCoordinator,
+    private readonly beforeDispatch?: () => Promise<void>,
   ) {}
 
   async executeFileReads(
@@ -143,13 +147,30 @@ export class ToolExecutionCoordinator {
     itemId: ItemId,
     toolCall: ToolCallItemContent,
     signal?: AbortSignal,
+    child?: { signal: AbortSignal; checkout: ObservedDelegation["delegationId"] },
   ): Promise<ToolResult> {
     const authorization = await this.authorization.authorize({
       run,
       itemId,
       toolCall,
     });
-    return this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
+    if (child) {
+      if (authorization.status !== "rejected") {
+        const approved = authorization.toolCall;
+        const sameScope = toolCall.toolName === "edit_file"
+          ? approved.input.path === toolCall.input.path
+          : toolCall.toolName === "bash" && approved.input.command === toolCall.input.command &&
+            Object.keys(approved.input).length === 1;
+        if (!sameScope || approved.toolName !== toolCall.toolName || approved.toolCallId !== toolCall.toolCallId)
+          throw new RuntimeKernelError("tool_policy_denied", "Worker scope changed during authorization");
+      }
+      this.children.set(toolCall.toolCallId, child);
+    }
+    try {
+      return await this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
+    } finally {
+      if (child) this.children.delete(toolCall.toolCallId);
+    }
   }
 
   private async executeDecision(
@@ -183,6 +204,11 @@ export class ToolExecutionCoordinator {
         signal,
       );
     } catch (error) {
+      if (error instanceof WorkerApprovalWithdrawn) {
+        const failure = toPublicProtocolError({ code: "command_cancelled", retryable: false });
+        await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
+        return failedToolResult(toolCall.toolCallId, failure);
+      }
       if (
         error instanceof RuntimeKernelError &&
         error.code === "turn_cancelled"
@@ -208,6 +234,15 @@ export class ToolExecutionCoordinator {
     }
   }
 
+  private cancelForSteering(workspace: WorkspaceManifest | RuntimeFolderReadScope, call: ToolCallItemContent) {
+    // A local wait is a host-issued receipt for an already finished child.
+    // Dropping it here loses the only claim on that result. The supervisor
+    // still checks the wait ID and attempt. New work remains fenced.
+    const collecting = "filesystemRoot" in workspace && workspace.executionLocation === "desktop_local" &&
+      call.toolName === "subagent_wait" && Object.keys(call.input).length === 0;
+    return !collecting && this.lifecycle.hasPendingThreadInputs();
+  }
+
   private async executeAuthorizedTool(
     run: Run,
     runAttemptId: RunAttemptId,
@@ -218,7 +253,7 @@ export class ToolExecutionCoordinator {
     authorization: Exclude<ToolAuthorizationResult, { status: "rejected" }>,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
-    if (this.lifecycle.hasPendingThreadInputs()) {
+    if (this.cancelForSteering(workspace, toolCall)) {
       const failure = steeringCancellation();
       await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
       return failedToolResult(toolCall.toolCallId, failure);
@@ -300,7 +335,7 @@ export class ToolExecutionCoordinator {
   ): Promise<WorkerToolApproval> {
     const requestMetadata = Object.freeze({ ...request.metadata });
     const resolution = await this.approvals.requestAndWait(
-      run, runAttemptId, turn, itemId, request, signal,
+      run, runAttemptId, turn, itemId, request, signal, false, this.children.get(toolCallId)?.signal,
     );
     return Object.freeze({
       ...resolution, runId: run.id, turnId: turn.id, runAttemptId, toolCallId, requestMetadata,
@@ -410,9 +445,22 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
   ): Promise<WorkerToolResult> {
     if (signal?.aborted) throw new RuntimeKernelError("turn_cancelled", "Turn stopped before worker dispatch");
+    const childSignal = this.children.get(toolCall.toolCallId)?.signal;
+    if (!childSignal?.aborted && this.beforeDispatch && !this.lifecycle.hasPendingThreadInputs()) {
+      // Share one preparation across concurrent reads and retain failures for this attempt.
+      await (this.preparation ??= this.beforeDispatch());
+      if (signal?.aborted || this.lifecycle.isTerminal)
+        throw new RuntimeKernelError("turn_cancelled", "Turn stopped during workspace preparation");
+    }
+    // A child stop cancels queued actions, including those awaiting approval.
+    // Once dispatched, the parent owns the operation and its receipt.
+    if (childSignal?.aborted) {
+      return { kind: "failed", disposition: "recoverable",
+        failure: toPublicProtocolError({ code: "command_cancelled", retryable: false }) };
+    }
     // A steer can arrive during approval. Pair each outstanding call with
     // a settled result, including worker retries, before asking the model again.
-    if (this.lifecycle.hasPendingThreadInputs()) {
+    if (this.cancelForSteering(workspace, toolCall)) {
       return { kind: "failed", disposition: "recoverable", failure: steeringCancellation() };
     }
     let dispatchOpen = true;
@@ -425,6 +473,8 @@ export class ToolExecutionCoordinator {
       }
       return await this.worker.executeTool({
         runId: run.id, runAttemptId, turnId: turn.id, workspace, toolCall, approval, signal,
+        workerCheckout: this.children.get(toolCall.toolCallId)?.checkout,
+        awaitCommandExit: toolCall.toolName === "bash" && this.children.has(toolCall.toolCallId),
         onOutput: (delta) => dispatchOpen
           ? liveOutput.onOutput(delta)
           : rejectedOutput("Tool output arrived after its original dispatch settled"),

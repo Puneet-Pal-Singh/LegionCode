@@ -1,12 +1,21 @@
 import { ActivityContextSchema } from "./conversation.js";
 import { z } from "zod";
-import { RunIdSchema } from "./ids.js";
+import { RunIdSchema, ThreadIdSchema, RunAttemptIdSchema } from "./ids.js";
 import { TurnIdSchema } from "./ids.js";
-import { HostedWorkspaceRepositorySchema } from "./hosted-workspaces.js";
+import { CloudDestinationSchema, HostedWorkspaceRepositorySchema } from "./hosted-workspaces.js";
 import { HarnessNextSelectionSchema } from "./harness/selection.js";
 
 // Hosted records use persisted session UUIDs, independent of local Thread IDs.
 export const HostedSessionParamsSchema = z.object({ sessionId: z.string().uuid() }).strict();
+
+// This reserved namespace can only narrow a turn to an answer without tools.
+// A local sender uses the recipient's ID and must match its local dispatch.
+export function cloudReportSender(clientMessageId: string): string | null {
+  if (!clientMessageId.startsWith("agent-report-")) return null;
+  const match = /^agent-report-(.{36})-[a-f0-9]{12}$/u.exec(clientMessageId);
+  return HostedSessionParamsSchema.shape.sessionId.parse(match?.[1]);
+}
+
 export const HostedSessionWorkspaceContextRequestSchema = HostedSessionParamsSchema.extend({
   runId: RunIdSchema.optional(),
 }).strict();
@@ -20,6 +29,7 @@ export const HostedSessionWorkspaceContextSchema = z.object({
   runBranch: z.string().min(1).nullable(),
 }).strict();
 export const HostedSessionPullRequestSchema = z.object({
+  publishedTurnId: TurnIdSchema.optional(),
   number: z.number().int().positive().safe(),
   title: z.string().min(1),
   url: z.string().url(),
@@ -71,7 +81,39 @@ export const HostedWriterSchema = z.object({
 }).strict();
 export type HostedWriter = z.infer<typeof HostedWriterSchema>;
 
+// A dispatch is a separate source action. Its turn and attempt are never
+// usable as authority to read or interrupt the hosted child's runtime.
+// The initial run is persisted on the dispatch even if admission needs recovery.
+// This reserved namespace only narrows permissions. Follow-ups have fresh IDs.
+const explorePrefix = "run_explore_";
+export function createCloudWorkerRunId(role?: "explore") {
+  const prefix = role === "explore" ? explorePrefix : "run_";
+  return RunIdSchema.parse(prefix + crypto.randomUUID().replaceAll("-", ""));
+}
+
+export function isCloudExploreRun(runId: string) {
+  return runId.startsWith(explorePrefix);
+}
+
+export const CloudDispatchSchema = z.object({
+  owner: z.string().min(1).max(128),
+  source: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("local"), id: ThreadIdSchema }).strict(),
+    z.object({ kind: z.literal("hosted"), id: z.string().uuid() }).strict(),
+  ]),
+  proposalId: z.string().min(1).max(160).optional(),
+  turnId: TurnIdSchema,
+  attemptId: RunAttemptIdSchema,
+  requestId: z.string().uuid(),
+  runId: RunIdSchema,
+  destination: CloudDestinationSchema,
+  permission: z.literal("ask_always"),
+  worker: z.number().int().min(1).max(2),
+}).strict();
+
 export const HostedSessionCreateRequestSchema = z.object({
+  dispatch: CloudDispatchSchema.optional(),
+  destination: CloudDestinationSchema.optional(),
   sessionId: z.string().uuid(),
   runId: RunIdSchema.optional(),
   workspaceId: z.string().uuid().optional(),
@@ -82,7 +124,7 @@ export const HostedSessionCreateRequestSchema = z.object({
 }).strict().superRefine((body, ctx) => {
   if (!body.writer) return;
   if (body.writer.parentSessionId.toLowerCase() === body.sessionId.toLowerCase() ||
-      !body.workspaceId || !body.repository || body.runId || body.mode !== "build")
+      !body.workspaceId || !body.repository || body.dispatch || body.runId || body.mode !== "build")
     ctx.addIssue({ code: "custom", message: "A writer needs a new build session in its parent project." });
 });
 export const HostedSessionRenameRequestSchema = HostedSessionParamsSchema.extend({
@@ -90,6 +132,7 @@ export const HostedSessionRenameRequestSchema = HostedSessionParamsSchema.extend
 }).strict();
 
 export const HostedSessionSchema = z.object({
+  dispatch: CloudDispatchSchema.optional(),
   id: z.string().uuid(),
   writer: HostedWriterSchema.optional(),
   userId: z.string().min(1),

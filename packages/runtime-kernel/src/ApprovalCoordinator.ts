@@ -10,6 +10,8 @@ import type { ApprovalWaitPort } from "./ports.js";
 import { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.js";
 import type { ApprovalResolution } from "./types.js";
 
+export class WorkerApprovalWithdrawn extends Error {}
+
 export class ApprovalCoordinator {
   private readonly pending = new Map<string, PendingApprovalResolution>();
 
@@ -26,6 +28,7 @@ export class ApprovalCoordinator {
     request: ApprovalRequestedPayload,
     signal?: AbortSignal,
     requestAlreadyCommitted = false,
+    childSignal?: AbortSignal,
   ): Promise<ApprovalResolution> {
     if (request.itemId === null || request.itemId === parentItemId) {
       throw new RuntimeKernelError(
@@ -35,6 +38,19 @@ export class ApprovalCoordinator {
     }
     const pending = this.createPending(request, signal);
     const waitController = new AbortController();
+    let withdrawn = false;
+    const withdraw = () => {
+      if (signal?.aborted || pending.settlement) return;
+      // Reserve the same canonical decision as a user response. A parent stop
+      // owns its own terminal settlement and must not race a second append.
+      withdrawn = true;
+      void this.settle(request.approvalId, pending, {
+        decision: "cancelled", decidedBy: null, reason: "Worker stopped",
+      }).then(
+        resolution => pending.resolve({ status: "decided", resolution }),
+        error => pending.resolve({ status: "failed", error }),
+      );
+    };
     const waitSignal = signal
       ? AbortSignal.any([signal, waitController.signal])
       : waitController.signal;
@@ -49,6 +65,8 @@ export class ApprovalCoordinator {
           metadata: request.metadata,
         },
       );
+      childSignal?.addEventListener("abort", withdraw, { once: true });
+      if (childSignal?.aborted) withdraw();
       const candidate = await raceApprovalResolution(
         [
           ...(this.approvals ? [this.approvals.waitForDecision({
@@ -78,6 +96,7 @@ export class ApprovalCoordinator {
         );
       }
       if (resolution.decision === "cancelled") {
+        if (withdrawn) throw new WorkerApprovalWithdrawn();
         throw new RuntimeKernelError(
           "turn_cancelled",
           `Approval ${request.approvalId} was cancelled by the user.`,
@@ -91,6 +110,7 @@ export class ApprovalCoordinator {
       }
       return resolution;
     } finally {
+      childSignal?.removeEventListener("abort", withdraw);
       waitController.abort();
       this.pending.delete(request.approvalId);
     }

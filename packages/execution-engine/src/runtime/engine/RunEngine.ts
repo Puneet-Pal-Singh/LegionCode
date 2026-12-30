@@ -89,6 +89,7 @@ import { resolveRunPermissionContext } from "./RunPermissionContextPolicy.js";
 import { PermissionGateError } from "./PermissionGateError.js";
 import { readLatestUserMessageId } from "./RunInputMessages.js";
 import {
+  approvalTerminalState,
   buildApprovalDecisionMessage,
   extractApprovalDecision,
 } from "./RunApprovalDecisionPolicy.js";
@@ -334,24 +335,17 @@ export class RunEngine implements IRunEngine {
         await this.runEventRecorder.recordApprovalResolved({
           requestId: decisionResult.request.requestId,
           decision: decisionResult.decision,
-          status:
-            decisionResult.status === "approved"
-              ? "approved"
-              : decisionResult.status === "aborted"
-                ? "aborted"
-                : "denied",
+          status: decisionResult.status,
         });
         recordLifecycleStep(
           run,
           "APPROVAL_WAIT",
           `approval decision resolved (${decisionResult.decision})`,
         );
-        const decisionMessage = finalSummaryContractEnabled
+        const terminalState = approvalTerminalState(decisionResult.status);
+        const decisionMessage = finalSummaryContractEnabled || decisionResult.status !== "approved"
           ? buildFinalSummaryFrame({
-              terminalState:
-                decisionResult.status === "approved"
-                  ? RUN_TERMINAL_STATES.APPROVAL_RESOLVED
-                  : RUN_TERMINAL_STATES.APPROVAL_DENIED,
+              terminalState,
               detail: buildApprovalDecisionMessage(decisionResult),
             })
           : buildApprovalDecisionMessage(decisionResult);
@@ -363,10 +357,7 @@ export class RunEngine implements IRunEngine {
             requestId: decisionResult.request.requestId,
             decision: decisionResult.decision,
             status: decisionResult.status,
-            terminalState:
-              decisionResult.status === "approved"
-                ? RUN_TERMINAL_STATES.APPROVAL_RESOLVED
-                : RUN_TERMINAL_STATES.APPROVAL_DENIED,
+            terminalState,
           },
         );
       }
@@ -731,23 +722,19 @@ export class RunEngine implements IRunEngine {
           );
           return createStreamResponse("");
         }
-        const denialReason =
-          gateResult.kind === "deny" ? gateResult.reason : error.message;
-        const message = finalSummaryContractEnabled
-          ? buildFinalSummaryFrame({
-              terminalState: RUN_TERMINAL_STATES.APPROVAL_DENIED,
-              detail: denialReason,
-              nextStep:
-                "If you want to proceed, allow the action in a new approval decision.",
-            })
-          : error.message;
+        const terminalState = gateResult.kind === "deny"
+          ? RUN_TERMINAL_STATES.FAILED_POLICY
+          : approvalTerminalState(gateResult.outcome);
+        const detail = gateResult.kind === "deny" ? gateResult.reason
+          : gateResult.outcome === "aborted" ? error.message : undefined;
+        const message = buildFinalSummaryFrame({ terminalState, detail });
         return this.finalizationService.completeRunWithAssistantMessage(
           run,
           createRuntimeFinalText(message),
           {
-            code: "PERMISSION_DENIED",
-            reason: denialReason,
-            terminalState: RUN_TERMINAL_STATES.APPROVAL_DENIED,
+            code: gateResult.kind === "deny" ? "PERMISSION_DENIED" : terminalState.toUpperCase(),
+            reason: error.message,
+            terminalState,
           },
         );
       }

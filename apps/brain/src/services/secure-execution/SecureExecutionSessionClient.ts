@@ -3,6 +3,7 @@ import { CLOUD_FILESYSTEM_PATH, type CloudFilesystemRequest } from "@repo/worker
 export { archivePrefix } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { NativeSandboxPhysicalBindingSchema, snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitLookupResultSchema, NativeArtifactGitPlanSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
+  CLOUD_AUTHORITY_QUERY, WORKSPACE_ONLY_PREFLIGHT_VERSION, WORKSPACE_CHECK_HEADER,
   NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
   NATIVE_CHECKOUT_SNAPSHOT_PATH, NativeCheckoutSnapshotOperationSchema, NativeCheckoutSnapshotResultSchema,
   NativeCheckoutBootstrapReceiptSchema, nativeArtifactGitAuthorizationBytes, parseNativeCheckoutReadyEvidence,
@@ -44,16 +45,33 @@ const CHECKOUT_SNAPSHOT_DIFF_MAX_BYTES = 5_000_000;
 
 /** A deployment precondition only. A positive result cannot attest a checkout
  * or authorize tools, and never returns a session or deployment identifier. */
-export async function assertSecureNativeCheckoutPreflight(env: Env): Promise<void> {
+export async function resolveSecureCloudAuthority(env: Env) {
+  return (await resolveSecureCloudCapabilities(env)).authority;
+}
+
+export async function resolveSecureCloudCapabilities(env: Env): Promise<{
+  authority: "workspace" | "signed"; workspaceChecks: boolean;
+}> {
+  if (env.NATIVE_CHECKOUT_MODE !== undefined && env.NATIVE_CHECKOUT_MODE !== "signed")
+    throw new Error("INVALID_CHECKOUT_MODE");
+  // Restrict automatic negotiation to the paired development services. Other
+  // deployments keep their explicit, server-selected checkout policy.
+  const automatic = env.NATIVE_CHECKOUT_MODE === undefined && env.ENVIRONMENT === "development";
+  if (!automatic && env.NATIVE_CHECKOUT_MODE === undefined) return { authority: "workspace", workspaceChecks: false };
   const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
   if (!secret) throw new Error("NATIVE_CHECKOUT_PREFLIGHT_UNAVAILABLE");
   const signal = AbortSignal.timeout(CHECKOUT_PREFLIGHT_TIMEOUT_MS);
   try {
-    const response = await env.SECURE_API.fetch(`http://internal${NATIVE_CHECKOUT_PREFLIGHT_PATH}`, {
+    const query = automatic ? `?${CLOUD_AUTHORITY_QUERY}=1` : "";
+    const response = await env.SECURE_API.fetch(`http://internal${NATIVE_CHECKOUT_PREFLIGHT_PATH}${query}`, {
       method: "GET", redirect: "manual", signal: signal as import("@cloudflare/workers-types").AbortSignal, headers: { "X-Internal-Runtime-Secret": secret },
     });
-    if (!signal.aborted && !response.redirected && response.status === 204 && response.body === null &&
-        response.headers.get(NATIVE_CHECKOUT_PREFLIGHT_HEADER) === NATIVE_CHECKOUT_PREFLIGHT_VERSION) return;
+    if (!signal.aborted && !response.redirected && response.status === 204 && response.body === null) {
+      const authority = response.headers.get(NATIVE_CHECKOUT_PREFLIGHT_HEADER);
+      if (authority === NATIVE_CHECKOUT_PREFLIGHT_VERSION) return { authority: "signed", workspaceChecks: false };
+      if (automatic && authority === WORKSPACE_ONLY_PREFLIGHT_VERSION)
+        return { authority: "workspace", workspaceChecks: response.headers.get(WORKSPACE_CHECK_HEADER) === "offline-v1" };
+    }
     await response.body?.cancel();
   } catch { /* The probe has no resource or session side effects. */ }
   throw new Error("NATIVE_CHECKOUT_PREFLIGHT_UNAVAILABLE");
@@ -152,6 +170,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     persistedReference?: PersistedSecureExecutionSessionReference,
     executionDomain?: ServerExecutionDomainBinding,
     private readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent,
+    private readonly requireRetirement = false,
   ) {
     this.nativeCheckoutIntent = nativeCheckoutIntent ? Object.freeze(NativeCheckoutBootstrapIntentSchema.parse(nativeCheckoutIntent)) : undefined;
     this.reference = persistedReference
@@ -946,12 +965,16 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
 
   private async releaseNow(): Promise<void> {
     const sessionPromise = this.sessionPromise;
-    if (!sessionPromise) return;
+    if (!sessionPromise) {
+      if (this.requireRetirement) throw new Error("WORKER_SESSION_UNCONFIRMED");
+      return;
+    }
 
     let session: SecureExecutionSessionHandle;
     try {
       session = await sessionPromise;
     } catch (error) {
+      if (this.requireRetirement) throw new Error("WORKER_SESSION_UNCONFIRMED");
       console.error(
         formatDiagnosticLogLine("execution/lease", "release-skipped", {
           runId: this.runId,
@@ -968,10 +991,28 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
       `http://internal/api/v1/session/${encodeURIComponent(session.sessionId)}?session=${encodeURIComponent(this.brainSessionId)}`,
       {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${session.token}` },
+        redirect: "error",
+        headers: {
+          Authorization: `Bearer ${session.token}`,
+          ...(this.requireRetirement ? { "X-Confirm-Native-Retirement": "1" } : {}),
+        },
       },
       DEFAULT_EXECUTION_TIMEOUT_MS,
     );
+    if (this.requireRetirement) {
+      const digest = session.lease.executionDomainDigest;
+      if (!digest || response.status !== 200 || response.redirected ||
+          !z.object({
+            sessionId: z.literal(session.sessionId),
+            leaseId: z.literal(session.lease.leaseId),
+            generation: z.literal(session.lease.generation),
+            sandboxId: z.literal(session.lease.sandboxId),
+            executionDomainDigest: z.literal(digest),
+            retired: z.literal(true),
+          }).strict().safeParse(await response.json()).success)
+        throw new Error("WORKER_RETIREMENT_UNCONFIRMED");
+      return;
+    }
     if (response.status === 404) {
       console.warn(
         formatDiagnosticLogLine("execution/lease", "release-missing", {

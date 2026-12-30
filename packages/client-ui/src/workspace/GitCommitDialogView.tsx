@@ -1,13 +1,6 @@
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import {
-  Check,
-  GitBranch,
-  Github,
-  Sparkles,
-  Upload,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { GitBranch, X } from "lucide-react";
+import { GitActionSplit } from "./GitActionSplit.js";
 import type { GitCommitIdentity } from "@repo/shared-types";
 
 export type CommitNextStep = "commit" | "commit-and-push" | "commit-and-pr";
@@ -22,7 +15,6 @@ export interface GitCommitStepOption {
   label: string;
   detail: string;
   enabled: boolean;
-  icon?: LucideIcon;
 }
 export interface GitCommitDialogViewProps {
   onClose: () => void;
@@ -121,7 +113,7 @@ export function GitCommitDialogView({
         <div className="flex items-start justify-between px-6 py-5">
           <div className="space-y-3">
             <h2 className="text-[1.8rem] font-semibold tracking-tight text-white">
-              Commit your changes
+              Review changes
             </h2>
             <div className="flex flex-wrap items-center gap-5 text-sm text-zinc-300">
               <div className="space-y-1">
@@ -138,7 +130,7 @@ export function GitCommitDialogView({
                   Changes
                 </div>
                 <div className="flex items-center gap-3 text-base">
-                  <span className="text-white">{totalChanges} files</span>
+                  <span className="text-white">{totalChanges} {totalChanges === 1 ? "file" : "files"}</span>
                   <span className="text-emerald-400">
                     {additions === null
                       ? "Additions unavailable"
@@ -262,60 +254,20 @@ export function GitCommitDialogView({
             />
           </div>
 
-          <div className="ui-surface-section space-y-3 p-3.5">
-            <div className="text-base font-medium text-white">Next steps</div>
-            <div className="overflow-hidden rounded-xl border border-zinc-800">
-              {stepOptions.map((option, index) => {
-                const Icon =
-                  option.icon ??
-                  {
-                    commit: Sparkles,
-                    "commit-and-push": Upload,
-                    "commit-and-pr": Github,
-                  }[option.id];
-                const isActive = nextStep === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => option.enabled && setNextStep(option.id)}
-                    disabled={controlsDisabled || !option.enabled}
-                    className={`flex w-full items-center justify-between px-3.5 py-3.5 text-left transition-colors ${
-                      index > 0 ? "border-t border-zinc-800" : ""
-                    } ${
-                      option.enabled
-                        ? "bg-transparent hover:bg-zinc-900/60"
-                        : "cursor-not-allowed bg-black/30 text-zinc-600"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <Icon
-                        size={18}
-                        className={
-                          option.enabled ? "text-zinc-300" : "text-zinc-700"
-                        }
-                      />
-                      <div>
-                        <div
-                          className={
-                            option.enabled ? "text-sm text-white" : "text-sm"
-                          }
-                        >
-                          {option.label}
-                        </div>
-                        <div className="text-xs text-zinc-500">
-                          {option.detail}
-                        </div>
-                      </div>
-                    </div>
-                    {isActive && option.enabled ? (
-                      <Check size={18} className="text-white" />
-                    ) : null}
-                  </button>
-                );
-              })}
+          {!flowSuccess && (
+            <div className="flex flex-wrap items-start gap-3">
+              <div className="w-60 max-w-full">
+                <GitActionSplit selecting selected={nextStep} locked={controlsDisabled || submittingFlow}
+                  choices={Object.fromEntries(stepOptions.map(option => [option.id, {
+                    detail: option.detail,
+                    run: option.enabled ? () => setNextStep(option.id) : undefined,
+                  }]))} />
+              </div>
+              <p className="min-w-32 flex-1 py-2 text-sm text-zinc-400">
+                {stepOptions.find(option => option.id === nextStep)?.detail}
+              </p>
             </div>
-          </div>
+          )}
 
           {requiresBranchInput ? (
             <div className="ui-surface-section space-y-3 p-3.5">

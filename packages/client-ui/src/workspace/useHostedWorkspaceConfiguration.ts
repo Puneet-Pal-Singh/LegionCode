@@ -32,6 +32,8 @@ function describeError(error: unknown, saving: boolean): EditorError {
   if (error instanceof AppServerClientError) {
     const server = error.serverError;
     const operationCode = server && "operationCode" in server ? server.operationCode : undefined;
+    if (operationCode?.startsWith("GITHUB_") && server)
+      return { message: server.message, recovery: server.retryable ? "reload" : "close" };
     if (server?.code === "unauthorized" || server?.statusCode === 401)
       return { message: "Sign in again before editing this project's settings.", recovery: "close" };
     if (server?.code === "forbidden" || server?.statusCode === 403)

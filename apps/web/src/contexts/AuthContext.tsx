@@ -17,7 +17,7 @@ interface AuthContextType {
   isLoading: boolean;
   hasVerifiedSession: boolean;
   sessionCheckError: string | null;
-  login: (reauthorize?: boolean) => void;
+  login: () => void;
   logout: () => Promise<void>;
   deleteAccount: (confirmation: "DELETE") => Promise<GitHubService.AccountDeletionResult>;
   refreshSession: () => Promise<void>;
@@ -110,11 +110,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [checkSession]);
 
-  const login = useCallback((reauthorize = false) => {
-    if (reauthorize) {
-      GitHubService.initiateGitHubReauthorization();
-      return;
-    }
+  const login = useCallback(() => {
     GitHubService.beginSignIn("github");
   }, []);
 

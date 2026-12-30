@@ -268,6 +268,28 @@ export class NativeFilesystemBridge {
     );
   }
 
+  /** Reuse a read-only helper for a bounded page of individually authorized sources.
+   * Send one path per response to keep pipe buffering independent of batch size. */
+  async readSourceBatch(paths: readonly string[], signal: AbortSignal) {
+    const batch = [...paths];
+    if (!batch.length || batch.length > 32) throw new NativeFilesystemError(1, "Invalid source batch size");
+    for (const path of batch) validateLocalFilesystemPath(path, false);
+    return this.withHelper("B", { path: batch[0]!, signal }, async (reader, stdin) => {
+      const files = new Map<string, Buffer>();
+      for (const [index, path] of batch.entries()) {
+        signal.throwIfAborted();
+        if (index) {
+          const encoded = Buffer.from(path, "utf8");
+          await send(stdin, Buffer.concat([u32(encoded.length), encoded]));
+        }
+        const file = await inspect(reader);
+        if (file.exists) files.set(path, file.bytes);
+      }
+      await send(stdin, u32(0));
+      return files;
+    });
+  }
+
   async readBytes(input: {
     readonly path: string;
     readonly signal: AbortSignal;
@@ -547,7 +569,7 @@ export class NativeFilesystemBridge {
   }
 
   private async withHelper<T>(
-    operation: "R" | "W" | "M" | "D" | "T" | "I" | "G" | "K",
+    operation: "B" | "R" | "W" | "M" | "D" | "T" | "I" | "G" | "K",
     input: { path: string; signal: AbortSignal; commonGitFence?: CommonGitFence },
     run: (reader: FrameReader, stdin: Writable) => Promise<T>,
   ): Promise<T> {

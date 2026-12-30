@@ -9,6 +9,25 @@ import {
   assertLocalAppServerRequestBudget,
 } from "@legioncode/app-server/protocol";
 
+// Pinning checks storage, runner authority and live GitHub access before a
+// conditional write. The same operation occurs at different points on each host.
+export function cloudCheckoutTimeoutMs(request: AppServerRequest): number | undefined {
+  switch (request.method) {
+    case "session/pullRequests":
+      // A pending publication can spend five seconds reconciling its receipt
+      // before the server verifies the PR with GitHub.
+      return 30_000;
+    case "workspace/configuration/read":
+      return request.params.includeEnvironments || request.params.checkRepositoryAccess ? 30_000 : undefined;
+    case "workspace/configuration/update":
+      return request.params.patch.pin ? 90_000 : undefined;
+    case "session/create":
+      return request.params.destination || request.params.dispatch ? 90_000 : undefined;
+    default:
+      return undefined;
+  }
+}
+
 export type AppServerHttpTransportOptions = {
   baseUrl: string;
   credential?: string;
@@ -88,10 +107,14 @@ export function createAppServerHttpTransport(
       // Match the hosted chat transport for direct SDK submissions. Explicit
       // caller deadlines still apply, including for slow sandbox admission.
       const submit = envelope.method === "turn/submit";
+      // Rechecking the saved artifact, creating Git objects and opening the PR are
+      // a single user-approved operation. Never retry a timed-out write automatically.
+      const publishing = envelope.method === "git/publishHostedWorkspaceDraft" ||
+        envelope.method === "git/publishHostedSavedArtifact" || envelope.method === "git/publishRecoveredHostedSavedArtifact";
       const timeout = options.timeoutMs === null || (submit && options.timeoutMs === undefined) ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, options.timeoutMs ?? (teamCommand ? 45_000 : teamRequest ? 20_000 : building ? 900_000 : agentRequest || inspecting ? 300_000 : inspection ? 20_000 : 5_000));
+      }, options.timeoutMs ?? cloudCheckoutTimeoutMs(envelope) ?? (teamCommand ? 45_000 : teamRequest ? 20_000 : building ? 900_000 : agentRequest || inspecting || publishing ? 300_000 : inspection || envelope.method === "git/hostedSavedCommitTarget" ? 20_000 : 5_000));
 
       try {
         const assertPreparedRequest = options.prepareRequest?.(envelope);
@@ -229,7 +252,8 @@ export function createAppServerHttpTransport(
 function isHostedLifecycleMethod(method: AppServerRequest["method"]): boolean {
   return method === "turn/interrupt" || method === "turn/lifecycleEvents" ||
     method === "turn/lifecycleEventChunk" || method === "turn/diff" ||
-    method === "turn/approval" || method === "turn/permissions" || method === "turn/compact";
+    method === "turn/approval" || method === "turn/interruptSubagent" ||
+    method === "turn/messageSubagent" || method === "turn/permissions" || method === "turn/compact";
 }
 
 function isThreadInputMethod(method: AppServerRequest["method"]): boolean {

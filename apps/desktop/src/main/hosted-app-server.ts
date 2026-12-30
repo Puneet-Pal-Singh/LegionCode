@@ -1,5 +1,5 @@
 import type { AppServerRequest } from "@legioncode/app-server/protocol";
-import { AppServerTransportError, createAppServerHttpTransport } from "@legioncode/sdk";
+import { AppServerTransportError, cloudCheckoutTimeoutMs, createAppServerHttpTransport } from "@legioncode/sdk";
 import {
   assertHostedHarnessScope,
   CancelHostedDraftSchema,
@@ -63,9 +63,11 @@ export class DesktopHostedAppServer {
     try {
       return await this.account.runWithScopeCheck(input.scope, async (session, assertCurrent) => {
         controller?.signal.throwIfAborted();
+        // Foreground polling waits for the previous read before scheduling another.
+        const listing = request.method === "session/list" || request.method === "workspace/list";
         const transport = createAppServerHttpTransport({
           baseUrl: BRAIN, credentials: "include",
-          timeoutMs: hostedTimeout(request.method),
+          timeoutMs: listing ? 30_000 : cloudCheckoutTimeoutMs(request) ?? hostedTimeout(request.method),
           prepareRequest: () => assertCurrent,
           signal: controller?.signal,
           acceptThreadInputConflict: true,

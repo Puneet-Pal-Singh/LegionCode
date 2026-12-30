@@ -3,12 +3,12 @@ import { SecretVault, retainSecrets, sealSecrets, resolveSecrets } from "./Cloud
 import { ActivityContextSchema, CloudFilesystemSnapshotSchema, type CloudAccess, type CloudFilesystemSnapshot } from "@repo/platform-protocol";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
-  CloudEnvironmentCatalogSchema,
+  cloudEnvironmentLimits, CloudEnvironmentCatalogSchema,
   type CloudEnvironmentCatalog,
   type CloudEnvironmentChange,
 } from "@repo/platform-protocol";
 import type { GitHubAPIClient } from "@legioncode/github-bridge";
-import { archivePrefix } from "../secure-execution/SecureExecutionSessionClient";
+import { archivePrefix, resolveSecureCloudAuthority } from "../secure-execution/SecureExecutionSessionClient";
 import { buildEnvironment } from "./CloudFilesystem";
 import type { Env } from "../../types/ai";
 
@@ -136,9 +136,12 @@ export async function changeCloudEnvironment(
       if (String(authorized.id) !== repo.id || authorized.owner.login !== repo.owner || authorized.name !== repo.name)
         throw conflict("A selected GitHub repository changed. Select it again.");
     }
+    const metadata = { ...object.customMetadata };
+    delete metadata.setupEnvironmentId;
+    delete metadata.setupSkill;
     if ((await bucket.head(key))?.etag !== etag || !await bucket.head(archivePrefix(userId) + next.id + ".tar.zst") ||
         !await bucket.put(chat, JSON.stringify(next), { onlyIf: { etagMatches: object.etag },
-          customMetadata: { environmentId: existing.id, name: encodeURIComponent(existing.published.name) } })) throw conflict();
+          customMetadata: { ...metadata, revision: catalog.revision ?? "", environmentId: existing.id, name: encodeURIComponent(existing.published.name) } })) throw conflict();
     return catalog;
   }
   if (change.action === "select") {
@@ -154,7 +157,8 @@ export async function changeCloudEnvironment(
   } else {
     const draft = change.action === "save" ? change.draft : existing?.draft;
     if (!draft) throw conflict();
-    if (!existing && entries.length >= 16) throw conflict("You can save up to 16 Cloud environments.");
+    if (!existing && entries.length >= cloudEnvironmentLimits.environments)
+      throw conflict("You can save up to " + cloudEnvironmentLimits.environments + " Cloud environments.");
     if (entries.some(entry => entry !== existing &&
       [entry.draft.name, entry.published?.name].some(name => name?.toLowerCase() === draft.name.toLowerCase()))) {
       throw conflict("Choose a different environment name.");
@@ -177,11 +181,19 @@ export async function changeCloudEnvironment(
     if (existing) {
       if (change.action === "setup") {
         if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before setup.");
+        const authority = await resolveSecureCloudAuthority(env).catch(() => {
+          throw conflict("Cloud checkout authorization is unavailable. Retry setup later.");
+        });
+        if (change.automatic && existing.published) throw conflict("Automatic setup requires an unpublished environment.");
         // Pin a clean checkout for this setup chat alone. Never run a proposed installer here.
         const snapshot = await buildEnvironment(env, userId, { name: draft.name, repositories: draft.repositories, installScript: "", startInstructions: "" }, branch);
         const sameRevision = (await bucket.head(key))?.etag === etag;
         const written = sameRevision && await bucket.put(chatSnapshotKey(userId, change.sessionId), JSON.stringify(snapshot),
-          { onlyIf: { etagDoesNotMatch: "*" }, customMetadata: { setupEnvironmentId: existing.id, name: encodeURIComponent(draft.name) } });
+          { onlyIf: { etagDoesNotMatch: "*" }, customMetadata: {
+            setupSkill: change.automatic ? "automatic" : "review",
+            authority, setupEnvironmentId: existing.id, name: encodeURIComponent(draft.name), branch: encodeURIComponent(branch),
+            revision: catalog.revision ?? "", repositoryId: primaryId, commit: snapshot.repositories[0]!.commit, tree: snapshot.repositories[0]!.tree,
+          } });
         if (!written) {
           await bucket.delete(archivePrefix(userId) + snapshot.id + ".tar.zst");
           throw conflict("The draft changed or that chat already has a checkout. Reload to create a new setup chat.");
@@ -191,7 +203,11 @@ export async function changeCloudEnvironment(
       if (change.action === "build") {
         if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before building.");
         if (draft.access?.ssh && !env.CLOUD_SSH_GATEWAY) throw conflict("SSH requires a configured gateway. Disable SSH before building on this host.");
-        const snapshot = await buildEnvironment(env, userId, draft, branch);
+        if (change.verifiedStartInstructions !== undefined && (!change.expectedRevisions || existing.published))
+          throw conflict("Start instructions require a pinned setup draft.");
+        const snapshot = await buildEnvironment(env, userId, draft, branch, change.expectedRevisions);
+        // Only attach startup guidance once the installer and fresh restore succeeded.
+        if (change.verifiedStartInstructions !== undefined) draft.startInstructions = change.verifiedStartInstructions;
         candidate = archivePrefix(userId) + snapshot.id + ".tar.zst";
         existing.prepared = { ...snapshot, access: draft.access, startInstructions: draft.startInstructions };
       } else if (change.action === "publish") {

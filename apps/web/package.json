@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 5174 --strictPort",
-    "build": "tsc -b && vite build",
-    "build:deploy": "tsc -b && LEGIONCODE_REQUIRE_DEPLOY_ENDPOINTS=true vite build",
+    "build": "vite build && tsc -b",
+    "build:deploy": "LEGIONCODE_REQUIRE_DEPLOY_ENDPOINTS=true vite build && tsc -b",
     "deploy:pages": "pnpm run deploy:production",
     "deploy:dev": "node ../../scripts/gates/check-cloudflare-dev-isolation.mjs && pnpm run build:deploy && wrangler pages deploy dist --project-name legioncode-web-dev --branch dev",
     "deploy:production": "pnpm run build:deploy && wrangler pages deploy dist --project-name legioncode-web --branch main",

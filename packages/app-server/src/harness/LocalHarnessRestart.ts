@@ -1,5 +1,5 @@
 import type { LocalPersistence } from "@repo/event-store/local";
-import type { EventCursor } from "@repo/platform-protocol";
+import { usesHarnessBinding, type EventCursor } from "@repo/platform-protocol";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 
 export async function* localAdmissions(persistence: LocalPersistence) {
@@ -19,7 +19,7 @@ export async function* localAdmissions(persistence: LocalPersistence) {
  */
 export async function reconcileLocalHarnessRestart(persistence: LocalPersistence): Promise<void> {
   for await (const admission of localAdmissions(persistence)) {
-    if (admission.run.harnessSelection?.selection == null) continue;
+    if (!usesHarnessBinding(admission.run.harnessSelection?.selection)) continue;
     const binding = await persistence.harnessBindings.read({
       userId: admission.run.userId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
     });

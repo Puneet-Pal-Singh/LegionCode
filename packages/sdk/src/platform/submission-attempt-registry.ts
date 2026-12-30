@@ -8,6 +8,7 @@ export type SubmissionOutcome =
   | {
       status: "cancelled";
       admission: "not-dispatched" | "credential-rejected" | "unconfirmed" | "accepted";
+      stopUnconfirmed?: boolean;
       scope?: ConversationScope;
     }
   | { status: "inactive"; scope?: ConversationScope };
@@ -106,9 +107,9 @@ export function acquireSubmissionAttempt(input: {
     !record ||
     record.intentFingerprint !== input.intentFingerprint
   ) {
-    let clientMessageId = input.clientMessageId ?? createClientMessageId();
-    let key = `${input.sessionId}\u0000${clientMessageId}`;
-    let existing = records.get(key);
+    const clientMessageId = input.clientMessageId ?? createClientMessageId();
+    const key = `${input.sessionId}\u0000${clientMessageId}`;
+    const existing = records.get(key);
     if (
       existing &&
       input.intentKey.startsWith("explicit:") &&
@@ -117,9 +118,9 @@ export function acquireSubmissionAttempt(input: {
       return { attempt: null, reused: true, previousOutcome: existing.outcome! };
     }
     if (existing && existing.intentFingerprint !== input.intentFingerprint) {
-      clientMessageId = createClientMessageId();
-      key = `${input.sessionId}\u0000${clientMessageId}`;
-      existing = undefined;
+      // A changed model or branch cannot convert an ambiguous retry into
+      // another send behind the caller's back.
+      return null;
     }
     if (
       existing?.outcome?.status === "accepted"
@@ -240,6 +241,9 @@ export function finishSubmissionAttempt(
     return;
   }
   if (terminal) {
+    // The retry key contains the original fingerprint, including prompt
+    // text. Remove it before scrubbing the settled record.
+    retryByIntent.delete(retryKeyFor(attempt.sessionId, attempt.intentKey, attempt.intentFingerprint));
     record.wireBody = null;
     attempt.wireBody = null;
     record.attempt = null;
@@ -250,9 +254,6 @@ export function finishSubmissionAttempt(
   // A new composer or revision intent after a settled outcome gets a fresh ID.
   // Explicit queue IDs remain tombstoned so a keyed remount cannot submit them
   // twice. A known pre-dispatch cancellation can be explicitly submitted again.
-  if (terminal) {
-    retryByIntent.delete(retryKeyFor(attempt.sessionId, attempt.intentKey, attempt.intentFingerprint));
-  }
   pruneSettledRecords();
 }
 

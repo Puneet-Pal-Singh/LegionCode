@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Message } from "@ai-sdk/react";
 import type { ProductMode, RunMode } from "@repo/shared-types";
 import type { PlatformHttpTransportOptions } from "@legioncode/sdk";
@@ -92,6 +92,7 @@ export function useChat(
   const {
     prepareHostedMutation,
     optimisticUserMessage,
+    pendingReceiptId,
     optimisticUserMessageId,
     input,
     handleInputChange,
@@ -123,6 +124,7 @@ export function useChat(
     onRunIdChange,
     workspaceContext,
     turnSignal,
+    verifiedMessages,
   );
 
   const messages = useMemo(() => {
@@ -159,6 +161,11 @@ export function useChat(
     isSessionPersistenceReady,
     activeTurnProjection.projection?.inputSequence,
   );
+  // A lost HTTP response need not result in a new lifecycle event. Re-read
+  // saved messages once even if the current projection did not change.
+  useEffect(() => {
+    if (pendingReceiptId) retryHydration();
+  }, [pendingReceiptId, retryHydration]);
   const reviseTurnAfterAcceptance = useCallback(
     async (turnId: string, content: string) => {
       const accepted = await reviseTurn(turnId, content);

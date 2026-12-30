@@ -46,8 +46,9 @@ export class RuntimeKernelError extends Error {
     message: string,
     readonly causeError?: unknown,
     readonly providerProgress?: ProviderProgress,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "RuntimeKernelError";
   }
 }
@@ -78,6 +79,7 @@ export function toProtocolError(error: unknown): ProtocolError {
       }
       return toPublicProtocolError({
         code: mapProtocolErrorCode(code as RuntimeKernelErrorCode),
+        details: code === "approval_denied" || code === "approval_timed_out" ? { reason: code } : undefined,
         retryable: isRetryable(code as RuntimeKernelErrorCode),
       });
     }

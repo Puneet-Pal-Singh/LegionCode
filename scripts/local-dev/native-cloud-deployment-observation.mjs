@@ -1,5 +1,9 @@
 import { NATIVE_DEV_OCI_REPOSITORY } from "./native-oci-publisher.mjs";
 
+export const nativeDevRequiredSecrets = Object.freeze([
+  "INTERNAL_RUNTIME_EVENT_SECRET", "NATIVE_PLACEMENT_READ_TOKEN",
+]);
+
 const WORKER_NAME = "legioncode-api-dev";
 const APPLICATION_NAME = NATIVE_DEV_OCI_REPOSITORY;
 const ARTIFACT_BUCKET = "legioncode-artifacts-dev";
@@ -34,16 +38,15 @@ export async function observeNativeDevDeployment(input, fetchImpl = fetch) {
 
     const deployment = readLatestDeployment(await get(deploymentPath), workerVersionId);
     const worker = readReleaseBindings(await get(workerPath + "/versions/" + workerVersionId), {
-      workerVersionId, accountId, applicationId,
+      workerVersionId, accountId, applicationId, imageReference,
     });
-    const expected = { accountId, applicationId, namespaceId: worker.namespaceId, imageReference };
+    const expected = { accountId, applicationId, namespaceId: worker.namespaceId };
     const application = readNativeApplication(await get(applicationPath), expected);
 
     const latestApplication = readNativeApplication(await get(applicationPath), expected);
     const latestDeployment = readLatestDeployment(await get(deploymentPath), workerVersionId);
     if (latestDeployment.id !== deployment.id || latestDeployment.createdOn !== deployment.createdOn ||
-        latestApplication.version !== application.version || latestApplication.updatedAt !== application.updatedAt ||
-        latestApplication.rolloutId !== application.rolloutId) throw unavailable();
+        latestApplication.updatedAt !== application.updatedAt) throw unavailable();
     signal.throwIfAborted();
 
     return Object.freeze({
@@ -51,7 +54,7 @@ export async function observeNativeDevDeployment(input, fetchImpl = fetch) {
       applicationId: latestApplication.id,
       namespaceId: worker.namespaceId,
       workerVersionId: worker.versionId,
-      imageReference: latestApplication.imageReference,
+      imageReference: worker.imageReference,
       receiptPublicKey: worker.receiptPublicKey,
     });
   } catch {
@@ -70,7 +73,7 @@ function readLatestDeployment(result, workerVersionId) {
   return { id: deployment.id, createdOn: deployment.created_on };
 }
 
-function readReleaseBindings(result, { workerVersionId, accountId, applicationId }) {
+function readReleaseBindings(result, { workerVersionId, accountId, applicationId, imageReference }) {
   const bindings = result.resources?.bindings;
   if (result.id !== workerVersionId || !Array.isArray(bindings) || !bindings.every(isRecord)) throw unavailable();
   const nativeBindings = bindings.filter(binding => binding.name === NATIVE_BINDING ||
@@ -81,6 +84,8 @@ function readReleaseBindings(result, { workerVersionId, accountId, applicationId
       (binding.script_name !== undefined && binding.script_name !== WORKER_NAME) ||
       !matches(binding.namespace_id, accountOrNamespace)) throw unavailable();
   requireBinding(bindings, "CF_VERSION_METADATA", "version_metadata");
+  // Check the exact version being signed, including inherited bindings.
+  for (const name of nativeDevRequiredSecrets) requireBinding(bindings, name, "secret_text");
   const artifacts = requireBinding(bindings, "ARTIFACTS", "r2_bucket");
   const placementAccount = requireBinding(bindings, "NATIVE_PLACEMENT_ACCOUNT_ID", "plain_text");
   const placementApplication = requireBinding(bindings, "NATIVE_PLACEMENT_APPLICATION_ID", "plain_text");
@@ -88,7 +93,20 @@ function readReleaseBindings(result, { workerVersionId, accountId, applicationId
   if (artifacts.bucket_name !== ARTIFACT_BUCKET ||
       artifacts.jurisdiction !== undefined || placementAccount.text !== accountId ||
       placementApplication.text !== applicationId || !matches(key.text, ed25519PublicKey)) throw unavailable();
-  return { versionId: result.id, namespaceId: binding.namespace_id, receiptPublicKey: key.text };
+  // Durable Object scheduling pins the image on the immutable Worker version.
+  // The application owns the namespace, while start() selects the live profile.
+  const containers = result.resources.script_runtime?.containers;
+  if (!Array.isArray(containers) || !containers.every(isRecord)) throw unavailable();
+  const candidates = containers.filter(entry => entry.name === APPLICATION_NAME ||
+    entry.class_name === NATIVE_BINDING);
+  const [native] = candidates;
+  if (candidates.length !== 1 || native.class_name !== NATIVE_BINDING || native.name !== APPLICATION_NAME ||
+      Object.keys(native).length !== 3 || !isRecord(native.images) || Object.keys(native.images).length !== 1 ||
+      native.images.sandbox !== imageReference) throw unavailable();
+  return {
+    versionId: result.id, namespaceId: binding.namespace_id,
+    receiptPublicKey: key.text, imageReference: native.images.sandbox,
+  };
 }
 
 function requireBinding(bindings, name, type) {
@@ -102,36 +120,9 @@ function readNativeApplication(result, expected) {
   if (result.id !== expected.applicationId || result.account_id !== expected.accountId ||
       result.name !== APPLICATION_NAME || result.scheduling_policy !== "durable_object" ||
       result.durable_objects?.namespace_id !== expected.namespaceId ||
-      !isRecord(configuration) || configuration.image !== expected.imageReference ||
-      configuration.command !== undefined || configuration.entrypoint !== undefined ||
-      !hasUnmodifiedStartup(configuration) ||
-      !hasBasicProfile(configuration) || !Number.isSafeInteger(result.version) || result.version < 0 ||
-      !isTimestamp(result.updated_at) ||
-      (result.active_rollout_id !== undefined && !matches(result.active_rollout_id, applicationIdentifier)))
-    throw unavailable();
-  return {
-    id: result.id,
-    accountId: result.account_id,
-    imageReference: configuration.image,
-    version: result.version,
-    updatedAt: result.updated_at,
-    rolloutId: result.active_rollout_id,
-  };
-}
-
-function hasUnmodifiedStartup({ environment_variables, authorized_keys, wrangler_ssh }) {
-  const unsetOrEmpty = (value) => value === undefined || (Array.isArray(value) && value.length === 0);
-  return unsetOrEmpty(environment_variables) && unsetOrEmpty(authorized_keys) &&
-    (wrangler_ssh === undefined || (isRecord(wrangler_ssh) && wrangler_ssh.enabled === false));
-}
-
-function hasBasicProfile({ instance_type: type, vcpu, memory_mib: memory, disk }) {
-  if (type === "basic") {
-    return (vcpu === undefined || vcpu === 0.25) && (memory === undefined || memory === 1024) &&
-      (disk === undefined || disk?.size_mb === 4000);
-  }
-  // The pinned Wrangler recognizes the same exact numeric basic profile.
-  return type === undefined && vcpu === 0.25 && memory === 1024 && disk?.size_mb === 4000;
+      result.id !== expected.namespaceId || !isRecord(configuration) || Object.keys(configuration).length !== 0 ||
+      !isTimestamp(result.updated_at) || result.active_rollout_id !== undefined) throw unavailable();
+  return { id: result.id, accountId: result.account_id, updatedAt: result.updated_at };
 }
 
 async function readCloudflareResult(resource, authorization, signal, fetchImpl) {

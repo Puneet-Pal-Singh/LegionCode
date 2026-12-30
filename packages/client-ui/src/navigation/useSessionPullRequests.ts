@@ -121,6 +121,8 @@ export function useSessionPullRequests(
     if (!accountScope.accountId || currentAccount.current !== accountScope) return;
     const next = { scope: accountScope, sessionId };
     if (refresh && sessionId) {
+      // A cached absence cannot authorize showing Create PR during a new lookup.
+      if (cacheRef.current.delete(sessionId)) setCacheRevision(revision => revision + 1);
       refreshRequest.current = next;
       setPriority(next);
       return;

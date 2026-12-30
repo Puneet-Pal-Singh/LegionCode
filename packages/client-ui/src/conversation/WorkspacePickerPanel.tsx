@@ -66,7 +66,7 @@ export function WorkspacePickerPanel({
 
   return (
     <div ref={panelRef} id={id} role="dialog" aria-label={title} style={style}
-      className={cn("ui-surface-popover fixed z-[80] flex w-80 flex-col overflow-y-auto rounded-xl p-1.5", className)}
+      className={cn("ui-surface-popover fixed z-[80] flex w-80 flex-col overflow-y-auto p-1.5", className)}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === "Enter" && event.target === search.current) {

@@ -1,7 +1,11 @@
-import { useState } from "react";
+import { createContext, useContext, useState } from "react";
 import { ChevronRight, Hand, MessageCircle } from "lucide-react";
 import type { WorkflowItem, WorkflowRequest } from "@legioncode/sdk";
+import { ChatToolRow, CreatedChats } from "./ChatToolRow.js";
 import { cn } from "../../classnames.js";
+
+// A local parent may settle before its child's final replay page arrives.
+export const WorkflowRequestsActive = createContext(true);
 
 const REQUEST_STATE_LABELS = {
   approved: "Accepted",
@@ -21,10 +25,13 @@ export function WorkflowRequestRow({
   className: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const active = useContext(WorkflowRequestsActive);
   const approval = item.kind === "approval_request";
   const Icon = approval ? Hand : MessageCircle;
   const request = item.request;
   const count = request?.questions.length;
+  if (request?.form?.chatExchange) return <ChatToolRow item={item} className={className} />;
+  if (request?.form?.cloudAssignments) return <CreatedChats request={request} className={className} />;
   const label = approval
     ? request && request.state !== "pending" ? REQUEST_STATE_LABELS[request.state] + " permission request" : "Requested permission"
     : count
@@ -67,7 +74,7 @@ export function WorkflowRequestRow({
           {request && !answered && request.answers.length === 0 ? (
             <p className="text-zinc-500">
               {request.state === "pending"
-                ? approval
+                ? !active ? "Last reported as pending" : approval
                   ? "Awaiting approval"
                   : "Waiting for your answer"
                 : REQUEST_STATE_LABELS[request.state]}

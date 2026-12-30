@@ -31,6 +31,7 @@ export async function listRepositories(
     query.type ?? "all",
     query.sort ?? "updated",
     query.perPage ?? 30,
+    query.page,
   );
   return RepositoryListResponseSchema.parse({ repositories });
 }

@@ -1,13 +1,12 @@
 import { ApprovalDock } from "@legioncode/client-ui";
 import { projectApprovalPresentation, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
-import type { TurnAdmission } from "@repo/platform-protocol";
 import type { ApprovalDecisionKind } from "@repo/shared-types";
 import { useState } from "react";
-import { useDesktopApprovalDecision } from "./useDesktopApprovalDecision";
+import { useDesktopApprovalDecision, type ApprovalTarget } from "./useDesktopApprovalDecision";
 
 interface Props {
   client: AppServerClient;
-  admission: TurnAdmission;
+  admission: ApprovalTarget;
   projection: LifecycleProjection;
   canStop: boolean;
   onStop: () => Promise<void>;

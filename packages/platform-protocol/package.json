@@ -6,6 +6,10 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
+    "./bundle-skills": "./bundle-skills.mjs",
+    "./app-skills": "./src/skills/app/index.ts",
+    "./skills": "./src/skills/index.ts",
+    "./cloud-skills": "./src/skills/cloud/index.ts",
     ".": "./src/index.ts",
     "./capabilities": "./src/capabilities.ts",
     "./artifacts": "./src/artifacts.ts",
@@ -24,12 +28,14 @@
     "./private/runtime-credential-reference": "./src/private/runtime-credential-reference.ts"
   },
   "scripts": {
-    "build": "tsc",
+    "postinstall": "node bundle-skills.mjs",
+    "build": "node bundle-skills.mjs && tsc",
     "lint": "eslint .",
-    "check-types": "tsc --noEmit",
+    "check-types": "node bundle-skills.mjs && tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "yaml": "2.9.0",
     "zod": "^3.25.0"
   },
   "devDependencies": {

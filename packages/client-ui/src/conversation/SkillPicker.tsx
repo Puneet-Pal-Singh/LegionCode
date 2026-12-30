@@ -1,5 +1,7 @@
+import { useAppAccount } from "../account/AccountProvider.js";
+import { cloudSkills, listPersonalSkills, personalReference } from "@legioncode/sdk/cloud-skills";
 import { ComposerSuggestions } from "./ComposerSuggestions.js";
-import { useEffect, useId, useState, type RefObject, type KeyboardEvent } from "react";
+import { useCallback, useRef, useEffect, useId, useState, type RefObject, type KeyboardEvent } from "react";
 import { Blocks, BookOpen, Globe, Folder, Settings, User, type LucideIcon } from "lucide-react";
 import {
   completionNamespace, completionRows, findCompletion, replaceCompletion,
@@ -33,9 +35,11 @@ function useCatalog<T>(load: (() => Promise<CatalogItems<T>>) | undefined, sessi
   };
 }
 
+const hosted = cloudSkills.filter(skill => skill.userInvocable);
+
 function badgeIcon(badge: string): LucideIcon {
   if (badge === "WebMCP") return Globe;
-  if (badge === "MCP") return Blocks;
+  if (badge === "MCP" || badge === "Plugin") return Blocks;
   if (badge === "App Skill") return Blocks;
   if (badge === "System Skill") return Settings;
   if (badge === "Repo Skill") return Folder;
@@ -44,7 +48,7 @@ function badgeIcon(badge: string): LucideIcon {
 }
 
 export function useSkillPicker(
-  { loadSkills, loadMcpTools, onAttachMcpTool, composerCommands = [] }: ComposerSources,
+  { cloudSkillsEnabled, loadSkills, loadMcpTools, onAttachMcpTool, composerCommands = [] }: ComposerSources,
   anchor: RefObject<HTMLElement | null>, session: string, input: string, caret: number, focused: boolean,
   insert: (value: string, position: number) => void,
 ) {
@@ -53,19 +57,30 @@ export function useSkillPicker(
   const [navigation, navigate] = useState({ key: "", row: "" });
   const token = focused ? findCompletion(input, caret) : undefined;
   const key = token ? JSON.stringify([session, token]) : "";
-  const needsWorkspace = !loadSkills && composerCommands.some(command => command.name === "skills" || command.name === "mcp");
+  const needsWorkspace = !cloudSkillsEnabled && !loadSkills && composerCommands.some(command => command.name === "skills" || command.name === "mcp");
   const open = Boolean(key && key !== dismissed &&
-    (loadSkills || needsWorkspace || loadMcpTools || (token?.slash && composerCommands.length)));
+    (cloudSkillsEnabled || loadSkills || needsWorkspace || loadMcpTools || (token?.slash && composerCommands.length)));
 
   if (key !== dismissed && dismissed) dismiss("");
   if (key !== navigation.key && navigation.key) navigate({ key: "", row: "" });
 
   const namespace = token && completionNamespace(token);
   const skills = useCatalog(open && namespace !== "mcp" ? loadSkills : undefined, session);
+  const account = useAppAccount();
+  const active = useRef(account);
+  active.current = account;
+  const loadPersonal = useCallback(async () => {
+    const client = active.current!.cloudClient();
+    return (await listPersonalSkills(client)).map(skill => ({
+      ...skill, reference: personalReference(skill.name), source: "Account", scope: "personal",
+    }));
+  }, []);
+  const personal = useCatalog(open && namespace !== "mcp" && account && !account.offline && (cloudSkillsEnabled || loadSkills)
+    ? loadPersonal : undefined, JSON.stringify([session, account?.user.id]));
   const tools = useCatalog(open && namespace !== "skill" ? loadMcpTools : undefined, session);
   const rows = open && token
-    ? completionRows(token, composerCommands, skills.items, tools.items, onAttachMcpTool) : [];
-  const loading = skills.loading || tools.loading;
+    ? completionRows(token, composerCommands, [...personal.items, ...(cloudSkillsEnabled ? hosted : []), ...skills.items], tools.items, onAttachMcpTool) : [];
+  const loading = personal.loading || skills.loading || tools.loading;
   const index = navigation.key === key ? Math.max(0, rows.findIndex(row => row.id === navigation.row)) : 0;
   const activeId = rows[index] ? id + "-" + index : undefined;
   function select(row: Completion) {
@@ -100,7 +115,7 @@ export function useSkillPicker(
 
   const showWorkspaceHint = needsWorkspace && !rows.length && (!token?.slash || namespace === "skill");
   const showMcpHint = namespace === "mcp" && !rows.length && composerCommands.some(command => command.name === "mcp");
-  const unavailable = [skills.failed && "Skills", tools.failed && "MCP tools"].filter(Boolean).join(" and ");
+  const unavailable = [personal.failed && "Personal skills", skills.failed && "Skills", tools.failed && "MCP tools"].filter(Boolean).join(" and ");
   const warning = [unavailable && unavailable + " unavailable.", tools.warning].filter(Boolean).join(" ");
   return {
     handle, activeId, listId: open ? id : undefined,
@@ -119,7 +134,7 @@ export function useSkillPicker(
                 </bdi>
                 <span className="min-w-0 flex-1 truncate text-zinc-400">{row.description}</span>
                 {row.badge !== "Command" && <span className="lc-composer-suggestion-badge" aria-label={row.badge}>
-                  <Icon aria-hidden size={12} /><span>{token?.slash ? row.badge.replace(/ Skill$/, "") : row.badge}</span>
+                  <Icon aria-hidden size={12} /><span>{row.pluginTitle ? "From " + row.pluginTitle : token?.slash ? row.badge.replace(/ Skill$/, "") : row.badge}</span>
                 </span>}
               </button>
             );

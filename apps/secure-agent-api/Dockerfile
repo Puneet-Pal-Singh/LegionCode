@@ -99,6 +99,7 @@ RUN --mount=from=node-runtime,source=/usr/local,target=/node-runtime \
 # the runtime capability manifest.
 COPY container-tools/package.json container-tools/package-lock.json /opt/legioncode/container-tools/
 RUN npm ci --prefix /opt/legioncode/container-tools --omit=dev --no-audit --no-fund \
+    && ln -s /opt/legioncode/container-tools/node_modules/.bin/pnpm /usr/local/bin/pnpm \
     && ln -s /opt/legioncode/container-tools/node_modules/.bin/tsx /usr/local/bin/tsx \
     && ln -s /opt/legioncode/container-tools/node_modules/.bin/tsc /usr/local/bin/tsc \
     && ln -s /opt/legioncode/container-tools/node_modules/.bin/prettier /usr/local/bin/prettier \
@@ -151,6 +152,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && groupadd --gid 65531 viewer \
     && useradd --create-home --shell /bin/bash --uid 65531 --gid 65531 viewer
 # Keep changes to the workspace tools independent of the compiler and desktop layers.
+# The native namespace mounts container-tools read-only. Keep the review helper
+# there as well as in the legacy preview image path.
+COPY container-tools/inspect-changes.py /opt/legioncode/container-tools/inspect-changes.py
 COPY container-tools/checkout-files.py container-tools/cloud-filesystem.py container-tools/inspect-changes.py container-tools/cloud-desktop.py /opt/legioncode/
 # Local Wrangler routing only. No public preview/exposePort is used for control.
 EXPOSE 3101

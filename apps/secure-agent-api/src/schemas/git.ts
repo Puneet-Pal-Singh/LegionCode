@@ -48,7 +48,7 @@ export const GitTools: ToolDefinition[] = [
   {
     name: "git_commit",
     description:
-      "Stage explicit files and commit them with a descriptive message.",
+      "Commit only the selected staged changes. Review git_diff with staged=true first. Unstaged edits stay in the worktree.",
     parameters: {
       type: "object",
       properties: {
