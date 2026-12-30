@@ -10,6 +10,7 @@ import { chatAccess, chatForm } from "../tools/ChatExchange.js";
 import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
+  MAX_DIRECT_WORKERS,
   toPublicProtocolError,
   ItemIdSchema,
   ToolCallBatchIdSchema,
@@ -407,7 +408,7 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.localAssignments.length && this.options.childResultInference?.control) {
       tools.list_agents = agentControls.list_agents;
       if (this.localWaits.length) tools.send_message = agentControls.send_message;
-      if (this.options.childResultInference.followup && !this.localWaits.length && this.localFollowups < 3 &&
+      if (this.options.childResultInference.followup && !this.localWaits.length && this.localFollowups < MAX_DIRECT_WORKERS &&
           this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(2)) {
         tools.followup_task = {
           ...agentControls.followup_task,
@@ -421,7 +422,7 @@ export class KernelAgenticProvider implements ProviderPort {
       description: "Collect the next local result in arrival order. Continue independent work before waiting.",
       parameters: agentControls.list_agents.parameters,
     };
-    if (this.localAssignments.length >= 3 || !this.execution.canRequestModel(this.spent + 2) ||
+    if (this.localAssignments.length >= MAX_DIRECT_WORKERS || !this.execution.canRequestModel(this.spent + 2) ||
         !this.execution.hasToolCapacity(this.localWaits.length + 2)) delete tools.subagent_spawn;
     // Keep equivalent selections byte-stable across discovery order changes.
     return Object.fromEntries(Object.keys(tools).sort().map(key => [key, tools[key]!]));
@@ -905,7 +906,7 @@ export class KernelAgenticProvider implements ProviderPort {
           throw new RuntimeKernelError("invalid_tool_input", "Invalid or unavailable subagent batch.");
         }
         await this.checkCost();
-        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, with at most three distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly.";
+        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, within the offered limits, with distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly.";
         continue;
       }
       if (schedule && assignments.length) {

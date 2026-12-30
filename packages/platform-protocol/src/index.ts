@@ -1,4 +1,4 @@
-export { WorkerShellCommandSchema, LOCAL_SUBAGENT_ROLES, isSubagentSource, LocalSubagentAssignmentSchema, type LocalSubagentAssignment, type LocalSubagentRole } from "./local-subagents.js";
+export { MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, WorkerShellCommandSchema, LOCAL_SUBAGENT_ROLES, isSubagentSource, LocalSubagentAssignmentSchema, type LocalSubagentAssignment, type LocalSubagentRole } from "./local-subagents.js";
 export * from "./cloud-inspector.js";
 export {
   MAX_WEB_SEARCH_RESULTS,

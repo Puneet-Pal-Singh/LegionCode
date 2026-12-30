@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+export const MAX_DIRECT_WORKERS = 4;
+export const MAX_NESTED_WORKERS = 2;
+
 export const LOCAL_SUBAGENT_ROLES = {
   worker: { name: "Worker", description: "Implement exact edits in assigned files" },
   explore: { name: "Explorer", description: "Trace code and find evidence" },
@@ -22,7 +25,7 @@ export const WorkerBudgetSchema = z.object({
   max_steps: z.number().int().min(1).max(32).optional(),
   max_tools: z.number().int().min(0).max(48).optional(),
   max_output_tokens: z.number().int().min(256).max(65536).optional(),
-  max_delegations: z.number().int().min(0).max(2).optional(),
+  max_delegations: z.number().int().min(0).max(MAX_NESTED_WORKERS).optional(),
 }).strict();
 
 export const WorkerShellCommandSchema = z.object({

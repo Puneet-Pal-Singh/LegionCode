@@ -4,7 +4,7 @@ import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/Worker
 import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
 import { randomUUID } from "node:crypto";
 import {
-  createThreadId, DelegationIdSchema, WorkerShellCommandSchema, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
+  createThreadId, DelegationIdSchema, WorkerShellCommandSchema, MAX_DIRECT_WORKERS, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
   ThreadSchema, ToolCallIdSchema, type LocalSubagentAssignment, type ToolCallId, type LocalTurnConfiguration,
   type JsonRecord, type ObservedDelegation, type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
@@ -95,10 +95,10 @@ export function createSubagentSupervisor(options: Options) {
       assigned?: readonly Worker["channel"]["editor"][]) {
     assertActive();
     const agentId = resume && lookup(resume);
-    if (resume && (!agentId || assignments.length !== 1 || continuations.size >= 3))
+    if (resume && (!agentId || assignments.length !== 1 || continuations.size >= MAX_DIRECT_WORKERS))
       throw new Error("Invalid continuation.");
-    if (!assignments.length || (!resume && calls.size - continuations.size + assignments.length > 3))
-      throw new Error("Only three workers are supported per turn.");
+    if (!assignments.length || (!resume && calls.size - continuations.size + assignments.length > MAX_DIRECT_WORKERS))
+      throw new Error("Direct worker limit reached for this turn.");
     return assignments.map(({ id, args }, index) => {
       const callId = ToolCallIdSchema.parse(id);
       if (calls.has(callId)) throw new Error("Duplicate assignment.");

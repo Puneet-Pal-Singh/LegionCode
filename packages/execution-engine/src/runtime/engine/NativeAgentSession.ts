@@ -1,4 +1,4 @@
-import type { JsonRecord, ObservedDelegation, ToolCallItemContent } from "@repo/platform-protocol";
+import { MAX_DIRECT_WORKERS, type JsonRecord, type ObservedDelegation, type ToolCallItemContent } from "@repo/platform-protocol";
 import type { CoreMessage } from "ai";
 import { agentControls } from "../tools/NativeAgentTool.js";
 import { identify, runChild, type Batch } from "./NativeAgentBatch.js";
@@ -38,7 +38,7 @@ export class NativeAgentSession {
   constructor(readonly reserve: CloudChildControls["reserve"], private readonly commands: CloudChildControls["workspace"]) {}
 
   hasName(name: string) { return Boolean(this.lookup(name)); }
-  get hasRoom() { return this.workers.size < 3; }
+  get hasRoom() { return this.workers.size < MAX_DIRECT_WORKERS; }
   get pending() {
     return [...this.workers.values()].some(worker => !worker.closed && (!worker.result || worker.unread));
   }
@@ -64,7 +64,7 @@ export class NativeAgentSession {
     if (target && (!worker || worker.closed || worker.result?.status !== "completed" || worker.unread))
       return { error: "Follow up only after collecting a successful result from an open agent." };
     if (!worker) {
-      if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name, up to three agents per turn." };
+      if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name within the direct worker limit." };
       const identity = await identify(batch, task.name, 0);
       this.check();
       if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
