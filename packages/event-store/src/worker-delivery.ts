@@ -4,9 +4,10 @@ import { LocalTurnArtifactScopeSchema } from "./local-turn-artifact-scope.js";
 
 export const WorkerParentSchema = LocalTurnArtifactScopeSchema;
 const key = z.string().min(1).max(512);
+const Recipient = z.object({ workerId: DelegationIdSchema, childTurnId: key }).strict();
 const Message = z.object({
   workerId: DelegationIdSchema, childTurnId: key, messageId: key,
-  kind: z.enum(["progress", "result"]), content: z.string().min(1).max(16384),
+  kind: z.enum(["progress", "result", "inbox"]), content: z.string().min(1).max(16384),
 }).strict();
 const Entry = Message.extend({
   state: z.enum(["pending", "claimed", "dispatched", "accepted", "retryable", "uncertain", "cancelled"]),
@@ -16,7 +17,9 @@ const Entry = Message.extend({
 const Journal = z.array(Entry).max(128);
 const Command = z.discriminatedUnion("type", [
   z.object({ type: z.literal("enqueue"), message: Message }).strict(),
-  ...(["claim", "dispatch", "accept", "release", "uncertain"] as const).map(type =>
+  z.object({ type: z.literal("claim"), claim: key, recipient: Recipient.optional() }).strict(),
+  z.object({ type: z.literal("closeInbox"), recipient: Recipient }).strict(),
+  ...(["dispatch", "accept", "release", "uncertain"] as const).map(type =>
     z.object({ type: z.literal(type), claim: key }).strict()),
 ]);
 export type DeliveryCommand = z.infer<typeof Command>;
@@ -39,24 +42,41 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
   const command = Command.parse(input);
   if (command.type === "enqueue") {
     const m = command.message;
-    const prior = entries.find(e => e.workerId === m.workerId && e.childTurnId === m.childTurnId && e.messageId === m.messageId);
+    const prior = entries.find(e => (e.kind === "inbox") === (m.kind === "inbox") &&
+      e.workerId === m.workerId && e.childTurnId === m.childTurnId && e.messageId === m.messageId);
     if (prior) {
+      if (["cancelled", "uncertain", "dispatched"].includes(prior.state)) throw new Error("Delivery not confirmed");
       if (prior.kind !== m.kind || prior.content !== m.content) throw new Error("Conflicting worker delivery identity");
       return result;
     }
-    const outstanding = entries.filter(e => e.state !== "accepted");
-    if (entries.length >= (m.kind === "progress" ? 96 : 128) ||
+    const outstanding = entries.filter(e => e.state !== "accepted" && e.state !== "cancelled");
+    if (entries.length >= (m.kind === "result" ? 128 : 96) ||
         (m.kind === "progress" && outstanding.filter(e => e.kind === "progress").length >= 8) ||
+        (m.kind === "inbox" && (outstanding.filter(e => e.kind === "inbox").length >= 16 ||
+          outstanding.filter(e => e.kind === "inbox" && e.workerId === m.workerId && e.childTurnId === m.childTurnId).length >= 4)) ||
         outstanding.length >= 32) throw new Error("Worker delivery capacity exhausted");
     entries.push({ ...m, state: "pending" });
     messages.push(m);
     return result;
   }
-  if (command.type === "claim") {
+  if (command.type === "claim" || command.type === "closeInbox") {
+    const { recipient } = command;
+    const scoped = entries.filter(e => recipient
+      ? e.kind === "inbox" && e.workerId === recipient.workerId && e.childTurnId === recipient.childTurnId
+      : e.kind !== "inbox");
+    if (command.type === "closeInbox") {
+      for (const entry of scoped) {
+        if (entry.state === "accepted") continue;
+        entry.state = entry.state === "dispatched" || entry.state === "uncertain" ? "uncertain" : "cancelled";
+        messages.push(Message.parse({ workerId: entry.workerId, childTurnId: entry.childTurnId,
+          messageId: entry.messageId, kind: entry.kind, content: entry.content }));
+      }
+      return result;
+    }
     if (entries.some(e => e.claim === command.claim || e.priorClaims?.includes(command.claim))) throw new Error("Worker claim already used");
-    if (entries.some(e => ["uncertain", "dispatched", "cancelled"].includes(e.state)))
+    if (scoped.some(e => ["uncertain", "dispatched", "cancelled"].includes(e.state)))
       throw new Error("Worker delivery requires reconciliation");
-    for (const entry of entries) {
+    for (const entry of scoped) {
       if (entry.state === "accepted") continue;
       // A superseded or released claimant must never regain authority over
       // a later request by replaying its old dispatch callback.
