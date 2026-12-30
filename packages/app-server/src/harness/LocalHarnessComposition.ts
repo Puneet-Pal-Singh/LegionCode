@@ -35,6 +35,28 @@ import { settleLocalHarnessAttachment } from "./LocalHarnessSettlement.js";
 import type { LocalThreadService } from "../local-threads.js";
 import { LocalWorkspaceService } from "../local-workspace.js";
 
+import { HarnessHostError, ProcessSupervisor, type HarnessLaunchPolicy } from "@repo/harness-core/server";
+import { OPENCODE_SERVER_ARGUMENTS } from "@repo/harness-opencode/server";
+import { bindSingleProcessHost } from "./LocalSingleProcessHost.js";
+import type { LocalScope } from "./LocalSingleProcessPolicy.js";
+
+async function createLocalSingleProcessHost(input: LocalScope) {
+  const host = await bindSingleProcessHost(input, new ProcessSupervisor(1), {
+    requireLaunch(condition): asserts condition {
+      if (!condition) throw new HarnessHostError("invalid_launch");
+    },
+    HarnessHostError,
+    resolveInstanceDirectory,
+    pinHarnessExecutable,
+    codexPin: codexRuntimePin("darwin", "arm64"),
+    openCodeArguments: OPENCODE_SERVER_ARGUMENTS,
+    openCodeServerEnvironment,
+    selectedClaudeEnvironment,
+  });
+  const launchPolicy: HarnessLaunchPolicy = host.launchPolicy;
+  return { ...host, launchPolicy };
+}
+
 type ExecutionGrant = Awaited<ReturnType<LocalWorkspaceService["requireExecutionGrant"]>>;
 type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspaceRoot">;
 type LocalStartCommand = Parameters<HarnessInstance["createHost"]>[0];
