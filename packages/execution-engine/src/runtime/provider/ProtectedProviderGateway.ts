@@ -270,6 +270,7 @@ export function createProtectedProviderGateway(
         if (!dispatch || result.finishReason !== "completed") throw invalidChildProviderRequest();
         const { raw: _raw, ...usage } = result.usage;
         const response = normalize(account({ ...request, messages: projected.messages }, { ...result, usage }), phase, identity);
+        signal.throwIfAborted();
         const responseJson = JSON.stringify(response);
         const applied = await custody.settleProviderRequest({ ...dispatch, responseJson });
         if (

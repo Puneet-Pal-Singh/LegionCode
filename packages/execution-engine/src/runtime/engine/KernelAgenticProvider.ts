@@ -194,7 +194,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private readonly localAssignments: unknown[] = [];
   private localFollowups = 0;
   private receivedLocalResult = false;
-  private batchMailbox?: WorkerMailbox;
+  private readonly batchMailbox?: WorkerMailbox;
   private get parentMailbox() {
     return this.options.childResultInference?.mailbox ?? this.options.cloudChildren?.mailbox ?? this.batchMailbox;
   }
@@ -285,6 +285,8 @@ export class KernelAgenticProvider implements ProviderPort {
       settledCallIds?: readonly string[];
     },
   ) {
+    if (!options.localChildren && !options.attachedSourcesOnly && !options.cloudChildren &&
+        !options.childResultInference && options.maxToolCalls > 0) this.batchMailbox = new WorkerMailbox();
     const taskContext = projectTaskContext({
       messages: options.messages,
       ...(options.rootPromptId ? { rootPromptId: options.rootPromptId } : {}),
@@ -679,10 +681,6 @@ export class KernelAgenticProvider implements ProviderPort {
         if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
       } else {
         this.childSteps += tasks.length;
-        if (!nested && !this.options.localChildren) {
-          this.batchMailbox ??= new WorkerMailbox();
-          this.batchMailbox.bind(input.workerDelivery);
-        }
         output = { reports: await runNativeAgentBatch(nested ? {
           ...batch, observe: event => observe({ ...event, parentDelegationId: channel?.nested?.parentDelegationId }),
           gateway: { generateText: request => nested.generate(request,
