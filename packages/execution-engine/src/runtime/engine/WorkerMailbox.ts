@@ -4,7 +4,7 @@ import { agentControls } from "../tools/NativeAgentTool.js";
 
 import type { ProviderCallInput } from "@repo/runtime-kernel";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
-import { projectVisibleTranscriptText } from "@repo/platform-protocol";
+import { DelegationIdSchema, projectVisibleTranscriptText } from "@repo/platform-protocol";
 import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 
@@ -14,6 +14,14 @@ type Id = ObservedDelegation["delegationId"];
 type Destination = NonNullable<ObservedDelegation["messageTarget"]>;
 type Contact = { name: string; receive: (text: string, messageId: string) => boolean | Promise<boolean> };
 type Receipt = (target: Destination) => Promise<void>;
+
+// The journal already scopes by attempt and recipient turn. Namespace tool
+// identities by their host-bound sender as well. Composer UUIDs stay unchanged.
+export async function workerMessageId(sender: Id | "root", turn: string, callId: string) {
+  const identity = JSON.stringify([sender, turn, callId]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+  return "toolcall_" + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export const workerMessageTools = {
   send_message: {
@@ -129,7 +137,7 @@ export class WorkerInbox {
 // Nested tasks can contact their immediate owner, never an unrelated chat.
 export class WorkerMailbox {
   private readonly active = new Map<Id, Contact>();
-  private readonly owners = new Map<Id, Id>();
+  private readonly owners = new Map<Id, Contact>();
   private delivery?: Delivery;
   private readonly history: string[] = [];
   private revision = 0;
@@ -212,16 +220,19 @@ export class WorkerMailbox {
 
   connect(id: Id, contact: Contact, record: Receipt, owner?: Id): WorkerContact {
     if (this.active.has(id)) throw new Error("Worker is already connected");
+    const parent = owner ? this.active.get(owner) : undefined;
+    if (owner && !parent) throw new Error("Worker owner is not connected");
     this.active.set(id, contact);
-    if (owner) this.owners.set(id, owner);
-    const peers = () => [...this.active].filter(([key]) => key !== id && this.owners.get(key) === owner);
+    if (parent) this.owners.set(id, parent);
+    const peers = () => [...this.active].filter(([key]) => key !== id && this.owners.get(key) === parent);
     const disconnect = () => {
       if (this.active.get(id) !== contact) return;
       this.active.delete(id);
       this.owners.delete(id);
     };
     const handle = async (name: string, args: unknown, childTurnId: string, messageId: string): Promise<JsonRecord> => {
-      if (this.active.get(id) !== contact) return { error: "Worker disconnected." };
+      if (this.active.get(id) !== contact || (owner && this.active.get(owner) !== parent))
+        return { error: "Worker disconnected." };
       if (name === "list_agents" && agentControls.list_agents.parameters.safeParse(args).success)
         return { agents: peers().map(([agent_id, peer]) => ({ agent_id, name: peer.name })) };
       const parsed = agentControls.send_message.parameters.safeParse(args);
@@ -239,11 +250,15 @@ export class WorkerMailbox {
         }
       } else {
         const siblings = peers();
-        const named = siblings.filter(([, peer]) => peer.name.toLowerCase() === target.toLowerCase());
+        const named = DelegationIdSchema.safeParse(target).success ? [] : siblings.filter(([, peer]) => peer.name.toLowerCase() === target.toLowerCase());
         const match = target === "parent" ? owner : siblings.find(([key]) => key === target)?.[0] ??
           (named.length === 1 ? named[0]?.[0] : undefined);
         if (!match && named.length > 1) return { error: "Ambiguous worker name. Use a sibling ID." };
-        if (!match || !await this.active.get(match)?.receive(text, messageId))
+        const recipient = match && this.active.get(match);
+        if (!match || !recipient) return { error: "Recipient unavailable." };
+        const scoped = await workerMessageId(id, childTurnId, messageId);
+        if (this.active.get(id) !== contact || this.active.get(match) !== recipient || (owner && this.active.get(owner) !== parent) ||
+            !await recipient.receive(text, scoped))
           return { error: "Recipient unavailable or queue full." };
         if (target !== "parent") destination = match;
       }
