@@ -104,7 +104,7 @@ export function observeDelegation(
   if (inboxReceipt) {
     const prior = inboxReceipts?.find(item => item.messageId === inboxReceipt.messageId);
     if (prior && (prior.state !== "queued" || inboxReceipt.state === "queued")) return reports;
-    inboxReceipts = [...(inboxReceipts ?? []).filter(item => item.messageId !== inboxReceipt.messageId), inboxReceipt];
+    inboxReceipts = [...(inboxReceipts ?? []).filter(item => item.messageId !== inboxReceipt.messageId), inboxReceipt].slice(-96);
   }
   if (!unfinished(data.status)) inboxReceipts = reconcileInbox(inboxReceipts);
 

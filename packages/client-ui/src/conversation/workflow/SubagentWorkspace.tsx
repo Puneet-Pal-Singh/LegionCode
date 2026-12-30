@@ -8,7 +8,7 @@ export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
-    "attemptEnded" |
+    "attemptEnded" | "inboxReceipts" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
     firstObservedAt?: string;
     lastObservedAt?: string;

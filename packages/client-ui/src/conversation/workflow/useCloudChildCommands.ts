@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { AppServerClient, ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
+import type { AppServerClient, ConversationScope } from "@legioncode/sdk";
 import {
   InterruptSubagentParamsSchema, MessageSubagentParamsSchema, workspaceIdFromExternalId,
 } from "@repo/platform-protocol";
@@ -23,7 +23,7 @@ function initial(scope: string) {
 
 // Keep drafts above the panel. A late receipt belongs to the original workspace
 // generation even if the user has left and reopened the same conversation.
-export function useCloudChildCommands(workspace: string, owner?: ChildOwner, agent?: Subagent & { report: Pick<WorkflowDelegation, "inboxReceipts"> }) {
+export function useCloudChildCommands(workspace: string, owner?: ChildOwner, agent?: Subagent) {
   // The workspace includes the account and conversation. Transport ownership
   // disappears during recovery and only gates access to commands.
   const scope = workspace;

@@ -135,6 +135,7 @@ function PrivateReply({ text, truncated, unconfirmed }: { text: string; truncate
 
 function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagent[] }) {
   const { report } = agent;
+  const uncertain = report.inboxReceipts?.filter(receipt => receipt.state === "uncertain").length ?? 0;
   const { saved, issue, retry, loading } = useWorkerReplies(agent);
   const answer = report.childTurnId && saved?.get(report.childTurnId);
   const current = report.replies.filter(reply => reply.childTurnId === report.childTurnId);
@@ -176,7 +177,7 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
           {task && <details className="text-zinc-400">
             <summary className="cursor-pointer">{task.status === "failed" ? "Failed" : "Interrupted"}</summary>
             <p className="whitespace-pre-wrap">{task.task}</p>
-            {task.undeliveredMessages && <p>Queued messages left unapplied · {task.undeliveredMessages}</p>}
+            {task.undeliveredMessages && <p>Message application unconfirmed · {task.undeliveredMessages}</p>}
             <WorkspaceActivity inspections={task.inspections} />
           </details>}
           <Report report={report} replies={replies} turn={turn} />
@@ -189,7 +190,11 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
       {issue && <p role="status" className="text-zinc-400">{issue}{" "}
         <button type="button" className="underline" onClick={retry}>Retry</button>
       </p>}
-      {report.undeliveredMessages && (
+      {uncertain > 0 ? (
+        <p role="status" className="mb-3 text-xs text-amber-200">
+          Message application unconfirmed · {uncertain}. Do not resend.
+        </p>
+      ) : report.undeliveredMessages && (
         <p role="status" className="mb-3 text-xs text-zinc-400">
           {report.undeliveredMessages === 1 ? "One queued message was" : `${report.undeliveredMessages} queued messages were`} not applied before this worker stopped.
         </p>
