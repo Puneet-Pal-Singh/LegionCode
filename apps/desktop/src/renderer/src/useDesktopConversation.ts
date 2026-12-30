@@ -1,3 +1,5 @@
+import { useAppAccount } from "@legioncode/client-ui";
+import { loadPersonalSkills, personalNames, personalInstructions } from "@legioncode/sdk/cloud-skills";
 import {
   AppServerClientError,
   createAppServerLifecycleClient,
@@ -14,10 +16,10 @@ import {
   type LocalThreadHistoryMessagesContinuation,
 } from "@legioncode/sdk";
 import { beginReplyTiming, useConversationTurnLifecycle } from "@legioncode/client-ui";
-import { ChatImageAttachmentRefSchema, HarnessAdmissionSelectionSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
+import { isDeviceChat, ChatImageAttachmentRefSchema, HarnessAdmissionSelectionSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { readDesktopHistoryWindow, checkDesktopDelivery, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
+import { stopLocalAdmission, checkDesktopDelivery, readDesktopHistoryWindow, retryDesktopDelivery, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
 const REPLAY_CONCURRENCY = 2;
 // IPC sends outlive their view. A rapid return to the same chat should
 // read history after its start settles, without delaying any other chat.
@@ -31,6 +33,7 @@ export function useDesktopConversation(
   onAdmissionConfirmed?: (admission: TurnAdmission) => void,
   refreshHarnessSelection?: () => void,
 ) {
+  const account = useAppAccount();
   const admissionConfirmed = useRef(onAdmissionConfirmed);
   admissionConfirmed.current = onAdmissionConfirmed;
   const lifecycleClient = useMemo(() => createAppServerLifecycleClient(client), [client]);
@@ -331,6 +334,7 @@ export function useDesktopConversation(
     draftImageIds: readonly string[] = [],
     reviewTurnId?: TurnAdmission["turn"]["id"],
     reviewTargets?: LocalTurnStartParams["reviewTargets"],
+    reportId?: string,
   ): Promise<boolean> {
     const recordTurn = beginReplyTiming("desktop");
     const controller = scope.current;
@@ -359,7 +363,7 @@ export function useDesktopConversation(
       throw new Error("Confirm the previous delivery in saved history before sending.");
     if (reviewTurnId && (latest?.turn.id !== reviewTurnId || activeProjection?.terminal?.state !== "completed"))
       return false;
-    const external = harnessSelection.selection !== null;
+    const external = harnessSelection.selection !== null && !isDeviceChat(harnessSelection.selection);
     if (external && (queuedSource || images?.length || configuration.contextAction || configuration.mcpTools)) {
       throw new Error("Local agents accept text only. Remove attachments and context changes or use Native.");
     }
@@ -369,14 +373,26 @@ export function useDesktopConversation(
     if (pendingRequest.current && JSON.stringify(pendingRequest.current.harnessSelection) !== JSON.stringify(harnessSelection)) {
       throw new Error("The saved agent changed. Check delivery in saved history before retrying.");
     }
+    if (reportId !== undefined && (retryingUnconfirmedRequest || !reportId.startsWith("agent-report-") ||
+        configuration.mode !== "plan" || configuration.productMode !== "ask_always" ||
+        images?.length || queuedSource || interrupting)) return false;
     // Local contract rejection must never claim a delivery identity or alter
     // conversation errors. Post-dispatch failures below remain unconfirmed.
+    if (!reportId && !retryingUnconfirmedRequest && personalNames(prompt).length) {
+      if (!account || account.offline) throw new Error("Connect your account to load personal skills.");
+      const library = account.cloudClient();
+      const personalSkills = await loadPersonalSkills(prompt, name => library.personalSkills({ action: "read", name }));
+      personalInstructions(prompt, personalSkills, configuration.mode);
+      if (controller.signal.aborted || controller !== scope.current || pendingRequest.current ||
+          admittedDelivery.current !== renderedAdmission) return false;
+      configuration = { ...configuration, personalSkills };
+    }
     const params = LocalTurnStartParamsSchema.safeParse(
       {
         workspaceId: thread.workspaceId,
         threadId: thread.id,
         prompt,
-        clientRequestId: pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
+        clientRequestId: reportId ?? pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
         ...(external ? {} : { ...configuration, expectedSelection }),
         ...(queuedSource ? { queuedSource } : {}),
         ...(reviewTargets ? { reviewTargets } : {}),
@@ -405,9 +421,20 @@ export function useDesktopConversation(
     }
     if (commandPending.current || localStarts.get(client)?.has(thread.id)) return false;
     const request = pendingRequest.current ?? params.data;
-    if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
-    reviewSource.current = reviewTurnId;
-    pendingRequest.current = request;
+    // Reports own their retry identity in the worker tray. They must never
+    // take over draft recovery, attachments or the composer's retry route.
+    if (reportId) {
+      const saved = admissions.find(item => item.clientRequestId === reportId);
+      if (saved) {
+        assertScope(saved, thread);
+        assertReceiptMatchesPrompt(saved, request);
+        return true;
+      }
+    } else {
+      if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
+      reviewSource.current = reviewTurnId;
+      pendingRequest.current = request;
+    }
     commandPending.current = true;
     setOutgoing({ clientRequestId: request.clientRequestId, prompt: request.prompt, images: request.images });
     setDelivering(true);
@@ -417,7 +444,8 @@ export function useDesktopConversation(
     localStarts.set(client, starts);
     let dispatched = retryingUnconfirmedRequest;
     const start = async () => {
-      if (retryingUnconfirmedRequest || reviewTurnId) {
+      if (retryingUnconfirmedRequest || reportId) return retryDesktopDelivery(client, thread, latest, request, controller.signal);
+      if (reviewTurnId) {
         const receipt = await checkDesktopDelivery(client, thread, latest, request, controller.signal);
         controller.signal.throwIfAborted();
         if (receipt) return receipt;
@@ -460,6 +488,9 @@ export function useDesktopConversation(
           if (pendingRequest.current === request) pendingRequest.current = null;
           setReload(value => value + 1);
           throw new Error("Could not confirm the latest build. Check saved history before reviewing.");
+        }
+        if (reportId) {
+          throw new Error("Could not confirm the Cloud report in this local chat. Check saved history and retry.");
         }
         // This boundary rejection proves only the current attempt was not dispatched.
         // An earlier uncertain attempt can still have admitted the same identity.
@@ -578,19 +609,8 @@ export function useDesktopConversation(
     if (!enabled || !scopeMatches || !historyReady || loading || !latestPage || nextCursor !== null || body.window?.hasLater || !executionActive || !controller || controller.signal.aborted || !latest || projections[latest.turn.id]?.terminal) return;
     if (stopCommand.current) return stopCommand.current;
     setInterrupting(true);
-    const request = client.interruptLocalTurn({
-      workspaceId: latest.run.workspaceId, threadId: latest.turn.threadId,
-      runId: latest.run.id, turnId: latest.turn.id, runAttemptId: latest.runAttemptId,
-      reason: "User stopped the local turn.",
-    }).then((receipt) => {
+    const request = stopLocalAdmission(client, latest).then(() => {
       if (controller.signal.aborted || scope.current !== controller) return;
-      const terminal = receipt.terminalEvent;
-      if (receipt.runId !== latest.run.id || (terminal && (
-        terminal.threadId !== latest.turn.threadId || terminal.turnId !== latest.turn.id || terminal.runAttemptId !== latest.runAttemptId
-      ))) throw new Error("Stop receipt belongs to another attempt");
-      if (!receipt.accepted && receipt.status !== "settled") {
-        throw new Error("The active runtime did not accept Stop");
-      }
       // A receipt requests another canonical read; it never settles the projection.
       active.retry();
     }).catch((error: unknown) => {
@@ -687,15 +707,16 @@ export function useDesktopConversation(
   };
 }
 
-function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurnStartParams, review: boolean): void {
+export function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurnStartParams, review = false): void {
   const raw = admission.userMessage.type === "user_message" ? admission.userMessage.content.configuration : undefined;
   const configuration = LocalTurnConfigurationSchema.parse(raw ?? {});
-  if (review && (admission.run.mode !== "plan" || !raw || configuration.mode !== "plan" ||
+  if ((review || request.clientRequestId.startsWith("agent-report-") || isDeviceChat(request.harnessSelection?.selection)) && (admission.run.mode !== "plan" || !raw || configuration.mode !== "plan" ||
       configuration.productMode !== "ask_always")) {
     throw new Error("Saved admission does not match the read-only review.");
   }
   const saved = admission.run.harnessSelection;
   const requested = request.harnessSelection;
+  const device: boolean = isDeviceChat(requested?.selection);
   if (!requested || !saved ||
       saved.environmentId !== requested.environmentId ||
       saved.selectionRevision !== requested.selectionRevision ||
@@ -706,7 +727,7 @@ function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurn
       JSON.stringify(admission.userMessage.content.reviewTargets) !== JSON.stringify(request.reviewTargets) ||
       configuration.contextAction !== request.contextAction ||
       JSON.stringify(configuration.mcpTools) !== JSON.stringify(request.mcpTools) ||
-      (requested.selection
+      (requested.selection && !device
         ? admission.run.modelId !== requested.selection.modelId ||
           JSON.stringify(HarnessAdmissionSelectionSchema.parse(admission.userMessage.content.harnessSelection)) !== JSON.stringify(requested)
         : admission.run.providerId !== request.expectedSelection?.providerId ||
