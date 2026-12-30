@@ -12,7 +12,10 @@ type Delivery = NonNullable<ProviderCallInput["workerDelivery"]>;
 type Message = Awaited<ReturnType<Delivery>>[number];
 type Id = ObservedDelegation["delegationId"];
 type Destination = NonNullable<ObservedDelegation["messageTarget"]>;
-type Contact = { name: string; receive: (text: string, messageId: string) => boolean | Promise<boolean> };
+type Contact = {
+  name: string;
+  receive: (text: string, messageId: string, from: { id: Id; owner?: Id; turn: string }) => boolean | Promise<boolean>;
+};
 type Receipt = (target: Destination) => Promise<void>;
 
 // The journal already scopes by attempt and recipient turn. Namespace tool
@@ -299,7 +302,7 @@ export class WorkerMailbox {
         if (!match || !recipient) return { error: "Recipient unavailable." };
         const scoped = await workerMessageId(id, childTurnId, messageId);
         if (this.active.get(id) !== contact || this.active.get(match) !== recipient || (owner && this.active.get(owner) !== parent) ||
-            !await recipient.receive(text, scoped))
+            !await recipient.receive(text, scoped, { id, owner, turn: childTurnId }))
           return { error: "Recipient unavailable or queue full." };
         if (target !== "parent") destination = match;
       }

@@ -1,4 +1,4 @@
-import { localInbox, LocalWorkerMailbox } from "./local-worker-inbox.js";
+import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
 import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
@@ -86,8 +86,7 @@ export function createSubagentSupervisor(options: Options) {
   const children = new Map<TurnId, LocalTurnExecutor>();
   const jobs: Promise<boolean>[] = [];
   const nested = new Map<string, NestedCheckout>();
-  const mailbox = new LocalWorkerMailbox();
-  const commands = { ...createChildCommands(), mailbox };
+  const commands = createChildCommands();
   const live = new Map<string, Worker>();
   const observers = new Map<ToolCallId, NonNullable<ProviderCallInput["onLocalWorkerMessage"]>>();
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
@@ -292,20 +291,18 @@ export function createSubagentSupervisor(options: Options) {
         const delegationId = DelegationIdSchema.parse(agentId);
         worker.channel.contact = commands.mailbox.connect(delegationId, {
           name: title,
-          receive(text, messageId?: string) {
-            const from = mailbox.sender.getStore();
-            if (!from || (messageId !== undefined && messageId !== from.message) ||
-                !worker.active || worker.closed || !worker.channel.accepting || childLifetime.aborted || stopping)
+          receive(text, messageId, from) {
+            if (!worker.active || worker.closed || !worker.channel.accepting || childLifetime.aborted || stopping)
               return false;
             if (from.owner) {
               if (from.owner !== delegationId || from.turn !== from.id + "_1" ||
                   !commands.listNested().some(item => item.agent_id === from.id && item.parent === delegationId))
                 return false;
-              return inbox.receive(from.id, from.message, text);
+              return inbox.receive(from.id, messageId, text);
             }
             const sibling = live.get(from.id);
             if (!sibling?.active || sibling.closed || sibling.turnId !== from.turn || sibling === worker) return false;
-            return inbox.receive(from.id, from.message, text, sibling.binding);
+            return inbox.receive(from.id, messageId, text, sibling.binding);
           },
         }, messageTarget => record({ delegationId, title, childTurnId: child.turn.id, messageTarget }));
       }
