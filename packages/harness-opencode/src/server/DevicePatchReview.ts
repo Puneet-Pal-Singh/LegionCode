@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { PatchReviewError, ProcessSupervisor, type HarnessHost } from "@repo/harness-core/server";
 import { createOpenCodeServerPassword, openCodeServerEnvironment } from "./OpenCodeAuthentication.js";
 import { OpenCodeServerOwner } from "./OpenCodeServerOwner.js";
+import { openCodeFailure } from "./OpenCodeErrorMapper.js";
 import { OpenCodeSession } from "./OpenCodeSession.js";
 import { OpenCodePublicFree } from "./OpenCodePublicFree.js";
 import { ModelIdSchema } from "@repo/platform-protocol";
@@ -77,6 +79,7 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
   let phase: "waiting" | "running" | "writing" | "finished" | "complete" = "waiting";
   let message: string | undefined;
   let text = "";
+  let limited = false;
   let lastOrdinal = -1;
   // The SSE event may arrive before the inbox receipt. Require both, without
   // holding the observation stream open while the HTTP request settles.
@@ -115,6 +118,8 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
           complete();
           break;
         case "session.execution.failed":
+          limited = openCodeFailure(event.data.error).code === "rate_limited";
+          return client.invalidate("review execution");
         case "session.execution.interrupted":
           client.invalidate("review execution");
       }
@@ -134,7 +139,10 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
   await session.assertPermissions(permissions);
   await verify();
   await session.prompt(prompt, authorize);
-  const disconnected = client.disconnected.then(() => { throw new Error("Review disconnected"); });
+  const disconnected = client.disconnected.then(() => {
+    if (limited) throw new PatchReviewError("rate_limited");
+    throw new Error("Review disconnected");
+  });
   await Promise.race([running, disconnected]);
   authorize();
   await onStarted?.(session.id, session.externalTurnId);
@@ -164,31 +172,66 @@ export async function runOpenCodeReview(
     active.throwIfAborted();
     const id = /^opencode\/([a-z0-9][a-z0-9._-]*-free)$/u.exec(modelId)?.[1];
     if (!id || !prompt.trim() || prompt.length > 1_048_576) throw new Error("Invalid review input");
-    const host = await reviewHost(cwd, env, active);
-    let owner: OpenCodeServerOwner | undefined;
-    const cancel = () => {
-      host.fence();
-      void host.terminateProcesses(stop);
-    };
-    active.addEventListener("abort", cancel, { once: true });
-    let result: string;
-    let quiesced = false;
-    try {
-      owner = await OpenCodeServerOwner.start({ host, executable, signal: active });
-      result = await review(owner, host.workspaceRoot, id, prompt, active, onStarted);
-    } finally {
-      active.removeEventListener("abort", cancel);
-      host.fence();
-      const [groups] = await Promise.all([host.terminateProcesses(stop), owner?.transport.close()]);
-      quiesced = groups.every(group => group.kind === "process_group_quiesced");
-    }
-    active.throwIfAborted();
-    if (!quiesced) throw new Error("Review cleanup failed");
-    return result;
+    return await withPrivateServer(executable, cwd, env, active, (owner, directory) =>
+      review(owner, directory, id, prompt, active, onStarted));
   } catch (error) {
     if (signal.aborted) throw new DOMException("OpenCode review cancelled", "AbortError");
     if (deadline.aborted) throw new PatchReviewError("timeout");
     if (error instanceof PatchReviewError) throw error;
     throw new Error("Free OpenCode review unavailable or incomplete");
+  }
+}
+
+async function withPrivateServer<T>(
+  executable: string, cwd: string, env: NodeJS.ProcessEnv, active: AbortSignal,
+  run: (owner: OpenCodeServerOwner, directory: string) => Promise<T>,
+): Promise<T> {
+  const host = await reviewHost(cwd, env, active);
+  let owner: OpenCodeServerOwner | undefined;
+  const cancel = () => {
+    host.fence();
+    void host.terminateProcesses(stop);
+  };
+  active.addEventListener("abort", cancel, { once: true });
+  let result: T;
+  let quiesced = false;
+  try {
+    owner = await OpenCodeServerOwner.start({ host, executable, signal: active });
+    result = await run(owner, host.workspaceRoot);
+  } finally {
+    active.removeEventListener("abort", cancel);
+    host.fence();
+    const [groups] = await Promise.all([host.terminateProcesses(stop), owner?.transport.close()]);
+    quiesced = groups.every(group => group.kind === "process_group_quiesced");
+  }
+  active.throwIfAborted();
+  if (!quiesced) throw new Error("OpenCode cleanup failed");
+  return result;
+}
+
+/** Inspect only the pinned binary's built-in catalog in an empty, credential-free home. */
+export async function discoverOpenCodeFreeModels(executable: string): Promise<ReadonlyMap<string, string>> {
+  const cwd = await mkdtemp(join(tmpdir(), "legioncode-zen-"));
+  const signal = AbortSignal.timeout(20_000);
+  try {
+    return await withPrivateServer(executable, cwd, {}, signal, async (owner, directory) => {
+      const { transport } = owner;
+      await transport.subscribe(async () => signal.throwIfAborted());
+      const models = await OpenCodePublicFree.models(transport, directory, signal);
+      // Let any outstanding provider initialization events drain, then close
+      // through stdin EOF just like a settled review, before group verification.
+      while (transport.continuity === "ready") {
+        signal.throwIfAborted();
+        const barrier = transport.observationBarrierRevision();
+        if (barrier !== undefined && transport.sealObservationStream(barrier)) {
+          if (await owner.shutdownAfterSeal()) return models;
+          break;
+        }
+        await delay(50, undefined, { signal });
+      }
+      throw new Error("OpenCode catalog stream incomplete");
+    });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
   }
 }

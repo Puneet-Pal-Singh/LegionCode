@@ -43,7 +43,13 @@ export function requestedReviews(input: string): ReviewRequest[] {
     const line = sentence.trim().replace(/\s+/g, " ");
     if (/["“”‘\x60]|(?:^|\s)'|\?|\b(?:never|not|no|don['’]t|without|instead|unless|if|maybe|when|would|could|might|should|prompt)\b/.test(line)) continue;
     if (!/^(?:(?:please|then|also) )*(?:build|implement|fix|update|write|create|ask|have|use|let|review) /.test(line)) continue;
-    for (const clause of line.split(/(?:, ?(?:and )?| (?:and|then) )(?=(?:(?:then|please|also) )*(?:ask|have|review|use|let) )/)) {
+    // In "use Codex to implement then Claude and OpenCode to review",
+    // the second clause inherits the verb, never the implementation target.
+    const coordinated = line.replace(
+      /^((?:(?:please|then|also) )*(?:(?:use|ask|have|let) (?:codex|claude(?: code)?|opencode|byok)(?: [a-z0-9._/-]+){0,5} (?:to )?)?(?:build|implement|fix|update|write|create)\b[^,]*?),? then (?=(?:claude|open ?code|codex)\b.+? (?:to )?(?:independently )?review\b)/,
+      "$1 then ask ",
+    );
+    for (const clause of coordinated.split(/(?:, ?(?:and )?| (?:and|then) )(?=(?:(?:then|please|also) )*(?:ask|have|review|use|let) )/)) {
       const list = reviewerList(clause);
       if (!list) continue;
       for (const item of list.split(/,\s*(?:and\s+)?|\s+(?:and|&)\s+/)) {
@@ -61,7 +67,7 @@ export function matchesReviewRequest({ kind, query }: ReviewRequest, modelId: st
   // Zen inventory IDs are bare, device picker IDs include the provider prefix.
   const localId = kind === "opencode" ? modelId.replace(/^opencode\//, "") : modelId;
   const free = kind === "opencode" && /^[a-z0-9][a-z0-9._-]*-free$/.test(localId);
-  if (!query.length) return free;
+  if (!query.length) return kind !== "opencode" || free;
   const requested = query.join(" ");
   const id = reviewWords(modelId).join(" ");
   if (kind !== "opencode" && requested === id) return true;
@@ -75,4 +81,11 @@ export function matchesReviewRequest({ kind, query }: ReviewRequest, modelId: st
     return requested === zen || requested === "opencode " + zen;
   }
   return id === kind + " " + requested;
+}
+
+// A read-only lead cannot produce a patch. Require the user to identify the
+// preceding saved change before admitting any additional recipients.
+export function requestsPreviousPatchReview(prompt: string) {
+  return /^(?:please +)?review (?:the +)?(?:previous|prior|last|saved) (?:patch|changes|diff)(?:[.,!]| +(?:and|then) +)/i.test(prompt.trim()) &&
+    requestedReviews(prompt).length > 0;
 }

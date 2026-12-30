@@ -1,3 +1,4 @@
+import { openCodeReviewPermissions } from "./OpenCodeReviewTools.js";
 import { isDeepStrictEqual } from "node:util";
 import type {
   ModelRef,
@@ -43,12 +44,13 @@ export class OpenCodePublicFree {
     private readonly model: Readonly<ModelRef>,
     agent: string | undefined,
     permissions: NonNullable<SessionCreateInput["permissions"]>,
+    reviews = false,
   ) {
     if (
       selection.connectionId !== "opencode-public-free" ||
       selection.billingSource !== "external" ||
       selection.authOwnerGeneration !== 1 ||
-      !/^[a-z0-9][a-z0-9._-]*$/u.test(selection.modelId) ||
+      !/^[a-z0-9][a-z0-9._-]*-free$/u.test(selection.modelId) ||
       !isDeepStrictEqual(model, {
         id: selection.modelId,
         providerID: "opencode",
@@ -56,7 +58,7 @@ export class OpenCodePublicFree {
       }) ||
       agent !== undefined ||
       !sameNativePermissions(
-        [{ action: "*", resource: "*", effect: "deny" }],
+        openCodeReviewPermissions(reviews),
         permissions,
       )
     )
@@ -103,11 +105,18 @@ export class OpenCodePublicFree {
     this.established = true;
   }
 
-  private async inspectCatalog(
+  private async inspectCatalog(transport: OpenCodeClient, signal: AbortSignal): Promise<void> {
+    const models = await OpenCodePublicFree.models(transport, this.directory, signal);
+    if (!models.has(this.model.id))
+      throw new OpenCodeTransportError("verified free Zen model", true);
+  }
+
+  static async models(
     transport: OpenCodeClient,
+    directory: string,
     signal: AbortSignal,
-  ): Promise<void> {
-    const location = { directory: this.directory };
+  ): Promise<ReadonlyMap<string, string>> {
+    const location = { directory };
     const integrations = await transport.inspect(
       "public integrations",
       (api, timeout) =>
@@ -118,7 +127,7 @@ export class OpenCodePublicFree {
     );
     if (
       !validIntegrations(integrations) ||
-      integrations.location.directory !== this.directory ||
+      integrations.location.directory !== directory ||
       integrations.data.filter((item) => item.id === "opencode").length !== 1 ||
       integrations.data.some((item) => item.connections.length !== 0)
     )
@@ -142,18 +151,14 @@ export class OpenCodePublicFree {
     if (
       transport.continuity !== "ready" ||
       !validProviders(providers) ||
-      providers.location.directory !== this.directory ||
+      providers.location.directory !== directory ||
       !validModels(models) ||
-      models.location.directory !== this.directory
+      models.location.directory !== directory
     )
       throw new OpenCodeTransportError("public catalog", true);
 
     const [provider, duplicateProvider] = providers.data.filter(
-      (item) => item.id === this.model.providerID,
-    );
-    const [model, duplicateModel] = models.data.filter(
-      (item) =>
-        item.providerID === this.model.providerID && item.id === this.model.id,
+      (item) => item.id === "opencode",
     );
     if (
       !provider ||
@@ -164,31 +169,43 @@ export class OpenCodePublicFree {
       provider.package !== nativePackage ||
       provider.headers !== undefined ||
       provider.body !== undefined ||
-      !isDeepStrictEqual(provider.settings, publicSettings) ||
-      !model ||
-      duplicateModel ||
-      model.modelID !== this.model.id ||
-      model.canonical !== undefined ||
-      model.package !== nativePackage ||
-      model.headers !== undefined ||
-      model.body !== undefined ||
-      !isDeepStrictEqual(model.settings, {
-        ...publicSettings,
-        provider: "opencode",
-      }) ||
-      model.variants.some((variant) => variant.id === "default") ||
-      !model.enabled ||
-      model.status !== "active" ||
-      model.type !== "chat" ||
-      !model.cost.some((rate) => rate.tier === undefined) ||
-      model.cost.some(
-        (rate) =>
-          rate.input !== 0 ||
-          rate.output !== 0 ||
-          rate.cache.read !== 0 ||
-          rate.cache.write !== 0,
-      )
+      !isDeepStrictEqual(provider.settings, publicSettings)
     )
-      throw new OpenCodeTransportError("verified free Zen model", true);
+      throw new OpenCodeTransportError("anonymous provider", true);
+
+    const seen = new Set<string>();
+    const available = new Map<string, string>();
+    for (const model of models.data) {
+      if (model.providerID !== provider.id) continue;
+      if (seen.has(model.id))
+        throw new OpenCodeTransportError("ambiguous public model", true);
+      seen.add(model.id);
+      if (
+        !/^[a-z0-9][a-z0-9._-]*-free$/u.test(model.id) ||
+        model.modelID !== model.id ||
+        model.canonical !== undefined ||
+        model.package !== nativePackage ||
+        model.headers !== undefined ||
+        model.body !== undefined ||
+        !isDeepStrictEqual(model.settings, {
+          ...publicSettings,
+          provider: "opencode",
+        }) ||
+        model.variants.some((variant) => variant.id === "default") ||
+        !model.enabled ||
+        model.status !== "active" ||
+        model.type !== "chat" ||
+        !model.cost.some((rate) => rate.tier === undefined) ||
+        model.cost.some(
+          (rate) =>
+            rate.input !== 0 ||
+            rate.output !== 0 ||
+            rate.cache.read !== 0 ||
+            rate.cache.write !== 0,
+        )
+      ) continue;
+      available.set(model.id, model.name);
+    }
+    return available;
   }
 }

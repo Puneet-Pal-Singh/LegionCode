@@ -1,4 +1,4 @@
-import type { ModelRef, SessionUsageUpdated } from "@opencode/client";
+import type { ModelRef, SessionInfo, SessionUsageUpdated } from "@opencode/client";
 import {
   UsageCostSnapshotSchema,
   HarnessActivityMeasurementSchema,
@@ -20,10 +20,26 @@ export class OpenCodeUsageReader {
     private readonly model: ModelRef,
     private readonly canonicalModelId: string,
     private readonly priorThreadTokens: number,
-  ) {}
+    private readonly imported?: Pick<SessionInfo, "id" | "tokens">,
+  ) {
+    if (imported) this.priorThreadTokens += components(imported.tokens).reduce((a, b) => a + b, 0);
+  }
 
   observe(event: SessionUsageUpdated): UsageCostSnapshot {
-    const current = components(event.data.tokens);
+    // A native import preserves cumulative counters. Charge this attempt only
+    // for the root's increase and any new child sessions.
+    const { sessionID, tokens } = event.data;
+    const baseline = this.imported?.id === sessionID ? this.imported.tokens : undefined;
+    const measured = baseline ? {
+      input: tokens.input - baseline.input,
+      output: tokens.output - baseline.output,
+      reasoning: tokens.reasoning - baseline.reasoning,
+      cache: {
+        read: tokens.cache.read - baseline.cache.read,
+        write: tokens.cache.write - baseline.cache.write,
+      },
+    } : tokens;
+    const current = components(measured);
     const previous = this.sessions.get(event.data.sessionID);
     if (
       current.some((value) => !Number.isSafeInteger(value) || value < 0) ||
@@ -39,7 +55,7 @@ export class OpenCodeUsageReader {
       throw new OpenCodeTransportError("usage session bound", true);
     }
     // Replace snapshots. Adding each usage.updated notification would count the same step repeatedly.
-    this.sessions.set(event.data.sessionID, structuredClone(event.data.tokens));
+    this.sessions.set(sessionID, structuredClone(measured));
     let inputTokens = 0;
     let outputTokens = 0;
     let cachedInputTokens = 0;

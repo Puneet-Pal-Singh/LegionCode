@@ -4,7 +4,7 @@ import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, isDeviceChat, TurnDiffPayloadSchema, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
+import { requestsPreviousPatchReview, APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, isDeviceChat, TurnDiffPayloadSchema, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
 import type Database from "better-sqlite3";
 import { EVENT_SCHEMA_VERSION, EventCursorSchema, type EventCursor, PlatformEventSchema, ThreadIdSchema, TurnIdSchema, UserIdSchema, WorkspaceIdSchema, type PlatformEvent } from "@repo/platform-protocol";
 import { ThreadSchema, type Thread, TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
@@ -125,10 +125,14 @@ export class LocalTurnAdmissions {
       const targets = parent?.userMessage.type === "user_message" && parent.userMessage.content.reviewTargets;
       const lead = parent?.run.harnessSelection?.selection;
       const nativeBuild = lead === null && parent?.run.mode === "auto_edit" && isDeviceChat(route);
-      const codexBuild = lead?.harness === "codex" && parent?.run.mode === "ask" &&
-        (route?.harness === "opencode" || route?.harness === "claude") &&
+      const savedReview = parent?.run.mode === "review" && (lead?.harness === "claude" || lead?.harness === "opencode") &&
+        parent.userMessage.type === "user_message" && typeof parent.userMessage.content.text === "string" &&
+        requestsPreviousPatchReview(parent.userMessage.content.text);
+      const integrated = lead && lead.instanceId !== "desktop-cli" && ((lead.harness === "codex" && parent?.run.mode === "ask") || savedReview) &&
+        (route?.harness === "opencode" || route?.harness === "claude" || route?.harness === "codex") &&
+        route.harness !== lead.harness &&
         route.instanceId !== "desktop-cli" && child.run.permissionProfileId === "perm_localagentreview";
-      if (!parent || !route || !(nativeBuild || codexBuild) || !Array.isArray(targets) ||
+      if (!parent || !route || !(nativeBuild || integrated) || !Array.isArray(targets) ||
           !targets.some(value => isDeepStrictEqual(value, route)) ||
           !isDeepStrictEqual(child.run.harnessSelection, { ...parent.run.harnessSelection, selection: route }) ||
           child.run.userId !== parent.run.userId || child.run.workspaceId !== parent.run.workspaceId ||
@@ -152,17 +156,22 @@ export class LocalTurnAdmissions {
       this.assertActiveOwnedThread(parent);
       const row = this.database.prepare(READ_LAST_TURN_EVENT).get(parentTurnId) as { event_json: string } | undefined;
       const event = row && LifecycleEventSchema.parse(JSON.parse(row.event_json));
+      const source = savedReview && parent.turn.parentTurnId ? this.getByTurn(parent.turn.parentTurnId) : parent;
+      if (!source || source.run.threadId !== parent.run.threadId || source.run.userId !== parent.run.userId ||
+          source.run.workspaceId !== parent.run.workspaceId || (savedReview && source.turn.id === parentTurnId))
+        throw new EventStoreError("idempotency_conflict", "Invalid review patch source");
       const saved = this.database.prepare(`SELECT event_json FROM events
         WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? AND turn_id=stream_id
           AND json_extract(event_json,'$.type')='turn.diff_updated'
-        ORDER BY sequence DESC LIMIT 1`).get(parentTurnId) as { event_json: string } | undefined;
+        ORDER BY sequence DESC LIMIT 1`).get(source.turn.id) as { event_json: string } | undefined;
       const update = saved && LifecycleEventSchema.parse(JSON.parse(saved.event_json));
       const diff = update?.type === "turn.diff_updated" && TurnDiffPayloadSchema.safeParse(update.payload.diff);
       if (!event || event.runAttemptId !== parent.runAttemptId || event.threadId !== parent.run.threadId ||
           event.producer.id !== parent.run.workerId || event.type === "turn.completed" ||
           event.type === "turn.interrupted" || event.type === "turn.failed" ||
-          !diff || !diff.success || diff.data.turnId !== parentTurnId || !diff.data.patch.trim() ||
-          update?.producer.kind !== "runtime_kernel" || update.producer.id !== parent.run.workerId)
+          !diff || !diff.success || diff.data.turnId !== source.turn.id || !diff.data.patch.trim() ||
+          update?.producer.kind !== "runtime_kernel" || update.producer.id !== source.run.workerId ||
+          update.runAttemptId !== source.runAttemptId || update.threadId !== source.run.threadId)
         throw new EventStoreError("idempotency_conflict", "Review requires an active build with a saved diff");
       const thread = ThreadSchema.parse({
         id: child.run.threadId, parentThreadId: parent.run.threadId,

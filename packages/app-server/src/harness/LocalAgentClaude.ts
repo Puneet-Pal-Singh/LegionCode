@@ -30,6 +30,7 @@ export function localClaude(key: LocalAgentKey, selectedClaudeEnvironment: (inpu
         apiKeySha256: await key.hash(signal),
       };
     },
+    assertProcess: key.protect.bind(key),
     proveQuiescence: key.proveQuiescence,
   };
   return {

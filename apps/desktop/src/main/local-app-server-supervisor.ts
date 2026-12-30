@@ -141,6 +141,7 @@ export class LocalAppServerSupervisor {
     const capturedHostConfig = hostConfig ? Object.freeze({
       protectedHostRoots: Object.freeze([...hostConfig.protectedHostRoots]),
       reservedStorageRoots: Object.freeze([...(hostConfig.reservedStorageRoots ?? [])]),
+      managedWorktreeRoot: hostConfig.managedWorktreeRoot,
       nativeWriterFenceDirectory: hostConfig.nativeWriterFenceDirectory,
       nativeFilesystemHelperPath: hostConfig.nativeFilesystemHelperPath,
       nativeProcessHelperPath: hostConfig.nativeProcessHelperPath,
@@ -201,6 +202,7 @@ export class LocalAppServerSupervisor {
         storageDirectory,
         protectedHostRoots: this.hostConfig?.protectedHostRoots,
         reservedStorageRoots: this.hostConfig?.reservedStorageRoots,
+        managedWorktreeRoot: this.hostConfig?.managedWorktreeRoot,
         nativeWriterFenceDirectory: this.hostConfig?.nativeWriterFenceDirectory,
         nativeFilesystemHelperPath: this.hostConfig?.nativeFilesystemHelperPath,
         nativeProcessHelperPath: this.hostConfig?.nativeProcessHelperPath,

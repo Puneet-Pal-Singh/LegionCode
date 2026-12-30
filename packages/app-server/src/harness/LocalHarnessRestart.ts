@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
+import { reviewTaskId } from "../review-child.js";
 import { recoverDeviceChat } from "../device-chat.js";
 import type { LocalPersistence } from "@repo/event-store/local";
-import { usesHarnessBinding, type EventCursor } from "@repo/platform-protocol";
+import { usesHarnessBinding, type EventCursor, type TurnAdmission } from "@repo/platform-protocol";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 
 export async function* localAdmissions(persistence: LocalPersistence) {
@@ -15,18 +17,36 @@ export async function* localAdmissions(persistence: LocalPersistence) {
   }
 }
 
+// Review children consume a quoted patch and never acquire a checkout.
+// Validate the canonical parent, destination and derived IDs before allowing
+// lifecycle-only settlement. A claimed host always needs physical settlement.
+export async function isUnboundReviewChild(persistence: LocalPersistence, admission: TurnAdmission) {
+  const target = admission.run.harnessSelection?.selection;
+  if (!target || admission.run.mode !== "plan" || admission.run.permissionProfileId !== "perm_localagentreview" ||
+      !admission.clientRequestId.startsWith("review-") || admission.userMessage.type !== "user_message" ||
+      typeof admission.userMessage.content.reviewSource !== "string") return false;
+  const parent = await persistence.turnAdmissions.getByTurn(admission.userMessage.content.reviewSource);
+  const targets = parent?.userMessage.type === "user_message" && parent.userMessage.content.reviewTargets;
+  if (!parent || parent.run.userId !== admission.run.userId || parent.run.workspaceId !== admission.run.workspaceId ||
+      parent.run.workerId !== admission.run.workerId || !Array.isArray(targets) ||
+      !targets.some(entry => isDeepStrictEqual(entry, target)) ||
+      !isDeepStrictEqual(admission.run.harnessSelection, { ...parent.run.harnessSelection, selection: target }))
+    throw new Error("Review recovery does not match its parent admission");
+  const key = reviewTaskId(parent, target);
+  if (admission.clientRequestId !== "review-" + key || admission.run.threadId !== "thr_" + key)
+    throw new Error("Review child identity changed");
+  return !await persistence.harnessBindings.read({
+    userId: admission.run.userId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
+  });
+}
+
 /** Reopen the existing admission/binding authorities without ever opening a
  * driver or resending a prompt. Unknown physical work retains its durable lease.
  */
 export async function reconcileLocalHarnessRestart(persistence: LocalPersistence): Promise<void> {
   for await (const admission of localAdmissions(persistence)) {
-    if (!usesHarnessBinding(admission.run.harnessSelection?.selection)) continue;
-    if (admission.run.mode === "plan" && admission.clientRequestId.startsWith("review-") &&
-        admission.userMessage.type === "user_message" && admission.userMessage.content.reviewSource) {
-      // Patch reviewers have no reusable process binding or checkout lease.
-      await recoverDeviceChat(admission, persistence.lifecycleEvents);
-      continue;
-    }
+    const target = admission.run.harnessSelection?.selection;
+    if (!target || !usesHarnessBinding(target)) continue;
     const binding = await persistence.harnessBindings.read({
       userId: admission.run.userId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
     });
@@ -37,6 +57,13 @@ export async function reconcileLocalHarnessRestart(persistence: LocalPersistence
       await persistence.harnessBindings.markRecoveryRequired({
         selection: binding.selection, claimId: admission.runAttemptId,
       });
+      continue;
+    }
+    // An unbound, read-only patch child is recoverable without its provider.
+    // Never classify a claimed host as a child based on a request prefix.
+    if (await isUnboundReviewChild(persistence, admission)) {
+      if (await recoverDeviceChat(admission, persistence.lifecycleEvents) === "unsupported")
+        throw new Error("Cannot verify the review child history");
       continue;
     }
     const history = await persistence.lifecycleEvents.replay({

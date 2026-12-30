@@ -76,6 +76,11 @@ export type CodexDriverOptions = {
   }>;
 };
 
+const nativeMessageDelta = nativeIdentity.extend({
+  itemId: z.string().min(1),
+  delta: z.string().max(1_048_576),
+});
+
 const nativeTerminalEvent = z.object({
   threadId: z.string(),
   turn: z.object({
@@ -108,6 +113,8 @@ export class CodexDriver implements HarnessDriver {
             reviews: Object.freeze({
               list: reviews.list.bind(reviews),
               request: reviews.request.bind(reviews),
+              ...(reviews.createThreads && { createThreads: reviews.createThreads.bind(reviews) }),
+              ...(reviews.send && { send: reviews.send.bind(reviews) }),
               ...(reviews.status && { status: reviews.status.bind(reviews) }),
               ...(reviews.cancel && { cancel: reviews.cancel.bind(reviews) }),
             }),
@@ -240,6 +247,8 @@ export class CodexDriver implements HarnessDriver {
     let initialSubscriptionRead = false;
     let subscriptionReadInvalidated = false;
     let finalOutput = "";
+    let streaming: { id: string; text: string } | undefined;
+    let previewId: ReturnType<typeof codexItemId> | undefined;
     const completedAssistantItems = new Map<string, string>();
     let executing = false;
     let pendingBytes = 0;
@@ -400,13 +409,6 @@ export class CodexDriver implements HarnessDriver {
         });
         return;
       }
-      if (method === "turn/started") {
-        // Root turn admission belongs to the turn/start response.
-        enqueue(raw, async () => {
-          if (session) await delegations.observeStart(raw, session.externalSessionId);
-        });
-        return;
-      }
       if (method === "serverRequest/resolved") {
         enqueue(raw, async () => {
           const { threadId, requestId } = parseCodexRequestResolution(raw);
@@ -442,7 +444,14 @@ export class CodexDriver implements HarnessDriver {
             threadId: z.string(),
             turn: z.object({ id: z.string(), status: z.literal("inProgress") }),
           }).parse(raw);
-          if (event.threadId !== session?.externalSessionId || event.turn.id !== externalTurnId)
+          if (!session) throw new Error("Codex start has no active session");
+          if (event.threadId !== session.externalSessionId) {
+            await delegations.observeStart(raw, session.externalSessionId);
+            return;
+          }
+          // Only the turn/start response binds the root. Stop must wait for
+          // this matching notification before dispatching turn/interrupt.
+          if (event.turn.id !== externalTurnId)
             throw new Error("Codex start identity mismatch");
           markStarted();
         });
@@ -450,6 +459,7 @@ export class CodexDriver implements HarnessDriver {
       }
       if (
         ![
+          "item/agentMessage/delta",
           "item/started",
           "item/completed",
           "thread/tokenUsage/updated",
@@ -491,6 +501,19 @@ export class CodexDriver implements HarnessDriver {
           identity.turnId !== externalTurnId
         )
           throw new Error("Codex event identity mismatch");
+        if (method === "item/agentMessage/delta") {
+          const { itemId, delta } = nativeMessageDelta.parse(raw);
+          if (!delta) return;
+          if (terminal || completedAssistantItems.has(itemId))
+            throw new Error("Late Codex message delta");
+          streaming ??= { id: itemId, text: "" };
+          if (streaming.id !== itemId || streaming.text.length + delta.length > 1_048_576)
+            throw new Error("Invalid Codex message stream");
+          streaming.text += delta;
+          previewId ??= codexItemId(selection.runAttemptId, itemId);
+          await emit({ kind: "assistant_text", itemId: previewId, text: delta, preview: true });
+          return;
+        }
         if (terminalFrame) {
           // The start response and terminal can arrive in the same stdout chunk.
           foregroundRepliesFenced = true;
@@ -588,9 +611,18 @@ export class CodexDriver implements HarnessDriver {
             finalOutput.length + payload.text.length > 1_048_576
           )
             throw new Error("Codex final output overflow");
-          await emit(payload);
+          if (streaming && (streaming.id !== item.id || !payload.text.startsWith(streaming.text)))
+            throw new Error("Codex message differs from its streamed prefix");
+          if (contributesToFinal) {
+            // Leave the preview open. Terminal settlement atomically replaces
+            // it with the full answer, including any unstreamed suffix.
+            finalOutput += payload.text;
+          } else {
+            await emit(payload);
+            previewId = undefined;
+          }
+          streaming = undefined;
           completedAssistantItems.set(item.id, itemFingerprint);
-          if (contributesToFinal) finalOutput += payload.text;
           return;
         }
         if (payload?.kind === "delegation_observed") {

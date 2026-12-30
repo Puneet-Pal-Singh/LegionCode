@@ -12,6 +12,7 @@ export interface LocalScope {
   readonly executable?: string;
   readonly writable: boolean;
   readonly publicZen?: boolean;
+  readonly claudeResumeId?: string;
 }
 
 type Environment = Readonly<Record<string, string>>;
@@ -158,13 +159,15 @@ const codexArgs = [
 function checkClaudeArgs(
   args: readonly string[],
   requireLaunch: RequireLaunch,
+  resumeId?: string,
 ) {
   const [model, session, settings] = [args[5], args.at(-3), args.at(-1)];
+  const resume = resumeId !== undefined;
   requireLaunch(
     model &&
       /^--model=[a-zA-Z0-9._:[\]-]+$/.test(model) &&
-      session &&
-      /^--session-id=[a-f0-9-]{36}$/i.test(session) &&
+      (resume ? z.string().uuid().safeParse(resumeId).success :
+        session && /^--session-id=[a-f0-9-]{36}$/i.test(session)) &&
       settings &&
       isDeepStrictEqual(args, [
         "--output-format",
@@ -174,11 +177,12 @@ function checkClaudeArgs(
         "stream-json",
         model,
         "--permission-prompt-tool=stdio",
+        ...(resume ? [`--resume=${resumeId}`] : []),
         "--setting-sources=",
         "--strict-mcp-config",
         "--permission-mode=default",
         "--include-partial-messages",
-        session,
+        ...(resume ? [] : [session]),
         "--settings",
         settings,
       ]),
@@ -248,7 +252,7 @@ export async function launchEnvironment(
     return { ...base, CODEX_HOME: home };
   }
   if (scope.harness === "claude") {
-    checkClaudeArgs(args, deps.requireLaunch);
+    checkClaudeArgs(args, deps.requireLaunch, scope.claudeResumeId);
     return {
       ...base,
       CLAUDE_CODE_TMPDIR: home,

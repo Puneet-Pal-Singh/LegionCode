@@ -1,12 +1,13 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { localOpenCodeContinuation } from "./LocalOpenCodeContinuation.js";
 import { publicZenConnection } from "./LocalAgentZen.js";
 import type { LocalAgentKey, LocalCommand, LocalHost, LocalSettlement } from "./LocalAgentKey.js";
 
 type Environment = Readonly<Record<string, string>>;
 
-const permissions = [{ action: "*", resource: "*", effect: "deny" }] as const;
+type Permissions = readonly { action: string; resource: string; effect: "allow" | "ask" | "deny" }[];
 
 function openAIModel(modelId: string) {
   const id = modelId.replace(/^openai\//, "");
@@ -25,20 +26,28 @@ async function isolatedDirectories(directory: string) {
   return isolated;
 }
 
-export function localOpenCode(key: LocalAgentKey, serverEnvironment: (isolated: Environment) => Environment) {
+export function localOpenCode(
+  key: LocalAgentKey, serverEnvironment: (isolated: Environment) => Environment,
+  reviewPermissions: (enabled: boolean) => Permissions,
+) {
+  let permissions: Permissions | undefined;
   const { scope } = key;
   const zen = scope.connectionId === publicZenConnection;
   const model = (id: string) => zen ? { providerID: "opencode", id, variant: "default" } : openAIModel(id);
   let sessionId: string | undefined;
   const openCodeOptions = {
     executable: key.executable(),
+    continuation: localOpenCodeContinuation(key),
     protocolVersion: scope.protocolVersion,
     resolveConfiguration: async (command: LocalCommand) => {
       const selection = key.bind(command.selection);
-      // Only a fresh native session is supported by this driver.
       return { model: model(selection.modelId), priorThreadTokens: 0 };
     },
-    resolvePolicy: async (command: LocalCommand) => ({ selection: key.bind(command.selection), permissions }),
+    resolvePolicy: async (command: LocalCommand, reviews: boolean) => {
+      if (permissions) throw new Error("OpenCode policy already selected");
+      permissions = reviewPermissions(reviews);
+      return { selection: key.bind(command.selection), permissions };
+    },
     acquireSelectedApiKey: zen
       ? async () => { throw new Error("Public Zen cannot acquire credentials"); }
       : key.acquireSelectedApiKey,
@@ -55,7 +64,7 @@ export function localOpenCode(key: LocalAgentKey, serverEnvironment: (isolated: 
       const selection = key.bind(command.selection, host.processGeneration);
       if (command.filesystemRoot !== host.workspaceRoot || request.agent !== undefined ||
           !isDeepStrictEqual(request.model, model(selection.modelId)) ||
-          !isDeepStrictEqual(request.permissions, permissions) ||
+          !permissions || !isDeepStrictEqual(request.permissions, permissions) ||
           (externalSessionId !== null && (!externalSessionId.trim() || nativePid === null)) ||
           (sessionId !== undefined && sessionId !== externalSessionId))
         throw new Error("OpenCode profile changed");

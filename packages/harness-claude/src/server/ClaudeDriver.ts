@@ -1,8 +1,9 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { readdir, realpath } from "node:fs/promises";
-import { isAbsolute, relative, sep } from "node:path";
+import { lstat, readdir, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type {
   HarnessDriver,
+  HarnessHost,
   HarnessLiveSession,
 } from "@repo/harness-core/server";
 import { HarnessHostError } from "@repo/harness-core/server";
@@ -19,7 +20,28 @@ import {
   CLAUDE_TRANSPORT_FAMILY,
 } from "../settings.js";
 import { frozenClaudeLaunchEnvironment } from "./ClaudeAuthentication.js";
+import type { ClaudeReviews } from "./ClaudeReviewTools.js";
 import { ClaudeSession } from "./ClaudeSession.js";
+
+/** No inherited hooks, helpers, memory, child transcripts, or credentials. */
+async function verifyTranscript(config: string, sessionId: string) {
+  const roots = await readdir(config, { withFileTypes: true });
+  if (roots.length !== 1 || !roots[0]?.isDirectory() || roots[0].name !== "projects")
+    throw new HarnessHostError("invalid_launch");
+  const projects = join(config, "projects");
+  const entries = await readdir(projects, { withFileTypes: true });
+  if (entries.length !== 1 || !entries[0]?.isDirectory())
+    throw new HarnessHostError("invalid_launch");
+  const project = join(projects, entries[0].name);
+  const files = await readdir(project, { withFileTypes: true });
+  if (files.length !== 1 || !files[0]?.isFile() || files[0].name !== sessionId + ".jsonl")
+    throw new HarnessHostError("invalid_launch");
+  const path = join(project, files[0].name);
+  const info = await lstat(path);
+  if (await realpath(path) !== path || !info.isFile() || info.nlink !== 1 ||
+      !info.size || info.uid !== process.getuid?.() || (info.mode & 0o077))
+    throw new HarnessHostError("invalid_launch");
+}
 
 const Binding = z
   .object({
@@ -35,12 +57,19 @@ const Binding = z
 export interface ClaudeDriverOptions {
   /** Private, verified platform binary selected by the execution host. */
   readonly executable?: string;
+  readonly reviews?: ClaudeReviews;
   /** Independent vault evidence for the admitted account, policy and protected launch. */
   readonly resolveBinding: (input: {
     readonly selection: HarnessSelection;
     readonly processGeneration: string;
     readonly signal: AbortSignal;
   }) => Promise<z.infer<typeof Binding>>;
+  /** Local custody check after the SDK handshake and before releasing a grant. */
+  readonly assertProcess?: (
+    host: HarnessHost,
+    nativePid: number,
+    signal: AbortSignal,
+  ) => Promise<void>;
   /** Host must attest the entire execution boundary, including escaped descendants. */
   readonly proveQuiescence: (input: {
     readonly session: HarnessSession;
@@ -59,6 +88,8 @@ export class ClaudeDriver implements HarnessDriver {
       throw new HarnessHostError("invalid_launch");
     this.options = Object.freeze({
       executable: options.executable,
+      reviews: options.reviews,
+      assertProcess: options.assertProcess?.bind(options),
       resolveBinding: options.resolveBinding.bind(options),
       proveQuiescence: options.proveQuiescence.bind(options),
     });
@@ -87,8 +118,15 @@ export class ClaudeDriver implements HarnessDriver {
       selection.billingSource !== "api_key"
     )
       throw new HarnessHostError("invalid_launch");
-    // Recovery must reconcile the prior journal and fence old work before a native resume.
-    if (command.mode !== "start" || command.resumeSession !== null)
+    // Same-attempt recovery observes existing work. Only a new local admission
+    // with the retired session restored by its host may issue a new prompt.
+    const prior = command.resumeSession;
+    if (command.mode !== "start" || (prior && (
+      !this.options.assertProcess || prior.instanceId !== selection.instanceId ||
+      prior.runAttemptId === selection.runAttemptId ||
+      prior.processGeneration === input.host.processGeneration ||
+      !z.string().uuid().safeParse(prior.externalSessionId).success
+    )))
       throw new HarnessHostError("request_unavailable");
     const { host, signal } = input;
     const options = this.options;
@@ -133,9 +171,11 @@ export class ClaudeDriver implements HarnessDriver {
         !child ||
         isAbsolute(child) ||
         child === ".." ||
-        child.startsWith(`..${sep}`) ||
-        (await readdir(config)).length !== 0
+        child.startsWith(`..${sep}`)
       )
+        throw new HarnessHostError("invalid_launch");
+      if (prior) await verifyTranscript(config, prior.externalSessionId);
+      else if ((await readdir(config)).length !== 0)
         throw new HarnessHostError("invalid_launch");
     } catch {
       // Never forward vault, schema or filesystem diagnostics to the caller.
@@ -149,6 +189,8 @@ export class ClaudeDriver implements HarnessDriver {
       ...input,
       command,
       executable: options.executable,
+      reviews: options.reviews,
+      assertProcess: options.assertProcess,
       proveQuiescence: options.proveQuiescence,
     });
   }

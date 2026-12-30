@@ -10,7 +10,7 @@ import { readLocalProviderModelInventory } from "../local-provider-model-catalog
 import { LOCAL_USER_ID } from "../local-threads.js";
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { HarnessSelection } from "@repo/platform-protocol";
-import { publicZenConnection, publicZenModels, publicZenProvider } from "./LocalAgentZen.js";
+import { type DiscoverFreeModels, publicZenConnection, publicZenModels, publicZenProvider } from "./LocalAgentZen.js";
 
 type Agent = "codex" | "opencode" | "claude";
 type Context = {
@@ -40,7 +40,7 @@ export class LocalAgentCatalog {
 
   constructor(private readonly context: Context, private readonly source: LocalAgentSource,
     private readonly verifyBinary: (harness: Agent, executable: string) => Promise<Binary>,
-    private readonly versions: Versions) {}
+    private readonly versions: Versions, private readonly discover: DiscoverFreeModels) {}
 
   private async binary(agent: Agent) {
     if (process.platform !== "darwin" || process.arch !== "arm64") throw new Error("Unsupported platform");
@@ -69,8 +69,8 @@ export class LocalAgentCatalog {
       if (connectionId === publicZenConnection) {
         if (harness !== "opencode") return unavailable("Public Zen requires OpenCode.");
         try {
-          await this.binary(harness);
-          await (zen ??= publicZenModels());
+          const binary = await this.binary(harness);
+          await (zen ??= publicZenModels(binary, this.discover));
           const { runtimeVersion, protocolVersion } = this.versions[harness];
           return { ...instance, runtimeVersion, protocolVersion, state: "ready", reason: null,
             observedAt: new Date().toISOString(), accountLabel: "OpenCode Zen · Public free", usage: null };
@@ -110,7 +110,7 @@ export class LocalAgentCatalog {
             i.harness === harness && i.environmentId === environmentId && i.workspaceId === workspaceId))
           throw new Error("Public Zen instance changed");
       };
-      const models = await publicZenModels();
+      const models = await publicZenModels(binary, this.discover);
       await assertCurrent();
       return { harness, providerId: publicZenProvider, models, binary, reference: null, assertCurrent,
         ...this.versions[harness] };

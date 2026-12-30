@@ -29,14 +29,15 @@ export class ClaudeEventMapper {
   >();
   private readonly messages = new Map<string, string>();
   private readonly usage: ClaudeUsageReader;
-  private lastAssistantItem: ReturnType<typeof ItemIdSchema.parse>;
+  private streamId?: string;
+  private preview?: { itemId: ReturnType<typeof ItemIdSchema.parse>; text: string };
+  private foregroundEnded = false;
 
   constructor(
     private readonly session: HarnessSession,
     selection: HarnessSelection,
   ) {
     this.usage = new ClaudeUsageReader(session, selection);
-    this.lastAssistantItem = this.item("assistant:result");
   }
 
   toolItem(toolUseId: string) {
@@ -47,6 +48,24 @@ export class ClaudeEventMapper {
     return ItemIdSchema.parse(
       `itm_${identity(`${this.session.externalSessionId}:${native}`)}`,
     );
+  }
+
+  // Only root text is provisional. A following tool turns it into commentary.
+  // The result replaces any remaining preview with a separate final answer.
+  private appendText(id: string, text: string): HarnessObservationPayload[] {
+    if (!text || (!this.preview && !text.trim())) return [];
+    const preview = this.preview ??= { itemId: this.item(`preview:${id}`), text: "" };
+    if (preview.text.length + text.length > 1_048_576)
+      throw new Error("Claude preview limit exceeded");
+    preview.text += text;
+    return [{ kind: "assistant_text", itemId: preview.itemId, text, preview: true }];
+  }
+
+  private commentary(): HarnessObservationPayload[] {
+    if (!this.preview || this.foregroundEnded) return [];
+    const { itemId, text } = this.preview;
+    this.preview = undefined;
+    return [{ kind: "assistant_text", itemId, text }];
   }
 
   toolStarted(
@@ -78,13 +97,14 @@ export class ClaudeEventMapper {
       },
     };
     this.startedTools.set(toolUseId, fingerprint);
-    return [observation];
+    return [...this.commentary(), observation];
   }
 
   map(message: SDKMessage, observedAt?: string): HarnessObservationPayload[] {
     if (message.session_id !== this.session.externalSessionId)
       throw new Error("Claude observation session changed");
     if (message.type === "result" || message.type === "rate_limit_event") {
+      if (message.type === "result") this.foregroundEnded = true;
       const usage = this.usage.read(message, observedAt);
       return [
         ...usage.measurements.map((measurement) => ({
@@ -97,8 +117,22 @@ export class ClaudeEventMapper {
         })),
       ];
     }
-    // Complete content blocks stream independently. Partial deltas are ignored so the
-    // following complete block cannot append the same text a second time.
+    if (message.type === "stream_event" && message.parent_tool_use_id === null && !this.foregroundEnded) {
+      const { event } = message;
+      if (event.type === "message_start") {
+        this.streamId = event.message.id;
+        return this.commentary();
+      }
+      if (event.type === "content_block_start" && event.content_block.type === "tool_use")
+        return this.commentary();
+      const text = event.type === "content_block_start" && event.content_block.type === "text"
+        ? event.content_block.text
+        : event.type === "content_block_delta" && event.delta.type === "text_delta"
+          ? event.delta.text : "";
+      if (!text || !("index" in event)) return [];
+      if (!this.streamId) throw new Error("Claude delta has no response identity");
+      return this.appendText(`${this.streamId}:${event.index}`, text);
+    }
     if (message.type === "assistant") {
       if (message.error !== undefined) return [];
       const fingerprint = identity(JSON.stringify(message.message));
@@ -112,20 +146,23 @@ export class ClaudeEventMapper {
         throw new Error("Claude message observation limit exceeded");
       this.messages.set(message.uuid, fingerprint);
       const observations: HarnessObservationPayload[] = [];
-      const item = this.item(
-        `assistant:${message.parent_tool_use_id ?? "root"}:${message.message.id}`,
-      );
-      if (message.parent_tool_use_id === null) this.lastAssistantItem = item;
-      for (const block of message.message.content) {
-        if (block.type === "text" && block.text)
-          observations.push({
-            kind: "assistant_text",
-            itemId: item,
-            text: block.text,
-          });
+      for (const [index, block] of message.message.content.entries()) {
+        if (block.type === "text" && block.text) {
+          // SDK snapshots repeat streamed blocks. Keep snapshot-only responses
+          // visible when a transport supplies no partial frames.
+          const id = `${message.uuid}:${index}`;
+          if (message.parent_tool_use_id !== null || this.foregroundEnded) {
+            observations.push(...this.commentary(), {
+              kind: "assistant_text", itemId: this.item(`assistant:${id}`), text: block.text,
+            });
+          } else if (this.streamId !== message.message.id) {
+            observations.push(...this.appendText(id, block.text));
+          }
+        }
         // Tool starts come from mandatory PreToolUse with validated input. Retain
         // raw requests only to correlate failures denied by SDK validation before hooks.
         if (block.type === "tool_use") {
+          observations.push(...this.commentary());
           if (this.requestedTools.size >= 4096)
             throw new Error("Claude pending tool limit exceeded");
           this.requestedTools.set(block.id, {
@@ -199,7 +236,7 @@ export class ClaudeEventMapper {
       kind: "external_terminal",
       providerCompletedAt,
       status: stopped ? "interrupted" : failed ? "failed" : "completed",
-      itemId: this.lastAssistantItem,
+      itemId: this.item(`result:${message.uuid}`),
       output: message.subtype === "success" && !failed ? message.result : "",
       error: failed
         ? {

@@ -151,7 +151,7 @@ export class DelegatedTurnCoordinator {
     }
     await dependencies.assertActive(command);
     this.assertNotStopped();
-    if (ingestor.hasPriorIngress || command.resumeSession !== null) {
+    if (ingestor.hasPriorIngress || command.mode === "recover_same_attempt") {
       await dependencies.harness.observeExisting({
         session: this.session,
         signal,

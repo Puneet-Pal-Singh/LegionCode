@@ -195,6 +195,8 @@ export class RuntimeLifecycleCoordinator {
     this.terminalOutcome = source.terminalOutcome;
     this.harnessFenced = source.harnessFenced;
     this.sequence = source.sequence;
+    // Draft observations must not mutate a live preview before persistence commits.
+    this.preview = source.preview && { ...source.preview };
     for (const key of ["itemStatuses", "itemKinds", "toolCallStatuses", "toolCallNames",
       "toolCallBatches", "toolCallItems", "approvalStatuses", "approvalItems", "approvalParents", "userInputItems", "userInputStatuses"] as const) {
       for (const existing of Object.keys(this[key])) delete this[key][existing];
@@ -719,6 +721,16 @@ export class RuntimeLifecycleCoordinator {
     if (!requireIsolatedApproval) {
       if (!this.accepted || !started) throw new Error("Harness recovery requires canonical turn/start evidence");
       this.status = previousStatus;
+      // A committed stream may be replayed between any two deltas. Only an
+      // unfinished commentary item can still receive preview output.
+      for (const event of events) {
+        if (event.type !== "assistant_message.delta" || event.payload.phase !== "commentary" ||
+            this.itemStatuses[event.itemId] !== "active" || this.itemKinds[event.itemId] !== "commentary") continue;
+        this.preview ??= { itemId: event.itemId, text: "" };
+        if (this.preview.itemId !== event.itemId) throw new Error("Ambiguous recovered preview identity");
+        if (event.payload.delta === undefined) throw new Error("Recovered preview delta is missing");
+        this.preview.text += event.payload.delta;
+      }
       return;
     }
 
@@ -867,25 +879,26 @@ export class RuntimeLifecycleCoordinator {
 
   /** Until the provider returns its tool calls this text is commentary.
    * It never independently authorizes a tool or constitutes a final answer. */
-  async appendPreview(itemId: ItemId, delta: string, signal: AbortSignal): Promise<void> {
+  async appendPreview(itemId: ItemId, delta: string, signal?: AbortSignal): Promise<void> {
     if (!delta) return;
     await this.enqueue(async () => {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       if (this.completionReserved || this.isTerminalDecided) {
         throw new Error("Cannot append text to a settling turn");
       }
-      if (!this.preview) {
-        await this.startItem(itemId, "commentary", {}, {
-          type: "assistant_message.delta", itemId, payload: { phase: "commentary", delta },
-        });
-        this.preview = { itemId, text: delta };
-        return;
+      for (const chunk of splitLifecycleOutput(delta)) {
+        const event = {
+          type: "assistant_message.delta", itemId, payload: { phase: "commentary", delta: chunk },
+        } as const;
+        if (!this.preview) {
+          await this.startItem(itemId, "commentary", {}, event);
+          this.preview = { itemId, text: chunk };
+        } else {
+          if (this.preview.itemId !== itemId) throw new Error("Provider preview identity changed");
+          await this.emit(event);
+          this.preview.text += chunk;
+        }
       }
-      if (this.preview.itemId !== itemId) throw new Error("Provider preview identity changed");
-      await this.emit({
-        type: "assistant_message.delta", itemId, payload: { phase: "commentary", delta },
-      });
-      this.preview.text += delta;
     });
   }
 

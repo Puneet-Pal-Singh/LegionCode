@@ -35,42 +35,71 @@ export async function createLocalPatchReview(
     }
     return { target, taskId, controller, run: launch };
   }));
-  signal.throwIfAborted();
-  binding.assertCurrent();
+  let dispatched = false;
+  function assertPending() {
+    signal.throwIfAborted();
+    binding.assertCurrent();
+    if (dispatched) throw new Error("Review assignments are closed");
+  }
+  assertPending();
+
+  function describe({ target, taskId, controller }: typeof controls[number]) {
+    return {
+      harness: target.harness, modelId: target.modelId, taskId, mode: "read_only",
+      focus: focus.get(target.harness) ?? "general",
+      status: controller.signal.aborted ? "cancelled" : "scheduled",
+    };
+  }
   const tools: Tools = {
     attempt: runAttemptId,
-    list: () => ({ reviewers: controls.map(({ target, taskId, controller }) => ({
-      harness: target.harness, modelId: target.modelId, taskId, mode: "read_only",
-      status: controller.signal.aborted ? "cancelled" : "scheduled",
-    })) }),
+    list() {
+      assertPending();
+      return { reviewers: controls.map(describe) };
+    },
     control(action, taskId): ReturnType<Tools["control"]> {
-      binding.assertCurrent();
+      assertPending();
       const task = controls.find(entry => entry.taskId === taskId);
       if (!task) return { status: "unknown" };
       if (action === "task_cancel") task.controller.abort();
-      return { taskId, status: task.controller.signal.aborted ? "cancelled" : "scheduled" };
+      return describe(task);
     },
-    schedule(input): ReturnType<Tools["schedule"]> {
-      binding.assertCurrent();
-      const { harness, modelId } = input;
-      const task = controls.find(({ target }) => target.harness === harness && target.modelId === modelId);
-      if (!task)
-        return { status: "rejected", reason: "Choose an exact authorized reviewer from orchestrator_capabilities." };
-      if (task.controller.signal.aborted) return { taskId: task.taskId, status: "cancelled" };
-      const prior = focus.get(harness);
-      if (prior && prior !== input.focus)
-        return { status: "rejected", reason: "This reviewer already has a different assignment." };
-      focus.set(harness, input.focus);
-      return { status: "scheduled", taskId: task.taskId, harness, modelId, focus: input.focus };
+    schedule({ additional, followUp, ...first }): ReturnType<Tools["schedule"]> {
+      assertPending();
+      if (additional && followUp)
+        return { status: "rejected", reason: "A follow-up must address one pending review." };
+      // Validate the entire proposal before changing any pending assignment.
+      // The original prompt already authorized one review per distinct harness.
+      const changes = new Map<typeof controls[number], string>();
+      for (const { harness, modelId, focus: next } of [first, ...(additional ?? [])]) {
+        const task = controls.find(({ target }) => target.harness === harness && target.modelId === modelId);
+        if (!task || changes.has(task) || (followUp && followUp.taskId !== task.taskId))
+          return { status: "rejected", reason: "Choose distinct, exact reviewers from orchestrator_capabilities." };
+        if (task.controller.signal.aborted)
+          return additional ? { status: "rejected", reason: "A reviewer in this batch was cancelled." } : describe(task);
+        const prior = focus.get(harness);
+        const current = prior ?? "general";
+        if (next !== current && (followUp ? followUp.previousFocus !== current : prior !== undefined))
+          return { status: "rejected", reason: "Read task_status before changing a pending focus with followUp." };
+        changes.set(task, next);
+      }
+      for (const [task, next] of changes) focus.set(task.target.harness, next);
+      const receipts = [...changes.keys()].map(describe);
+      return additional ? { status: "scheduled", reviewers: receipts } : receipts[0]!;
     },
   };
+  const review = orchestratePatchReview(controls, focus, binding, admission, children);
   return {
     tools,
     instructions: [
-      "Use orchestrator_capabilities for the authorized reviewers and delegate_task once per target.",
+      "Use orchestrator_capabilities to find the authorized reviewers. Assign them with delegate_task in one batch.",
+      "Use task_status and followUp only to refine a pending review before dispatch.",
       "Implement the request here. Scheduled reviewers run in parallel on the saved patch when your edits finish.",
       "Finish with your implementation summary. The runtime will attach the real reviews. Never simulate them.",
     ].join(" "),
-    dispatch: orchestratePatchReview(controls, focus, binding, admission, children),
+    dispatch(input: Parameters<typeof review>[0]) {
+      assertPending();
+      dispatched = true;
+      return review(input);
+    },
   };
 }

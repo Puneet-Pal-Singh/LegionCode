@@ -8,7 +8,7 @@ import type { HarnessStartCommand } from "@repo/worker-protocol";
 import type { CodexStdioTransport } from "./transport/CodexStdioTransport.js";
 import type { CodexUsageReader } from "./CodexUsageReader.js";
 
-const directConfigurationFingerprint = createHash("sha256")
+export const directConfigurationFingerprint = createHash("sha256")
   .update(
     JSON.stringify({
       source: "legioncode-selected-provider-config-v1",
@@ -65,7 +65,7 @@ export class CodexAuthentication {
     private readonly identityFingerprint: string,
     environment: Readonly<Record<string, string>>,
     modelProvider: string,
-    selection: HarnessStartCommand["selection"],
+    selection: Pick<HarnessStartCommand["selection"], "connectionId" | "authOwnerGeneration">,
     keyLease: CodexSelectedApiKeyLease | null,
   ) {
     if (

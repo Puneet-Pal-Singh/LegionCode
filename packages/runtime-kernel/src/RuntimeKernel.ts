@@ -78,6 +78,7 @@ export interface RuntimeKernelDependencies {
   readonly toolAuthorization?: ToolAuthorizationPort;
   readonly approvals?: ApprovalWaitPort;
   readonly hooks?: RuntimeHookOrchestrationPort;
+  readonly completedWriter?: ObservedDelegation;
   /** Read-only delegates see only the immutable diff from this attempt. */
   readonly reviewSettledPatch?: (input: {
     readonly diff: TurnArtifactSettlementResult["turnDiff"];
@@ -434,6 +435,12 @@ export class RuntimeKernel {
         };
       }
       prepared.executionSignal.throwIfAborted();
+      if (this.dependencies.completedWriter && prepared.delegated) {
+        const receipt = ObservedDelegationSchema.parse(this.dependencies.completedWriter);
+        if (receipt.status !== "completed" || receipt.reportedAgentRole !== "writer" || !receipt.childTurnId)
+          throw new RuntimeKernelError("invalid_turn_identity", "Missing isolated writer completion");
+        await lifecycle.recordObservedDelegation(receipt);
+      }
       await this.runHooks(prepared);
       const result = prepared.delegated
         ? { status: "completed" as const, ...await prepared.delegated.execute() }
