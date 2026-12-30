@@ -73,6 +73,10 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
   let message: string | undefined;
   let text = "";
   let lastOrdinal = -1;
+  // The SSE event may arrive before the inbox receipt. Require both, without
+  // holding the observation stream open while the HTTP request settles.
+  let acknowledge!: () => void;
+  const running = new Promise<void>(resolve => { acknowledge = resolve; });
   let complete!: () => void;
   const done = new Promise<void>(resolve => { complete = resolve; });
   const session = await OpenCodeSession.create(client, { location: { directory }, model, permissions },
@@ -81,6 +85,7 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
         case "session.execution.started":
           if (phase !== "waiting") client.invalidate("unexpected execution");
           phase = "running";
+          acknowledge();
           break;
         case "session.step.started":
           if (phase !== "running" || !isDeepStrictEqual(event.data.model, model)) client.invalidate("review model");
@@ -124,8 +129,11 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
   await session.assertPermissions(permissions);
   await verify();
   await session.prompt(prompt, authorize);
+  const disconnected = client.disconnected.then(() => { throw new Error("Review disconnected"); });
+  await Promise.race([running, disconnected]);
+  authorize();
   await onStarted?.(session.id, session.externalTurnId);
-  await Promise.race([done, client.disconnected.then(() => { throw new Error("Review disconnected"); })]);
+  await Promise.race([done, disconnected]);
   await session.assertPermissions(permissions);
   if ((await session.usage()).cost !== 0) client.invalidate("review cost");
   while (client.continuity === "ready") {
