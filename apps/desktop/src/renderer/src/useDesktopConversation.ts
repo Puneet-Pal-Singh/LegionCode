@@ -209,7 +209,7 @@ export function useDesktopConversation(
   // Only the host dispatches approved reviews. A newly admitted turn is
   // discovered through canonical history, including after reopening a chat.
   const reviewContent = latest?.userMessage.type === "user_message" ? latest.userMessage.content : undefined;
-  const remaining = Array.isArray(reviewContent?.reviewTargets)
+  const remaining = latest?.run.harnessSelection?.selection?.harness === "codex" && Array.isArray(reviewContent?.reviewTargets)
     ? reviewContent.reviewTargets.length : reviewContent?.reviewsRemaining;
   const terminalState = activeProjection?.terminal?.state;
   useEffect(() => {

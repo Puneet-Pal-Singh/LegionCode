@@ -3,8 +3,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { chatLaunchIssues, chatLaunchForm, childChatRequest, ThreadIdSchema, ItemIdSchema, type HarnessNextSelection, type TurnAdmission } from "@repo/platform-protocol";
 import { NativeUserInput, RuntimeLifecycleCoordinator, type RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
-import type { LocalTurnPreparation, LocalTurnResources } from "./local-turn-resources.js";
-import type { LocalTurnExecutor, LocalTurnServiceOptions } from "./local-turns.js";
+import type { LocalTurnExecutor } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 
 type Events = Pick<RuntimeLifecycleEventStore, "appendBatch" | "replay">;
@@ -50,32 +49,19 @@ function describePair(receipt: string, response: string) {
   }).join("\n\n");
 }
 
-// Only the owner of a fresh admission may launch. A lost acknowledgement
-// must resolve to this exact candidate, including its generated attempt IDs.
-export async function admitDeviceChat(
-  admissions: LocalTurnServiceOptions["persistence"]["turnAdmissions"],
-  resources: LocalTurnResources, preparation: LocalTurnPreparation,
-  candidate: TurnAdmission, executor: LocalTurnExecutor, published: () => void,
-) {
-  if (!preparation.binding) throw new Error("Missing device chat binding");
-  preparation.binding.assertCurrent();
-  resources.assertAcceptingAdmission();
-  const { admission, newlyAdmitted } = await admissions.admit(candidate).catch(async error => {
-    const saved = await admissions.findByRequest(candidate.run.threadId, candidate.clientRequestId);
-    if (!saved || !isDeepStrictEqual(saved, candidate)) throw error;
-    return { admission: saved, newlyAdmitted: true };
-  });
-  published();
-  if (newlyAdmitted) resources.ownExecution(preparation, admission, executor);
-  return admission;
-}
-
 // The CLI receives only its own assignment. Neither CLI output nor replay can
 // trigger dispatch. Launch and wait use the same durable questions as Native.
 export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorkspaceExecutionBinding,
   sink: Events, run: DeviceChatRunner, route: HarnessNextSelection, prompt: string, launch: boolean, reportResponse?: string): LocalTurnExecutor {
+  const lifecycle = new RuntimeLifecycleCoordinator(options(admission, sink));
+  const cancel = new AbortController();
+  const signal = AbortSignal.any([binding.signal, cancel.signal, AbortSignal.timeout(15 * 60_000)]);
+  const input = new NativeUserInput(lifecycle, signal);
   const pair = launch ? childChatRequest(prompt) : undefined;
-  return deviceTaskExecutor(admission, binding, sink, async ({ input, signal }) => {
+  let settled = false;
+  async function work() {
+    binding.assertCurrent();
+    signal.throwIfAborted();
     if (reportResponse !== undefined) return reportResponse;
     if (!pair) return run(route, prompt, binding, signal);
     const receipt = await input.ask(item(), randomUUID(), chatLaunchForm("start_child_chats"));
@@ -96,30 +82,13 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
     binding.assertCurrent();
     const reply = await input.ask(item(), randomUUID(), chatLaunchForm("wait_for_chat"));
     return parent + "\n\n" + describePair(report, reply.answers.chatExchange?.answers[0] ?? "");
-  });
-}
-
-export type DeviceTask = (context: {
-  lifecycle: RuntimeLifecycleCoordinator;
-  input: NativeUserInput;
-  signal: AbortSignal;
-}) => Promise<string>;
-
-export function deviceTaskExecutor(admission: TurnAdmission, binding: LocalWorkspaceExecutionBinding,
-  sink: Events, work: DeviceTask): LocalTurnExecutor {
-  const lifecycle = new RuntimeLifecycleCoordinator(options(admission, sink));
-  const cancel = new AbortController();
-  const signal = AbortSignal.any([binding.signal, cancel.signal, AbortSignal.timeout(15 * 60_000)]);
-  const input = new NativeUserInput(lifecycle, signal);
-  let settled = false;
+  }
   return {
     async execute(actual) {
       if (!isDeepStrictEqual(actual, admission)) throw new Error("Device chat admission changed");
       await lifecycle.start();
       try {
-        binding.assertCurrent();
-        signal.throwIfAborted();
-        const answer = await work({ lifecycle, input, signal });
+        const answer = await work();
         binding.assertCurrent();
         signal.throwIfAborted();
         await lifecycle.complete(answer, item(), () => !signal.aborted);

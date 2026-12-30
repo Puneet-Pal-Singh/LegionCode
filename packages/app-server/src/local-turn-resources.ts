@@ -44,8 +44,7 @@ export class LocalTurnResources {
     private readonly options: {
       interrupt(admission: TurnAdmission): Promise<void>;
       hasUnsettledWorkspaceResources(): boolean;
-      onResourcesReleased?(admission: TurnAdmission, released: LocalWorkspaceExecutionBinding,
-        preparation: LocalTurnPreparation): Promise<void>;
+      onResourcesReleased?(admission: TurnAdmission): Promise<void>;
     },
   ) {}
 
@@ -152,7 +151,7 @@ export class LocalTurnResources {
         if (!("folderAnchor" in binding) && recordSettlement && root && !this.stopping && this.options.onResourcesReleased) {
           // Register before the first callback await. The released executor was
           // removed above, so its map entry alone cannot drain this operation.
-          await this.prepare(preparation => this.options.onResourcesReleased!(admission, binding, preparation)).catch(() => {
+          await this.prepare(() => this.options.onResourcesReleased!(admission)).catch(() => {
             console.error("Local queued input remains pending after resource cleanup");
           });
         }

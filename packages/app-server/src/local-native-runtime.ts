@@ -1,3 +1,4 @@
+import { createLocalPatchReview } from "./local-patch-review.js";
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
@@ -424,21 +425,22 @@ export function createLocalNativeRuntime(
                 return protectedGateway.generateText(request);
               }),
           };
-          if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
+          const review = user.type === "user_message" && user.content.reviewTargets !== undefined
+            ? createLocalPatchReview(admission, bound, options.runDeviceChat) : undefined;
+          if (!review && childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             supervisor = createSubagentSupervisor({
               admission, configuration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, toolAuthorization, approvals,
             });
           }
           const provider = createLocalNativeProviderPorts({
+            patchReview: review?.tools,
             childResultInference: supervisor?.childResultInference,
             admission,
             messages,
             settledCallIds,
             skillContext: [
-              user.type === "user_message" && Array.isArray(user.content.reviewTargets)
-                ? "LegionCode will dispatch the approved patch reviews after a successful build. Complete only the implementation. Do not launch, simulate or report those reviews yourself."
-                : undefined,
+              review?.instructions,
               personal, context,
             ].filter(Boolean).join("\n\n") || undefined,
             gateway,
@@ -473,6 +475,7 @@ export function createLocalNativeRuntime(
           const kernelPorts = {
             ...provider,
             delegate: supervisor?.delegate,
+            reviewSettledPatch: review?.dispatch,
             ...(hooks ? { hooks } : {}),
             ...("folderAnchor" in bound ? { folderReadScope: Object.freeze({
               kind: "folder_read_only" as const,
