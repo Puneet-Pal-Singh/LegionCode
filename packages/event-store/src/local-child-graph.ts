@@ -209,6 +209,13 @@ export class LocalChildGraph {
     }
   }
 
+  completedResultId(root: LocalTurnArtifactScope, child: LocalTurnArtifactScope) {
+    const member = this.database.prepare(`SELECT result_id FROM local_child_graph_members
+      WHERE turn_id=? AND root_turn_id=? AND attempt_id=? AND execution_evidence='completed'`)
+      .get(child.turnId, root.turnId, child.runAttemptId) as Pick<Member, "result_id"> | undefined;
+    return member?.result_id;
+  }
+
   recordResult(turnId: string, artifactId: string): void {
     const member = this.database.prepare("SELECT result_id,root_turn_id FROM local_child_graph_members WHERE turn_id=?")
       .get(turnId) as Pick<Member, "result_id" | "root_turn_id"> | undefined;

@@ -195,25 +195,42 @@ export class LocalChildResults {
       (json_extract(CASE WHEN json_valid(value) THEN value END,'$.delegationId')=?
         OR json_extract(CASE WHEN json_valid(value) THEN value END,'$.parent.turnId')=?)`)
       .iterate(BINDING_PREFIX.length, BINDING_PREFIX, candidate.delegationId, parent.turnId) as Iterable<StoredValue>;
-    let generation = 0;
+    const generations = new Set<number>();
     for (const row of siblings) {
       const sibling = LocalChildResultBindingSchema.parse(JSON.parse(row.value));
       if (candidate.worker && sibling.worker?.id === candidate.worker.id) {
-        if (candidate.worker.role !== sibling.worker.role || !isTerminal(this.latest(sibling.child)))
-          throw conflict("Worker continuation requires a settled task with the same role");
-        generation = Math.max(generation, sibling.worker.generation);
+        const { generation, role, id } = sibling.worker;
+        if (candidate.worker.role !== role || generation >= candidate.worker.generation || generations.has(generation) ||
+            (generation === 1) !== (id === sibling.delegationId))
+          throw conflict("Worker continuation conflicts with its original identity");
+        generations.add(generation);
+        this.requireCompletedGeneration(sibling, child);
       }
       if (sibling.delegationId === candidate.delegationId ||
           (same(sibling.parent, parent) && sibling.parentToolCallId === candidate.parentToolCallId) ||
           !same(sibling.root, root) || sibling.rootEpoch !== candidate.rootEpoch)
         throw conflict("Delegation, spawn call or root epoch conflicts with existing binding");
     }
-    if (candidate.worker && (candidate.worker.generation !== generation + 1 ||
-        (!generation && candidate.worker.id !== candidate.delegationId)))
+    if (candidate.worker && (candidate.worker.generation !== generations.size + 1 ||
+        (!generations.size && candidate.worker.id !== candidate.delegationId)))
       throw conflict("Worker generation does not follow its original task");
     this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)").run(key, JSON.stringify(candidate));
     this.graph.attach(root.turnId, child, childAdmission.run.workerId);
     return { status: "registered", binding: candidate };
+  }
+
+  private requireCompletedGeneration(previous: LocalChildResultBinding, next: LocalTurnArtifactScope) {
+    const id = this.graph.completedResultId(previous.root, previous.child);
+    const result = id && this.inputs.readChildResultStateWithin(id);
+    if (!result || result.state !== "consumed" || result.input.status !== "completed" ||
+        !same(result.input.binding, previous))
+      throw conflict("Worker continuation requires an acknowledged successful result");
+    this.readProviderInput(previous, result.input, true);
+    const prior = this.requireAdmission(previous.child).run;
+    const current = this.requireAdmission(next).run;
+    if (prior.workerId !== current.workerId || prior.permissionProfileId !== current.permissionProfileId ||
+        readLocalOwnedThread(this.database, previous.child).title !== readLocalOwnedThread(this.database, next).title)
+      throw conflict("Worker continuation changed its admitted scope");
   }
 
   forBinding(binding: LocalChildResultBinding): LifecycleEventStore {
