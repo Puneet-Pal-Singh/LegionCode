@@ -726,7 +726,6 @@ export function useChatCore(
       const proactiveDelegation = readDevicePreferences().proactiveDelegation === true &&
         !message.id?.startsWith("agent-report-");
       const intentFingerprint = JSON.stringify({
-        ...(proactiveDelegation ? { proactiveDelegation: true } : {}),
         sessionId,
         content: message.content,
         imageMetadata: message.imageMetadata ?? null,
@@ -782,6 +781,7 @@ export function useChatCore(
           clientMessageId: message.id,
           intentKey,
           intentFingerprint,
+          proactiveDelegation,
           lifecycleClient,
           readAdmission: resumeConversationScope,
           resolveProviderConfig: async () => {
@@ -908,7 +908,7 @@ export function useChatCore(
               scope,
               repositoryFields,
               harnessId,
-              proactiveDelegation,
+              attempt.proactiveDelegation === true,
             );
             logClientEvent("chat/submit", "provider-resolved", {
               runId,
