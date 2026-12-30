@@ -417,7 +417,7 @@ export class KernelAgenticProvider implements ProviderPort {
       if (this.agents?.hasRoom !== false && this.execution.canRequestModel(this.spent + 4) &&
           this.execution.hasToolCapacity(3)) tools.spawn_agent = agentControls.spawn_agent;
       else delete tools.spawn_agent;
-    } else if (!this.options.childResultInference && !this.delegated &&
+    } else if (this.batchMailbox && !this.delegated &&
         this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(1)) {
       tools.spawn_agents = nativeAgentTool;
     }
@@ -536,7 +536,7 @@ export class KernelAgenticProvider implements ProviderPort {
       ? nestedWorkspaceTool.parameters.parse(call.input) : undefined;
     if (!this.options.maxToolCalls || this.options.childResultInference || (localTask && !input.signal) ||
         (this.options.attachedSourcesOnly && (!nested || (!localTask && !nestedReviewTool.parameters.safeParse(call.input).success))) ||
-        (!workspace && !localTask && ((!nested && this.delegated) || call.toolName !== "spawn_agents"))) {
+        (!workspace && !localTask && ((!nested && (!this.batchMailbox || this.delegated)) || call.toolName !== "spawn_agents"))) {
       throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
     }
     let target: string | undefined;
