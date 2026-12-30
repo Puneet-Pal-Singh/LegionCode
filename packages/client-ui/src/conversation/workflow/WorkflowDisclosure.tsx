@@ -18,7 +18,7 @@ export function WorkflowDisclosure({
   onArtifactOpen,
 }: WorkflowDisclosureProps) {
   return (
-    <div className="mt-1 min-w-0 w-full py-2">
+    <div className="min-w-0 w-full py-0.5">
       <WorkflowTimeline
         segments={segments}
         onArtifactOpen={onArtifactOpen}

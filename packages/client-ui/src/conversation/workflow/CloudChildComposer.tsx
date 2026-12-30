@@ -1,10 +1,10 @@
 import { SUBAGENT_MESSAGE_MAX_CHARS as limit } from "@repo/platform-protocol";
 import { ArrowUp, LoaderCircle, RotateCcw } from "lucide-react";
 import { useId, useRef } from "react";
-import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
+import { useWorkerCommands, type Subagent } from "./SubagentWorkspace.js";
 
 export function CloudChildComposer({ agent }: { agent: Subagent }) {
-  const commands = useSubagentWorkspace()?.commands;
+  const commands = useWorkerCommands();
   const hint = useId();
   const input = useRef<HTMLTextAreaElement>(null);
   if (!commands || commands.id !== agent.id) return null;
@@ -57,7 +57,7 @@ export function CloudChildComposer({ agent }: { agent: Subagent }) {
         Delivery unconfirmed. Retry to send the same message.
       </p>}
       <div role="status" className="px-1 text-xs text-zinc-400 empty:hidden">
-        {delivery === "pending" ? "Sending…" : delivery === "accepted" ? "Message accepted" : null}
+        {delivery === "pending" ? "Sending…" : delivery === "accepted" ? "Message queued · application unconfirmed" : null}
       </div>
     </form>
   );

@@ -33,7 +33,7 @@ export function WorkerUpdates({ reports }: {
     <details className="group/updates my-3 text-zinc-400">
       <summary className={cn(WORKFLOW_CADENCE, "flex w-fit cursor-pointer list-none items-center gap-2.5 rounded hover:text-zinc-100 focus-visible:outline-2")}>
         {Array.from(recipients, ([id, name]) => <SubagentMark key={id} name={name} size={16} />)}
-        {recipients.size === 1 ? "1 agent updated" : `${recipients.size} agents updated`}
+        {reports.length === 1 ? "1 message sent" : `${reports.length} messages sent`}
         <ChevronRight aria-hidden size={14} className="group-open/updates:rotate-90" />
       </summary>
       <ol aria-label="Sent messages" className={cn(WORKFLOW_RAIL, "mt-1 space-y-1")}>

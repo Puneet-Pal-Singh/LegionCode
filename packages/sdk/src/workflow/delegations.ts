@@ -32,6 +32,7 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
   readonly unsuccessfulTasks?: readonly {
     readonly childTurnId: string;
     readonly task: string;
+    readonly undeliveredMessages?: number;
     readonly status: "failed" | "interrupted";
     readonly inspections: WorkflowDelegation["inspections"];
   }[];
@@ -130,6 +131,7 @@ export function observeDelegation(
     unsuccessfulTasks = [...(unsuccessfulTasks ?? []), {
       childTurnId: previous.childTurnId, task: previous.cloudTask, status: previous.status,
       inspections: closeInspections(previous.inspections),
+      undeliveredMessages: previous.undeliveredMessages,
     } as const].slice(-replyLimit);
   }
   const sentMessages = messageTarget && childTurnId ? [...(previous?.sentMessages ?? []), {
@@ -143,6 +145,11 @@ export function observeDelegation(
     unsuccessfulTasks,
     ...historyUpdate,
     ...data,
+    // A progress receipt is incremental. Only settlement, a reply or a new
+    // assignment replaces the current preview.
+    cloudPreview: unfinished(status) && !reportedReply
+      ? data.cloudPreview ?? (childTurnStarted ? undefined : previous?.cloudPreview) : undefined,
+    undeliveredMessages: data.undeliveredMessages ?? (childTurnStarted ? undefined : previous?.undeliveredMessages),
     runAttemptId: event.runAttemptId,
     firstSequence: previous?.firstSequence ?? event.sequence,
     firstObservedAt: childTurnStarted ? event.createdAt : previous?.firstObservedAt ?? event.createdAt,
