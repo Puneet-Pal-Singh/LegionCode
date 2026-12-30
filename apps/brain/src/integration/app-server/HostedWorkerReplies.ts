@@ -23,7 +23,7 @@ export async function readWorkerReplies(
       JOIN private_worker_deliveries d ON d.turn_id=a.turn_id AND d.run_attempt_id=a.run_attempt_id
       CROSS JOIN LATERAL jsonb_array_elements(d.entries) entry
       WHERE a.workspace_id=$2 AND a.run_id=$3 AND a.turn_id=$4 AND a.run_attempt_id=$5
-        AND s.workspace_id=a.workspace_id AND (r.workspace_id IS NULL OR r.workspace_id=a.workspace_id)
+        AND s.workspace_id::text=a.workspace_id AND (r.workspace_id IS NULL OR r.workspace_id::text=a.workspace_id)
         AND a.admission_state='admitted' AND s.archived_at IS NULL
         AND entry->>'workerId'=$6 AND entry->>'childTurnId' IN (SELECT jsonb_array_elements_text($7::jsonb))
         AND entry->>'kind'='result' AND entry->>'messageId'='final'
