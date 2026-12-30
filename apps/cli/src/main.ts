@@ -5,6 +5,7 @@ import { CloudCliError } from "./errors.js";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { AppServerClientError, cloudDestination, executeCloudTurn, planCloudWorkers, hostedConversationScope, hostedConversationIdentity } from "@legioncode/sdk";
 import { HostedSessionParamsSchema, RunIdSchema } from "@repo/platform-protocol";
+import { manageSkills, localPrompt } from "./skills.js";
 import { account, login, logout } from "./account.js";
 import { inspectChats } from "./chats.js";
 import { diagnose } from "./diagnose.js";
@@ -14,6 +15,10 @@ import { follow, publicAnswer } from "./follow.js";
 const help = `LegionCode Cloud · development
   legioncode login [--provider github|google]
   legioncode logout
+  legioncode skills list [--json]
+  legioncode skills add|update PATH/TO/SKILL.md
+  legioncode skills show|remove NAME
+  Use a saved skill in a quoted task such as '$personal:name review this change'.
   legioncode projects [--json]
   legioncode threads [--project owner/repo] [--json]
   legioncode read THREAD_ID [--json]
@@ -96,9 +101,10 @@ async function main() {
     else await logout();
     return emit({ type: "account." + command, message: command === "login" ? "Signed in to development." : "Signed out." });
   }
+  if (command === "skills") return manageSkills(args, json);
   if (local) {
     if (args.length !== 1 || resume || values.harness !== "codex") throw new UsageError("Expected exec --local --harness codex and one task.");
-    const prompt = await promptOf(args[0]!);
+    const prompt = await localPrompt(await promptOf(args[0]!), !!values["approve-for-me"]);
     const controller = new AbortController();
     process.once("SIGINT", () => controller.abort());
     failure = "Could not confirm local Codex completion. Check the signed macOS Codex CLI, ChatGPT login and workspace before retrying.";
