@@ -1,3 +1,4 @@
+import { WorkerMailbox } from "./WorkerMailbox.js";
 import { ItemIdSchema, ToolCallItemContentSchema, type ObservedDelegation, type Run, type JsonRecord } from "@repo/platform-protocol";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import type { CoreTool } from "ai";
@@ -108,6 +109,7 @@ export function createChildCommands() {
     accepted: Map<string, string>;
   }>();
   return {
+    mailbox: new WorkerMailbox(),
     register(id: string, childTurnId: string, controller: AbortController, enqueue: Enqueue,
       nested?: { name: string; parent: string }) {
       if (active.has(id)) throw new Error("Duplicate worker registration");
