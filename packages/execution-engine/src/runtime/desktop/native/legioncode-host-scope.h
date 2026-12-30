@@ -15,7 +15,7 @@ typedef struct {
   const lc_host_approval *approval; int state_directory;
   char capability[65], command_id[257], command_digest[65], name[80];
   int root, namespace, fence, work, journal, stdout_fd, stderr_fd, codex_input_fd;
-  pid_t child, signaler;
+  pid_t child, signaler, codex_pid;
   int wait_status; bool reaped, child_identity_lost, signaler_identity_lost, timed_out, truncated;
   uint64_t deadline, next_signal;
   unsigned char stdout_bytes[LC_HOST_MAX_OUTPUT], stderr_bytes[LC_HOST_MAX_OUTPUT];
@@ -369,7 +369,7 @@ static inline bool lc_host_release_command(int state, const lc_host_approval *ap
   return lc_host_release_command_internal(state, approval, scope, LC_HOST_RESOURCE_NATIVE);
 }
 
-static inline bool lc_host_drain(int *fd, unsigned char *bytes, size_t *size, uint64_t *total, bool *closed, bool *truncated) {
+static inline bool lc_host_drain(int *fd, unsigned char *bytes, size_t *size, uint64_t *total, bool *closed, bool *truncated, bool streaming) {
   if (*fd < 0) return *closed;
   int flags = fcntl(*fd, F_GETFL);
   if (flags < 0 || !(flags & O_NONBLOCK)) return false;
@@ -382,7 +382,12 @@ static inline bool lc_host_drain(int *fd, unsigned char *bytes, size_t *size, ui
   for (unsigned int reads = 0; reads < 4; reads++) {
     if (!lc_host_monotonic(&now)) return false;
     if (now - start >= 2) return true;
-    ssize_t n = read(*fd, chunk, sizeof(chunk));
+    /* A live consumer pulls complete byte ranges. Backpressure the child,
+     * never the shared service queue. After seal, cleanup must still drain. */
+    size_t limit = sizeof(chunk);
+    if (streaming && limit > LC_HOST_MAX_OUTPUT - *size) limit = LC_HOST_MAX_OUTPUT - *size;
+    if (!limit) return true;
+    ssize_t n = read(*fd, chunk, limit);
     if (n < 0 && errno == EINTR) continue;
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
     if (n < 0) return false;
@@ -433,8 +438,19 @@ static inline void lc_host_scope_tick(int state, lc_host_scope *scope) {
     if (done == scope->signaler) scope->signaler = 0;
     else if (done < 0 && errno != EINTR) { scope->signaler_identity_lost = true; lc_host_scope_unknown(state, scope); return; }
   }
-  if ((scope->stdout_fd >= 0 && !lc_host_drain(&scope->stdout_fd, scope->stdout_bytes, &scope->stdout_size, &scope->stdout_total, &scope->stdout_closed, &scope->truncated)) ||
-      (scope->stderr_fd >= 0 && !lc_host_drain(&scope->stderr_fd, scope->stderr_bytes, &scope->stderr_size, &scope->stderr_total, &scope->stderr_closed, &scope->truncated))) lc_host_scope_unknown(state, scope);
+  const bool streaming = scope->bootstrap.mode > LC_HOST_CODEX_PROBE && !scope->sealed;
+  if (streaming && scope->child && !scope->reaped && !scope->codex_pid) {
+    /* The original child remains unreaped across sandbox-exec and bootstrap.
+     * Only publish the PID once it is the private principal's pinned image. */
+    struct lc_proc_bsd_unique observed;
+    char image[PROC_PIDPATHINFO_MAXSIZE];
+    if (lc_identity(scope->child, &observed) && observed.unique.uniqueid == scope->record.bootstrap_uniqueid &&
+        observed.bsd.pbi_uid == scope->record.principal.uid && observed.bsd.pbi_ruid == scope->record.principal.uid &&
+        proc_pidpath(scope->child, image, sizeof(image)) > 0 && !strcmp(image, LC_HOST_CODEX_PATH))
+      scope->codex_pid = scope->child;
+  }
+  if ((scope->stdout_fd >= 0 && !lc_host_drain(&scope->stdout_fd, scope->stdout_bytes, &scope->stdout_size, &scope->stdout_total, &scope->stdout_closed, &scope->truncated, streaming)) ||
+      (scope->stderr_fd >= 0 && !lc_host_drain(&scope->stderr_fd, scope->stderr_bytes, &scope->stderr_size, &scope->stderr_total, &scope->stderr_closed, &scope->truncated, streaming))) lc_host_scope_unknown(state, scope);
   if (scope->record.phase == LC_HOST_RUNNING && !scope->access.cleanup_started && now >= scope->deadline) { scope->timed_out = true; (void)lc_host_scope_seal(state, scope); }
   bool cleanup = scope->sealed || (scope->child && scope->reaped);
   if (!cleanup) return;

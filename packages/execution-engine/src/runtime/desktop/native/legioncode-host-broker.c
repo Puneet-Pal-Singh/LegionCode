@@ -59,7 +59,12 @@ static xpc_object_t scope_reply(lc_host_scope *scope) {
   lc_host_put(reply, "truncated", scope->truncated || scope->stdout_size > 32768 || scope->stderr_size > 32768 ? "true" : "false");
   lc_host_put_number(reply, "exitCode", scope->reaped && WIFEXITED(scope->wait_status) ? (uint64_t)WEXITSTATUS(scope->wait_status) : 256);
   lc_host_put_number(reply, "signal", scope->reaped && WIFSIGNALED(scope->wait_status) ? (uint64_t)WTERMSIG(scope->wait_status) : 0);
-  if (scope->bootstrap.mode) {
+  if (scope->bootstrap.mode > LC_HOST_CODEX_PROBE) {
+    lc_host_put_number(reply, "nativePid", scope->codex_pid);
+    lc_host_put(reply, "truncated", scope->truncated ? "true" : "false");
+    return reply;
+  }
+  if (scope->bootstrap.mode == LC_HOST_CODEX_PROBE) {
     lc_host_put(reply, "codexHome", scope->record.work_path);
     lc_host_put(reply, "codexNaturalEOF", scope->record.phase == LC_HOST_IDLE && scope->reaped &&
       scope->stdout_closed && scope->stderr_closed && !scope->codex_probe_forced ? "true" : "false");
@@ -78,6 +83,55 @@ static xpc_object_t command_status(lc_host_scope *scope) {
   }
   return reply;
 }
+static void codex_take(xpc_object_t reply, const char *key, unsigned char *bytes, size_t *size) {
+  size_t n = *size > 32768 ? 32768 : *size;
+  xpc_dictionary_set_data(reply, key, bytes, n);
+  *size -= n;
+  memmove(bytes, bytes + n, *size);
+  memset(bytes + *size, 0, n);
+}
+
+/* Serialized on the original peer. A lost reply is never replayable. */
+static xpc_object_t codex_exchange(lc_host_scope *scope, xpc_object_t request, const char *operation) {
+  static const char *const fields[] = { "version", "operation", "generation", "capability", "commandId", "commandDigest", "input" };
+  char id[257], digest[65];
+  bool sending = !strcmp(operation, "writeCodex");
+  if (!lc_host_fields(request, fields, sending ? 7 : 6) ||
+      !lc_host_get(request, "commandId", id, sizeof(id)) || strcmp(id, scope->command_id) ||
+      !lc_host_get(request, "commandDigest", digest, sizeof(digest)) || strcmp(digest, scope->command_digest))
+    return lc_host_reply("unavailable", "commandIdentityConflict");
+  lc_host_scope_tick(state_directory, scope);
+  if (!strcmp(operation, "readCodex")) {
+    xpc_object_t reply = scope_reply(scope);
+    codex_take(reply, "stdout", scope->stdout_bytes, &scope->stdout_size);
+    codex_take(reply, "stderr", scope->stderr_bytes, &scope->stderr_size);
+    bool terminal = scope->record.phase == LC_HOST_IDLE || scope->record.phase == LC_HOST_CLOSED;
+    lc_host_put(reply, "commandClosed", terminal && scope->reaped && scope->stdout_closed && scope->stderr_closed &&
+      !scope->stdout_size && !scope->stderr_size ? "true" : "false");
+    return reply;
+  }
+  if (scope->record.phase != LC_HOST_RUNNING || scope->sealed || !scope->codex_pid || scope->reaped ||
+      scope->codex_input_fd < 0 || !lc_host_scope_current(scope) || !lc_host_scope_path_current(scope) ||
+      !lc_host_reservation_current(state_directory, &approval, &scope->record.binding, scope->record.uid_slot_generation))
+    return lc_host_reply("unavailable", "codexInputUnavailable");
+  if (sending) {
+    size_t length = 0;
+    const void *data = xpc_dictionary_get_data(request, "input", &length);
+    if (!data || !length || length > 32768) return lc_host_reply("unavailable", "invalidRequest");
+    ssize_t n = write(scope->codex_input_fd, data, length);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) n = 0;
+    if (n < 0) return lc_host_reply("unavailable", "codexWriteFailed");
+    xpc_object_t reply = scope_reply(scope);
+    lc_host_put_number(reply, "accepted", (uint64_t)n);
+    return reply;
+  }
+  if (!lc_host_launch_close(&scope->codex_input_fd)) {
+    lc_host_scope_unknown(state_directory, scope);
+    return lc_host_reply("unknown", "codexInputClosureUnconfirmed");
+  }
+  return scope_reply(scope);
+}
+
 static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, const lc_host_record_scan *history) {
   char operation[40], version[8], generation[65];
   if (lc_host_get(request, "operation", operation, sizeof(operation)) && !strcmp(operation, "installedDescriptor"))
@@ -100,8 +154,14 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
       !strcmp(operation, "setupQualificationStatus") || !strcmp(operation, "setupQualificationCancel") ||
       !strcmp(operation, "setupQualificationBridgeClosed") || !strcmp(operation, "setupQualificationCodexEOF"))
     return lc_host_setup_request(state_directory, &approval, request, operation, &qualification, scopes, owners, peer);
+  lc_host_launch_mode mode = LC_HOST_SHELL;
+  if (!strcmp(operation, "prepareCodexProbe")) mode = LC_HOST_CODEX_PROBE;
+  if (!strcmp(operation, "prepareCodexApiRead")) mode = LC_HOST_CODEX_API_READ;
+  if (!strcmp(operation, "prepareCodexApiWrite")) mode = LC_HOST_CODEX_API_WRITE;
+  if (!strcmp(operation, "prepareCodexAccountRead")) mode = LC_HOST_CODEX_ACCOUNT_READ;
+  if (!strcmp(operation, "prepareCodexAccountWrite")) mode = LC_HOST_CODEX_ACCOUNT_WRITE;
   if (approval.reauthorization_sealed && (!strcmp(operation, "prepareScope") || !strcmp(operation, "prepareCommand") || !strcmp(operation, "releaseCommand") ||
-      !strcmp(operation, "observeWorktreeWriters") || !strcmp(operation, "prepareCodexProbe") || !strcmp(operation, "releaseCodexProbe")))
+      !strcmp(operation, "observeWorktreeWriters") || mode != LC_HOST_SHELL || !strcmp(operation, "releaseCodex") || !strcmp(operation, "writeCodex") || !strcmp(operation, "releaseCodexProbe")))
     return lc_host_reply("unavailable", "reauthorizationSealed");
   if (!approval.qualified || !lc_host_writer_supported() ||
       !lc_host_get(request, "generation", generation, sizeof(generation)) || strcmp(generation, approval.generation)) return lc_host_reply("unavailable", "serviceGenerationChanged");
@@ -115,7 +175,10 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
     for (size_t i = 0; i < LC_HOST_MAX_SCOPES; i++) {
       if (scopes[i].used) continue;
       if (!lc_host_scope_open(state_directory, &approval, request, &scopes[i], history)) return lc_host_reply("unknown", "scopePreparationUnconfirmed");
-      owners[i] = peer; xpc_retain(peer); return scope_reply(&scopes[i]);
+      owners[i] = peer; xpc_retain(peer);
+      xpc_object_t reply = scope_reply(&scopes[i]);
+      if (approval.codex_qualified) lc_host_put(reply, "codexHome", scopes[i].record.work_path);
+      return reply;
     }
     return lc_host_reply("unavailable", "resourceLimit");
   }
@@ -153,12 +216,15 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
     }
     return lc_host_reply("retired", "okay");
   }
-  if (!strcmp(operation, "prepareCommand") || !strcmp(operation, "prepareCodexProbe")) {
-    bool codex_probe = !strcmp(operation, "prepareCodexProbe");
-    if (codex_probe && owners[scope - scopes] != peer) return lc_host_reply("unavailable", "resourceOwnerConflict");
+  bool interactive = scope->bootstrap.mode > LC_HOST_CODEX_PROBE;
+  if (interactive && owners[scope - scopes] != peer) return lc_host_reply("unavailable", "resourceOwnerConflict");
+  if (interactive && (!strcmp(operation, "readCodex") || !strcmp(operation, "writeCodex") || !strcmp(operation, "endCodex")))
+    return codex_exchange(scope, request, operation);
+  if (!strcmp(operation, "prepareCommand") || mode != LC_HOST_SHELL) {
+    if (mode != LC_HOST_SHELL && owners[scope - scopes] != peer) return lc_host_reply("unavailable", "resourceOwnerConflict");
     lc_host_requested_command requested;
-    lc_host_command_preparation prepared = codex_probe
-      ? lc_host_prepare_command_internal(state_directory, &approval, scope, request, LC_HOST_RESOURCE_NATIVE, scopes, &requested, LC_HOST_CODEX_PROBE)
+    lc_host_command_preparation prepared = mode != LC_HOST_SHELL
+      ? lc_host_prepare_command_internal(state_directory, &approval, scope, request, LC_HOST_RESOURCE_NATIVE, scopes, &requested, mode)
       : lc_host_prepare_command(state_directory, &approval, scope, request, scopes, &requested);
     if (prepared == LC_HOST_COMMAND_REJECTED) return lc_host_reply("unknown", "commandPreparationRejected");
     xpc_object_t reply = scope_reply(scope);
@@ -168,10 +234,10 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
     }
     return reply;
   }
-  if (!strcmp(operation, "releaseCommand") || !strcmp(operation, "releaseCodexProbe") ||
+  if (!strcmp(operation, "releaseCodex") || !strcmp(operation, "releaseCommand") || !strcmp(operation, "releaseCodexProbe") ||
       !strcmp(operation, "closeCodexProbeInput")) {
     bool codex_probe = strcmp(operation, "releaseCommand") != 0;
-    if (codex_probe != (scope->bootstrap.mode != 0) ||
+    if (interactive != (!strcmp(operation, "releaseCodex")) || codex_probe != (scope->bootstrap.mode != 0) ||
         (codex_probe && owners[scope - scopes] != peer)) return lc_host_reply("unavailable", "resourceOwnerConflict");
     static const char *const fields[] = { "version", "operation", "generation", "capability", "commandId", "commandDigest" };
     char id[257], digest[65];
