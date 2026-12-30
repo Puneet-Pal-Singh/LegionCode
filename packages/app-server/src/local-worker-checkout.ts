@@ -135,7 +135,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     });
     await capture(binding, source, storage, policy, lifetime);
     await assertCurrent();
-    const shell = enableShell ? await openWorkerShell(storage, assertCurrent, lifetime) : undefined;
+    const shell = enableShell ? await openWorkerShell(storage, assertCurrent, lifetime, policy) : undefined;
     const retired = new WeakSet<Permits>();
     let currentPolicy = policy;
     let generation = new AbortController();
