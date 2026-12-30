@@ -5,6 +5,7 @@ import {
   createLocalSubagentGraphReadOwner, followLocalSubagentGraph, type AppServerClient, type LifecycleProjection,
 } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
+import { createWorkerDrafts, useWorkerDraft, type Draft, type WorkerDrafts } from "./workerDrafts.js";
 import { WORKFLOW_CADENCE } from "./workflowPresentation.js";
 import { SubagentActivity } from "./SubagentActivity.js";
 import { NestedReports, usePublishSubagents, useOpenWorker, type Subagent } from "./SubagentWorkspace.js";
@@ -95,14 +96,18 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
   const [loading, setLoading] = useState(true);
   const openWorker = useOpenWorker();
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
-  const [drafts, setDrafts] = useState(new Map<string, Draft>());
+  const [drafts] = useState(createWorkerDrafts);
   const pending = useRef(new Set<string>());
   const message = useCallback(async (child: Member, draft: Draft) => {
     const { turnId, threadId, workspaceId, runAttemptId } = child.scope;
     if (pending.current.has(turnId) || !draft.text.trim()) return;
     pending.current.add(turnId);
-    const update = (next: Draft) => setDrafts(previous =>
-      previous.get(turnId)?.id === draft.id ? new Map(previous).set(turnId, next) : previous);
+    const update = (next: Draft) => {
+      const current = drafts.get(turnId);
+      if (current?.id !== draft.id || current.state === "applied" ||
+          (current.state === "accepted" && next.state !== "applied")) return;
+      drafts.set(turnId, next);
+    };
     update({ ...draft, state: "sending" });
     try {
       const receipt = await client.steerTurn(SteerTurnCommandSchema.parse({
@@ -122,7 +127,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       pending.current.delete(turnId);
       following.current?.refresh();
     }
-  }, [client]);
+  }, [client, drafts]);
   const [stopErrors, setStopErrors] = useState<ReadonlySet<string>>(new Set());
   const following = useRef<ReturnType<typeof followLocalSubagentGraph> | null>(null);
   const [laterPage, setLaterPage] = useState(false);
@@ -265,14 +270,11 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       detail: <NestedReports.Provider value={capture}>
         {previous.map(prior => (
           <div key={prior.delegationId}>
-            <EarlierTranscript updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
-            {drafts.get(prior.scope.turnId)?.text && <details className="my-2 text-sm text-zinc-400">
-              <summary>Earlier draft · delivery unconfirmed</summary>
-              <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{drafts.get(prior.scope.turnId)?.text}</p>
-            </details>}
+            <EarlierTranscript drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
+            <EarlierDraft drafts={drafts} turn={prior.scope.turnId} />
           </div>
         ))}
-        <ChildTranscript updates={updates(member)} inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
+        <ChildTranscript drafts={drafts} updates={updates(member)} inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
           drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
           interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
             scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
@@ -280,9 +282,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
         {live && active && stopErrors.has(member.scope.turnId) &&
           <p role="alert" className="py-1 text-xs text-amber-200">Couldn’t confirm that {member.name} stopped. Check its status and try again.</p>}
         <ChildComposer key={member.scope.turnId} name={member.name} active={interactive} stopping={isStopping}
-          draft={drafts.get(member.scope.turnId)}
-          change={text => setDrafts(last => new Map(last).set(member.scope.turnId,
-            { id: crypto.randomUUID(), text, state: "editing" }))}
+          drafts={drafts} turn={member.scope.turnId}
           send={draft => void message(member, draft)} />
       </NestedReports.Provider>,
     };
@@ -313,20 +313,23 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
   );
 }
 
-type Draft = {
-  id: string;
-  text: string;
-  state: "editing" | "sending" | "accepted" | "applied" | "error";
-};
+function EarlierDraft({ drafts, turn }: { drafts: WorkerDrafts; turn: string }) {
+  const draft = useWorkerDraft(drafts, turn);
+  return draft?.text ? <details className="my-2 text-sm text-zinc-400">
+    <summary>Earlier draft · delivery unconfirmed</summary>
+    <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{draft.text}</p>
+  </details> : null;
+}
 
-function ChildComposer({ name, active, stopping, draft, change, send }: {
+function ChildComposer({ name, active, stopping, drafts, turn, send }: {
   stopping: boolean;
   name: string;
   active: boolean;
-  draft?: Draft;
-  change: (text: string) => void;
+  drafts: WorkerDrafts;
+  turn: string;
   send: (draft: Draft) => void;
 }) {
+  const draft = useWorkerDraft(drafts, turn);
   if (!active && !draft?.text) return null;
   const busy = draft?.state === "sending";
   return (
@@ -338,7 +341,7 @@ function ChildComposer({ name, active, stopping, draft, change, send }: {
       <textarea aria-label={"Message " + name} placeholder={"Message " + name} maxLength={2048}
         className="block w-full resize-none bg-transparent p-1 text-sm outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
         rows={2} value={draft?.text ?? ""} readOnly={!active || busy}
-        onChange={event => change(event.currentTarget.value)}
+        onChange={event => drafts.set(turn, { id: crypto.randomUUID(), text: event.currentTarget.value, state: "editing" })}
         onKeyDown={event => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
@@ -371,7 +374,8 @@ function EarlierTranscript(props: Parameters<typeof ChildTranscript>[0]) {
   );
 }
 
-function ChildTranscript({ client, root, child, updates, inspections, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
+function ChildTranscript({ drafts, client, root, child, updates, inspections, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
+  drafts: WorkerDrafts;
   interactive?: boolean;
   onSettled?: (turn: string, terminal: NonNullable<LifecycleProjection["terminal"]>) => void;
   client: Client;
@@ -429,6 +433,7 @@ function ChildTranscript({ client, root, child, updates, inspections, drain, seq
           );
           if (next.lastSequence !== (page.nextSequence ?? afterSequence))
             throw new Error("Child transcript projection did not accept the page");
+          drafts.reconcile(turnId, page.events);
           accepted.current = next;
           setProjection(next);
           if (page.nextSequence === null || hint === undefined || next.lastSequence >= hint) break;
@@ -447,7 +452,7 @@ function ChildTranscript({ client, root, child, updates, inspections, drain, seq
       if (drain.current === operation) drain.current = null;
     });
     drain.current = operation;
-  }, [client, root, child, drain]);
+  }, [client, root, child, drain, drafts]);
 
   useLayoutEffect(() => {
     return () => {
