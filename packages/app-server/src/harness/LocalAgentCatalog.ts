@@ -1,9 +1,5 @@
-import { access, constants, realpath } from "node:fs/promises";
+import { access, constants } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import { pinHarnessExecutable } from "@repo/harness-core/server";
-import { codexRuntime, codexRuntimePin } from "@repo/harness-codex/server";
-import { OPENCODE_VERSION, pinOpenCodeExecutable } from "@repo/harness-opencode/server";
-import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-claude/settings";
 import {
   ModelIdSchema, ProviderIdSchema, type HarnessInstanceStatus, type HarnessModelsRequest,
   type HarnessModelsResponse, type HarnessStatusRequest,
@@ -12,10 +8,16 @@ import type { RuntimeCredentialReference } from "@repo/shared-types";
 import { createLocalProviderModelDiscovery } from "../local-provider-model-discovery.js";
 import { readLocalProviderModelInventory } from "../local-provider-model-catalog.js";
 import { LOCAL_USER_ID } from "../local-threads.js";
-import type { LocalHarnessBootstrap } from "./LocalHarnessComposition.js";
+import type { LocalPersistence } from "@repo/event-store/local";
+import type { HarnessSelection } from "@repo/platform-protocol";
 
 type Agent = "codex" | "opencode" | "claude";
-type Context = Parameters<LocalHarnessBootstrap>[0];
+type Context = {
+  persistence: LocalPersistence;
+  fenceConnection(origin: Pick<HarnessSelection, "connectionId" | "authOwnerGeneration">): void;
+};
+type Binary = { path: string; assertCurrent(): Promise<void> };
+type Versions = Record<Agent, Pick<HarnessSelection, "transport" | "runtimeVersion" | "protocolVersion">>;
 
 export interface LocalAgentSource {
   executable(harness: Agent): string;
@@ -23,29 +25,9 @@ export interface LocalAgentSource {
   acquire(reference: RuntimeCredentialReference, signal?: AbortSignal): Promise<string>;
 }
 
-async function verifyBinary(harness: Agent, executable: string) {
-  const signal = new AbortController().signal;
-  const path = await realpath(executable);
-  if (harness === "codex") {
-    const pin = codexRuntimePin(process.platform, process.arch);
-    return pinHarnessExecutable(path, { size: pin.binarySize, sha256: pin.binarySha256 }, signal);
-  }
-  if (harness === "opencode") return pinOpenCodeExecutable(path, signal);
-  // Native binary from @anthropic-ai/claude-agent-sdk-darwin-arm64 0.3.318.
-  return pinHarnessExecutable(path, {
-    size: 319598464, sha256: "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
-  }, signal);
-}
-
-const versions = {
-  codex: { runtimeVersion: codexRuntime.version, protocolVersion: codexRuntime.schemaSha256, transport: "codex_app_server_stdio" },
-  opencode: { runtimeVersion: OPENCODE_VERSION, protocolVersion: OPENCODE_VERSION, transport: "opencode_v2" },
-  claude: { runtimeVersion: CLAUDE_CODE_VERSION, protocolVersion: CLAUDE_AGENT_SDK_VERSION, transport: "claude_agent_sdk" },
-} as const;
-
 /** Only the host can resolve a saved instance to a pinned executable and a vault generation. */
 export class LocalAgentCatalog {
-  private readonly binaries = new Map<Agent, ReturnType<typeof verifyBinary>>();
+  private readonly binaries = new Map<Agent, Promise<Binary>>();
   private readonly discovery = createLocalProviderModelDiscovery({
     resolveCredential: async provider => {
       if (provider !== "anthropic" && provider !== "openai") return null;
@@ -55,12 +37,14 @@ export class LocalAgentCatalog {
     },
   });
 
-  constructor(private readonly context: Context, private readonly source: LocalAgentSource) {}
+  constructor(private readonly context: Context, private readonly source: LocalAgentSource,
+    private readonly verifyBinary: (harness: Agent, executable: string) => Promise<Binary>,
+    private readonly versions: Versions) {}
 
   private async binary(agent: Agent) {
     if (process.platform !== "darwin" || process.arch !== "arm64") throw new Error("Unsupported platform");
     await access("/usr/bin/sandbox-exec", constants.X_OK);
-    const pending = this.binaries.get(agent) ?? verifyBinary(agent, this.source.executable(agent));
+    const pending = this.binaries.get(agent) ?? this.verifyBinary(agent, this.source.executable(agent));
     this.binaries.set(agent, pending);
     try {
       const binary = await pending;
@@ -86,7 +70,7 @@ export class LocalAgentCatalog {
         if (reference?.providerId !== provider || reference.connectionId !== connectionId)
           return { ...instance, state: "reauthentication_required", reason: "Reconnect the selected API key.", observedAt };
         await this.binary(harness);
-        const { runtimeVersion, protocolVersion } = versions[harness];
+        const { runtimeVersion, protocolVersion } = this.versions[harness];
         return { ...instance, runtimeVersion, protocolVersion, state: "ready", reason: null, observedAt,
           accountLabel: provider === "openai" ? "OpenAI API key" : "Anthropic API key",
           capabilities: { ...instance.capabilities, approvals: true, questions: harness !== "codex" } };
@@ -132,7 +116,7 @@ export class LocalAgentCatalog {
       if (id.success) models.push({ id: id.data, label: model.name.slice(0, 256) });
     }
     if (!models.length || models.length > 2000) throw new Error("No compatible model catalog");
-    return { harness, providerId, models, binary, reference, assertCurrent, ...versions[harness] };
+    return { harness, providerId, models, binary, reference, assertCurrent, ...this.versions[harness] };
   }
 
   async models(params: HarnessModelsRequest): Promise<HarnessModelsResponse> {

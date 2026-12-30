@@ -12,6 +12,7 @@ import type { DesktopCodexRuntimePreparation } from "../shared/desktop-api";
 const runFile = promisify(execFile);
 const archiveByteLimit = 256 * 1024 * 1024;
 const pin = codexRuntime.platforms["darwin-arm64"];
+export const bundledCodexPath = "@openai/codex/" + pin.relativeExecutablePath;
 const executableMembers = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"] as const;
 const requiredMembers = [...executableMembers, "codex-package.json"];
 const packageMembers = [

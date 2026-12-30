@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { LocalHarnessComposition, localAgentRuntime } from "@legioncode/app-server/local-harness";
 import type { LocalAppServerCompositionOptions } from "@legioncode/app-server/local-process";
-import { codexRuntime } from "@repo/harness-codex/runtime";
+import { bundledCodexPath } from "./local-codex-runtime";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
 
@@ -11,7 +11,7 @@ type HostSupport = {
 };
 
 const binaries = {
-  codex: "@openai/codex/" + codexRuntime.platforms["darwin-arm64"].relativeExecutablePath,
+  codex: bundledCodexPath,
   opencode: "@opencode/cli-darwin-arm64/bin/opencode",
   claude: "@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
 } as const;
