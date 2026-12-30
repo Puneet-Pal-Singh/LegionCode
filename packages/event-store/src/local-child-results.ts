@@ -139,7 +139,7 @@ export class LocalChildResults {
 
   lifecycleForRecovery(turnId: LocalTurnArtifactScope["turnId"]): LifecycleEventStore | null {
     const binding = this.guard(() => this.readBinding(bindingKey(turnId)));
-    return binding ? this.forBinding(binding) : null;
+    return binding ? this.boundLifecycle(binding, true) : null;
   }
 
   async bind(input: BindingInput): Promise<BindingReceipt> {
@@ -201,13 +201,19 @@ export class LocalChildResults {
   }
 
   forBinding(binding: LocalChildResultBinding): LifecycleEventStore {
+    return this.boundLifecycle(binding, false);
+  }
+
+  private boundLifecycle(binding: LocalChildResultBinding, recovering: boolean): LifecycleEventStore {
     const appendBatch: LifecycleEventStore["appendBatch"] = async (values) => {
       const events = values.map((value) => LifecycleEventSchema.parse(value));
       const terminal = events.at(-1);
+      if (recovering && terminal?.type !== "turn.failed" && terminal?.type !== "turn.interrupted")
+        throw conflict("Lost children require an atomic runtime failure or interruption");
       if (isTerminal(terminal)) {
         // Process-loss recovery also closes any open tools and items. Preserve
         // those events and the terminal pair in the same writer transaction.
-        if (events.length > 2 && terminal.type !== "turn.completed") {
+        if (terminal.type !== "turn.completed") {
           const recovered = this.write(() => {
             const saved = this.requireBinding(binding);
             this.assertEvents(saved.child, events);
@@ -218,10 +224,11 @@ export class LocalChildResults {
             this.requireTerminalBatch(saved, pair);
             const appended = prefix.map((event) => this.appendWithin(event, saved.bindingId));
             const artifact = putChildResultArtifactWithin(this.database, saved, terminal.eventId, "");
-            return [...appended, ...this.appendTerminalWithin({ binding: saved, artifact, events: pair })];
+            const result = this.appendTerminalWithin({ binding: saved, artifact, events: pair }, recovering);
+            return { ...result, appended: [...appended, ...result.appended] };
           });
-          this.wakeTurn(binding.parent.turnId);
-          return recovered;
+          if (recovered.notify) this.wakeTurn(binding.parent.turnId);
+          return recovered.appended;
         }
         const output = this.guard(() => {
           const saved = this.requireBinding(binding);
@@ -265,11 +272,11 @@ export class LocalChildResults {
     events: readonly LifecycleEvent[];
   }): Promise<readonly LifecycleEvent[]> {
     const result = this.write(() => this.appendTerminalWithin(input));
-    this.wakeTurn(input.binding.parent.turnId);
-    return result;
+    if (result.notify) this.wakeTurn(input.binding.parent.turnId);
+    return result.appended;
   }
 
-  private appendTerminalWithin(input: { binding: LocalChildResultBinding; artifact: LocalChildResultArtifact; events: readonly LifecycleEvent[] }) {
+  private appendTerminalWithin(input: { binding: LocalChildResultBinding; artifact: LocalChildResultArtifact; events: readonly LifecycleEvent[] }, recovering = false) {
       const binding = this.requireBinding(input.binding);
       const artifact = LocalChildResultArtifactSchema.parse(input.artifact);
       const events = input.events.map((event) => LifecycleEventSchema.parse(event));
@@ -285,10 +292,12 @@ export class LocalChildResults {
       const spawn = this.requireBindingSpawnCall(binding);
       const disposition = root.seal === "stopped" ? "root_stopped"
         : this.parentHasTerminated(binding.parent) ? "parent_terminal"
-        : spawn.failed ? "spawn_unavailable" : null;
+        // A captured Build root may still await its own recovery owner.
+        // Its old spawn has no live supervisor to receive this result.
+        : recovering || spawn.failed ? "spawn_unavailable" : null;
       this.inputs.admitChildResultWithin({ kind: "child_result", binding, artifact, status }, disposition);
       this.graph.recordResult(binding.child.turnId, artifact.artifactId);
-      return appended;
+      return { appended, notify: disposition === null };
   }
 
   private requireTerminalBatch(binding: LocalChildResultBinding, events: readonly LifecycleEvent[]) {
