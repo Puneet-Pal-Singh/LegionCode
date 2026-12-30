@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import {
   ChatErrorNotice, ThreadInputQueuePanel, updateComposerPreferences,
-  captureHostedNativeDraft, useComposerPreferences, useThreadInputQueue, type HostedNativeDraft,
+  captureHostedNativeDraft, readDevicePreferences, useComposerPreferences, useThreadInputQueue, type HostedNativeDraft,
 } from "@legioncode/client-ui";
 import { canResumeConversationTurn, sameConversationScope, createChatThreadInputConfiguration, createConversationInputCommands, hasSubmissionReceipt, type AppServerClient, type ConversationScope } from "@legioncode/sdk";
 import type { HostedSession, ThreadInputConfiguration } from "@repo/platform-protocol";
@@ -23,6 +23,7 @@ type PendingInput = { readonly capture: CapturedInput; readonly state: "sending"
 function createCommandOwner() {
   const listeners = new Set<() => void>();
   return {
+    resumeIntent: null as { target: string; configuration: ThreadInputConfiguration } | null,
     resume: null as { scope: ConversationScope; state: "sending" | "accepted" } | null,
     commands: createConversationInputCommands(), pending: null as PendingInput | null,
     operation: null as Promise<boolean> | null, error: null as string | null, revision: 0,
@@ -258,16 +259,26 @@ export function useDesktopHostedInputQueue(options: DesktopHostedInputQueueOptio
         !sameConversationScope(selected.scope, matchingScope) ||
         !canResumeConversationTurn(selected.activeProjection, matchingScope) ||
         projection.lastSequence !== selected.activeProjection?.lastSequence) return;
+    const target = JSON.stringify([bindingKey, matchingScope, projection.lastSequence]);
+    // Keep the same configuration and SDK command ID after an uncertain response.
+    if (owner.resumeIntent?.target !== target) {
+      owner.resumeIntent = {
+        target,
+        configuration: readDevicePreferences().proactiveDelegation === true ? { proactiveDelegation: true } : {},
+      };
+    }
+    const { configuration } = owner.resumeIntent;
     owner.resume = { scope: matchingScope, state: "sending" };
     owner.error = null;
     owner.notify();
     try {
       const receipt = await owner.commands.resumeInterruptedTurn(client, {
         scope: matchingScope, expectedTerminalSequence: projection.lastSequence,
-        fingerprint: JSON.stringify([bindingKey, matchingScope, projection.lastSequence]),
+        fingerprint: JSON.stringify([target, configuration]),
         // Inherit the original model and mode from the saved run.
-        configuration: {},
+        configuration,
       });
+      owner.resumeIntent = null;
       if (receipt.status === "resumed") {
         owner.resume = { scope: matchingScope, state: "accepted" };
       } else {
