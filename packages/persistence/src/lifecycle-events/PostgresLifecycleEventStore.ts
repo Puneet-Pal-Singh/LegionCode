@@ -13,6 +13,7 @@ import {
 } from "@repo/platform-protocol/lifecycle";
 import { userIdFromExternalId, workspaceIdFromExternalId, ThreadInputReceiptSchema } from "@repo/platform-protocol";
 import { ChatImageAttachmentRefSchema } from "@repo/shared-types";
+import type { TurnAdmissionRecord } from "../turn-admissions/types.js";
 import type { SqlClient, SqlQueryResult, SqlRow } from "../sql.js";
 import { PostgresTranscriptRepository } from "../sessions/PostgresTranscriptRepository.js";
 
@@ -61,6 +62,26 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
     private readonly client: SqlClient,
     private readonly options: { validateAdmission?: boolean } = {},
   ) {}
+
+  /** The admission fence excludes further delivery writes. A result can be
+   * durable before the matching completion observation. Never expose its body
+   * or claim mail on behalf of a lost parent. */
+  async readFencedWorkerResults(admission: TurnAdmissionRecord, claimId?: string) {
+    const { rows } = await this.client.query(`SELECT d.entries FROM canonical_turn_admissions a
+      JOIN sessions s ON s.id=a.session_id
+      LEFT JOIN private_worker_deliveries d ON d.turn_id=a.turn_id AND d.run_attempt_id=a.run_attempt_id
+      WHERE s.user_id=$1 AND a.session_id=$2 AND a.workspace_id=$3 AND a.run_id=$4
+        AND a.thread_id=$5 AND a.turn_id=$6 AND a.run_attempt_id=$7
+        AND a.admission_state='admitted' AND a.execution_state='recovery_required'
+        AND ($8::text IS NULL OR a.execution_claim_id=$8)`,
+      [admission.userId, admission.sessionId, admission.workspaceId, admission.runId,
+        admission.threadId, admission.turnId, admission.runAttemptId, claimId ?? null]);
+    if (rows.length !== 1) throw new Error("Worker recovery fence changed");
+    // The transition validates a copy. Only terminal append persists disposition.
+    return transitionWorkerDelivery(rows[0]!.entries ?? [], null).entries
+      .filter(entry => entry.kind === "result")
+      .map(({ workerId, childTurnId }) => ({ workerId, childTurnId }));
+  }
 
   readonly workerDelivery: WorkerDeliveryStore = (value, command) => this.client.transaction(async tx => {
     const parent = WorkerParentSchema.parse(value);
