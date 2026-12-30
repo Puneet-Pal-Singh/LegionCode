@@ -9,11 +9,15 @@ const reviewer = z.strictObject({
 const assignment = reviewer.extend({
   focus: z.enum(["general", "correctness", "accessibility", "performance", "security"]),
 });
+const batch = z.strictObject({ requests: z.array(assignment).min(1).max(3) });
+const followUp = assignment.extend({ previousFocus: assignment.shape.focus });
 type Reviewer = z.infer<typeof reviewer>;
 type Control = (target: Reviewer) => Promise<{ status: string }>;
 export interface ClaudeReviews {
   list(): Promise<readonly Reviewer[]>;
   request(input: z.infer<typeof assignment>): Promise<void>;
+  createThreads?(input: readonly z.infer<typeof assignment>[]): Promise<void>;
+  send?(input: z.infer<typeof followUp>): Promise<void>;
   status?: Control;
   cancel?: Control;
 }
@@ -23,6 +27,8 @@ const prefix = `mcp__${reviewServerName}__`;
 const schemas = {
   orchestrator_capabilities: z.strictObject({}),
   delegate_task: assignment,
+  create_threads: batch,
+  thread_send: followUp,
   task_status: reviewer,
   task_cancel: reviewer,
 };
@@ -48,6 +54,8 @@ export class ClaudeReviewTools {
         input.agent_id !== undefined || !input.tool_name.startsWith(prefix)) return false;
     const name = input.tool_name.slice(prefix.length);
     if (!Object.hasOwn(schemas, name) ||
+        (name === "create_threads" && !this.reviews.createThreads) ||
+        (name === "thread_send" && !this.reviews.send) ||
         (name === "task_status" && !this.reviews.status) ||
         (name === "task_cancel" && !this.reviews.cancel)) return false;
     const parsed = schemas[name as Operation].safeParse(input.tool_input);
@@ -70,9 +78,25 @@ export class ClaudeReviewTools {
       const reviewers = z.array(reviewer).parse(await this.reviews.list());
       await this.assertCurrent();
       if (name === "orchestrator_capabilities") return result(JSON.stringify({ reviewers }));
+      const authorized = (target: Reviewer) =>
+        reviewers.some(r => r.harness === target.harness && r.modelId === target.modelId);
+      if (name === "create_threads") {
+        const { requests } = batch.parse(input);
+        if (!this.reviews.createThreads || !requests.every(authorized) ||
+            new Set(requests.map(entry => entry.harness)).size !== requests.length) return denied;
+        await this.reviews.createThreads(requests);
+        await this.assertCurrent();
+        return result(JSON.stringify({ requests, receipt: "Reviews queued for after the lead finishes." }));
+      }
       if (!("harness" in input)) return denied;
       const { harness, modelId } = input;
-      if (!reviewers.some(r => r.harness === harness && r.modelId === modelId)) return denied;
+      if (!authorized({ harness, modelId })) return denied;
+      if (name === "thread_send") {
+        if (!this.reviews.send) return denied;
+        await this.reviews.send(followUp.parse(input));
+        await this.assertCurrent();
+        return result(JSON.stringify({ ...input, receipt: "Queued review focus updated." }));
+      }
       if (name === "delegate_task") {
         await this.reviews.request(assignment.parse(input));
         await this.assertCurrent();
@@ -100,6 +124,12 @@ export class ClaudeReviewTools {
           schemas.orchestrator_capabilities.shape, args => this.invoke("orchestrator_capabilities", args)),
         tool("delegate_task", "Request one listed reviewer on the saved patch with the specified focus.",
           assignment.shape, args => this.invoke("delegate_task", args)),
+        ...(this.reviews.createThreads ? [tool("create_threads",
+          "Queue one to three distinct listed read-only reviews with a focus for each. Dispatch follows this turn.",
+          batch.shape, args => this.invoke("create_threads", args))] : []),
+        ...(this.reviews.send ? [tool("thread_send",
+          "Update a queued review before dispatch only if previousFocus matches its pending focus.",
+          followUp.shape, args => this.invoke("thread_send", args))] : []),
         ...(this.reviews.status ? [tool("task_status", "Check the host status of a listed review.",
           reviewer.shape, args => this.invoke("task_status", args))] : []),
         ...(this.reviews.cancel ? [tool("task_cancel", "Cancel a listed review for this turn.",
