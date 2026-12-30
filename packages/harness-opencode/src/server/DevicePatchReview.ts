@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { PatchReviewError, ProcessSupervisor, type HarnessHost } from "@repo/harness-core/server";
 import { createOpenCodeServerPassword, openCodeServerEnvironment } from "./OpenCodeAuthentication.js";
 import { OpenCodeServerOwner } from "./OpenCodeServerOwner.js";
+import { openCodeFailure } from "./OpenCodeErrorMapper.js";
 import { OpenCodeSession } from "./OpenCodeSession.js";
 import { OpenCodePublicFree } from "./OpenCodePublicFree.js";
 import { ModelIdSchema } from "@repo/platform-protocol";
@@ -78,6 +79,7 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
   let phase: "waiting" | "running" | "writing" | "finished" | "complete" = "waiting";
   let message: string | undefined;
   let text = "";
+  let limited = false;
   let lastOrdinal = -1;
   // The SSE event may arrive before the inbox receipt. Require both, without
   // holding the observation stream open while the HTTP request settles.
@@ -116,6 +118,8 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
           complete();
           break;
         case "session.execution.failed":
+          limited = openCodeFailure(event.data.error).code === "rate_limited";
+          return client.invalidate("review execution");
         case "session.execution.interrupted":
           client.invalidate("review execution");
       }
@@ -135,7 +139,10 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
   await session.assertPermissions(permissions);
   await verify();
   await session.prompt(prompt, authorize);
-  const disconnected = client.disconnected.then(() => { throw new Error("Review disconnected"); });
+  const disconnected = client.disconnected.then(() => {
+    if (limited) throw new PatchReviewError("rate_limited");
+    throw new Error("Review disconnected");
+  });
   await Promise.race([running, disconnected]);
   authorize();
   await onStarted?.(session.id, session.externalTurnId);

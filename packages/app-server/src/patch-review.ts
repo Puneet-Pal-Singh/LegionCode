@@ -15,6 +15,7 @@ const failureMessages: Record<PatchReviewError["reason"], string> = {
   account: "The requested reviewer account is unavailable.",
   model: "The reviewer did not confirm the requested model.",
   free_catalog: "OpenCode could not verify the requested model is free.",
+  rate_limited: "The reviewer reached its usage limit. Try again later.",
   timeout: "The reviewer timed out.",
 };
 
