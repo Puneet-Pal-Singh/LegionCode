@@ -615,6 +615,7 @@ handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
 });
 handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command), providerCredentialStore));
 handleNativeInvoke(CATALOG_CHANNEL, async (_event, kind) => {
+  if (kind === "codex-review") return publicReviewCatalog("codex");
   if (kind !== "public-review") return localProviderCatalog(CatalogKind.parse(kind), providerCredentialStore);
   return publicReviewCatalog();
 });

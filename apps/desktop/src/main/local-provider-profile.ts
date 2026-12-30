@@ -14,7 +14,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { hostname } from "node:os";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
 import { basename, isAbsolute, join, sep } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -339,9 +340,27 @@ export async function localProviderProfile(
   };
 }
 
-export async function publicReviewCatalog(): Promise<z.infer<typeof CatalogResult>> {
+export async function publicReviewCatalog(kind: "codex" | "opencode" = "opencode"): Promise<z.infer<typeof CatalogResult>> {
   try {
-    const { prefs } = read("opencode");
+    const { prefs } = read(kind);
+    if (kind === "codex") {
+      if (!prefs.enabled) throw new Error();
+      const { bundledAgentPath } = await import("./local-harness-turns");
+      const { verifiedCodexCatalog } = await import("@legioncode/app-server/local-harness");
+      const scratch = await mkdtemp(join(tmpdir(), "legion-catalog-"));
+      try {
+        const source = expand(prefs.shadow || prefs.home) || join(home(), ".codex");
+        await symlink(join(source, "auth.json"), join(scratch, "auth.json"));
+        const catalog = await verifiedCodexCatalog(bundledAgentPath(kind), path =>
+          readCodexCatalog(path, { cwd: scratch, env: {
+            HOME: scratch, CODEX_HOME: scratch, PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8",
+          } }, ["-c", 'cli_auth_credentials_store="file"', "-c", 'model_provider="openai"']));
+        if (!catalog.account) throw new Error();
+        return { version: null, error: null, models: catalog.models.filter(model => !prefs.hidden.includes(model.id)) };
+      } finally {
+        await rm(scratch, { force: true, recursive: true });
+      }
+    }
     if (!prefs.enabled) return { version: null, models: [], error: "OpenCode reviews are disabled." };
     const { bundledAgentPath } = await import("./local-harness-turns");
     const { bundledFreeReviewModels } = await import("@legioncode/app-server/local-harness");
@@ -349,7 +368,7 @@ export async function publicReviewCatalog(): Promise<z.infer<typeof CatalogResul
     return { version: null, error: null, models: models.filter(model => !prefs.hidden.includes(model.id))
       .map(model => ({ ...model, efforts: [], fast: false })) };
   } catch {
-    return { version: null, models: [], error: "Could not verify free OpenCode reviews. No patch was shared." };
+    return { version: null, models: [], error: kind === "codex" ? "Could not verify the Codex subscription catalog." : "Could not verify free OpenCode reviews. No patch was shared." };
   }
 }
 

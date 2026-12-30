@@ -745,6 +745,13 @@ export async function runClaudePatchReview(
   }
 }
 
+export async function verifiedCodexCatalog<T>(executable: string, read: (path: string) => Promise<T>) {
+  const binary = await verifyBinary("codex", executable);
+  const catalog = await read(binary.path);
+  await binary.assertCurrent();
+  return catalog;
+}
+
 export async function codexPatchReview(
   executable: string, env: NodeJS.ProcessEnv, modelId: string, prompt: string, signal: AbortSignal,
   expectedAccount: string | null,
