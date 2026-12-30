@@ -3,7 +3,7 @@ import { DEVICE_KEY_CLOUD_CHANNEL } from "../shared/device-key-cloud";
 import { useDeviceKeyInCloud } from "./device-key-cloud";
 import { createDesktopWorktree } from "./managed-worktree";
 import { recordRunDiagnostics } from "./run-diagnostics";
-import { desktopStorage } from "./desktop-storage";
+import { desktopStorage, managedRoot } from "./desktop-storage";
 import { STORAGE_CHANNEL } from "../shared/storage";
 import { storageHome } from "./storage-home";
 import { provisionLocalGitProject } from "@legioncode/app-server/local-project-provision";
@@ -996,6 +996,7 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount, home?: Awa
       : undefined;
     return {
       protectedHostRoots: [...new Set(protectedHostRoots)], reservedStorageRoots, nativeWriterFenceDirectory,
+      managedWorktreeRoot: home ? await managedRoot(home).catch(() => undefined) : undefined,
       nativeFilesystemHelperPath, nativeProcessHelperPath,
       ...(nativeHostBroker === undefined ? {} : { nativeHostBroker }),
     };

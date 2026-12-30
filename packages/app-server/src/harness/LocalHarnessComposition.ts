@@ -137,6 +137,8 @@ export class LocalHarnessComposition {
       threadService: LocalThreadService;
       harnessOperations: LocalHarnessOperations;
       storageDirectory: string;
+      worktreeSource?: import("../local-worktree-source-observation.js").LocalWorktreeSourceObservation;
+      managedWorktreeRoot?: string;
       writerOwner?: import("../local-workspace-writer-lease.js").LocalWorkspaceWriterLeaseOwner;
     },
   ) {

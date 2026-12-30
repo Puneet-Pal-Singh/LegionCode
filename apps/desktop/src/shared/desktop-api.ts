@@ -253,6 +253,7 @@ export type LocalAppServerShutdownMessage = { type: "shutdown" };
 export type LocalAppServerHostConfig = {
   protectedHostRoots: readonly string[];
   reservedStorageRoots?: readonly string[];
+  managedWorktreeRoot?: string;
   nativeWriterFenceDirectory?: string;
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
@@ -266,6 +267,7 @@ export type LocalAppServerStartMessage = {
   storageDirectory: string;
   protectedHostRoots?: readonly string[];
   reservedStorageRoots?: readonly string[];
+  managedWorktreeRoot?: string;
   nativeWriterFenceDirectory?: string;
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
