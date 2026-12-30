@@ -51,6 +51,7 @@ import { resolveReasoningEffortForRequest } from "../lib/model-reasoning-prefere
 import { loadSessionBranchPreference } from "../lib/session-branch-preference";
 import {
   beginReplyTiming,
+  readDevicePreferences,
   useHostedSubmissionReceipt,
   buildChatAppendMessage,
   toRedactedImageMetadata,
@@ -545,11 +546,13 @@ export function useChatCore(
       identity: ConversationScope,
       repositoryFields: Pick<ChatRequestBody, "repositoryOwner" | "repositoryName" | "repositoryBranch" | "repositoryBaseUrl">,
       harnessId: ReturnType<typeof resolveRuntimeHarnessId>,
+      proactiveDelegation: boolean,
     ): ChatRequestBody =>
       parseChatRequestBody({
         sessionId: identity.sessionId,
         runId: identity.runId,
         clientMessageId,
+        ...(proactiveDelegation ? { proactiveDelegation: true } : {}),
         mode,
         productMode,
         harnessId,
@@ -720,7 +723,10 @@ export function useChatCore(
           }
         : {};
       const harnessId = resolveRuntimeHarnessId(sessionId);
+      const proactiveDelegation = readDevicePreferences().proactiveDelegation === true &&
+        !message.id?.startsWith("agent-report-");
       const intentFingerprint = JSON.stringify({
+        ...(proactiveDelegation ? { proactiveDelegation: true } : {}),
         sessionId,
         content: message.content,
         imageMetadata: message.imageMetadata ?? null,
@@ -902,6 +908,7 @@ export function useChatCore(
               scope,
               repositoryFields,
               harnessId,
+              proactiveDelegation,
             );
             logClientEvent("chat/submit", "provider-resolved", {
               runId,

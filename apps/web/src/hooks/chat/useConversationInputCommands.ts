@@ -6,7 +6,7 @@ import {
 import type { ProductMode, RunMode, ReasoningEffort } from "@repo/shared-types";
 import type { ThreadInputReceipt } from "@legioncode/sdk";
 import type { PlatformClient } from "@legioncode/sdk";
-import type { ChatImageAttachment } from "@legioncode/client-ui";
+import { readDevicePreferences, type ChatImageAttachment } from "@legioncode/client-ui";
 import { resolveReasoningEffortForRequest } from "../../lib/model-reasoning-preferences";
 import { resolveRuntimeHarnessId } from "../../lib/chat-request";
 import {
@@ -265,6 +265,7 @@ function buildInputConfiguration(input: {
 }) {
   return createChatThreadInputConfiguration({
     mode: input.mode,
+    ...(readDevicePreferences().proactiveDelegation === true ? { proactiveDelegation: true } : {}),
     ...(input.productMode ? { productMode: input.productMode } : {}),
     harnessId: resolveRuntimeHarnessId(input.sessionId),
     ...(input.selectedProviderId && input.selectedModelId
