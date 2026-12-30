@@ -113,6 +113,7 @@ export function WebChatInputBar({
       attachmentsAvailable={selected ? false : props.attachmentsAvailable}
       attachmentsUnavailableReason={selected ? "Switch to Native to send images." : props.attachmentsUnavailableReason}
       onFollowUpSubmit={selected || lead.blocked ? undefined : props.onFollowUpSubmit}
+      cloudSkillsEnabled
       setupRequest={setupLaunch?.matches(input)}
       repoTree={repoTree}
       repoTreeError={repoTreeError}
