@@ -173,21 +173,12 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
           scope.authOwnerGeneration !== expected.authOwnerGeneration || scope.workspaceGrantId !== expected.workspaceGrantId || params.reviewTargets))
         throw new AppServerOperationError(409, "conflict", "Isolated writer account changed.");
       const reviews = params.reviewTargets && new LocalAgentReviews(await Promise.all(params.reviewTargets.map(async target => {
-        const destination = await this.options.resolveBinding({ selection: target, thread, grant });
-        if (scope.harness === target.harness || !destination.reviewPatch ||
-            (target.harness === "codex" ? !destination.summarizeReviews : destination.mode !== "review") ||
-            destination.scope.environmentId !== scope.environmentId || destination.scope.userId !== scope.userId ||
-            destination.scope.workspaceId !== scope.workspaceId ||
-            destination.scope.harness !== target.harness || destination.scope.instanceId !== target.instanceId ||
-            destination.scope.connectionId !== target.connectionId || destination.scope.workspaceGrantId !== scope.workspaceGrantId)
-          throw new AppServerOperationError(409, "conflict", "Review destination changed");
-        const run = destination.reviewPatch;
-        return { selection: target, account: JSON.stringify(destination.scope), run: async (...args: Parameters<RunPatchReview>) => {
-          await destination.assertReviewerCurrent();
-          const result = await run(...args);
-          await destination.assertReviewerCurrent();
-          return result;
-        } };
+        try {
+          return await this.resolveReviewer(thread, target, scope, grant);
+        } catch (error) {
+          // Keep this recipient closed without suppressing its authorized sibling.
+          return { selection: target, account: "", run: async () => { throw error; } };
+        }
       })));
       if (scope.userId !== thread.userId || scope.workspaceId !== thread.workspaceId ||
           scope.environmentId !== this.options.persistence.environmentId || scope.harness !== saved.selection.harness ||
@@ -213,6 +204,35 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       void execution.task.catch(() => undefined); // Failures are canonical events/recovery, never raw secret-bearing logs.
       return stored.admission;
     });
+  }
+
+  async repeatReviewer(parent: TurnAdmission, target: HarnessNextSelection) {
+    const thread = await this.authorizeThread(parent.run.threadId, parent.run.workspaceId);
+    const saved = await this.options.persistence.harnessBindings.read({
+      userId: parent.run.userId, turnId: parent.turn.id, runAttemptId: parent.runAttemptId,
+    });
+    if (!saved) throw new Error("Missing original lead binding");
+    const grant = await this.options.workspace.requireExecutionGrant(parent.run.workspaceId);
+    return this.resolveReviewer(thread, target, HarnessSelectionSchema.parse(JSON.parse(saved.selection.selectionJson)), grant);
+  }
+
+  private async resolveReviewer(thread: Thread, target: HarnessNextSelection, scope: HarnessInstanceScope,
+    grant: StoredLocalWorkspaceGrant) {
+    const destination = await this.options.resolveBinding({ selection: target, thread, grant });
+    if (scope.harness === target.harness || !destination.reviewPatch ||
+        (target.harness === "codex" ? !destination.summarizeReviews : destination.mode !== "review") ||
+        destination.scope.environmentId !== scope.environmentId || destination.scope.userId !== scope.userId ||
+        destination.scope.workspaceId !== scope.workspaceId ||
+        destination.scope.harness !== target.harness || destination.scope.instanceId !== target.instanceId ||
+        destination.scope.connectionId !== target.connectionId || destination.scope.workspaceGrantId !== scope.workspaceGrantId)
+      throw new AppServerOperationError(409, "conflict", "Review destination changed");
+    const run = destination.reviewPatch;
+    return { selection: target, account: JSON.stringify(destination.scope), run: async (...args: Parameters<RunPatchReview>) => {
+      await destination.assertReviewerCurrent();
+      const result = await run(...args);
+      await destination.assertReviewerCurrent();
+      return result;
+    } };
   }
 
   private async previousAdmission(thread: Thread, params: LocalTurnStartParams, captured: ChatRequestBody["harnessSelection"]) {

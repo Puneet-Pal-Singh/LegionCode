@@ -10,8 +10,8 @@ import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 
 type Store = Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "reviewTasks">;
 
-export function reviewTaskId(parent: TurnAdmission, target: HarnessNextSelection) {
-  return createHash("sha256").update(JSON.stringify([parent.runAttemptId, target.harness])).digest("hex");
+export function reviewTaskId(parent: TurnAdmission, target: HarnessNextSelection, previous?: string) {
+  return createHash("sha256").update(JSON.stringify(previous ? [parent.runAttemptId, target.harness, previous] : [parent.runAttemptId, target.harness])).digest("hex");
 }
 
 // A review is bounded and has no intermediate tool activity. Commit its answer
@@ -65,8 +65,8 @@ export class ReviewChildren {
   }
 
   async open(parent: TurnAdmission, target: HarnessNextSelection, focus: string,
-    controller: AbortController, patch: string, account: string | null) {
-    const key = reviewTaskId(parent, target);
+    controller: AbortController, patch: string, account: string | null, previous?: string) {
+    const key = reviewTaskId(parent, target, previous);
     const now = new Date().toISOString();
     const thread = ThreadSchema.parse({
       id: "thr_" + key, parentThreadId: parent.run.threadId, userId: parent.run.userId,
@@ -86,7 +86,7 @@ export class ReviewChildren {
       run: { ...base.run, harnessSelection: { ...parent.run.harnessSelection, selection: target } },
       userMessage: { ...base.userMessage, content: { ...base.userMessage.content, reviewSource: parent.turn.id } },
     });
-    const { admission, newlyAdmitted } = await this.persistence.turnAdmissions.admitReviewChild(parent.turn.id, candidate, { patch, account, focus });
+    const { admission, newlyAdmitted } = await this.persistence.turnAdmissions.admitReviewChild(parent.turn.id, candidate, { patch, account, focus, ...(previous ? { previous } : {}) });
     if (!newlyAdmitted) throw new Error("Review already admitted. Refusing to repeat provider delivery.");
     const { run, turn, runAttemptId } = admission;
     const journal = this.persistence.reviewTasks;

@@ -30,7 +30,7 @@ export async function createLocalPatchReview(
     let launch: RunPatchReview;
     try {
       const expectedAccount = await run(target, "", binding, signal, { expectedAccount: null });
-      account = expectedAccount;
+      account = JSON.stringify([expectedAccount, binding.workspace.grantedAt, binding.metadataIdentity]);
       launch = (prompt, active, started) => run(target, prompt, binding, active, { expectedAccount }, started);
     } catch (error) {
       launch = async () => { throw error; };

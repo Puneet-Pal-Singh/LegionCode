@@ -44,7 +44,9 @@ import type {
   LocalThreadHistoryParams,
   LocalReviewParams, LocalReviews, LocalTurnInterruptParams,
 } from "./protocol.js";
-import { interruptReview } from "./review-child.js";
+import { readLocalTurnArtifactPublication } from "./local-turn-artifact-publication.js";
+import { digest, orchestratePatchReview, type RunPatchReview } from "./patch-review.js";
+import { ReviewChildren, interruptReview } from "./review-child.js";
 import { LocalTurnStartParamsSchema } from "./protocol.js";
 import type {
   LocalWorkspaceService,
@@ -730,7 +732,43 @@ export class LocalTurnService {
         else if (params.action === "cancel") {
           if (entry.delivery !== "waiting" || !interruptReview(this.options.persistence, entry.child))
             throw new AppServerOperationError(409, "conflict", "Review is no longer running");
-        } else throw new AppServerOperationError(409, "conflict", "No verified review available for this request");
+        } else if (!rows.some(t => t.previous === entry.id)) {
+          const recheck = params.action === "recheck";
+          if (!entry.account || !(recheck ? entry.state === "completed" && entry.receipt && entry.answer
+            : entry.state === "failed" && entry.retryable))
+            throw new AppServerOperationError(409, "conflict", "No verified review available for this request");
+          const source = await this.getTurn(entry.source);
+          const prior = await this.getTurn(entry.child);
+          const { diff } = await readLocalTurnArtifactPublication(this.options.persistence.lifecycleEvents, source);
+          if (source.run.threadId !== thread.id || !diff || digest(diff.patch) !== entry.patch ||
+              prior.runAttemptId !== entry.childAttempt || prior.run.userId !== thread.userId ||
+              !isDeepStrictEqual(prior.run.harnessSelection?.selection, entry.target))
+            throw new AppServerOperationError(409, "conflict", "Review source changed");
+          let account: string;
+          let run: RunPatchReview;
+          if (isDeviceChat(entry.target)) {
+            const device = this.options.runtime?.runDeviceChat;
+            if (!device) throw localHarnessExecutionUnavailable();
+            const expectedAccount = await device(entry.target, "", binding, binding.signal, { expectedAccount: null });
+            account = JSON.stringify([expectedAccount, binding.workspace.grantedAt, binding.metadataIdentity]);
+            run = (prompt, signal, start) => device(entry.target, prompt, binding, signal, { expectedAccount }, start);
+          } else {
+            const service = this.options.harnessTurns;
+            if (!service) throw localHarnessExecutionUnavailable();
+            ({ account, run } = await service.repeatReviewer(parent, entry.target));
+          }
+          if (digest(account) !== entry.account)
+            throw new AppServerOperationError(409, "conflict", "Review account or workspace changed");
+          await binding.assertReadCurrent();
+          const child = new ReviewChildren(this.options.persistence, prior.run.permissionProfileId);
+          const review = orchestratePatchReview([{ target: entry.target, account, run, controller: new AbortController() }],
+            new Map([[entry.target.harness, entry.focus]]), binding, parent, child,
+            { id: entry.id, ...(recheck && entry.answer ? { findings: entry.answer } : {}) });
+          const closed = async (): Promise<never> => { throw new Error("Original lead has settled"); };
+          await review({ diff, signal: binding.signal, observe: closed, summarize: closed });
+          if (!list().some(t => t.previous === entry.id))
+            throw new AppServerOperationError(409, "conflict", "Review admission could not be confirmed");
+        }
       }
       await binding.assertReadCurrent();
       return list().slice(-24).map(t => ({
