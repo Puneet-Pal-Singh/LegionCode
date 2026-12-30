@@ -78,6 +78,12 @@ export interface RuntimeKernelDependencies {
   readonly toolAuthorization?: ToolAuthorizationPort;
   readonly approvals?: ApprovalWaitPort;
   readonly hooks?: RuntimeHookOrchestrationPort;
+  /** Read-only delegates see only the immutable diff from this attempt. */
+  readonly reviewSettledPatch?: (input: {
+    readonly diff: TurnArtifactSettlementResult["turnDiff"];
+    readonly signal: AbortSignal;
+    readonly observe: (event: ObservedDelegation) => Promise<void>;
+  }) => Promise<string>;
   readonly producerId: string;
   readonly maxToolCalls?: number;
   readonly clock?: RuntimeKernelClock;
@@ -440,17 +446,30 @@ export class RuntimeKernel {
           "turn was interrupted before successful settlement",
         );
       }
-      // Native output is fixed by reserveCompletion. Delegated output still
-      // requires the harness to quiesce before its final item can be published.
-      const publishBeforeCapture = !prepared.delegated && prepared.artifacts !== null;
-      if (!publishBeforeCapture) await this.settleWorkspace(prepared);
+      // Seal the writer before releasing the patch to reviewers. Keep their
+      // lifecycle on this attempt so Stop and replay cover the entire request.
+      const review = !prepared.delegated && prepared.artifacts && this.dependencies.reviewSettledPatch;
+      const publishBeforeCapture = !review && !prepared.delegated && prepared.artifacts !== null;
+      let output = result.output;
+      if (!publishBeforeCapture) {
+        const settlement = await this.settleWorkspace(prepared);
+        if (review) {
+          const reports = await review({
+            diff: settlement.turnDiff,
+            signal: prepared.executionSignal,
+            observe: event => lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse(event)),
+          });
+          prepared.executionSignal.throwIfAborted();
+          output = [output, reports].filter(Boolean).join("\n\n");
+        }
+      }
       await lifecycle.complete(
-        result.output, result.finalItemId, () => !prepared.executionSignal.aborted,
-        publishBeforeCapture ? () => this.settleWorkspace(prepared) : undefined,
+        output, result.finalItemId, () => !prepared.executionSignal.aborted,
+        publishBeforeCapture ? async () => { await this.settleWorkspace(prepared); } : undefined,
       );
       return {
         status: result.status,
-        output: result.output,
+        output,
         toolCallCount: result.toolCallCount,
         workspace,
       };
@@ -1338,16 +1357,17 @@ export class RuntimeKernel {
     }
   }
 
-  private async settleWorkspace(prepared: PreparedTurn): Promise<void> {
+  private async settleWorkspace(prepared: PreparedTurn): Promise<TurnArtifactSettlementResult> {
     const { turn, lifecycle, artifacts, executionSignal, delegated } = prepared;
     executionSignal.throwIfAborted();
     if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
       await this.awaitGuardedQuiescence(turn.id);
       executionSignal.throwIfAborted();
     }
-    await this.settleArtifacts(turn.id, lifecycle, artifacts);
+    const settlement = await this.settleArtifacts(turn.id, lifecycle, artifacts);
     executionSignal.throwIfAborted();
     if (delegated) await delegated.requireQuiescence();
+    return settlement;
   }
 
   private async settleArtifacts(
