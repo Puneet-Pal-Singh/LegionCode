@@ -225,6 +225,16 @@ export class PersistenceService {
     });
   }
 
+  /** A dispatched session stays a worker even when a follow-up has a fresh run ID. */
+  async isIndependentSession(userId: string, sessionId: string, workspaceId: string, threadId: string): Promise<boolean> {
+    return withTranscriptRepository(this.env, async (repository) => {
+      const { sessions } = await repository.listSessions(userId, sessionId);
+      return sessions.some(session => session.id === sessionId && session.userId === userId &&
+        session.workspaceId === workspaceId && session.threadId === threadId &&
+        !session.archivedAt && !session.dispatch);
+    });
+  }
+
   async admitUserTurn(input: {
     sessionId: string;
     runId: string;
@@ -234,6 +244,7 @@ export class PersistenceService {
     identity: TurnScopeBootstrap;
     message: CoreMessage;
     mode: string;
+    proactiveDelegation?: boolean;
     providerId?: string | null;
     modelId?: string | null;
     branch?: string | null;
@@ -264,7 +275,8 @@ export class PersistenceService {
       input.sessionId,
       input.identity.turnId,
       `${clientMessageId}:${input.identity.revisionOfTurnId ?? "root"}:${input.mode}:${input.providerId ?? ""}:${input.modelId ?? ""}:${input.branch ?? ""}`,
-      `${content}:${JSON.stringify(input.message)}`,
+      // Keep the original fingerprint for omitted and explicitly disabled preferences.
+      `${content}:${JSON.stringify(input.message)}${input.proactiveDelegation === true ? ":proactiveDelegation=true" : ""}`,
     );
 
     return await withTurnAdmissionRepository(

@@ -28,7 +28,7 @@ import {
   type ProviderModelTransport,
 } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
-import type { ResumeWorkspaceSnapshotRef, TurnScopeBootstrap } from "@repo/platform-protocol";
+import { isCloudExploreRun, type ResumeWorkspaceSnapshotRef, type TurnScopeBootstrap } from "@repo/platform-protocol";
 import { ValidationError } from "../../domain/errors";
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
 import { PersistenceService } from "../../services/PersistenceService";
@@ -84,6 +84,7 @@ export interface HandleChatRequestInput {
   contextWindowTokens?: number;
   pricing?: BYOKModelPricing;
   reasoningEffort?: ReasoningEffort;
+  proactiveDelegation?: boolean;
   tools?: Record<string, SerializableToolDefinition>;
   providerRuntimeRoute?: ProviderModelRuntimeRoute;
   modelCapabilities?: BYOKModelCapability;
@@ -233,6 +234,7 @@ export class HandleChatRequest {
           identity,
           message: lastUserMessage,
           mode,
+          proactiveDelegation: input.proactiveDelegation,
           providerId: input.providerId ?? null,
           modelId: input.modelId ?? null,
           branch: repositoryBranch ?? null,
@@ -276,6 +278,13 @@ export class HandleChatRequest {
         imageModelMetadata,
       }).finally(() => preview);
 
+      // Only the typed request can opt in. Never derive intent from transcript content.
+      const promptId = persistedAdmission?.clientMessageId ?? input.preAdmitted?.promptMessageId;
+      const proactiveDelegation = input.proactiveDelegation === true && agentType === "coding" &&
+        !!promptId && !promptId.startsWith("agent-report-") && !isCloudExploreRun(runId) &&
+        !identity.originalPromptId?.startsWith("agent-report-") &&
+        await this.persistenceService.isIndependentSession(userId, sessionId, identity.workspaceId, identity.threadId);
+
       // Build execution payload with repository context
       const executionPayload = {
         runId,
@@ -305,6 +314,7 @@ export class HandleChatRequest {
             ...(contextWindowTokens ? { contextWindowTokens } : {}),
             ...(input.pricing ? { pricing: input.pricing } : {}),
             ...(input.modelCapabilities ? { modelCapabilities: input.modelCapabilities } : {}),
+            ...(proactiveDelegation ? { proactiveDelegation: true } : {}),
             ...(input.reasoningEffort
               ? { reasoningEffort: input.reasoningEffort }
               : {}),
