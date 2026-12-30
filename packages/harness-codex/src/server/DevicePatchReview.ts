@@ -117,7 +117,7 @@ export async function runCodexReview(
 
     // app-server has no --ignore-user-config. Keep the account link outside
     // the empty review directory and never read credential contents here.
-    const home = await mkdtemp(join(tmpdir(), "codex-review-"));
+    const home = await mkdtemp(join(await realpath(tmpdir()), "codex-review-"));
     try {
       await symlink(join(profile, "auth.json"), join(home, "auth.json"));
       const root = await realpath(cwd);
