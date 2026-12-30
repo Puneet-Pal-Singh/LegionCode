@@ -100,20 +100,25 @@ export function createSubagentSupervisor(options: Options) {
       throw new Error("Invalid continuation.");
     if (!assignments.length || (!resume && calls.size - continuations.size + assignments.length > MAX_DIRECT_WORKERS))
       throw new Error("Direct worker limit reached for this turn.");
-    return assignments.map(({ id, args }, index) => {
+    // Validate the entire batch before reserving any calls or wait carriers.
+    const ids = new Set<ToolCallId>();
+    const batch = assignments.map(({ id, args }, index) => {
       const callId = ToolCallIdSchema.parse(id);
-      if (calls.has(callId)) throw new Error("Duplicate assignment.");
-      if (agentId) continuations.set(callId, agentId);
+      if (calls.has(callId) || ids.has(callId)) throw new Error("Duplicate assignment.");
+      ids.add(callId);
       const assignment = LocalSubagentAssignmentSchema.parse(args);
       const editor = agentId ? live.get(agentId)?.channel.editor : assigned?.[index];
       if (assignment.verification !== editor?.verification) throw new Error("Worker verification changed");
       if (editor && (assignment.role !== "worker" || admission.run.mode !== "auto_edit" ||
           JSON.stringify(assignment.owned_paths) !== JSON.stringify(editor.paths))) throw new Error("Worker scope changed");
       if (assignment.role === "worker" && !editor) throw new Error("No editor for worker");
+      return { callId, assignment, editor, waitId: ToolCallIdSchema.parse(`toolcall_${randomUUID()}`) };
+    });
+    return batch.map(({ callId, assignment, editor, waitId }) => {
+      if (agentId) continuations.set(callId, agentId);
       if (editor) editors.set(callId, editor);
       if (record) observers.set(callId, record);
       calls.set(callId, assignment);
-      const waitId = ToolCallIdSchema.parse(`toolcall_${randomUUID()}`);
       waits.add(waitId);
       proposed.set(callId, waitId);
       return { id: waitId, toolName: "subagent_wait", args: {} };
@@ -231,6 +236,7 @@ export function createSubagentSupervisor(options: Options) {
       children.set(child.turn.id, executor);
       const settled = () => executor.awaitResourceRelease(child.turn.id);
       const record = observers.get(callId);
+      observers.delete(callId);
       worker.channel.accepting = worker.channel.budget.canContinue;
       if (record) {
         const delegationId = DelegationIdSchema.parse(agentId);
@@ -339,6 +345,7 @@ export function createSubagentSupervisor(options: Options) {
         if (!waitId || waitId !== wait) throw new Error("Cannot withdraw an attached or unknown assignment.");
         proposed.delete(id);
         calls.delete(id);
+        observers.delete(id);
         editors.delete(id);
         continuations.delete(id);
         waits.delete(waitId);
