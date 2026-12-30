@@ -11,7 +11,7 @@ import { codexRuntimePin } from "@repo/harness-codex/server";
 import { selectedClaudeEnvironment } from "@repo/harness-claude/server";
 import { codexApiKeyIdentityFingerprint } from "@repo/harness-codex/server";
 import {
-  createOpenCodeServerPassword, openCodeServerEnvironment, OPENCODE_TRANSPORT, OPENCODE_VERSION, pinOpenCodeExecutable,
+  discoverOpenCodeFreeModels, createOpenCodeServerPassword, openCodeServerEnvironment, OPENCODE_TRANSPORT, OPENCODE_VERSION, pinOpenCodeExecutable,
 } from "@repo/harness-opencode/server";
 import { localAgentDrivers as createAgentDrivers } from "./LocalAgentDrivers.js";
 import type { LocalAgentInput } from "./LocalAgentKey.js";
@@ -559,7 +559,7 @@ type Host = LocalAgentSource & { storageDirectory: string; git: HarnessGitOption
  * key material can be selected by a chat, repository, model, or renderer. */
 export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
   return context => {
-    const catalog = new LocalAgentCatalog(context, host, verifyBinary, versions);
+    const catalog = new LocalAgentCatalog(context, host, verifyBinary, versions, discoverOpenCodeFreeModels);
     return {
       operations: catalog,
       async resolveBinding({ selection, thread, grant }) {

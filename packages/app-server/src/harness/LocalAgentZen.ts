@@ -1,4 +1,3 @@
-import { discoverOpenCodeFreeModels } from "@repo/harness-opencode/server";
 import { ModelIdSchema, ProviderIdSchema, type HarnessModelsResponse } from "@repo/platform-protocol";
 import { z } from "zod";
 
@@ -29,11 +28,12 @@ const inventory = z.object({
 
 // Only the built-in inventory is immutable. The host checks this exact binary
 // on each resolution. Re-read remote prices and availability for every request.
+export type DiscoverFreeModels = (path: string) => Promise<ReadonlyMap<string, string>>;
 type Binary = { readonly path: string };
-const builtIn = new WeakMap<Binary, ReturnType<typeof discoverOpenCodeFreeModels>>();
+const builtIn = new WeakMap<Binary, ReturnType<DiscoverFreeModels>>();
 
-async function nativeModels(binary: Binary) {
-  const pending = builtIn.get(binary) ?? discoverOpenCodeFreeModels(binary.path);
+async function nativeModels(binary: Binary, discover: DiscoverFreeModels) {
+  const pending = builtIn.get(binary) ?? discover(binary.path);
   builtIn.set(binary, pending);
   try {
     return await pending;
@@ -43,8 +43,8 @@ async function nativeModels(binary: Binary) {
   }
 }
 
-export async function publicZenModels(binary: Binary): Promise<HarnessModelsResponse["models"]> {
-  const native = await nativeModels(binary);
+export async function publicZenModels(binary: Binary, discover: DiscoverFreeModels): Promise<HarnessModelsResponse["models"]> {
+  const native = await nativeModels(binary, discover);
   const response = await fetch("https://opencode.ai/zen/v1/models", {
     credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000),
   });
