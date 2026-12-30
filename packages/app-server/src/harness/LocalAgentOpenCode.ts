@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { localOpenCodeContinuation } from "./LocalOpenCodeContinuation.js";
 import { publicZenConnection } from "./LocalAgentZen.js";
 import type { LocalAgentKey, LocalCommand, LocalHost, LocalSettlement } from "./LocalAgentKey.js";
 
@@ -32,10 +33,10 @@ export function localOpenCode(key: LocalAgentKey, serverEnvironment: (isolated: 
   let sessionId: string | undefined;
   const openCodeOptions = {
     executable: key.executable(),
+    continuation: localOpenCodeContinuation(key),
     protocolVersion: scope.protocolVersion,
     resolveConfiguration: async (command: LocalCommand) => {
       const selection = key.bind(command.selection);
-      // Only a fresh native session is supported by this driver.
       return { model: model(selection.modelId), priorThreadTokens: 0 };
     },
     resolvePolicy: async (command: LocalCommand) => ({ selection: key.bind(command.selection), permissions }),
