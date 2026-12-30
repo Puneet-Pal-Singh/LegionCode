@@ -369,7 +369,7 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private get launchOnly() {
-    return !this.options.attachedSourcesOnly && !!this.chat.tools.start_child_chats && !this.chat.tools.wait_for_chat;
+    return !this.options.attachedSourcesOnly && !!this.chat.tools.create_threads && !this.chat.tools.wait_for_chat;
   }
 
   get requestTools(): Readonly<Record<string, CoreTool>> {
@@ -390,14 +390,14 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     // A dispatch-only parent has no workspace assignment. Once launch has
     // been attempted (including uncertain delivery), only synthesis remains.
-    if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
+    if (this.launchOnly) return this.lastToolArgsByName.has("create_threads") ? {} : this.chat.tools;
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
       ...this.chat.tools,
-      ...(!this.chat.tools.start_child_chats && this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
+      ...(!this.chat.tools.create_threads && this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
     };
-    if (this.chat.tools.start_child_chats) {
+    if (this.chat.tools.create_threads) {
       delete tools.subagent_spawn;
       return tools;
     }
@@ -445,7 +445,7 @@ export class KernelAgenticProvider implements ProviderPort {
     prompt: string,
     repositoryContext = this.options.input.repositoryContext,
   ): string {
-    if (this.launchOnly && this.lastToolArgsByName.has("start_child_chats")) {
+    if (this.launchOnly && this.lastToolArgsByName.has("create_threads")) {
       return buildAgenticLoopSystemPrompt({ finalSynthesisOnly: true, tools: {} }) +
         "\nReport confirmed and unconfirmed launches briefly. The app attaches chat links automatically.";
     }
@@ -820,7 +820,7 @@ export class KernelAgenticProvider implements ProviderPort {
         responseParts = response.parts ?? [];
       }
       if (this.launchOnly && (toolCalls.length > 1 ||
-          toolCalls.some(call => call.toolName !== "start_child_chats" || !offered?.start_child_chats))) {
+          toolCalls.some(call => call.toolName !== "create_threads" || !offered?.create_threads))) {
         await this.accountIntermediateUsage(input, responseUsage);
         throw new RuntimeKernelError("invalid_tool_input", "Only one launch is permitted for this request.");
       }
@@ -1405,19 +1405,23 @@ export class KernelAgenticProvider implements ProviderPort {
     this.pendingUsage = null;
     const protocolToolCallId = toProtocolId("toolcall", toolCall.id);
     this.providerToolCallIdentities.register(protocolToolCallId, toolCall.id);
+    const exchange = Object.hasOwn(this.chat.tools, toolCall.toolName);
+    const form = exchange ? this.chatRequest(toolCall.toolName, toolCall.args) : undefined;
+    if (exchange && !form?.chatExchange)
+      throw new RuntimeKernelError("invalid_tool_input", "Invalid chat destination or repeated dispatch.");
     return {
       kind: "tool_call",
       ...(toolCall.toolName === "request_user_input" && this.options.maxToolCalls > 0
         ? { userInput: parseNativeQuestions(toolCall.args) }
         : toolCall.toolName === "propose_cloud_work" && this.options.input.mode === "build" && this.options.maxToolCalls > 0
           ? { userInput: parseCloudProposal(toolCall.args) }
-          : Object.hasOwn(this.chat.tools, toolCall.toolName)
-            ? { userInput: this.chatRequest(toolCall.toolName, toolCall.args) }
+          : form
+            ? { userInput: form }
             : {}),
       itemId: ItemIdSchema.parse(toProtocolId("itm", toolCall.id)),
       content: ToolCallItemContentSchema.parse({
         toolCallId: protocolToolCallId,
-        toolName: toolCall.toolName,
+        toolName: form?.chatExchange?.action ?? toolCall.toolName,
         input: toolCall.args,
         ...(callBatchId ? { callBatchId } : {}),
       }),
