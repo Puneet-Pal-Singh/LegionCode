@@ -1,4 +1,5 @@
 import type { NativeProviderBindingScope } from "@repo/persistence";
+import { RunAttemptIdSchema, ThreadIdSchema } from "@repo/platform-protocol";
 import { writerIdentity } from "./HostedWriterSession";
 import { hasUserCloudAccess } from "../../services/AuthService";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
@@ -28,13 +29,16 @@ export async function readWriterStatus(env: Env, claim: NativeProviderBindingSco
   });
   if (!child || child.archivedAt || child.writer?.parentSessionId !== sessionId || child.taskId !== childSessionId ||
       child.userId !== userId || child.workspaceId !== workspaceId || !child.threadId ||
-      child.repository !== repository) return unavailable;
+      child.repository !== repository || child.threadId === claim.threadId || !ThreadIdSchema.safeParse(child.threadId).success) return unavailable;
   signal.throwIfAborted();
   const { runId, clientMessageId, turnId } = writerIdentity(childSessionId);
   const admission = await withTurnAdmissionRepository(env, repo => repo.getBySessionAndRunId(childSessionId, runId));
   if (!admission || admission.state !== "admitted" || admission.userId !== userId || admission.workspaceId !== workspaceId ||
       admission.sessionId !== childSessionId || admission.threadId !== child.threadId ||
-      admission.runId !== runId || admission.turnId !== turnId || admission.clientMessageId !== clientMessageId) return unavailable;
+      admission.runAttemptId === claim.runAttemptId || !RunAttemptIdSchema.safeParse(admission.runAttemptId).success ||
+      admission.revisionOfTurnId || admission.continuationOfTurnId || admission.originalPromptId ||
+      admission.harnessSelection?.environmentId !== environmentId ||
+      runId === claim.runId || admission.runId !== runId || admission.turnId !== turnId || admission.clientMessageId !== clientMessageId) return unavailable;
   const run = await withRunRepository(env, repo => repo.getRun(runId, userId));
   signal.throwIfAborted();
   if (!run || run.id !== runId || run.sessionId !== childSessionId || run.userId !== userId ||
@@ -45,5 +49,8 @@ export async function readWriterStatus(env: Env, claim: NativeProviderBindingSco
   const state = admission.executionState === "recovery_required" ? "recovery_required"
     : active && child.waitingForInputTurnId === admission.turnId ? "waiting_for_user_input"
     : active && child.status === "waiting_for_approval" ? child.status : run.status;
-  return { childSessionId, runId, state, instruction: "Review changes and resolve any pending input in the child chat." };
+  const receipt = { childSessionId, runId, threadId: child.threadId, turnId, runAttemptId: admission.runAttemptId };
+  if (state === "waiting_for_approval" || state === "waiting_for_user_input")
+    return { ...receipt, state, instruction: "The user must respond in the child chat. Lead approval cannot resolve this." };
+  return { ...receipt, state, instruction: "Review the original turn in the child chat. Do not poll or relaunch." };
 }
