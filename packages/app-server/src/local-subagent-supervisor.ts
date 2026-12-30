@@ -219,7 +219,11 @@ export function createSubagentSupervisor(options: Options) {
         permits: policy.permits,
         reasoningEffort, generation, checkout: previous?.checkout,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
-        channel: { budget: previous?.channel.budget ?? new WorkerBudget(budget), editor, accepting: true, inbox, privateContext: [], history: previous?.channel.history },
+        channel: {
+          budget: previous?.channel.budget ?? new WorkerBudget(budget), editor, accepting: true, inbox,
+          // Only an admitted continuation can inherit the matching private positions.
+          history: previous?.channel.history, privateContext: previous?.channel.privateContext.splice(0) ?? [],
+        },
       };
       worker.channel.nested = {
         parentDelegationId: DelegationIdSchema.parse(agentId),
@@ -316,9 +320,9 @@ export function createSubagentSupervisor(options: Options) {
         pending.delete(job);
         worker.active = false;
         worker.channel.contact?.disconnect();
-        worker.channel.privateContext.length = 0;
         worker.channel.accepting = false;
         if (worker.closed || !released) worker.channel.history = undefined;
+        if (!worker.channel.history || stopping) worker.channel.privateContext.length = 0;
         if (!released) failedRelease = true;
       });
     }
@@ -393,7 +397,9 @@ export function createSubagentSupervisor(options: Options) {
   return {
     delegate,
     async drain() {
-      if (!await drain()) return false;
+      const released = await drain();
+      for (const worker of live.values()) worker.channel.privateContext.length = 0;
+      if (!released) return false;
       const results = await Promise.allSettled([...checkouts].map(async checkout => {
         await checkout.close();
         checkouts.delete(checkout);
