@@ -27,7 +27,7 @@ type Page = Awaited<ReturnType<AppServerClient["getProviderModels"]>>;
 type Snapshot = {
   status: ProviderSettingsPort["status"];
   error: string | null;
-  visibilityPending?: boolean;
+  visibilityEdits: Record<string, string[]>;
   visibilitySaveError?: string;
   catalog: ProviderRegistryEntry[];
   credentials: BYOKCredential[];
@@ -37,7 +37,7 @@ type Snapshot = {
   copyError?: string;
   preferences: BYOKPreference | null;
   pages: Record<string, Page>;
-  manageModels: Record<string, ProviderSettingsModel[]>;
+  manageModels: Record<string, Page["models"]>;
   loadingModels: Record<string, boolean>;
   loadingManageModels: Record<string, boolean>;
   selected: ProviderSelectionSnapshot;
@@ -50,6 +50,7 @@ type Scope = {
   revision: number;
   reads: Map<string, Promise<ProviderSettingsModel[]>>;
   writes: Promise<void>;
+  visibilityQueued: boolean;
   explicitSelection: boolean;
   pickerVersions: Map<string, number>;
 };
@@ -58,7 +59,7 @@ const noSelection: ProviderSelectionSnapshot = {
 };
 function emptySnapshot(): Snapshot {
   return { status: "loading", error: null, catalog: [], credentials: [], savedKeys: [], preferences: null,
-    pages: {}, manageModels: {}, loadingModels: {}, loadingManageModels: {}, selected: noSelection, resolution: null };
+    visibilityEdits: {}, pages: {}, manageModels: {}, loadingModels: {}, loadingManageModels: {}, selected: noSelection, resolution: null };
 }
 function visibleModels(preferences: BYOKPreference | null): Record<string, Set<string>> {
   return Object.fromEntries(Object.entries(preferences?.visibleModelIds ?? {}).map(([id, models]) => [id, new Set(models)]));
@@ -70,7 +71,8 @@ function selectionUnavailableReason(snapshot: Snapshot, selected: ProviderSelect
     return "The selected hosted credential is unavailable.";
   const visible = visibleModels(snapshot.preferences)[providerId];
   const model = snapshot.pages[providerId]?.models.find((item) => item.id === modelId);
-  return !model || (model.availability !== undefined && model.availability !== "available") || (visible && !visible.has(modelId))
+  return !model || (model.availability !== undefined && model.availability !== "available") ||
+    (visible && !visible.has(modelId)) || snapshot.visibilityEdits[providerId]?.includes(modelId) === false
     ? "The selected hosted model is unavailable or hidden." : null;
 }
 function reasoningSelection(snapshot: Snapshot) {
@@ -112,7 +114,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       target: binding.target, accountId: binding.accountId, generation: binding.generation,
     }), workspaceId: binding.workspaceId,
       runId: binding.runId === undefined ? undefined : RunIdSchema.parse(binding.runId), sessionId: binding.sessionId }),
-      snapshot, revision: 0, reads: new Map(), writes: Promise.resolve(), explicitSelection: Boolean(initialSelection),
+      snapshot, revision: 0, reads: new Map(), writes: Promise.resolve(), visibilityQueued: false, explicitSelection: Boolean(initialSelection),
       pickerVersions: new Map() };
   }, [client, binding?.target, binding?.accountId, binding?.generation, binding?.workspaceId, binding?.runId, binding?.sessionId,
     enabled, initialSelection?.providerId, initialSelection?.credentialId, initialSelection?.modelId]);
@@ -131,6 +133,17 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
   const publish = useCallback((expected: Scope, patch: Partial<Snapshot>) => {
     requireCurrent(expected);
     expected.snapshot = { ...expected.snapshot, ...patch };
+    // Project newly shown models from the verified inventory without rediscovery.
+    if (patch.visibilityEdits || patch.pages || patch.manageModels) {
+      const { pages, manageModels, preferences, visibilityEdits } = expected.snapshot;
+      for (const [id, page] of Object.entries(pages)) {
+        const ids = visibilityEdits[id] ?? preferences?.visibleModelIds[id];
+        if (!ids || !manageModels[id]) continue;
+        const models = includeManagedPickerModels(page.models, manageModels[id], new Set(ids));
+        if (models.length !== page.models.length)
+          expected.snapshot.pages = { ...expected.snapshot.pages, [id]: { ...page, models } };
+      }
+    }
     setRead({ scope: expected, value: expected.snapshot });
   }, [requireCurrent]);
 
@@ -173,6 +186,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     requireCurrent(expected);
     if (resolved.providerId !== providerId || resolved.credentialId !== credentialId || resolved.modelId !== modelId)
       throw new Error("Hosted provider resolution changed the selected provider, credential or model.");
+    const reason = selectionUnavailableReason(expected.snapshot, selected);
+    if (reason) throw new Error(reason);
     return resolved;
   }, [requireCurrent]);
 
@@ -251,7 +266,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       hasExplicitSessionSelection: expected.explicitSelection };
     const preferred = deriveSelectionSnapshot({ ...selectionInput, providerModels: {} });
     const primary = preferred.selectedProviderId;
-    publish(expected, { catalog, savedKeys, credentials: connected, preferences, pages: {}, manageModels: {}, visibilitySaveError: undefined, selected: preferred, copyError: undefined });
+    publish(expected, { catalog, savedKeys, credentials: connected, preferences, pages: {}, manageModels: {}, selected: preferred, copyError: undefined });
     const ids = new Set<string>(connected.map(({ providerId }) => providerId));
     const primaryRead = primary && ids.delete(primary) ? loadModels(primary, "picker") : null;
     // loadModels owns in-flight deduplication, errors and revision checks.
@@ -381,50 +396,67 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
   }, [requireCurrent, applySessionSelection]);
   const persistVisibility = useCallback((providerId: string, next: (expected: Scope) => string[]) => {
     const owner = requireCurrent();
-    if (owner.snapshot.visibilityPending || owner.snapshot.status !== "ready") return;
-    publish(owner, { visibilityPending: true, visibilitySaveError: undefined });
-    void write(async (expected) => {
+    if (owner.snapshot.status !== "ready" || !owner.snapshot.preferences ||
+        !owner.snapshot.credentials.some(key => key.providerId === providerId)) return;
+    const ids = [...new Set(next(owner))];
+    publish(owner, { visibilityEdits: { ...owner.snapshot.visibilityEdits, [providerId]: ids } });
+
+    // Capture at queue execution so a burst needs at most one trailing write.
+    if (owner.visibilityQueued) return;
+    owner.visibilityQueued = true;
+    void write(async expected => {
+      expected.visibilityQueued = false;
+      const { visibilityEdits, preferences, credentials, status } = expected.snapshot;
       const revision = expected.revision;
-      const selected = Object.freeze({ ...expected.snapshot.selected });
-      const assertUnchanged = () => {
+      const batch = Object.entries(visibilityEdits).filter(([id]) => credentials.some(key => key.providerId === id));
+      try {
+        if (status !== "ready" || !preferences || !batch.length)
+          throw new Error("Hosted providers are unavailable.");
+        const saved = await expected.client.updateProviderPreferences(expected.binding.runId, {
+          visibleModelIds: { ...preferences.visibleModelIds, ...Object.fromEntries(batch) },
+        });
         requireCurrent(expected);
-        const current = expected.snapshot.selected;
-        if (revision !== expected.revision || current.selectedProviderId !== selected.selectedProviderId ||
-            current.selectedCredentialId !== selected.selectedCredentialId || current.selectedModelId !== selected.selectedModelId)
-          throw new DOMException("Hosted provider selection changed.", "AbortError");
-      };
-      const preferences = await expected.client.updateProviderPreferences(expected.binding.runId, {
-        visibleModelIds: { ...expected.snapshot.preferences?.visibleModelIds, [providerId]: [...new Set(next(expected))] },
-      });
-      assertUnchanged();
-      verifyOwner(expected, preferences);
-      publish(expected, { preferences, error: null, resolution: null });
-      await loadModels(providerId, "picker");
-      assertUnchanged();
-      if (selectionUnavailableReason(expected.snapshot, selected)) return;
-      const pickerVersion = expected.pickerVersions.get(selected.selectedProviderId ?? "");
-      const resolution = await resolveSelection(expected, selected);
-      assertUnchanged();
-      if (expected.pickerVersions.get(selected.selectedProviderId ?? "") !== pickerVersion ||
+        verifyOwner(expected, saved);
+        if (revision !== expected.revision) throw new Error("Hosted provider inventory changed.");
+        const remaining = { ...expected.snapshot.visibilityEdits };
+        for (const [id, sent] of batch) {
+          const confirmed = new Set(saved.visibleModelIds[id]);
+          if (!saved.visibleModelIds[id] || confirmed.size !== sent.length || sent.some(model => !confirmed.has(model)))
+            throw new Error("Hosted model visibility was not confirmed.");
+          // A newer click replaces the array, even if it returns to the same IDs.
+          if (remaining[id] === sent) delete remaining[id];
+        }
+        publish(expected, { preferences: saved, visibilityEdits: remaining,
+          visibilitySaveError: Object.keys(remaining).length && !expected.visibilityQueued
+            ? "Some model visibility changes are unsaved. Reconnect the provider to retry." : undefined });
+      } catch {
+        if (active.current === expected && !expected.visibilityQueued)
+          publish(expected, { visibilitySaveError: "Model visibility changes are unsaved. Change visibility again to retry." });
+        return;
+      }
+      const { selected, resolution } = expected.snapshot;
+      if (resolution || !selected.selectedProviderId || !visibilityEdits[selected.selectedProviderId] ||
           selectionUnavailableReason(expected.snapshot, selected)) return;
-      publish(expected, { resolution });
-    }).catch(() => {
-      if (active.current === owner)
-        publish(owner, { visibilitySaveError: "Couldn’t confirm model visibility. Reload the workspace before retrying." });
-    }).finally(() => {
-      if (active.current === owner) publish(owner, { visibilityPending: false });
-    });
-  }, [write, requireCurrent, publish, loadModels, resolveSelection]);
+      const version = expected.pickerVersions.get(selected.selectedProviderId);
+      const resolved = await resolveSelection(expected, selected);
+      if (revision === expected.revision && expected.snapshot.selected === selected &&
+          expected.pickerVersions.get(selected.selectedProviderId) === version)
+        publish(expected, { resolution: resolved });
+    }).catch(() => undefined); // write reports resolution failures separately.
+  }, [write, requireCurrent, publish, resolveSelection]);
   const updateVisibility = useCallback((providerId: string, ids: string[]) =>
     persistVisibility(providerId, () => [...ids]), [persistVisibility]);
   const current = read?.scope === scope ? read.value : null;
   const snapshot = current ?? emptySnapshot();
   const credentials = useMemo(() => snapshot.savedKeys.map(({ providerId, credentialId, admissionId, label, keyFingerprint, status }) =>
     ({ providerId, credentialId, admissionId, label, keyFingerprint, status })), [snapshot.savedKeys]);
+  const preferences = useMemo(() => snapshot.preferences && ({
+    ...snapshot.preferences, visibleModelIds: { ...snapshot.preferences.visibleModelIds, ...snapshot.visibilityEdits },
+  }), [snapshot.preferences, snapshot.visibilityEdits]);
+  const visibleModelIds = useMemo(() => visibleModels(preferences), [preferences]);
   const providerModels = useMemo(() => Object.fromEntries(
     Object.entries(snapshot.pages).map(([id, page]) => [id, page.models]),
   ), [snapshot.pages]);
-  const visibleModelIds = useMemo(() => visibleModels(snapshot.preferences), [snapshot.preferences]);
   const loadManageProviderModels = useCallback((id: string, limit?: number) =>
     loadModels(id, "manage", limit), [loadModels]);
   const loadProviderModels = useCallback((id: string) => loadModels(id, "picker"), [loadModels]);
@@ -448,10 +480,9 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     manageProviderModels: snapshot.manageModels,
     visibleModelIds,
     visibilitySaveError: snapshot.visibilitySaveError,
-    visibilityUnavailableReason: snapshot.visibilityPending ? "Saving model visibility…" : undefined,
     loadingModelsForProviderId: Object.keys(snapshot.loadingModels).find((id) => snapshot.loadingModels[id]) ?? null,
     loadingManageModelsForProviderIds: snapshot.loadingManageModels,
-    preferences: snapshot.preferences, ...snapshot.selected,
+    preferences, ...snapshot.selected,
     connectCredential: (request) => write(async (expected) => {
       if (request.cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT)
         throw new Error("Accept encrypted storage before saving a provider key for cloud runs.");
@@ -483,7 +514,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     applySessionSelection,
     toggleModelVisibility: (id, modelId) => {
       persistVisibility(id, (expected) => {
-        const ids = new Set(expected.snapshot.preferences?.visibleModelIds[id]
+        const ids = new Set(expected.snapshot.visibilityEdits[id] ?? expected.snapshot.preferences?.visibleModelIds[id]
           ?? (expected.snapshot.manageModels[id] ?? expected.snapshot.pages[id]?.models ?? []).map((model) => model.id));
         if (ids.has(modelId)) ids.delete(modelId); else ids.add(modelId);
         return [...ids];
@@ -536,7 +567,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     expected.reads.set(key, pending);
     return pending;
   }, [requireCurrent, loadPage, publish]);
-  return { provider, selection: snapshot.resolution, reasoning: reasoningSelection(snapshot), reload, refresh, selectModel,
+  const selection = selectionUnavailableReason(snapshot, snapshot.selected) ? null : snapshot.resolution;
+  return { provider, selection, reasoning: reasoningSelection(snapshot), reload, refresh, selectModel,
     resolveForSubmission: (reasoning?: { key: string; effort: string }) => write(async (expected) => {
       const assertReasoning = () => {
         const current = reasoningSelection(expected.snapshot);
@@ -552,7 +584,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     picker: { pages: snapshot.pages, loadingModels: snapshot.loadingModels, refreshModels, ensureModels, loadMore },
     unavailableReason: !scope ? "Sign in and select a hosted workspace before choosing a provider."
       : snapshot.status !== "ready" ? "Loading hosted provider configuration…"
-        : snapshot.resolution ? undefined : "Select an available hosted provider and model before sending.",
+        : selection ? undefined : "Select an available hosted provider and model before sending.",
   };
 }
 
