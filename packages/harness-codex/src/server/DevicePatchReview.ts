@@ -1,6 +1,7 @@
 import { PatchReviewError } from "@repo/harness-core/server";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { mkdtemp, realpath, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { CodexStdioTransport } from "./transport/CodexStdioTransport.js";
@@ -149,6 +150,35 @@ type ProtectedReview = {
   purpose: "synthesis" | "review";
 };
 
+async function subscriptionBinding(reader: CodexUsageReader, env: NodeJS.ProcessEnv) {
+  const account = await reader.account();
+  if (account.route !== "subscription" || !account.identityFingerprint || !env.CODEX_HOME)
+    throw new PatchReviewError("account");
+  const file = await realpath(join(env.CODEX_HOME, "auth.json"));
+  const { dev, ino, ctimeMs } = await stat(file);
+  return createHash("sha256").update(JSON.stringify([
+    account.identityFingerprint, file, dev, ino, ctimeMs,
+  ])).digest("hex");
+}
+
+async function verifyListedModel(rpc: CodexStdioTransport, model: string) {
+  const page = z.object({
+    data: z.array(z.object({ model: id, hidden: z.boolean().optional() })),
+    nextCursor: z.string().nullish(),
+  });
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  let matches = 0;
+  do {
+    const result = page.parse(await rpc.request("model/list", { cursor, limit: 100 }));
+    matches += result.data.filter(entry => entry.model === model && !entry.hidden).length;
+    cursor = result.nextCursor ?? undefined;
+    if (cursor && (seen.has(cursor) || seen.size >= 100)) throw new PatchReviewError("model");
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  if (matches !== 1) throw new PatchReviewError("model");
+}
+
 export async function runReadOnlyCodex(
   executable: string,
   cwd: string,
@@ -268,12 +298,13 @@ export async function runReadOnlyCodex(
         throw new PatchReviewError("account");
       }
     } else {
-      const account = await reader.account();
-      if (account.route !== "subscription" || !account.identityFingerprint || failed)
-        throw new PatchReviewError("account");
-      // The first, prompt-free opening only binds this attempt to a workspace.
-      if (expectedAccount === null) return account.identityFingerprint;
-      if (account.identityFingerprint !== expectedAccount) throw new PatchReviewError("account");
+      if (initialized.codexHome !== env.CODEX_HOME) throw new PatchReviewError("runtime");
+      const current = await subscriptionBinding(reader, env);
+      accountVerified = true;
+      await verifyListedModel(rpc, model);
+      if (failed || current !== await subscriptionBinding(reader, env)) throw new PatchReviewError("account");
+      if (expectedAccount === null) return current;
+      if (current !== expectedAccount) throw new PatchReviewError("account");
     }
     signal.throwIfAborted();
     if (failed) throw new PatchReviewError("account");
@@ -296,6 +327,9 @@ export async function runReadOnlyCodex(
     if (selected) (await selected.auth.authorize(signal))();
     signal.throwIfAborted();
     if (failed) throw new PatchReviewError("account");
+    if (!selected && await subscriptionBinding(reader, env) !== expectedAccount)
+      throw new PatchReviewError("account");
+    signal.throwIfAborted();
     threadId = result.thread.id;
     const { turn } = turnResult.parse(
       await rpc.request("turn/start", {
@@ -313,6 +347,8 @@ export async function runReadOnlyCodex(
       await selected.auth.verify(reader);
       (await selected.auth.authorize(signal))();
     }
+    if (!selected && !failed && await subscriptionBinding(reader, env) !== expectedAccount)
+      throw new PatchReviewError("account");
     if (failed || !complete || !answer || signal.aborted) throw new Error();
     return answer;
   } catch (error) {
