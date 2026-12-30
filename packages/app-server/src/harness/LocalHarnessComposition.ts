@@ -60,7 +60,10 @@ export class LocalHarnessComposition {
   readonly artifacts: LocalTurnArtifacts;
   private readonly storageDirectory: string;
   private runtimeServices: DriverServices | undefined;
-  private readonly registrations = new Map<string, HarnessSelection>();
+  private readonly registrations = new Map<string, {
+    readonly selection: HarnessSelection;
+    readonly assertActive: DelegatedExecutionDependencies["assertActive"];
+  }>();
   private readonly registry = new HarnessRegistry();
   private readonly sessions = new HarnessSessionManager(this.registry);
   readonly harnessExecution = new HarnessExecutionPort(this.sessions);
@@ -93,7 +96,7 @@ export class LocalHarnessComposition {
         });
         await this.leases.releaseWriter(admission);
         // Never reuse a prior attempt’s host, policy or credential callbacks.
-        if (this.registrations.get(selection.instanceId) === selection) {
+        if (this.registrations.get(selection.instanceId)?.selection === selection) {
           this.registry.unregister(selection.instanceId);
           this.registrations.delete(selection.instanceId);
         }
@@ -129,7 +132,7 @@ export class LocalHarnessComposition {
       }),
       composeRuntime: (binding, prepared, selection) => {
         this.registerSelectedDriver(binding);
-        this.registrations.set(selection.instanceId, selection);
+        this.registrations.set(selection.instanceId, { selection, assertActive: prepared.execution.assertActive });
         return this.createRuntime(prepared.dependencies, prepared.execution, selection);
       },
     });
@@ -317,7 +320,7 @@ export class LocalHarnessComposition {
     if (reservation.status !== "reserved") throw new Error("Local harness opening cannot be replayed");
     return {
       beginDispatch: async () => {
-        await this.leases.assertActive(command);
+        await this.assertDispatchActive(command);
         if (host.mutationsFenced) throw new Error("Local harness dispatch is fenced");
         await bindings.beginOpeningDispatch(opening);
       },
@@ -340,7 +343,7 @@ export class LocalHarnessComposition {
    * Runtime still owns quiescence, terminal/artifact settlement and lease release.
    */
   fenceConnection(origin: Pick<HarnessInstanceScope, "connectionId" | "authOwnerGeneration">): void {
-    for (const [instanceId, selection] of this.registrations) {
+    for (const [instanceId, { selection }] of this.registrations) {
       if (selection.connectionId === origin.connectionId && selection.authOwnerGeneration === origin.authOwnerGeneration) {
         this.sessions.fenceInstance(instanceId);
         this.registrations.delete(instanceId);
@@ -349,11 +352,24 @@ export class LocalHarnessComposition {
   }
 
   private async assertLocalExecution(input: Parameters<DelegatedExecutionDependencies["assertActive"]>[0]) {
-    const selection = input.selection;
-    const registered = this.registrations.get(selection.instanceId);
-    if (!registered || JSON.stringify(registered) !== JSON.stringify(HarnessSelectionSchema.parse(selection)))
-      throw new Error("Local harness registration belongs to a different attempt or account");
+    this.requireRegistration(input.selection);
     return this.assertFrozenExecution(input);
+  }
+
+  private requireRegistration(selection: HarnessSelection) {
+    const registered = this.registrations.get(selection.instanceId);
+    if (!registered || JSON.stringify(registered.selection) !== JSON.stringify(HarnessSelectionSchema.parse(selection)))
+      throw new Error("Local harness registration belongs to a different attempt or account");
+    return registered;
+  }
+
+  /** Host setup and opening persistence can outlive the kernel's last account check. */
+  private async assertDispatchActive(command: Parameters<DelegatedExecutionDependencies["assertActive"]>[0]) {
+    const registered = this.requireRegistration(command.selection);
+    await this.leases.assertActive(command);
+    await registered.assertActive(command);
+    if (this.registrations.get(command.selection.instanceId) !== registered)
+      throw new Error("Local harness registration was fenced before dispatch");
   }
 
   private async assertFrozenExecution(input: Parameters<DelegatedExecutionDependencies["assertActive"]>[0]) {
@@ -432,7 +448,7 @@ export class LocalHarnessComposition {
           // A host may be prepared before its process starts. A later revoke,
           // workspace switch or grant replacement must fence that launch too.
           await this.assertCurrentGrant(threadId, grant);
-          if (command) await this.leases.assertActive(command);
+          if (command) await this.assertDispatchActive(command);
           // Stop or connection revocation can fence CORE during the grant lookup.
           if (host.mutationsFenced) throw new Error("Local harness launch is fenced");
           return launchPolicy.launch(request);
