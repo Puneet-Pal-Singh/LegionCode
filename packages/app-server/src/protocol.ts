@@ -765,7 +765,7 @@ const WorkerRepliesResult = WorkerRepliesQuery.omit({ childTurnIds: true }).exte
   replies: z.array(z.object({
     childTurnId: InterruptSubagentParamsSchema.shape.childTurnId,
     text: z.string().min(1).max(16384),
-    truncated: z.boolean().nullable(), unconfirmed: z.boolean(),
+    truncated: z.boolean(), unconfirmed: z.boolean(),
   }).strict()).max(16),
 });
 export type WorkerRepliesResponse = z.infer<typeof WorkerRepliesResult>;
@@ -779,7 +779,13 @@ const LocalWorkerRepliesQuery = WorkerRepliesQuery.extend({
   transcript.child.turnId === turnId && transcript.child.runAttemptId === runAttemptId &&
   childTurnIds.length === 1 && childTurnIds[0] === delegationId + "_1");
 export type LocalWorkerRepliesRequest = z.infer<typeof LocalWorkerRepliesQuery>;
-const LocalWorkerRepliesResult = WorkerRepliesResult.extend({ transcript: LocalTranscript }).strict();
+const LocalWorkerRepliesResult = WorkerRepliesResult.extend({
+  transcript: LocalTranscript,
+  replies: z.array(WorkerRepliesResult.shape.replies.element.extend({
+    truncated: z.boolean().nullable(),
+  })).max(1),
+}).strict();
+export type LocalWorkerRepliesResponse = z.infer<typeof LocalWorkerRepliesResult>;
 
 export const AppServerMethodSchema = z.enum([
   "harness/connections/list",

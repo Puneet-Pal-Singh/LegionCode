@@ -61,7 +61,7 @@ import {
   type AppServerMethod,
   type AppServerRequest,
   type AppServerFailureResponse,
-  type WorkerRepliesRequest, type WorkerRepliesResponse, type LocalWorkerRepliesRequest,
+  type WorkerRepliesRequest, type WorkerRepliesResponse, type LocalWorkerRepliesRequest, type LocalWorkerRepliesResponse,
 } from "@legioncode/app-server/protocol";
 import {
   type TurnAdmission,
@@ -298,7 +298,7 @@ export type AppServerClient = {
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
-  readLocalWorkerReplies(params: LocalWorkerRepliesRequest, signal?: AbortSignal): Promise<WorkerRepliesResponse>;
+  readLocalWorkerReplies(params: LocalWorkerRepliesRequest, signal?: AbortSignal): Promise<LocalWorkerRepliesResponse>;
   readWorkerReplies(params: WorkerRepliesRequest, signal?: AbortSignal): Promise<WorkerRepliesResponse>;
   messageSubagent(params: MessageSubagentParams): Promise<MessageSubagentResult>;
   interruptSubagent(params: InterruptSubagentParams): Promise<InterruptSubagentResult>;
