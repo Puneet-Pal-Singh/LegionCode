@@ -229,6 +229,7 @@ function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmi
 export class RunEngineRequestHandler {
   private readonly lifecycleStore: LifecycleEventStore;
   private readonly durableStore: LifecycleEventStore;
+  private readonly reconcilingRuns = new Set<string>();
   private readonly turnToRunMap = new Map<string, string>();
   private readonly turnRuntimeIdentities = new Map<
     string,
@@ -292,6 +293,16 @@ export class RunEngineRequestHandler {
     return this.durableStore.readFencedWorkerResults(admission, claimId);
   }
 
+  private async withReconciliationLock(runId: string, operation: () => Promise<void>): Promise<void> {
+    // Cover the full interval from lock reservation through release.
+    this.reconcilingRuns.add(runId);
+    try {
+      await this.withExecutionLock(runId, operation);
+    } finally {
+      this.reconcilingRuns.delete(runId);
+    }
+  }
+
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
   async reconcileRuntimeClaims(replayTurnId?: TurnId): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
@@ -300,8 +311,8 @@ export class RunEngineRequestHandler {
       if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
       // Replay, Stop and Steer must not wait behind a running continuation
       // for a previous turn sharing its run ID. Revisit it on the next wake.
-      if (this.withExecutionLock.hasQueuedOrActiveRun(identity.runId)) continue;
-      await this.withExecutionLock(identity.runId, async () => {
+      if (this.reconcilingRuns.has(identity.runId) || this.withExecutionLock.hasQueuedOrActiveRun(identity.runId)) continue;
+      await this.withReconciliationLock(identity.runId, async () => {
         if (this.interruptRegistry.hasActiveOwner(identity.turnId) ||
             this.approvalResolutionRegistry.has(identity.turnId) ||
             this.nativeTurnOwners.has(identity.turnId)) return;
@@ -588,15 +599,19 @@ export class RunEngineRequestHandler {
     const storedIdentity = this.turnRuntimeIdentities.get(payload.turnId);
     if (storedIdentity && !sameRuntimeAdmission({ ...storedIdentity, ownerUserId: storedIdentity.ownerUserId ?? admission.userId }, admission))
       return runEngineErrorResponse(request, this.env, "Interrupt scope does not match its runtime owner", 409);
+    // Publishing this identity invalidates an in-flight recovery candidate.
+    // Remember the overlap even if recovery exits during the durable write.
+    const displacedRecovery = this.reconcilingRuns.has(payload.runId);
     await this.mapTurnToRun(payload.turnId, payload.runId, {
       ...(storedIdentity ?? durableIdentity), ownerUserId: admission.userId, pendingInterruptReason: payload.reason,
     });
 
-    const receipt = await acknowledgePersistedNativeStop({
+    const overlapsRecovery = displacedRecovery || this.reconcilingRuns.has(payload.runId);
+    const acknowledgement = acknowledgePersistedNativeStop({
       admission,
       hasActiveOriginal: () => this.interruptRegistry.hasActiveOwner(payload.turnId) || this.approvalResolutionRegistry.has(payload.turnId),
       requestOriginalStop: () => this.interruptRegistry.request(payload.turnId, payload.reason),
-      hasQueuedOrActiveRun: () => this.withExecutionLock.hasQueuedOrActiveRun(payload.runId),
+      hasQueuedOrActiveExecution: () => !overlapsRecovery && this.withExecutionLock.hasQueuedOrActiveRun(payload.runId),
       underRunLock: operation => this.withExecutionLock(payload.runId, operation),
       readAdmission: () => withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(payload.turnId)),
       readTerminal: async () => (await readAllLifecycleEvents(store, payload.turnId)).find(isTerminalLifecycleEvent),
@@ -618,6 +633,10 @@ export class RunEngineRequestHandler {
         runId: payload.runId, turnId: payload.turnId,
       })),
     });
+    // Retain the same queued Stop through disconnect. It rechecks the exact
+    // admission and terminal winner under the run lock before settling.
+    if (overlapsRecovery) this.ctx.waitUntil(acknowledgement);
+    const receipt = await acknowledgement;
     return runEngineJsonResponse(request, this.env, {
       runId: payload.runId,
       accepted: receipt.status === "interrupt_requested",

@@ -32,6 +32,7 @@ export interface OwnedStartupFailureIdentity extends RuntimeLifecycleSettlementI
 export type RuntimeLifecycleSettlementResult =
   | { readonly status: "settled"; readonly terminalEvent: LifecycleEvent }
   | { readonly status: "history_exists" }
+  | { readonly status: "superseded" }
   | {
       readonly status: "terminal_exists";
       readonly terminalEvent: LifecycleEvent;
@@ -137,7 +138,7 @@ export async function settleFencedNativeLifecycle(input: SettlementTarget & {
   }
   const events = await buildHostedWorkerSettlement(input.identity, history, input.readResults, input.stopReason);
   // Stop can replace the durable identity while replay or result reads await I/O.
-  if (input.stillCurrent && !input.stillCurrent()) return { status: "append_conflict" };
+  if (input.stillCurrent && !input.stillCurrent()) return { status: "superseded" };
   return appendSettlement(input, events);
 }
 
