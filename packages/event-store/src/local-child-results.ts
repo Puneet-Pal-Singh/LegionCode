@@ -209,6 +209,11 @@ export class LocalChildResults {
     const { root, parent, child, parentToolCallId } = requested;
     const parentAdmission = this.requireAdmission(parent);
     const childAdmission = this.requireAdmission(child);
+    const configuration = LocalTurnConfigurationSchema.safeParse(
+      childAdmission.userMessage.type === "user_message" ? childAdmission.userMessage.content.configuration ?? {} : {},
+    );
+    if (!configuration.success || configuration.data.proactiveDelegation === true)
+      throw conflict("A child cannot inherit proactive delegation");
     if (!same(root, parent) || parent.threadId === child.threadId ||
         parent.userId !== child.userId || parent.workspaceId !== child.workspaceId ||
         parentAdmission.run.providerId !== childAdmission.run.providerId ||

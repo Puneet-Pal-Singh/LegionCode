@@ -46,6 +46,7 @@ export const ChatRequestBodySchema = z.object({
   repositoryBranch: z.string().optional(),
   repositoryBaseUrl: z.string().optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
+  proactiveDelegation: z.boolean().optional(),
 }).strict();
 
 export type ChatRequestBody = z.infer<typeof ChatRequestBodySchema>;

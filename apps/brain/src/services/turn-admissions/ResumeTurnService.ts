@@ -40,6 +40,7 @@ export interface ResumedTurn {
     readonly providerId: string | null;
     readonly modelId: string | null;
     readonly branch: string | null;
+    readonly proactiveDelegation?: ThreadInputConfiguration["proactiveDelegation"];
     readonly reasoningEffort?: ThreadInputConfiguration["reasoningEffort"];
     readonly productMode?: ThreadInputConfiguration["productMode"];
     readonly harnessId?: ThreadInputConfiguration["harnessId"];
@@ -70,6 +71,7 @@ export class ResumeTurnService {
     let explicitConfiguration: ThreadInputConfiguration;
     try {
       explicitConfiguration = ThreadInputConfigurationSchema.parse(input.configuration ?? {});
+      if (explicitConfiguration.proactiveDelegation === false) delete explicitConfiguration.proactiveDelegation;
     } catch {
       throw new ResumeTurnError("The resume configuration is invalid", "resume_configuration_invalid", 400);
     }
@@ -129,15 +131,7 @@ export class ResumeTurnService {
       throw new ResumeTurnError("The captured workspace snapshot failed ownership or integrity validation", "resume_snapshot_unavailable");
     }
     }
-    const configuration: {
-      mode: string;
-      providerId: string | null;
-      modelId: string | null;
-      branch: string | null;
-      reasoningEffort?: ThreadInputConfiguration["reasoningEffort"];
-      productMode?: ThreadInputConfiguration["productMode"];
-      harnessId?: ThreadInputConfiguration["harnessId"];
-    } = {
+    const configuration: ResumedTurn["configuration"] = {
       ...explicitConfiguration,
       mode: explicitConfiguration.mode ?? target.run.mode,
       providerId: explicitConfiguration.providerId ?? target.run.providerId,
