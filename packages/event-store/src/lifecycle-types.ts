@@ -22,6 +22,7 @@ export interface ReplayLifecycleEventsResult {
 }
 
 export interface LifecycleEventStore {
+  readonly workerDelivery?: import("./worker-delivery.js").WorkerDeliveryStore;
   append(event: LifecycleEvent): Promise<LifecycleEvent>;
   /** Atomically append the entire batch at its declared stream sequences.
    * Exact retries return the committed events. Conflicting sequence claims must
