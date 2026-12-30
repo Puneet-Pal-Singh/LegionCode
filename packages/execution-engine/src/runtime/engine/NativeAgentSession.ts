@@ -105,21 +105,21 @@ export class NativeAgentSession {
   }
 
   async control(call: ToolCallItemContent, signal: AbortSignal | undefined, cancelled: Batch["isRunCancelled"],
-    steeringPending: () => boolean): Promise<JsonRecord> {
+    steeringPending: () => boolean, collectAll = false): Promise<JsonRecord> {
     this.check();
     if (call.toolName === "list_agents") return { agents: [...this.workers.values()].map(describe).concat(this.commands.listNested()) };
     if (call.toolName === "wait_agent") {
       const { targets, timeout_ms } = agentControls.wait_agent.parameters.parse(call.input);
-      const selected = targets ? targets.map(target => this.lookup(target)) :
+      const selected = targets && !collectAll ? targets.map(target => this.lookup(target)) :
         [...this.workers.values()].filter(worker => !worker.closed);
       if (selected.some(worker => !worker || worker.closed)) return { error: "Unknown or closed agent." };
       // A name and an ID can select the same worker. Consume that report once.
       const valid = [...new Set(selected.filter((worker): worker is Worker => Boolean(worker)))];
-      const deadline = performance.now() + (timeout_ms ?? 30000);
+      const deadline = performance.now() + (collectAll ? 120000 : timeout_ms ?? 30000);
       let timedOut = false;
-      while (!valid.some(worker => worker.unread) && valid.some(worker => !worker.result)) {
-        if (this.commands.mailbox.pending) return { results: [], agents: valid.map(describe), progress: true, timed_out: false };
-        if (steeringPending()) return { results: [], agents: valid.map(describe), steered: true, timed_out: false };
+      while ((collectAll || !valid.some(worker => worker.unread)) && valid.some(worker => !worker.result)) {
+        if (!collectAll && this.commands.mailbox.pending) return { results: [], agents: valid.map(describe), progress: true, timed_out: false };
+        if (!collectAll && steeringPending()) return { results: [], agents: valid.map(describe), steered: true, timed_out: false };
         const remaining = deadline - performance.now();
         if (remaining <= 0) {
           timedOut = true;

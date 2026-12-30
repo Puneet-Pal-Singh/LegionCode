@@ -195,6 +195,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private localFollowups = 0;
   private receivedLocalResult = false;
   private childSteps = 0;
+  private collectingLastReports = false;
   private get spent() { return this.stepsExecuted + this.childSteps; }
 
   async stopAgents() {
@@ -388,6 +389,8 @@ export class KernelAgenticProvider implements ProviderPort {
           } : {}),
       };
     }
+    if ((this.agents || this.localAssignments.length) &&
+        (!this.execution.canRequestModel(this.spent + 1) || !this.execution.hasToolCapacity(1))) return {};
     // A dispatch-only parent has no workspace assignment. Once launch has
     // been attempted (including uncertain delivery), only synthesis remains.
     if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
@@ -563,9 +566,16 @@ export class KernelAgenticProvider implements ProviderPort {
           }
         }
         if (!tasks) {
-          const result = this.agents.control(call, input.signal, this.options.isRunCancelled,
-            () => this.threadInputBuffer.hasPending());
-          return call.toolName === "wait_agent" ? this.edits.duringWait(result, input, this.execution, 1) : result;
+          const waiting = call.toolName === "wait_agent";
+          this.collectingLastReports = waiting && (!this.execution.hasToolCapacity(1) ||
+            !this.execution.canRequestModel(this.spent + 1));
+          try {
+            const result = this.agents.control(call, input.signal, this.options.isRunCancelled,
+              () => this.threadInputBuffer.hasPending(), this.collectingLastReports);
+            return waiting ? await this.edits.duringWait(result, input, this.execution, 1) : await result;
+          } finally {
+            this.collectingLastReports = false;
+          }
         }
       }
     } else tasks = parseAgentTasks(call.input);
@@ -656,7 +666,9 @@ export class KernelAgenticProvider implements ProviderPort {
           canInspect: count => this.execution.hasToolCapacity(count + 1),
           admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
           countStep: () => {
-            if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
+            // The last wait is already charged. Only parent synthesis remains.
+            if (!this.execution.canRequestModel(this.spent + (this.collectingLastReports ? 1 : 2)))
+              throw new Error("Child step limit reached");
             this.childSteps++;
           },
         } }, target, typeof call.input.role === "string" ? call.input.role : undefined);
@@ -894,6 +906,13 @@ export class KernelAgenticProvider implements ProviderPort {
           buildToolResultMessage([{ toolId: call.id, toolName: call.toolName, result }]));
         await this.checkCost();
         continue;
+      }
+      // Leave one carrier per local report or a single hosted collection, plus
+      // a response to synthesize the results. Never partially execute a batch.
+      const reserved = this.localWaits.length + (this.agents?.pending ? 1 : 0);
+      if (reserved && (!this.execution.canRequestModel(this.spent + 1) ||
+          !this.execution.hasToolCapacity(reserved + toolCalls.length))) {
+        toolCalls = [];
       }
       let assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
       const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
