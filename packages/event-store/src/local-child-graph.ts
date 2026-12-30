@@ -32,7 +32,7 @@ const PendingRequestSchema = z.object({
   z.object({ kind: z.literal("user_input"), requestId: z.string().min(1).max(160) }),
 ]));
 
-type ExecutionEvidence = "bound" | "started" | "attempt_terminal" | "completed" | "failed" | "interrupted";
+type ExecutionEvidence = "evicted" | "bound" | "started" | "attempt_terminal" | "completed" | "failed" | "interrupted";
 
 type Member = {
   turn_id: LocalTurnArtifactScope["turnId"];
@@ -129,6 +129,29 @@ export class LocalChildGraph {
       WHERE turn_id=?`).run(rootTurnId).changes === 1;
   }
 
+  isEvicted(turnId: string): boolean {
+    return Boolean(this.database.prepare(`SELECT 1 FROM local_child_graph_members
+      WHERE turn_id=? AND execution_evidence='evicted'`).get(turnId));
+  }
+
+  // Graph custody only. Never synthesize a turn event, sequence or result.
+  evict(root: LocalTurnArtifactScope, scope: LocalTurnArtifactScope, workerId: string): boolean {
+    const member = this.database.prepare("SELECT * FROM local_child_graph_members WHERE turn_id=?")
+      .get(scope.turnId) as Member | undefined;
+    if (!member || isTerminalEvidence(member.execution_evidence)) return false;
+    this.assertCanonicalMember(root, scope, member, workerId);
+    this.database.prepare("UPDATE local_child_graph_members SET execution_evidence='evicted' WHERE turn_id=?")
+      .run(scope.turnId);
+    this.advance(member.root_turn_id);
+    this.clearRequests(member.root_turn_id, scope.turnId);
+    return true;
+  }
+
+  private clearRequests(root: string, turn: string): void {
+    this.database.prepare("DELETE FROM local_child_graph_approvals WHERE turn_id=?").run(turn);
+    this.database.prepare("DELETE FROM local_child_graph_requests WHERE root_turn_id=? AND turn_id=?").run(root, turn);
+  }
+
   projectLifecycle(event: LifecycleEvent): void {
     const member = this.database.prepare("SELECT * FROM local_child_graph_members WHERE turn_id=?")
       .get(event.turnId) as Member | undefined;
@@ -145,9 +168,7 @@ export class LocalChildGraph {
       .run(event.sequence, event.type, event.eventId, evidence, event.turnId);
     this.advance(member.root_turn_id);
     if (isTerminalEvidence(incomingEvidence)) {
-      this.database.prepare("DELETE FROM local_child_graph_approvals WHERE turn_id=?").run(event.turnId);
-      this.database.prepare("DELETE FROM local_child_graph_requests WHERE root_turn_id=? AND turn_id=?")
-        .run(member.root_turn_id, event.turnId);
+      this.clearRequests(member.root_turn_id, event.turnId);
       return;
     }
     if (isTerminalEvidence(member.execution_evidence)) return;
@@ -347,5 +368,5 @@ function executionEvidence(event: LifecycleEvent): ExecutionEvidence | null {
 
 
 export function isTerminalEvidence(evidence: ExecutionEvidence | null): boolean {
-  return evidence === "attempt_terminal" || evidence === "completed" || evidence === "failed" || evidence === "interrupted";
+  return evidence === "evicted" || evidence === "attempt_terminal" || evidence === "completed" || evidence === "failed" || evidence === "interrupted";
 }

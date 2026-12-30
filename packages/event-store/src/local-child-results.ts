@@ -137,6 +137,22 @@ export class LocalChildResults {
     });
   }
 
+  /** Exclusive startup only. A lost supervisor cannot accept further work,
+   * even when another runtime owns the underlying turn's settlement. */
+  evictLostSupervisor(turnId: LocalTurnArtifactScope["turnId"]): void {
+    this.guard(() => {
+      const root = this.readRoot(turnId);
+      const binding = root ? null : this.readBinding(bindingKey(turnId));
+      const scope = root?.root ?? binding?.child;
+      if (!scope) return;
+      this.write(() => {
+        const owner = root ?? (binding && this.requireRoot(binding));
+        if (owner && this.graph.evict(owner.root, scope, this.requireGraphWorkerId(scope)) && root)
+          this.inputs.disposeChildResultsWithin(scope, root.seal === "stopped" ? "root_stopped" : "spawn_unavailable");
+      });
+    });
+  }
+
   lifecycleForRecovery(turnId: LocalTurnArtifactScope["turnId"]): LifecycleEventStore | null {
     const binding = this.guard(() => this.readBinding(bindingKey(turnId)));
     return binding ? this.boundLifecycle(binding, true) : null;
@@ -294,7 +310,7 @@ export class LocalChildResults {
         : this.parentHasTerminated(binding.parent) ? "parent_terminal"
         // A captured Build root may still await its own recovery owner.
         // Its old spawn has no live supervisor to receive this result.
-        : recovering || spawn.failed ? "spawn_unavailable" : null;
+        : recovering || spawn.failed || this.graph.isEvicted(binding.parent.turnId) ? "spawn_unavailable" : null;
       this.inputs.admitChildResultWithin({ kind: "child_result", binding, artifact, status }, disposition);
       this.graph.recordResult(binding.child.turnId, artifact.artifactId);
       return { appended, notify: disposition === null };
@@ -1122,7 +1138,7 @@ export class LocalChildResults {
 
   private requireRunningRoot(scope: LocalTurnArtifactScope) {
     this.requireAdmission(scope);
-    if (this.readBinding(bindingKey(scope.turnId)) || this.parentHasTerminated(scope))
+    if (this.readBinding(bindingKey(scope.turnId)) || this.graph.isEvicted(scope.turnId) || this.parentHasTerminated(scope))
       throw conflict("A registered child or terminal turn cannot become an active root");
   }
 
