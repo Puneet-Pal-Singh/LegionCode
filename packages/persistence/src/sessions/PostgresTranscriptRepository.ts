@@ -5,7 +5,7 @@ import {
 } from "./sessionArchive.js";
 import type { ChatTitleSource, JsonValue } from "@repo/shared-types";
 import { z } from "zod";
-import { ActivityContextSchema, HostedWriterSchema, TurnIdSchema } from "@repo/platform-protocol";
+import { ActivityContextSchema, CloudDispatchSchema, HostedWriterSchema, TurnIdSchema } from "@repo/platform-protocol";
 
 import type { SqlClient, SqlRow, SqlValue } from "../sql.js";
 import type {
@@ -57,6 +57,7 @@ interface TranscriptRow extends SqlRow {
   writer?: unknown;
   session_title?: string;
   title_source?: string;
+  cloud_dispatch?: unknown;
   title_version?: number | string;
   title_status?: "pending" | "ready" | "failed";
   repository?: string | null;
@@ -1093,7 +1094,7 @@ async function ensureSessionWithClient(
     input.title ?? task.title,
     input.repository ?? null,
     input.activeRunId ?? null,
-    input.mode ?? "build",
+    input.mode ?? null,
     input.status ?? "idle",
     titleSource,
     now,
@@ -1103,6 +1104,7 @@ async function ensureSessionWithClient(
     repositoryProvided,
     activeRunIdProvided,
     !!writer,
+    input.dispatch ? JSON.stringify(input.dispatch) : null,
   ]);
 
   if (!result.rows[0]) throw new SessionWriterConflictError();
@@ -1335,6 +1337,7 @@ function mapTaskRow(row: TranscriptRow): TaskRecord {
 
 function mapSessionRow(row: TranscriptRow): SessionRecord {
   return {
+    ...(row.cloud_dispatch ? { dispatch: CloudDispatchSchema.parse(row.cloud_dispatch) } : {}),
     id: requireString(row.session_id, "session_id"),
     userId: requireString(row.session_user_id, "session_user_id"),
     workspaceId: row.session_workspace_id ?? null,
@@ -1593,6 +1596,7 @@ function writerColumn(session: "sessions" | "s"): string {
 
 const SESSION_COLUMNS = `
   ${writerColumn("sessions")},
+  cloud_dispatch,
   id AS session_id,
   user_id AS session_user_id,
   workspace_id AS session_workspace_id,
@@ -1668,9 +1672,10 @@ const UPSERT_SESSION_SQL = `
     mode,
     status,
     created_at,
-    updated_at
+    updated_at,
+    cloud_dispatch
   )
-  VALUES ($1, $2, $3, $4, $5, $6, $11, 1, $7, $8, $9, $10, $12, $12)
+  VALUES ($1, $2, $3, $4, $5, $6, $11, 1, $7, $8, COALESCE($9::text, 'build'), $10, $12, $12, $19::jsonb)
   ON CONFLICT (id)
   DO UPDATE SET
     workspace_id = CASE
@@ -1690,11 +1695,12 @@ const UPSERT_SESSION_SQL = `
       ELSE sessions.repository
     END,
     active_run_id = CASE
+      WHEN EXCLUDED.cloud_dispatch IS NOT NULL AND sessions.active_run_id IS NOT NULL THEN sessions.active_run_id
       WHEN $17::boolean THEN EXCLUDED.active_run_id
       ELSE sessions.active_run_id
     END,
-    mode = EXCLUDED.mode,
-    status = EXCLUDED.status,
+    mode = CASE WHEN EXCLUDED.cloud_dispatch IS NULL THEN COALESCE($9::text, sessions.mode) ELSE sessions.mode END,
+    status = CASE WHEN EXCLUDED.cloud_dispatch IS NULL THEN EXCLUDED.status ELSE sessions.status END,
     updated_at = EXCLUDED.updated_at
   WHERE sessions.user_id = EXCLUDED.user_id AND NOT $18::boolean
     AND (
@@ -1705,6 +1711,7 @@ const UPSERT_SESSION_SQL = `
       OR NOT EXISTS (SELECT FROM session_writers link
         WHERE link.session_id = sessions.id OR link.parent_session_id = sessions.id)
     )
+    AND (EXCLUDED.cloud_dispatch IS NULL OR sessions.cloud_dispatch = EXCLUDED.cloud_dispatch)
   RETURNING ${SESSION_COLUMNS}
 `;
 
@@ -1969,6 +1976,7 @@ const listSessionsSql = (byId: boolean) => `
     s.task_id AS session_task_id,
     s.title AS session_title,
     s.title_source,
+    s.cloud_dispatch,
     s.title_version,
     s.title_status,
     s.repository,
@@ -2057,6 +2065,7 @@ const listArchivedSessionsSql = (byId: boolean) => `
     s.task_id AS session_task_id,
     s.title AS session_title,
     s.title_source,
+    s.cloud_dispatch,
     s.title_version,
     s.title_status,
     s.repository,

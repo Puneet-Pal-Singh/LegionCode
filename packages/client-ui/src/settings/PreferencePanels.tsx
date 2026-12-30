@@ -61,7 +61,7 @@ export function Preferences({ section, desktop = false, composer }: {
               : failure ?? (Notification.permission === "denied" ? "Notifications are blocked. Enable them in your browser or system settings." : undefined)}
             onChange={(value) => void toggleSystemAlerts(Boolean(value))} />;
           if (!(id in settings)) return null;
-          return <PreferenceControl key={id} field={field} value={settings[id as keyof typeof settings]}
+          return <PreferenceControl key={id} field={field} value={settings[id as keyof typeof settings & typeof id]}
             onChange={(value) => updateDevicePreferences({ [id]: value })} />;
         })}
         {section === "terminal" && (
@@ -90,7 +90,7 @@ function DiffPreview() {
   </div>;
 }
 
-export function Shortcuts({ openChat, skills }: { openChat: () => void; skills: boolean }) {
+export function Shortcuts({ openChat, desktop }: { openChat: () => void; desktop: boolean }) {
   const preferences = useComposerPreferences();
   const { sendShortcut } = preferences;
   const { queue, steer } = followUpShortcuts(preferences);
@@ -98,10 +98,10 @@ export function Shortcuts({ openChat, skills }: { openChat: () => void; skills: 
   const rows = [
     ["Send a message", sendShortcut === "enter" ? ["Enter"] : [modifier, "Enter"]],
     ["Add a new line", ["Shift", "Enter"]],
-    ...(skills ? [
-      ["Browse commands at the start of a line", ["/"]],
-      ["Choose a skill in chat", ["$"]],
-      ["Choose a skill by slash command", ["/skill:"]],
+    ["Browse commands at the start of a line", ["/"]],
+    ["Choose a skill in chat", ["$"]],
+    ["Choose a skill by slash command", ["/skill:"]],
+    ...(desktop ? [
       ["Select MCP tools", ["/mcp"]],
       ["Preview MCP prompts", ["/prompts"]],
       ["Choose tools from an open page", ["/webmcp"]],
@@ -120,12 +120,13 @@ export function Shortcuts({ openChat, skills }: { openChat: () => void; skills: 
   </PreferenceGroupView>;
 }
 
-export function SettingsGeneralPanel({ composerSettings, scopeDescription }: {
+export function SettingsGeneralPanel({ composerSettings, scopeDescription, desktop }: {
+  desktop?: boolean;
   composerSettings?: ReactNode;
   scopeDescription?: string;
 }) {
   return <>
-    <Preferences section="general" />
+    <Preferences section="general" desktop={desktop} />
     {scopeDescription && <p className="lc-settings-note">{scopeDescription}</p>}
     {composerSettings}
   </>;

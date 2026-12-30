@@ -115,22 +115,31 @@ export function AccountPanel({ section, onChooseRepository }: { section: Setting
     </>}
     {section === "privacy" && <Privacy id={user.id} />}
     {section === "git" && <>
-      <Row title="GitHub repositories" detail={hasGitHub && onChooseRepository
-        ? "Choose a GitHub repository to add as a Cloud project."
-        : connected ? "Choose an authorized repository when you add a Cloud project. Local Git uses your existing setup."
-        : hasGitHub ? "GitHub is linked for sign-in. To add a Cloud project, allow LegionCode to read and write public and private repositories."
-        : "Link GitHub first. You can grant repository access separately."}>
+      <Row title="GitHub repositories" detail={!hasGitHub
+        ? "Link GitHub first. You can grant repository access separately."
+        : !connected ? "GitHub sign-in is connected. Restore existing access first if you’ve used Cloud before."
+        : user.githubScopes?.includes("repo")
+          ? "Choose a repository to check access for this Cloud project. Local Git uses your existing setup."
+          : "GitHub access is limited to public repositories. Local Git uses your existing setup."}>
         {hasGitHub && onChooseRepository ? action("Choose repository", onChooseRepository)
-          : hasGitHub ? action(connected ? "Reauthorize" : "Authorize on GitHub", account.connectGit)
+          : hasGitHub ? null
           : action("Link GitHub", () => account.link("github"))}
       </Row>
+      {hasGitHub && <Row title="Restore existing GitHub access"
+        detail="Check for repository permissions you already granted to LegionCode. This won’t request new permissions.">
+        {action("Restore access", account.restoreGit)}
+      </Row>}
+      {hasGitHub && (!connected || !user.githubScopes?.includes("repo")) && <Row title="Authorize repositories"
+        detail="Only if you need new permissions. GitHub will request read and write access to public and private repositories.">
+        {action("Authorize on GitHub", account.connectGit)}
+      </Row>}
       {connected && <Row title="Disconnect repositories" detail="Keep GitHub sign-in and agent connections.">
         {action("Disconnect", () => {
           if (window.confirm("Disconnect GitHub repositories from " + label + "?")) return account.remove("repositories");
         })}
       </Row>}
     </>}
-    {section === "cloud" && <section className="lc-preference-group">
+    {(section === "account" || section === "cloud") && <section className="lc-preference-group">
       <h3>Cloud access</h3>
       <div className="lc-preference-rows">
         <Row title={label} detail={offline ? "Offline. Reconnect to check access." : user.cloudAccess
@@ -139,7 +148,7 @@ export function AccountPanel({ section, onChooseRepository }: { section: Setting
         </Row>
       </div>
     </section>}
-    {offline && section !== "cloud" && <p className="lc-settings-note">Offline · Account details may be out of date.</p>}
+    {offline && section !== "account" && section !== "cloud" && <p className="lc-settings-note">Offline · Account details may be out of date.</p>}
     {(failure || account.error) && <p className="lc-settings-note" role="alert">
       {failure || account.error}
       {section === "account" && <> Need help?{" "}

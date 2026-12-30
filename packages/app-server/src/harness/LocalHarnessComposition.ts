@@ -13,6 +13,7 @@ import { localAgentDrivers as createAgentDrivers } from "./LocalAgentDrivers.js"
 import type { LocalAgentInput } from "./LocalAgentKey.js";
 import { localClaude } from "./LocalAgentClaude.js";
 import { localCodex } from "./LocalAgentCodex.js";
+import { publicZenConnection, publicZenGeneration, publicZenProvider } from "./LocalAgentZen.js";
 import { localOpenCode } from "./LocalAgentOpenCode.js";
 import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-claude/settings";
 import { resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
@@ -243,7 +244,11 @@ export class LocalHarnessComposition {
     } else if (binding.scope.harness === "opencode") {
       if (!binding.openCodeOptions) throw new Error("OpenCode requires configured native policy and quiescence authorities");
       const options = binding.openCodeOptions;
-      const providerId = binding.providerId;
+      const zen = binding.scope.connectionId === publicZenConnection;
+      if (zen && (binding.providerId !== publicZenProvider || binding.billingSource !== "external" ||
+          binding.scope.authOwnerGeneration !== publicZenGeneration || binding.mode !== "review"))
+        throw new Error("Invalid OpenCode Zen review binding");
+      const providerId = zen ? "opencode" : binding.providerId;
       this.registerInstance(binding.scope, new OpenCodeV2Driver({
         executable: options.executable,
         protocolVersion: options.protocolVersion,
@@ -546,26 +551,28 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
         const { workspaceId, userId } = thread;
         const agent = await catalog.resolve({ instanceId, connectionId, workspaceId, environmentId })
           .catch(() => { throw new AppServerOperationError(503, "server_unavailable",
-            "Check the selected agent runtime and API key.", "local_harness_execution_unavailable", false); });
+            connectionId === publicZenConnection ? "Check the OpenCode runtime and public Zen prices."
+              : "Check the selected agent runtime and API key.", "local_harness_execution_unavailable", false); });
         const { reference, binary, harness, transport, runtimeVersion, protocolVersion, providerId } = agent;
         if (grant.version !== 2 || grant.grant.workspaceId !== workspaceId || harness !== selection.harness ||
             !agent.models.some(model => model.id === modelId)) {
           throw new AppServerOperationError(409, "conflict", "Refresh the selected agent, model and workspace.",
             "local_harness_selection_changed", false);
         }
+        const billingSource = reference ? "api_key" : "external";
         const writable = harness === "codex";
         const permissionProfileId = PermissionProfileIdSchema.parse(writable ? "perm_localagentedit" : "perm_localagentreview");
         const policyRevision = "local-single-process-v1";
         const scope: HarnessInstanceScope = {
           userId, workspaceId, environmentId, instanceId, connectionId, harness, transport,
-          runtimeVersion, protocolVersion, authOwnerGeneration: reference.ownerGeneration,
+          runtimeVersion, protocolVersion, authOwnerGeneration: reference ? reference.ownerGeneration : publicZenGeneration,
           workspaceGrantId: createHash("sha256").update(JSON.stringify([
             workspaceId, grant.grant.grantedAt, grant.gitMetadataIdentity,
           ])).digest("hex"),
         };
         const assertAccountActive = async (actual: HarnessSelection) => {
           if (actual.policyId !== permissionProfileId || actual.policyRevision !== policyRevision ||
-              actual.modelId !== modelId || actual.billingSource !== "api_key" ||
+              actual.modelId !== modelId || actual.billingSource !== billingSource ||
               actual.threadId !== thread.id || Object.entries(scope).some(([key, value]) =>
                 actual[key as keyof HarnessInstanceScope] !== value)) throw new Error("Agent selection changed");
           await agent.assertCurrent();
@@ -573,8 +580,9 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
 
         let boundary: Launch | undefined;
         const drivers = await localAgentDrivers({
-          scope, policy: { id: permissionProfileId, revision: policyRevision }, executable: binary.path, reference,
-          acquire: signal => host.acquire(reference, signal),
+          scope, policy: { id: permissionProfileId, revision: policyRevision }, executable: binary.path,
+          ...(reference ? { reference, acquire: (signal?: AbortSignal) => host.acquire(reference, signal) }
+            : { reference: null, modelId }),
           assertCurrent: agent.assertCurrent,
           assertProcess: async (pid, generation) => {
             if (!boundary) throw new Error("No agent process has been reserved");
@@ -587,7 +595,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
           ...options, scope, providerId, permissionProfileId, policyRevision,
           ...(options.claudeOptions ? { claudeOptions: { ...options.claudeOptions, executable: binary.path } } : {}),
           workerId: WorkerIdSchema.parse("worker_localdesktop"),
-          mode: writable ? "ask" : "review", billingSource: "api_key",
+          mode: writable ? "ask" : "review", billingSource,
           prepare: context.createPrepare({ git: host.git, assertAccountActive }),
           async configureHost(command) {
             if (boundary || command.filesystemRoot !== grant.path) throw new Error("Invalid agent opening");
@@ -603,7 +611,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
             await agent.assertCurrent();
             boundary = await createLocalSingleProcessHost({
               harness, workspaceRoot: grant.path, instanceDirectory, journalDirectory,
-              writable, executable: binary.path,
+              writable, executable: binary.path, publicZen: connectionId === publicZenConnection,
             });
             return { ...env, instanceDirectory, journalDirectory, launchPolicy: boundary.launchPolicy };
           },

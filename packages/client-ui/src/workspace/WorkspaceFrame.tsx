@@ -187,6 +187,7 @@ export function WorkspaceFrame({
         <WorkspaceSummaryOverlay />
       </div>
       {inspection.view}
+      {inspection.draftDialog}
     </div>
     </WorkspaceSummaryProvider>
     </ThreadNavigationProvider>

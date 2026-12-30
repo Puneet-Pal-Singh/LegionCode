@@ -1,3 +1,4 @@
+import { publishWorkspaceDraft, readWorkspaceDraftTarget } from "../../services/git/PublishWorkspaceDraft";
 import {
   AppServerOperationError,
   type AppServerComposition,
@@ -36,8 +37,9 @@ type GitParams = Parameters<
 export function composeHostedGitOperations(
   request: Request,
   env: Env,
-  userId: string,
+  principal: NonNullable<Awaited<ReturnType<typeof getAuthenticatedUserSession>>>,
 ): HostedGitOperationsService & { savedCommit: HostedSavedCommitService } {
+  const { userId } = principal;
   return {
     status: async (params) => await run("status", params, (operations) => operations.status(params)),
     diff: async (params) => await run("diff", params, (operations) => operations.diff(params)),
@@ -48,6 +50,7 @@ export function composeHostedGitOperations(
     pullRequest: async (params) => await run("pullRequest", params, (operations) => operations.pullRequest(request, params)),
     savedCommit: {
       target: readSavedCommitTarget,
+      publishWorkspaceDraft: input => publishWorkspaceDraft(request, env, principal, input),
       publish: publishApprovedSavedCommit,
       recover: recoverSavedCommit,
       publishRecovered: publishRecoveredSavedCommit,
@@ -60,6 +63,7 @@ export function composeHostedGitOperations(
   };
 
   async function readSavedCommitTarget(input: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget> {
+    if (input.draftWorkspaceId) return readWorkspaceDraftTarget(request, env, principal, input);
     const actor = await requireSavedCommitActor();
     try {
       const { saved, selection } = await readSavedCommit(actor.userId, input, true);

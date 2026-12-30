@@ -95,7 +95,7 @@ export function describeGitHubScopeBoundaryError(
     boundary.grantedScopes.length > 0
       ? boundary.grantedScopes.join(", ")
       : "none";
-  return `Missing GitHub OAuth scope for ${plugin}:${action}. Required one of [${required}], but session grant has [${granted}]. Reconnect GitHub with the required scopes and retry.`;
+  return `Missing GitHub OAuth scope for ${plugin}:${action}. Required one of [${required}], but session grant has [${granted}]. Check repository permissions in Settings → Git & worktrees.`;
 }
 
 function getGitHubScopeRequirement(

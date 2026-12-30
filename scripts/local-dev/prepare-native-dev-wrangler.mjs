@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { validateCloudflareDevIsolation } from "../gates/check-cloudflare-dev-isolation.mjs";
+import { nativeDevRequiredSecrets } from "./native-cloud-deployment-observation.mjs";
 import { readJsonc } from "./local-wrangler-config.mjs";
 import { readNativeDevOciPublicationReceipt } from "./native-dev-oci-publication-journal.mjs";
 import { NATIVE_DEV_OCI_REPOSITORY, verifyNativeDevOciReleasePackage } from "./native-oci-publisher.mjs";
@@ -41,6 +42,7 @@ function requireDevConfig(values) {
       binding?.length !== 1 || binding[0].name !== "NativeSandbox" || binding[0].class_name !== "NativeSandbox" ||
       binding[0].script_name !== undefined ||
       (config.account_id !== undefined && config.account_id !== values["account-id"]) ||
+      nativeDevRequiredSecrets.some(name => Object.hasOwn(config.vars, name)) ||
       Object.entries(placement).some(([key, value]) => config.vars[key] !== undefined && config.vars[key] !== value)) {
     throw new Error("NATIVE_DEV_CONFIG_SCOPE_MISMATCH");
   }
@@ -75,6 +77,7 @@ async function main() {
       required.map(name => "--" + name + " <value>").join(" ") + "\n" +
       `Use the verified OCI artifact, the authorized ${NATIVE_DEV_OCI_REPOSITORY} repository and existing Native placement. ` +
       "The state directory must contain the original confirmed registry publication. Supply the Ed25519 public key as raw hex. " +
+      "Supply NATIVE_PLACEMENT_READ_TOKEN via Wrangler --secrets-file at deployment if absent. " +
       "Prints the path of a temporary config beside Secure's wrangler.dev.jsonc.\n");
     return;
   }
@@ -102,6 +105,11 @@ async function main() {
     const { config, native, placement } = requireDevConfig(values);
     config.account_id = account;
     Object.assign(config.vars, placement);
+    // Require both secrets at upload so a missing binding cannot replace
+    // a working development service with an unusable signed checkout.
+    config.secrets = { ...config.secrets, required: [
+      ...new Set([...(config.secrets?.required ?? []), ...nativeDevRequiredSecrets]),
+    ] };
     native.images.sandbox = { image: publication.image };
     process.stdout.write(`${writeTemporaryConfig(config)}\n`);
   } finally {

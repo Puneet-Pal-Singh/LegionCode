@@ -1,0 +1,37 @@
+kind: verify
+installers: [npm, pnpm]
+match: A Vite app with an HTML page, local module scripts, and a direct vite build optionally paired with tsc -b or tsc --noEmit. Skip custom build steps and lifecycle hooks.
+start: Run the package build script or start Vite on loopback from the verified directory.
+script: |-
+  node --input-type=module <<'CHECK_APP'
+  import { readFileSync } from "node:fs"
+  const { scripts } = JSON.parse(readFileSync("package.json", "utf8"))
+  const steps = scripts?.build?.split(/\s*&&\s*/) ?? []
+  if (!steps.includes("vite build") || steps.length > 2 || steps.some(step => !/^(?:tsc (?:-b|--noEmit)|vite build)$/.test(step)) || scripts.prebuild || scripts.postbuild) throw Error("Review this build script before running it")
+  CHECK_APP
+  {{installer}} run build
+  node --input-type=module <<'CHECK_WEB'
+  import { createServer } from "vite"
+  import { statSync } from "node:fs"
+  import { join } from "node:path"
+  const server = await createServer({ optimizeDeps: { noDiscovery: true }, server: { host: "127.0.0.1", strictPort: false, open: false, watch: null } })
+  try {
+    const { root, build } = server.config
+    if (!statSync(join(root, build.outDir, "index.html")).size) throw Error("Empty output page")
+    await server.listen()
+    const url = server.resolvedUrls.local[0]
+    const page = await fetch(url, { redirect: "error" })
+    if (!page.ok) throw Error("Web page unavailable")
+    const tags = (await page.text()).match(/<script\s[^>]*>/gi) ?? []
+    const entries = tags.filter(tag => /\stype=["']module["']/i.test(tag))
+      .map(tag => tag.match(/\ssrc=["']((?:[.]?\/)?[\w./-]+\.[jt]sx?)["']/i)?.[1]).filter(Boolean)
+    if (!entries.length) throw Error("Missing browser entry")
+    for (const path of entries) {
+      const target = new URL(path, url)
+      if (target.origin !== new URL(url).origin) throw Error("Expected local browser entry")
+      const entry = await fetch(target, { redirect: "error" })
+      if (!entry.ok || !entry.headers.get("content-type")?.includes("javascript") || !(await entry.text()).trim()) throw Error("Browser module unavailable")
+    }
+  } finally { await server.close() }
+  process.exit(0)
+  CHECK_WEB

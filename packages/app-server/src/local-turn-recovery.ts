@@ -1,5 +1,5 @@
 import type { LocalPersistence } from "@repo/event-store/local";
-import type { EventCursor } from "@repo/platform-protocol";
+import { usesHarnessBinding, type EventCursor } from "@repo/platform-protocol";
 import type { LocalTurnRuntime } from "./local-turns.js";
 
 /** Startup only, while the sole persistence owner has accepted no commands.
@@ -17,7 +17,7 @@ export async function reconcileLostLocalTurns(
     }
     for (const admission of page.admissions) {
       // Only the harness host can fence and reconcile a prior external process.
-      if (admission.run.harnessSelection?.selection) continue;
+      if (usesHarnessBinding(admission.run.harnessSelection?.selection)) continue;
       await runtime.reconcileLostTurn(admission);
     }
     afterCursor = page.nextCursor;

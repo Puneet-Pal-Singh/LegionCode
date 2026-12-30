@@ -87,7 +87,7 @@ export async function requestSecureDraft(
     const payload = AgentDraftRequestSchema.parse({ route: binding.route, apiKey, task });
     signal.throwIfAborted();
     const response = await env.SECURE_API.fetch("http://internal" + AGENT_DRAFT_PATH, {
-      method: "POST", redirect: "error",
+      method: "POST", redirect: "manual",
       // The Fetcher binding declares the Workers variant of the same request signal.
       signal: signal as unknown as WorkerSignal,
       headers: { "Content-Type": "application/json", "X-Internal-Runtime-Secret": secret },

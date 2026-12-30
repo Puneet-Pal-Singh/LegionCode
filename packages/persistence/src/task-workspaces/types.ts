@@ -101,7 +101,11 @@ export type TaskCheckoutIssuanceReservation = Pick<
   | "workingBranch"
   | "startTreeId"
   | "createdAt"
-> & { readonly issuanceToken: string };
+> & {
+  readonly issuanceToken: string;
+  /** A worker must reserve against its still-active signed parent. */
+  readonly workerParent?: Pick<TaskCheckout, "checkoutId" | "runAttemptId" | "leaseId">;
+};
 
 export interface PersistedTaskCheckoutExecutionDomain {
   readonly value: JsonValue;
@@ -132,6 +136,12 @@ export interface TaskCheckoutIssuanceRepository {
     issuanceToken: string,
     domain: PersistedTaskCheckoutExecutionDomain,
   ): Promise<void>;
+  confirmWorkerIssuance?(
+    checkout: TaskCheckout,
+    issuanceToken: string,
+    domain: PersistedTaskCheckoutExecutionDomain,
+    original: JsonValue,
+  ): Promise<TaskCheckout>;
   completeIssuance(
     checkout: TaskCheckout,
     issuanceToken: string,

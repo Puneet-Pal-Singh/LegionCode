@@ -39,6 +39,8 @@ export function ProviderSettings({ provider, isVisible, onChooseProject, onAgent
   const chooseProject = cloud && status === "idle" ? onChooseProject : undefined;
   const available = apiKeyProviders(catalog.length ? catalog : undefined).filter(entry =>
     isVisible(entry.providerId) && !connected.has(entry.providerId));
+  const missing = !cloud && status === "ready" &&
+    available.find(entry => entry.providerId === provider.selectedProviderId);
   const find = (id: string) => matches(id, name(id));
   const keys = credentials.filter(c => isVisible(c.providerId) &&
     (find(c.providerId) || (c.label && matches(c.providerId, c.label))));
@@ -89,6 +91,13 @@ export function ProviderSettings({ provider, isVisible, onChooseProject, onAgent
           ? "Keys saved in this Cloud workspace are available on Web and Desktop."
           : "Keys saved here stay on this device."}</p></div>
     </div>
+    {missing && <div className="lc-preference-row">
+      <div className="lc-preference-copy">
+        <span>{missing.displayName} needs a connection</span>
+        <p>Your model choice is saved, but this device profile has no usable key for it. Reconnect once to use it across local projects.</p>
+      </div>
+      <button className="lc-key-action" type="button" disabled={pending} onClick={() => onSelect(missing.providerId)}>Reconnect</button>
+    </div>}
     {onAgents && <button type="button" className="lc-agent-link" onClick={onAgents}>
       <Bot size={18} /><span>Using a subscription, CLI or ACP agent?</span> <strong>Coding agents</strong><ChevronRight size={15} />
     </button>}

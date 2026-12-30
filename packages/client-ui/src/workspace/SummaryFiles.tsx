@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { z } from "zod";
-import { File, FileSpreadsheet, Globe, Image, Link2, Plus } from "lucide-react";
+import { Globe, Image, Link2, Plus } from "lucide-react";
 import { FaGithub } from "react-icons/fa";
 import type { LifecycleProjection } from "@legioncode/sdk";
 import { cn } from "../classnames.js";
@@ -11,8 +11,10 @@ import { isChatImageMimeType } from "../conversation/chatImageAttachments.js";
 import { buildCompletedTurnReview } from "../conversation/chat-interface/useCompletedTurnReview.js";
 import type { ChatInterfaceEntry } from "../conversation/chat-interface/chatEntries.js";
 import type { EnvironmentSavedSources } from "./EnvironmentSummaryMenu.js";
+import { SummaryChats } from "./SummaryChats.js";
+import { ArtifactRow, OutputIcon, useSummaryArtifacts } from "./SummaryArtifacts.js";
 import { useSummaryContent } from "./SummaryContent.js";
-import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, SummaryLoading } from "./SummaryRows.js";
+import { SummarySection, summaryActionClass, summaryIconClass, summaryRowClass, SummaryLoading } from "./SummaryRows.js";
 
 // Older workflow projections omit structured web results entirely.
 const sourceLink = z.object({
@@ -80,8 +82,6 @@ function OutputRow({ path, label, projection, onClose }: {
   path: string; label: string; projection: LifecycleProjection; onClose: () => void;
 }) {
   const { conversation } = useSummaryContent();
-  const sheet = /\.(xlsx?|csv|ods)$/i.test(path);
-  const Icon = sheet ? FileSpreadsheet : /\.html?$/i.test(path) ? Globe : File;
   return (
     <button type="button" title={`Review saved changes · ${path}`}
       className={cn(summaryRowClass, summaryActionClass)}
@@ -93,9 +93,8 @@ function OutputRow({ path, label, projection, onClose }: {
         conversation.onReviewOpen?.();
         onClose();
       }}>
-      <Icon size={16} className={cn(summaryIconClass, sheet && "text-emerald-400")} />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {sheet && <span className="text-neutral-400">Sheet</span>}
+      <OutputIcon name={path} />
+      <span className="lc-summary-title" dir="auto">{label}</span>
     </button>
   );
 }
@@ -114,7 +113,7 @@ function SourceImage({ image, open, pinned, onError }: {
       <span className={cn(summaryIconClass, "overflow-hidden rounded border border-white/10 bg-black/20")}>
         {src ? <img src={src} alt="" onError={() => onError(src)} className="size-full object-cover" /> : <Image size={14} />}
       </span>
-      <span className="truncate">{image.name}</span>
+      <span className="lc-summary-title" dir="auto">{image.name}</span>
     </button>
   );
 }
@@ -126,7 +125,7 @@ function SourceLink({ url, title }: { url: string; title: string }) {
     <a href={url} data-conversation-link="" rel="noopener noreferrer" target="_blank"
       className={action} title={title || url}>
       <Icon className={summaryIconClass} />
-      <span className="truncate">{host}{pathname === "/" ? "" : pathname}{search}{hash}</span>
+      <span className="lc-summary-title">{host}{pathname === "/" ? "" : pathname}{search}{hash}</span>
     </a>
   );
 }
@@ -140,16 +139,8 @@ function ShowAll({ expanded, toggle }: { expanded?: boolean; toggle: () => void 
   );
 }
 
-export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
-  savedSources?: EnvironmentSavedSources;
-  onOpenSources?: () => void;
-  onClose: () => void;
-}) {
-  const { conversation, composer } = useSummaryContent();
-  const [allSources, setAllSources] = useState(false);
-  const [allOutputs, setAllOutputs] = useState(false);
-  const [preview, setPreview] = useState<string | null>(null);
-  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
+export function useSummaryItems(savedSources?: EnvironmentSavedSources) {
+  const { conversation } = useSummaryContent();
   const entries = conversation?.chatEntries;
   const resolve = conversation?.resolveHydratedImageSource;
   const { links, outputs, names } = useMemo(() => collectActivity(entries ?? []), [entries]);
@@ -165,34 +156,57 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
     }
     return [...collected.values()];
   }, [savedSources, entries, resolve]);
-  const previews = images.filter(image => image.src && !failedImages.has(image.src) && isChatImageMimeType(image.mediaType));
-  const firstPreview = previews[0];
-  const previewIndex = previews.findIndex(image => image.id === preview);
-  const count = images.length + links.length;
   const loading = savedSources?.status === "loading";
   const error = savedSources?.error || (savedSources?.status === "partial" ? "Some sources are unavailable."
     : savedSources?.status === "recovery-required" ? "Saved chat history needs recovery."
     : savedSources?.status === "failed" ? "Sources unavailable." : null);
-  const attach = conversation && composer?.addSource ? () => { composer.addSource?.(); onClose(); } : undefined;
-  const openAll = images.length && !links.length ? onOpenSources : undefined;
+  return { images, links, outputs, names, loading, error };
+}
+
+export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
+  savedSources?: EnvironmentSavedSources;
+  onOpenSources?: () => void;
+  onClose: () => void;
+}) {
+  const { composer, sourcesTarget } = useSummaryContent();
+  const [allSources, setAllSources] = useState(false);
+  const [allOutputs, setAllOutputs] = useState(false);
+  const artifacts = useSummaryArtifacts();
+  const [preview, setPreview] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
+  const { links, outputs, names, images, loading, error } = useSummaryItems(savedSources);
+  const previews = images.filter(image => image.src && !failedImages.has(image.src) && isChatImageMimeType(image.mediaType));
+  const firstPreview = previews[0];
+  const previewIndex = previews.findIndex(image => image.id === preview);
+  const count = images.length + links.length;
+  const outputCount = artifacts.length + outputs.length;
+  const attach = composer?.addSource ? () => { composer.addSource?.(); onClose(); } : undefined;
+  const openSources = onOpenSources ?? sourcesTarget?.current;
+  const openAll = openSources && (() => {
+    openSources();
+    // In compact layouts the tools panel replaces the entire conversation.
+    if (window.matchMedia("(max-width: 767px)").matches) onClose();
+  });
   return (
     <>
-      {outputs.length ? (
-        <section aria-label="Outputs">
-          <SectionHeading>Outputs</SectionHeading>
-          {outputs.slice(0, allOutputs ? undefined : limit).map(({ path, name, projection }) => (
+      {outputCount ? (
+        <SummarySection label="Outputs" count={outputCount}
+          action={composer?.addOutput && <AddButton label="Request another output in chat"
+            onClick={() => { composer.addOutput?.(); onClose(); }} />}>
+          {artifacts.slice(0, allOutputs ? undefined : limit).map(item => (
+            <ArtifactRow key={item.id} item={item} close={onClose} />
+          ))}
+          {outputs.slice(0, allOutputs ? undefined : Math.max(0, limit - artifacts.length)).map(({ path, name, projection }) => (
             <OutputRow key={path} path={path} label={names.get(name) === 1 ? name : path}
               projection={projection} onClose={onClose} />
           ))}
-          {outputs.length > limit && <ShowAll expanded={allOutputs} toggle={() => setAllOutputs(!allOutputs)} />}
-        </section>
+          {outputCount > limit && <ShowAll expanded={allOutputs} toggle={() => setAllOutputs(!allOutputs)} />}
+        </SummarySection>
       ) : null}
+      <SummaryChats close={onClose} />
       {count || loading || error ? (
-        <section aria-label="Sources">
-          <SectionHeading>
-            Sources
-            {loading ? <SummaryLoading label="Loading saved sources" /> : attach && <AddButton label="Attach images" onClick={attach} />}
-          </SectionHeading>
+        <SummarySection label="Sources" count={count}
+          action={loading ? <SummaryLoading label="Loading saved sources" /> : attach && <AddButton label="Attach images" onClick={attach} />}>
           {images.slice(0, allSources ? undefined : limit).map(image => (
             <SourceImage key={image.id}
               image={image.src && failedImages.has(image.src) ? { ...image, src: undefined } : image}
@@ -205,7 +219,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
             <SourceLink key={url} url={url} title={title} />
           ))}
           {error && <p role="status" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">{error}</p>}
-          {openAll ? <ShowAll toggle={openAll} /> : count > limit ? (
+          {count > 0 && openAll ? <ShowAll toggle={openAll} /> : count > limit ? (
             <ShowAll expanded={allSources} toggle={() => setAllSources(!allSources)} />
           ) : firstPreview && previews.length === count ? (
             <ShowAll toggle={() => setPreview(firstPreview.id)} />
@@ -215,7 +229,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
               <ChatImageViewer images={previews} index={previewIndex} onSelect={setPreview} onClose={() => setPreview(null)} />
             </span>
           )}
-        </section>
+        </SummarySection>
       ) : null}
     </>
   );

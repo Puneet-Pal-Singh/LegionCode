@@ -120,6 +120,8 @@ function SignInAction({kind, launch, chooseWorkspace, verify}: {verify: boolean;
   </>;
 }
 
+const publicZenConnection = "opencode-public-free";
+
 function LocalAgentKey({ scope, harness, revision, accounts, locked, connect }: {
   scope: NonNullable<DesktopAgentSettingsProps["harnessScope"]>;
   harness: "codex" | "opencode" | "claude";
@@ -150,13 +152,24 @@ function LocalAgentKey({ scope, harness, revision, accounts, locked, connect }: 
   const key = result?.revision === revision ? result : undefined;
   const id = key?.id;
   const connected = id && accounts.find(item => item.connectionId === id);
-  return <div className="lc-agent-method">
-    <div>
-      <h4>{provider === "anthropic" ? "Anthropic" : "OpenAI"} API key for chat</h4>
-      <p role="status">{!key ? "Checking saved keys…" : key.reason ??
-        (connected ? connected.reason ?? "Connected to this project" : "Saved on this device")}</p>
+  const zen = accounts.find(item => item.connectionId === publicZenConnection);
+  return <>
+    {harness === "opencode" && <div className="lc-agent-method">
+      <div>
+        <h4>OpenCode Zen · Free models</h4>
+        <p role="status">{zen ? zen.reason ?? "Connected for read-only reviews" : "Read-only reviews without an API key"}</p>
+      </div>
+      {!zen && <button type="button" className="lc-key-action" disabled={locked}
+        onClick={() => connect(publicZenConnection)}>Connect free models</button>}
+    </div>}
+    <div className="lc-agent-method">
+      <div>
+        <h4>{provider === "anthropic" ? "Anthropic" : "OpenAI"} API key for chat</h4>
+        <p role="status">{!key ? "Checking saved keys…" : key.reason ??
+          (connected ? connected.reason ?? "Connected to this project" : "Saved on this device")}</p>
+      </div>
+      {id && !connected && <button type="button" className="lc-key-action" disabled={locked}
+        onClick={() => connect(id)}>Connect to project</button>}
     </div>
-    {id && !connected && <button type="button" className="lc-key-action" disabled={locked}
-      onClick={() => connect(id)}>Connect to project</button>}
-  </div>;
+  </>;
 }

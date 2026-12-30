@@ -15,6 +15,7 @@ export interface InitialPromptSubmission {
   expectedLead?: HarnessSelectionResponse | null;
   attachments?: ChatSubmitAttachments;
   status: InitialPromptSubmissionStatus;
+  stoppedBeforeSend?: boolean;
 }
 
 export function createInitialPromptSubmissionId(

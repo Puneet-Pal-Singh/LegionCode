@@ -81,6 +81,7 @@ export interface ProviderSettingsPort {
     providerId: string;
     credentialId?: string;
     modelId?: string;
+    rememberForNewChats?: boolean;
   }): Promise<unknown>;
   toggleModelVisibility(providerId: string, modelId: string): void;
   setProviderVisibleModels(providerId: string, modelIds: string[]): void;

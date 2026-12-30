@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { HarnessSelectionSchema, type HarnessSelection } from "@repo/platform-protocol";
 import { RuntimeCredentialReferenceSchema, type RuntimeCredentialReference } from "@repo/shared-types";
 import { z } from "zod";
+import { publicZenConnection, publicZenGeneration } from "./LocalAgentZen.js";
 
 type LocalScope = Readonly<z.infer<typeof scopeSchema>>;
 export type LocalCommand = { selection: HarnessSelection; filesystemRoot: string };
@@ -24,12 +25,13 @@ export type LocalAgentInput = {
   scope: LocalScope;
   policy: { id: string; revision: string };
   executable?: string;
-  reference: RuntimeCredentialReference;
-  acquire: (signal?: AbortSignal) => Promise<string>;
   assertCurrent: (signal?: AbortSignal) => Promise<void>;
   assertProcess: (pid: number | null, generation: string) => Promise<void>;
   close: (generation: string, timeoutMs: number) => Promise<boolean>;
-};
+} & (
+  | { reference: RuntimeCredentialReference; acquire: (signal?: AbortSignal) => Promise<string> }
+  | { reference: null; modelId: HarnessSelection["modelId"]; acquire?: never }
+);
 
 const selection = HarnessSelectionSchema.unwrap().innerType();
 const scopeSchema = selection.pick({
@@ -46,7 +48,7 @@ const connectionConfigFingerprint = digest(JSON.stringify({
 export class LocalAgentKey {
   readonly scope: LocalScope;
   readonly policy: Readonly<LocalAgentInput["policy"]>;
-  private readonly reference: RuntimeCredentialReference;
+  private readonly reference: RuntimeCredentialReference | null;
   private admitted?: HarnessSelection;
   private generation?: string;
   private pid?: number;
@@ -59,11 +61,20 @@ export class LocalAgentKey {
       id: selection.shape.policyId.parse(input.policy.id),
       revision: selection.shape.policyRevision.parse(input.policy.revision),
     });
+    if ([input.assertCurrent, input.assertProcess, input.close].some(fn => typeof fn !== "function"))
+      throw new Error("Invalid local harness custody");
+    if (input.reference === null) {
+      if (this.scope.harness !== "opencode" || this.scope.connectionId !== publicZenConnection ||
+          this.scope.authOwnerGeneration !== publicZenGeneration || this.policy.id !== "perm_localagentreview" ||
+          input.acquire !== undefined) throw new Error("Invalid public Zen review binding");
+      this.reference = null;
+      return;
+    }
     this.reference = Object.freeze(RuntimeCredentialReferenceSchema.parse(input.reference));
-    if (this.scope.connectionId !== this.reference.connectionId ||
+    if (this.scope.connectionId === publicZenConnection || this.scope.connectionId !== this.reference.connectionId ||
         this.scope.authOwnerGeneration !== this.reference.ownerGeneration ||
         this.reference.providerId !== (this.scope.harness === "claude" ? "anthropic" : "openai") ||
-        [input.acquire, input.assertCurrent, input.assertProcess, input.close].some(fn => typeof fn !== "function"))
+        typeof input.acquire !== "function")
       throw new Error("Invalid local harness custody");
   }
 
@@ -77,7 +88,8 @@ export class LocalAgentKey {
   bind(value: HarnessSelection, generation?: string): HarnessSelection {
     const current = HarnessSelectionSchema.parse(value);
     if (!isDeepStrictEqual(scopeSchema.parse(current), this.scope) ||
-        current.billingSource !== "api_key" || current.policyId !== this.policy.id ||
+        (this.input.reference === null && current.modelId !== this.input.modelId) ||
+        current.billingSource !== (this.reference ? "api_key" : "external") || current.policyId !== this.policy.id ||
         current.policyRevision !== this.policy.revision ||
         (this.admitted && !isDeepStrictEqual(this.admitted, current)) ||
         (generation !== undefined && (!z.string().uuid().safeParse(generation).success ||
@@ -101,6 +113,7 @@ export class LocalAgentKey {
   async borrow(signal?: AbortSignal): Promise<string> {
     try {
       await this.current(signal);
+      if (!this.input.acquire) throw new Error("No key for public Zen");
       const value = await this.input.acquire(signal);
       if (typeof value !== "string" || !value || value.length > 65536 || /[\s\0{}[\]"]/u.test(value))
         throw new Error();
@@ -135,7 +148,7 @@ export class LocalAgentKey {
     signal: AbortSignal;
   }) => {
     this.bind(command.selection, processGeneration);
-    if (!this.generation || this.leased) throw new Error("Local key lease unavailable");
+    if (!this.reference || !this.generation || this.leased) throw new Error("Local key lease unavailable");
     this.leased = true;
     let sent = false;
     return {

@@ -1,6 +1,7 @@
+import { reviewPrompt } from "@legioncode/sdk/cloud-skills";
 import { useEffect, useState } from "react";
 import type { EnvironmentProject } from "./CloudEnvironments.js";
-import { resolveSetupChat, createSetupLaunch, setupRequest, type SetupLaunch } from "./cloudEnvironmentSetup.js";
+import { resolveSetupChat, createSetupLaunch, type SetupLaunch } from "./cloudEnvironmentSetup.js";
 
 // A reload can recover the original instructions, never the one-use permission to send.
 export function ResumeCloudSetup({ project, sessionId, title, restore }: {
@@ -20,12 +21,12 @@ export function ResumeCloudSetup({ project, sessionId, title, restore }: {
       if (!current) return;
       const setup = await resolveSetupChat(client, workspaceId, description, title);
       if (!current || !setup) return;
-      const { entry, matches, pin } = setup;
+      const { matches, pin } = setup;
       if (!matches) {
         setState({ scope, error: "The repositories changed. Start a new setup chat." });
         return;
       }
-      setState({ scope, request: setupRequest(entry.draft), repository: pin.repositories[0] });
+      setState({ scope, request: reviewPrompt, repository: pin.repositories[0] });
     }
     void read().catch(() => { if (current) setState({ scope, error: "Couldn’t check this setup." }); });
     return () => { current = false; };

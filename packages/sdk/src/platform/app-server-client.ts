@@ -1,3 +1,8 @@
+import { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
+import { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema,
+  type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "@legioncode/app-server/protocol";
+import type { ReadLifecycleEventChunkRequest, ReadLifecycleEventChunkResponse } from "@repo/platform-protocol";
+import { LocalSubagentGraphParamsSchema, LocalSubagentRequestsParamsSchema, type LocalSubagentGraphParams, type LocalSubagentGraphResult, type LocalSubagentRequestsParams, type LocalSubagentRequestsResult } from "@legioncode/app-server/protocol";
 import type { LocalWorkspaceGitComparisonRefsResult } from "@legioncode/app-server/protocol";
 import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
@@ -15,6 +20,7 @@ import type { BYOKPreference, BYOKPreferencesUpdateRequest, BYOKResolution, BYOK
 import type { DiffContent, GitBranchMutationResult, GitMutationErrorCode, GitMutationErrorMetadata, GitPullRequestMutationResult, GitPushMutationResult, GitStatusResponse } from "@repo/shared-types";
 import type { BYOKCredential, BYOKCredentialConnectRequest, BYOKCredentialUpdateRequest, BYOKCredentialValidateRequest, BYOKCredentialValidateResponse } from "@repo/shared-types";
 import {
+  localChildThreadId, type LocalChildRequest,
   LocalWorkspaceListFilesParamsSchema,
   LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult,
   LocalWorkspaceFileMentionsParamsSchema,
@@ -39,12 +45,14 @@ import {
   type LocalThreadHistoryResult,
   HostedSavedCommitRequestSchema,
   HostedSavedCommitTargetRequestSchema,
+  HostedWorkspaceDraftRequestSchema,
   HostedSavedPublicationRequestSchema,
   HostedSavedCommitRecoveryRequestSchema,
   HostedRecoveredSavedPublicationRequestSchema,
   type HostedSavedCommitRecoveryRequest,
   type HostedSavedCommitRecoveryResult,
   type HostedRecoveredSavedPublicationRequest,
+  type HostedWorkspaceDraftRequest,
   type HostedSavedPublicationRequest,
   type HostedSavedPublicationResult,
   type HostedSavedCommitRequest,
@@ -110,6 +118,10 @@ import {
   type ReadTurnArtifactCommitResponse,
   type SubmitLifecycleApprovalRequest,
   type SubmitUserInputResponseRequest,
+  type InterruptSubagentParams,
+  type InterruptSubagentResult,
+  type MessageSubagentParams,
+  type MessageSubagentResult,
   type TurnPermissionsParams,
   type CompactTurnRequest,
   type TurnPermissionsResult,
@@ -295,10 +307,16 @@ export type AppServerClient = {
   removeThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.remove" }>): Promise<ThreadInputReceipt>;
   steerQueuedThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.steer" }>): Promise<ThreadInputReceipt>;
   startQueuedThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.start" }>): Promise<ThreadInputReceipt>;
+  readLocalSubagentGraph(params: LocalSubagentGraphParams): Promise<LocalSubagentGraphResult>;
+  readLocalSubagentRequests(params: LocalSubagentRequestsParams): Promise<LocalSubagentRequestsResult>;
+  replayLocalSubagentLifecycleEvents(params: LocalSubagentLifecycleEventsParams, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
+  readLocalSubagentLifecycleEventChunk(params: LocalSubagentLifecycleEventChunkParams, options?: { readonly signal?: AbortSignal }): Promise<ReadLifecycleEventChunkResponse>;
   replayLifecycleEvents(params: ReplayLifecycleEventsRequest, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+  messageSubagent(params: MessageSubagentParams): Promise<MessageSubagentResult>;
+  interruptSubagent(params: InterruptSubagentParams): Promise<InterruptSubagentResult>;
   turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
   compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
   getLatestEditArtifactReviewSource(params: { runId: string; sessionId?: string; identity: EditArtifactIdentity }): Promise<ArtifactReviewLookupResult>;
@@ -316,6 +334,7 @@ export type AppServerClient = {
   getHostedSavedCommitTarget?(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
   commitHostedSavedArtifact?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
   lookupHostedSavedCommit?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+  publishHostedWorkspaceDraft?(params: HostedWorkspaceDraftRequest): Promise<HostedSavedPublicationResult>;
   publishHostedSavedArtifact?(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
   recoverHostedSavedCommit?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
   publishRecoveredHostedSavedArtifact?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
@@ -334,6 +353,7 @@ export type AppServerClient = {
   getRepositoryTree(params: RepositoryTreeRequest): Promise<RepositoryTreeResponse>;
   getRepositoryContents(params: RepositoryContentsRequest): Promise<RepositoryContentsResult>;
   listWorkspaceFiles(params: LocalWorkspaceListFilesParams): Promise<LocalWorkspaceListFilesResult>;
+  personalSkills(params: PersonalSkillRequest): Promise<PersonalSkillResult>;
   workspaceSkills(params: LocalSkillsParams): Promise<LocalSkillsResult>;
   listWorkspaceFileMentions(params: LocalWorkspaceFileMentionsParams): Promise<LocalWorkspaceFileMentionsResult>;
   readChatImageChunk(params: ChatImageReadParams, signal?: AbortSignal): Promise<ChatImageReadResult>;
@@ -347,7 +367,11 @@ export type AppServerClient = {
   selectWorkspaceGrant(workspaceId: LocalWorkspaceGrant["workspaceId"]): Promise<LocalWorkspaceGrant>;
   revokeWorkspace(workspaceId?: LocalWorkspaceGrant["workspaceId"]): Promise<void>;
   listThreads(): Promise<Thread[]>;
-  createThread(title?: string, expectedWorkspace?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">): Promise<Thread>;
+  createThread(
+    title?: string,
+    expectedWorkspace?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">,
+    child?: LocalChildRequest,
+  ): Promise<Thread>;
   getThread(threadId: Thread["id"], signal?: AbortSignal): Promise<Thread>;
   renameThread(threadId: Thread["id"], title: string): Promise<Thread>;
   setThreadActivityReview(params: {
@@ -464,6 +488,9 @@ export function createAppServerClient(
     },
     readHarnessSelection: (params) => request(options, { method: "harness/selection/read", params: HarnessSelectionReadRequestSchema.parse(params) }, AppServerResultSchemas["harness/selection/read"]),
     selectHarness: (params) => request(options, { method: "harness/selection/select", params: HarnessSelectRequestSchema.parse(params) }, AppServerResultSchemas["harness/selection/select"]),
+    personalSkills: (params) => request(options, {
+      method: "account/skills", params: PersonalSkillRequest.parse(params),
+    }, AppServerResultSchemas["account/skills"]),
     workspaceSkills: (params) => request(options, {
       method: "workspace/skills", params: LocalSkillsParamsSchema.parse(params),
     }, AppServerResultSchemas["workspace/skills"]),
@@ -525,29 +552,48 @@ export function createAppServerClient(
       return result;
     },
     listSessions: async (params) => {
-      const list = (fields: { includeActivity?: boolean; includeActivityContext?: boolean }) => request(options, {
+      const list = (fields: { includeActivity?: boolean; includeActivityContext?: boolean; includeDispatch?: boolean }) => request(options, {
         method: "session/list", params: fields,
       }, AppServerResultSchemas["session/list"]);
       // Strict older servers reject unknown request fields. Keep their activity
       // receipts even when they cannot describe the execution environment yet.
-      if (params?.includeActivity) {
-        for (const fields of [{ includeActivity: true, includeActivityContext: true }, { includeActivity: true }]) {
-          try {
-            return (await list(fields)).sessions;
-          } catch (error) {
-            if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
-          }
+      const activity = { includeActivity: true, includeActivityContext: true };
+      const optionsByVersion = params?.includeActivity
+        ? [{ ...activity, includeDispatch: true }, activity, { includeActivity: true }]
+        : [{ includeDispatch: true }];
+      for (const fields of optionsByVersion) {
+        try {
+          return (await list(fields)).sessions;
+        } catch (error) {
+          if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
         }
       }
       return (await list({})).sessions;
     },
-    listArchivedSessions: async () => (await request(options, { method: "session/archived", params: {} }, AppServerResultSchemas["session/archived"])).sessions,
+    listArchivedSessions: async () => {
+      const list = (params: { includeDispatch?: boolean }) => request(options, {
+        method: "session/archived", params,
+      }, AppServerResultSchemas["session/archived"]);
+      try {
+        return (await list({ includeDispatch: true })).sessions;
+      } catch (error) {
+        if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
+        return (await list({})).sessions;
+      }
+    },
     getSessionWorkspaceContext: async (sessionId, runId, signal) => request(options, {
       method: "session/workspaceContext", params: { sessionId, ...(runId ? { runId } : {}) },
     }, AppServerResultSchemas["session/workspaceContext"], signal),
-    getSessionPullRequests: async (sessionId, signal) => request(options, {
-      method: "session/pullRequests", params: { sessionId },
-    }, AppServerResultSchemas["session/pullRequests"], signal),
+    getSessionPullRequests: async (sessionId, signal) => {
+      const read = (includePublishedTurn?: true) => request(options, {
+        method: "session/pullRequests", params: { sessionId, ...(includePublishedTurn ? { includePublishedTurn } : {}) },
+      }, AppServerResultSchemas["session/pullRequests"], signal);
+      try { return await read(true); }
+      catch (error) {
+        if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
+        return read();
+      }
+    },
     setSessionActivityReview: async (sessionId, terminalTurnId, settled) => request(options, {
       method: "session/activityReview", params: { sessionId, terminalTurnId, settled },
     }, AppServerResultSchemas["session/activityReview"]),
@@ -659,43 +705,49 @@ export function createAppServerClient(
     startQueuedThreadInput: (params) => request(options, {
       method: "thread/input/start", params,
     }, AppServerResultSchemas["thread/input/start"]),
+    readLocalSubagentGraph: (params) => request(options, {
+      method: "thread/subagentGraph", params: LocalSubagentGraphParamsSchema.parse(params),
+    }, AppServerResultSchemas["thread/subagentGraph"]),
+    readLocalSubagentRequests: (params) => request(options, {
+      method: "thread/subagentRequests", params: LocalSubagentRequestsParamsSchema.parse(params),
+    }, AppServerResultSchemas["thread/subagentRequests"]),
+    replayLocalSubagentLifecycleEvents: async (params, operationOptions) => {
+      const signal = operationOptions?.signal;
+      signal?.throwIfAborted();
+      const verified = LocalSubagentLifecycleEventsParamsSchema.parse(params);
+      const { workspaceId, threadId, runId, turnId, runAttemptId, child, afterSequence } = verified;
+      const scope = { workspaceId, threadId, runId, turnId, runAttemptId, child };
+      const method = "turn/subagentLifecycleEvents";
+      const result = await replayWithEventBytes(method, { turnId: scope.child.turnId, afterSequence },
+        () => request(options, { method, params: verified }, AppServerResultSchemas[method], signal),
+        ({ eventId, sha256, sequence, offset, limit }) => request(options, {
+          method: "turn/subagentLifecycleEventChunk", params: { ...scope, eventId, sha256, sequence, offset, limit },
+        }, AppServerResultSchemas["turn/subagentLifecycleEventChunk"], signal), signal);
+      if (result.events.some((event) => event.turnId !== scope.child.turnId ||
+          event.threadId !== scope.child.threadId || event.runAttemptId !== scope.child.runAttemptId))
+        throw invalidResponse(method, "Child lifecycle event did not match the requested scope");
+      return result;
+    },
+    readLocalSubagentLifecycleEventChunk: async (params, operationOptions) => {
+      const signal = operationOptions?.signal;
+      signal?.throwIfAborted();
+      const verified = LocalSubagentLifecycleEventChunkParamsSchema.parse(params);
+      const method = "turn/subagentLifecycleEventChunk";
+      const result = await request(options, { method, params: verified }, AppServerResultSchemas[method]);
+      signal?.throwIfAborted();
+      if (result.reference.turnId !== verified.child.turnId || result.reference.eventId !== verified.eventId ||
+          result.reference.sha256 !== verified.sha256 || result.reference.sequence !== verified.sequence ||
+          result.offset !== verified.offset || (verified.limit !== undefined && result.byteLength > verified.limit))
+        throw invalidResponse(method, "Child lifecycle chunk did not match the requested reference and range");
+      return result;
+    },
     replayLifecycleEvents: async (params, operationOptions) => {
       const signal = operationOptions?.signal;
       signal?.throwIfAborted();
       const verified = ReplayLifecycleEventsRequestSchema.parse(params);
-      try {
-        const result = await request(options, {
-          method: "turn/lifecycleEvents", params: verified,
-        }, AppServerResultSchemas["turn/lifecycleEvents"], signal);
-        signal?.throwIfAborted();
-        return result;
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (!(error instanceof AppServerClientError) || error.code !== "server_error" ||
-            error.method !== "turn/lifecycleEvents" || error.serverError?.statusCode !== 413 ||
-            !("operationCode" in error.serverError) ||
-            error.serverError.operationCode !== LIFECYCLE_EVENT_BYTE_READ_REQUIRED) throw error;
-        const metadata = LifecycleEventBytesRequiredMetadataSchema.safeParse(
-          "metadata" in error.serverError ? error.serverError.metadata : undefined,
-        );
-        if (!metadata.success || metadata.data.reference.turnId !== verified.turnId ||
-            metadata.data.reference.sequence !== (verified.afterSequence ?? 0) + 1) {
-          throw invalidResponse("turn/lifecycleEvents", "Canonical lifecycle byte reference did not match the replay cursor");
-        }
-        try {
-          const event = await readLifecycleEventBytes(metadata.data.reference, (chunk) => request(options, {
-            method: "turn/lifecycleEventChunk", params: chunk,
-          }, AppServerResultSchemas["turn/lifecycleEventChunk"], signal), { signal, backend: verified.backend });
-          signal?.throwIfAborted();
-          return { events: [event], nextSequence: event.sequence };
-        } catch (readError) {
-          signal?.throwIfAborted();
-          if (readError instanceof LifecycleEventBytesError) {
-            throw invalidResponse("turn/lifecycleEvents", readError.message);
-          }
-          throw readError;
-        }
-      }
+      return replayWithEventBytes("turn/lifecycleEvents", verified,
+        () => request(options, { method: "turn/lifecycleEvents", params: verified }, AppServerResultSchemas["turn/lifecycleEvents"], signal),
+        (chunk) => request(options, { method: "turn/lifecycleEventChunk", params: chunk }, AppServerResultSchemas["turn/lifecycleEventChunk"], signal), signal);
     },
     getTurnDiff: async (params) => request(options, {
       method: "turn/diff", params,
@@ -706,6 +758,21 @@ export function createAppServerClient(
     submitLifecycleApproval: async (params) => request(options, {
       method: "turn/approval", params,
     }, AppServerResultSchemas["turn/approval"]),
+    async messageSubagent(params) {
+      const method = "turn/messageSubagent";
+      const { workspaceId, sessionId, threadId, runId, turnId, runAttemptId, delegationId, messageId } = params;
+      const receipt = await request(options, { method, params }, AppServerResultSchemas[method]);
+      if (receipt.workspaceId !== workspaceId || receipt.sessionId !== sessionId ||
+          receipt.threadId !== threadId || receipt.runId !== runId || receipt.turnId !== turnId ||
+          receipt.runAttemptId !== runAttemptId || receipt.delegationId !== delegationId ||
+          receipt.childTurnId !== params.childTurnId || receipt.messageId !== messageId) {
+        throw invalidResponse(method, "Subagent message receipt does not match the request");
+      }
+      return receipt;
+    },
+    interruptSubagent: (params) => request(options, {
+      method: "turn/interruptSubagent", params,
+    }, AppServerResultSchemas["turn/interruptSubagent"]),
     turnPermissions: async (params) => request(options, {
       method: "turn/permissions", params,
     }, AppServerResultSchemas["turn/permissions"]),
@@ -760,6 +827,9 @@ export function createAppServerClient(
     lookupHostedSavedCommit: (params) => request(options, {
       method: "git/lookupHostedSavedCommit", params: HostedSavedCommitRequestSchema.parse(params),
     }, AppServerResultSchemas["git/lookupHostedSavedCommit"]),
+    publishHostedWorkspaceDraft: (params) => request(options, {
+      method: "git/publishHostedWorkspaceDraft", params: HostedWorkspaceDraftRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/publishHostedWorkspaceDraft"]),
     publishHostedSavedArtifact: (params) => request(options, {
       method: "git/publishHostedSavedArtifact", params: HostedSavedPublicationRequestSchema.parse(params),
     }, AppServerResultSchemas["git/publishHostedSavedArtifact"]),
@@ -849,12 +919,21 @@ export function createAppServerClient(
       const result = await request(options, { method: "thread/list", params: {} }, AppServerResultSchemas["thread/list"]);
       return result.threads;
     },
-    createThread: async (title, expectedWorkspace) => {
-      const result = await request(options, {
+    createThread: async (title, expectedWorkspace, child) => {
+      const { thread } = await request(options, {
         method: "thread/create",
-        params: { ...(title === undefined ? {} : { title }), ...(expectedWorkspace ? { expectedWorkspace } : {}) },
+        params: {
+          ...(title === undefined ? {} : { title }),
+          ...(expectedWorkspace ? { expectedWorkspace } : {}),
+          ...(child ? { child } : {}),
+        },
       }, AppServerResultSchemas["thread/create"]);
-      return result.thread;
+      if (thread.parentThreadId !== child?.parentThreadId ||
+          (expectedWorkspace && thread.workspaceId !== expectedWorkspace.workspaceId) ||
+          (child && thread.id !== localChildThreadId(child))) {
+        throw invalidResponse("thread/create", "Created chat did not match its requested origin.");
+      }
+      return thread;
     },
     getThread: async (threadId, signal) => {
       const result = await request(options, {
@@ -1035,6 +1114,41 @@ async function readTeam(
       result.environmentId !== params.environmentId || result.sessionId !== params.sessionId))
     throw invalidResponse(method, "Team conversation changed");
   return result;
+}
+
+async function replayWithEventBytes(
+  method: "turn/lifecycleEvents" | "turn/subagentLifecycleEvents",
+  cursor: ReplayLifecycleEventsRequest,
+  readPage: () => Promise<ReplayLifecycleEventsResponse>,
+  readChunk: (params: ReadLifecycleEventChunkRequest) => Promise<ReadLifecycleEventChunkResponse>,
+  signal?: AbortSignal,
+): Promise<ReplayLifecycleEventsResponse> {
+  try {
+    const result = await readPage();
+    signal?.throwIfAborted();
+    return result;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!(error instanceof AppServerClientError) || error.code !== "server_error" ||
+        error.method !== method || error.serverError?.statusCode !== 413 ||
+        !("operationCode" in error.serverError) ||
+        error.serverError.operationCode !== LIFECYCLE_EVENT_BYTE_READ_REQUIRED) throw error;
+    const metadata = LifecycleEventBytesRequiredMetadataSchema.safeParse(
+      "metadata" in error.serverError ? error.serverError.metadata : undefined,
+    );
+    if (!metadata.success || metadata.data.reference.turnId !== cursor.turnId ||
+        metadata.data.reference.sequence !== (cursor.afterSequence ?? 0) + 1)
+      throw invalidResponse(method, "Canonical lifecycle byte reference did not match the replay cursor");
+    try {
+      const event = await readLifecycleEventBytes(metadata.data.reference, readChunk, { signal, backend: cursor.backend });
+      signal?.throwIfAborted();
+      return { events: [event], nextSequence: event.sequence };
+    } catch (readError) {
+      signal?.throwIfAborted();
+      if (readError instanceof LifecycleEventBytesError) throw invalidResponse(method, readError.message);
+      throw readError;
+    }
+  }
 }
 
 async function request<Schema extends z.ZodTypeAny>(

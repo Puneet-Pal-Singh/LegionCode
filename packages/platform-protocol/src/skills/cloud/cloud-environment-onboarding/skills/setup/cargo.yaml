@@ -1,0 +1,8 @@
+kind: install
+match: Cargo.lock
+start: Set CARGO_HOME to $PWD/.cargo-cache.
+script: |-
+  test -f Cargo.lock
+  export CARGO_HOME="$PWD/.cargo-cache"
+  cargo fetch --locked
+  cargo metadata --offline --locked >/dev/null

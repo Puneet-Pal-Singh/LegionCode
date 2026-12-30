@@ -34,9 +34,23 @@ export type UserInputQuestion = z.infer<typeof UserInputQuestionSchema>;
 
 const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 export const UserInputRequestSchema = z.object({
+  chatExchange: z.object({
+    action: z.enum(["read_chat", "send_message_to_chat", "wait_for_chat", "start_child_chats"]),
+    target: z.string().trim().min(1).max(160),
+    launchedPair: z.literal(true).optional(),
+    message: z.string().trim().min(1).max(2000).optional(),
+  }).strict().optional(),
+  cloudAssignments: z.array(z.string().trim().min(1).max(4096)).min(1).max(2).optional(),
   prompt: z.string().max(8192).nullable(),
   questions: z.array(UserInputQuestionSchema).min(1).max(8),
 }).strict().superRefine((request, context) => {
+  if (request.chatExchange && (request.cloudAssignments || request.questions.length !== 1 ||
+      request.questions[0]?.id !== "chatExchange" ||
+      (request.chatExchange.launchedPair && request.chatExchange.action !== "wait_for_chat") ||
+      (request.chatExchange.action === "send_message_to_chat") !== !!request.chatExchange.message))
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid chat exchange" });
+  if (request.cloudAssignments && (request.questions.length !== 1 || request.questions[0]?.id !== "cloudDispatch"))
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid Cloud review form" });
   if (new Set(request.questions.map((question) => question.id)).size !== request.questions.length)
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["questions"], message: "Questions must have distinct identities" });
   if (byteLength(request) > 65_536)
@@ -91,3 +105,44 @@ export const SubmitUserInputResponseRequestSchema = z.object({
   response: UserInputResponseSchema,
 }).strict();
 export type SubmitUserInputResponseRequest = z.infer<typeof SubmitUserInputResponseRequestSchema>;
+
+// Dispatch only user-written assignments, never a model-generated payload.
+// Separate lines make the exact text crossing the Cloud boundary explicit.
+export function childChatRequest(prompt: string) {
+  const lines = prompt.trim().split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  const [intent, localLine, cloudLine, parent] = lines;
+  if ((lines.length !== 3 && lines.length !== 4) || !intent || !localLine || !cloudLine ||
+      !/^(?:please )?(?:start|launch|spawn) (?:one|1) local (?:child )?(?:chat|agent) and (?:one|1) cloud (?:child )?(?:chat|agent)[.!]?$/iu.test(intent) ||
+      (parent && !/^parent:\s+\S/iu.test(parent))) return;
+  const assignment = /^local( \[explore\])?:\s+(.{1,4096})$/iu.exec(localLine);
+  const local = assignment?.[2];
+  const localRole = assignment?.[1] ? "explore" as const : undefined;
+  const remote = /^cloud( \[explore\])?:\s+(.{1,4096})$/iu.exec(cloudLine);
+  const draft = /^cloud \[pr\]:\s+([^|]{1,256})\s+\|\s+(.{1,4096})$/iu.exec(cloudLine);
+  const draftTitle = draft?.[1]?.trim();
+  const cloud = remote?.[2] ?? draft?.[2];
+  const cloudRole = remote?.[1] ? "explore" as const : undefined;
+  if (local && cloud && !/-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]/iu.test(prompt)) {
+    const launchOnly = !parent || /^parent:\s+(?:launch only|report launches only|stop after launch|do not wait)[.!]?$/iu.test(parent);
+    if (draft && (!draftTitle || launchOnly)) return;
+    return { local, localRole, cloud, cloudRole, draftTitle, launchOnly, parent: launchOnly ? undefined : parent?.slice(7).trim() };
+  }
+}
+
+export function chatLaunchForm(action: "start_child_chats" | "wait_for_chat") {
+  return UserInputRequestSchema.parse({
+    prompt: null, chatExchange: { action, target: "local and Cloud chats", ...(action === "wait_for_chat" && { launchedPair: true }) },
+    questions: [{ id: "chatExchange", header: null, question: action === "wait_for_chat" ? "Wait for chats" : "Start chats",
+      required: true, multiple: false, allowCustom: true, customMultiple: false, maxAnswerLength: 8192, options: [] }],
+  });
+}
+
+// A receipt can be persisted and replayed. Only display known statuses,
+// never a server error body or the CLI's stderr.
+export const chatLaunchIssues = [
+  "Local launch unconfirmed.", "Cloud project lookup failed.", "Cloud checkout unavailable.",
+  "Cloud destination unavailable.", "Cloud launch context changed.", "Cloud session unconfirmed.",
+  "Check GitHub access in Settings → Git & worktrees → Choose repository.",
+  "GitHub is temporarily unavailable. Try again later.",
+  "Cloud model unavailable.", "Cloud reservation unconfirmed.", "Cloud delivery unconfirmed.",
+] as const;

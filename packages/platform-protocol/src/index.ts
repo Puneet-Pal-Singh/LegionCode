@@ -1,3 +1,4 @@
+export { WorkerShellCommandSchema, LOCAL_SUBAGENT_ROLES, isSubagentSource, LocalSubagentAssignmentSchema, type LocalSubagentAssignment, type LocalSubagentRole } from "./local-subagents.js";
 export * from "./cloud-inspector.js";
 export {
   MAX_WEB_SEARCH_RESULTS,
@@ -149,6 +150,8 @@ export {
   ReplayLifecycleEventsRequestSchema,
   ReplayLifecycleEventsResponseSchema,
   NativeExecutionRecoveryProjectionSchema,
+  RuntimeDiagnosticSchema,
+  type RuntimeDiagnostic,
   SubmitLifecycleApprovalRequestSchema,
   type FollowLifecycleRequest,
   type GetTurnDiffRequest,
@@ -258,6 +261,7 @@ export {
   type TurnStatus,
 } from "./conversation.js";
 export {
+  approvalOutcomes,
   isExecutionLimitCode,
   ProtocolErrorCodeSchema,
   ProtocolErrorSchema,
@@ -462,6 +466,11 @@ export {
   ContextCompactionPhaseSchema,
   CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
   ContextCompactionPayloadSchema,
+  InterruptSubagentParamsSchema,
+  SUBAGENT_MESSAGE_MAX_CHARS,
+  MessageSubagentParamsSchema,
+  InterruptSubagentResultSchema,
+  MessageSubagentResultSchema,
   TurnPermissionsParamsSchema,
   CompactTurnRequestSchema,
   TurnPermissionsResultSchema,
@@ -490,6 +499,10 @@ export {
   type UsageCostSnapshot,
   type ContextCompactionPhase,
   type ContextCompactionPayload,
+  type InterruptSubagentParams,
+  type MessageSubagentParams,
+  type InterruptSubagentResult,
+  type MessageSubagentResult,
   type TurnPermissionsParams,
   type CompactTurnRequest,
   type TurnPermissionsResult,
@@ -637,6 +650,8 @@ export {
   HostedSessionWorkspaceContextSchema,
   HostedSessionPullRequestSchema,
   HostedSessionPullRequestsResponseSchema,
+  cloudReportSender, createCloudWorkerRunId, isCloudExploreRun,
+  CloudDispatchSchema,
   HostedSessionCreateRequestSchema,
   HostedWriterSchema,
   type HostedWriter,
@@ -667,6 +682,7 @@ export {
   CloudEnvironmentCatalogSchema,
   CloudFilesystemSnapshotSchema,
   type CloudFilesystemSnapshot,
+  CloudEnvironmentDefinitionSchema,
   type CloudEnvironmentDefinition,
   type CloudEnvironmentCatalog,
   type CloudEnvironmentChange,
@@ -718,6 +734,7 @@ export {
 } from "./approval-presentation.js";
 
 export {
+  childChatRequest, chatLaunchForm, chatLaunchIssues,
   UserInputQuestionSchema,
   UserInputRequestSchema,
   UserInputResponseSchema,
@@ -730,3 +747,5 @@ export {
 } from "./questions.js";
 
 export * from "./cloud-access.js";
+export { DelegationIdSchema, type DelegationId } from "./ids.js";
+export { ObservedDelegationSchema, observedDelegationIdentityInput, type ObservedDelegation } from "./delegation.js";

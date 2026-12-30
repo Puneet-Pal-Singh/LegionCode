@@ -444,6 +444,11 @@ export interface RuntimeTask {
 }
 
 export interface RuntimeExecutionService {
+  /** Bound by the execution host. A worker never chooses its physical root or attempt. */
+  openWorker?(delegationId: string, signal: AbortSignal): Promise<{
+    executor: RuntimeExecutionService;
+    close(): Promise<void>;
+  }>;
   /** Original execution/body settlement plus exact physical closure, never observer completion. */
   awaitQuiescence?(input: { readonly turnId: string; readonly timeoutMs: number }): Promise<boolean>;
   execute(

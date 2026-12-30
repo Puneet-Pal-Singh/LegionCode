@@ -43,6 +43,13 @@ const instance = z
       .strict(),
     configuration: resources.optional(),
     started_at: timestamp.optional(),
+    // The detail endpoint can include a previous placement even after restart.
+    // Never use this historical record to qualify the current boot.
+    last_termination: z.object({
+      placement_id: identifier,
+      stopped_at: timestamp,
+      exit_code: z.number().int().safe().optional(),
+    }).strict().optional(),
     // Provider labels/location are validated but never retained as identity/proof.
     location: z
       .object({

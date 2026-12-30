@@ -1,3 +1,4 @@
+import { personalNames } from "@legioncode/sdk/cloud-skills";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   ThreadInputQueuePanel, updateComposerPreferences, useChatImagePreviews,
@@ -77,6 +78,8 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
     if (!allowed || !target || !admission) return false;
     // The strict inbox contract rejects turn-only keys even when their value
     // is undefined after a successful send or a cancelled context action.
+    if (personalNames(text).length)
+      throw new Error("Send personal skills in a new turn after the active turn finishes.");
     if (configuration.contextAction || configuration.mcpTools !== undefined)
       throw new Error("Send tool selections and context changes after the active turn finishes.");
     const captured = createChatThreadInputConfiguration({

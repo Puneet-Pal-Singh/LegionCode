@@ -13,6 +13,8 @@ import { LocalWorkspaceReadFileParamsSchema, type AppServerRequest } from "@legi
 import type { LocalAppServerMessage } from "@legioncode/app-server/local-process";
 import {
   APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES,
+  HostedSessionParamsSchema,
+  ThreadIdSchema,
   HarnessInstanceStatusSchema,
   HarnessStatusRequestSchema,
   ProtocolTimestampSchema,
@@ -59,6 +61,10 @@ export const GuideAgent = z.enum(["codex", "claude", "opencode", "antigravity"])
 export const INSTALLED_HARNESSES_CHANNEL = "desktop:list-installed-harnesses";
 export const LOCAL_CODEX_CONNECTION_SAVE_CHANNEL = "desktop:save-local-codex-connection";
 export const CODEX_RUNTIME_PREPARE_CHANNEL = "desktop:prepare-codex-runtime";
+export const CLOUD_THREAD_REQUESTED_CHANNEL = "desktop:cloud-thread-requested";
+export const TAKE_CLOUD_THREAD_CHANNEL = "desktop:take-cloud-thread";
+export const CloudThreadTargetSchema = z.union([HostedSessionParamsSchema.shape.sessionId, ThreadIdSchema]);
+
 export const WORKSPACE_OPEN_REQUESTED_CHANNEL = "desktop:open-workspace-requested";
 export const CREDENTIAL_COMMAND_CHANNEL = "desktop:credential-command";
 export const DesktopGitHubPullRequestUrlSchema = z.string().max(512).regex(
@@ -202,6 +208,8 @@ export type DesktopApi = {
     listener: (snapshot: AppServerEnvironmentSnapshot) => void,
   ): () => void;
   restartEnvironment(): Promise<void>;
+  takeCloudThread(): Promise<string | null>;
+  onCloudThreadRequested(listener: () => void): () => void;
   onOpenWorkspaceRequested(listener: () => void): () => void;
   projectDisplayPath(workspaceId: z.infer<typeof ProjectDisplayId>): Promise<string>;
   storage(command: import("./storage").StorageRequest): Promise<import("./storage").StorageResponse>;

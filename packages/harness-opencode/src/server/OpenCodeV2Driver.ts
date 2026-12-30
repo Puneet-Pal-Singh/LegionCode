@@ -25,6 +25,7 @@ import {
   OPENCODE_TRANSPORT,
   requireOpenCodeVersion,
 } from "./OpenCodeInstallation.js";
+import { OpenCodePublicFree } from "./OpenCodePublicFree.js";
 import { OpenCodeServerOwner } from "./OpenCodeServerOwner.js";
 import { OpenCodeSession } from "./OpenCodeSession.js";
 import {
@@ -60,7 +61,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
       }>;
       /** Attest actual protected configuration, including agent and descendant
        * permissions, private control API and process memory, no config/plugin
-       * fallback, and direct selected OpenAI egress for this model and agent. */
+       * fallback, and selected provider egress for this model and agent. */
       readonly assertEffectivePolicy: (input: {
         readonly command: HarnessStartCommand;
         readonly host: HarnessHost;
@@ -95,12 +96,15 @@ export class OpenCodeV2Driver implements HarnessDriver {
   ): Promise<HarnessLiveSession> {
     const command = HarnessStartCommandSchema.parse(input.command);
     const { host, signal: attemptSignal, observe } = input;
+    const publicFree =
+      command.selection.connectionId === "opencode-public-free";
     if (command.resumeSession !== null || command.mode !== "start")
       throw new OpenCodeTransportError("resume capability unavailable", false);
     if (
       command.selection.harness !== this.kind ||
       command.selection.transport !== OPENCODE_TRANSPORT ||
-      command.selection.billingSource !== "api_key" ||
+      command.selection.billingSource !==
+        (publicFree ? "external" : "api_key") ||
       command.selection.protocolVersion !== this.options.protocolVersion ||
       command.filesystemRoot !== host.workspaceRoot ||
       command.startSnapshot.turnId !== command.selection.turnId ||
@@ -115,6 +119,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
     );
     if (
       !Schema.is(Schema.toEncoded(Model.Ref))(configuration?.model) ||
+      (!publicFree && configuration.model.providerID === "opencode") ||
       !configuration.model.id.trim() ||
       (configuration.model.variant !== undefined &&
         !configuration.model.variant.trim()) ||
@@ -154,25 +159,41 @@ export class OpenCodeV2Driver implements HarnessDriver {
         nativePid,
         externalSessionId,
       });
-    let payer: OpenCodeSelectedApiKey;
+    let payer: OpenCodeSelectedApiKey | OpenCodePublicFree;
     try {
       await assertNativeProfile(null, null);
       attemptSignal.throwIfAborted();
-      payer = new OpenCodeSelectedApiKey(
-        await this.options.acquireSelectedApiKey({
-          command,
-          processGeneration: host.processGeneration,
-          signal: attemptSignal,
-        }),
-        command.selection,
-        host.workspaceRoot,
-        model,
-      );
-      await payer.authorize(attemptSignal);
+      if (publicFree) {
+        payer = new OpenCodePublicFree(
+          command.selection,
+          host.workspaceRoot,
+          model,
+          configuration.agent,
+          nativePermissions,
+        );
+      } else {
+        payer = new OpenCodeSelectedApiKey(
+          await this.options.acquireSelectedApiKey({
+            command,
+            processGeneration: host.processGeneration,
+            signal: attemptSignal,
+          }),
+          command.selection,
+          host.workspaceRoot,
+          model,
+        );
+        await payer.authorize(attemptSignal);
+      }
     } catch {
       throw new OpenCodeTransportError("selected credential authority", false);
     }
-    const signal = AbortSignal.any([attemptSignal, payer.revocationSignal]);
+    const revocation =
+      payer instanceof OpenCodeSelectedApiKey
+        ? payer.revocationSignal
+        : undefined;
+    const signal = revocation
+      ? AbortSignal.any([attemptSignal, revocation])
+      : attemptSignal;
     let profileCleanup: Promise<unknown> | undefined;
     const stopProfile = () => {
       host.fence();
@@ -186,10 +207,10 @@ export class OpenCodeV2Driver implements HarnessDriver {
       void stopProfile();
     };
     const detachCredentialObservers = () => {
-      payer.revocationSignal.removeEventListener("abort", onRevocation);
+      revocation?.removeEventListener("abort", onRevocation);
       attemptSignal.removeEventListener("abort", detachCredentialObservers);
     };
-    payer.revocationSignal.addEventListener("abort", onRevocation, {
+    revocation?.addEventListener("abort", onRevocation, {
       once: true,
     });
     // Canonical settlement can retire the attachment without calling dispose.
@@ -207,7 +228,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
       });
     } catch (error) {
       detachCredentialObservers();
-      if (payer.revocationSignal.aborted)
+      if (revocation?.aborted)
         throw new OpenCodeTransportError("selected credential revoked", true);
       throw error;
     }
@@ -304,6 +325,10 @@ export class OpenCodeV2Driver implements HarnessDriver {
           beforeCreate: async () => {
             // Recheck the actual running profile before revealing a provider key.
             await assertNativeProfile(nativePid, null);
+            if (payer instanceof OpenCodePublicFree) {
+              await payer.verify(owner.transport, signal);
+              return assertOpening;
+            }
             await payer.establish(owner.transport, signal, assertOpening);
             const authorize = await payer.authorize(signal);
             return () => {
@@ -338,7 +363,10 @@ export class OpenCodeV2Driver implements HarnessDriver {
           await capturedNative.assertPermissions(nativePermissions);
           await assertNativeProfile(nativePid, capturedNative.id);
           await payer.verify(owner.transport, dispatchSignal);
-          const authorize = await payer.authorize(dispatchSignal);
+          const authorize =
+            payer instanceof OpenCodeSelectedApiKey
+              ? await payer.authorize(dispatchSignal)
+              : () => dispatchSignal.throwIfAborted();
           return () => {
             assertDispatchOpen();
             try {
@@ -609,6 +637,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
           if (control.kind === "reply") {
             const reply = control.reply;
             if (
+              publicFree ||
               stopping ||
               reply.grantScope ||
               reply.replyTo.authOwnerGeneration !==

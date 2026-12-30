@@ -23,6 +23,8 @@ import {
   createRunAttemptId,
   EventSequenceSchema,
   RunAttemptIdSchema,
+  RuntimeDiagnosticSchema,
+  type RuntimeDiagnostic,
   ThreadIdSchema,
   type LifecycleEvent,
   RunIdSchema,
@@ -30,6 +32,8 @@ import {
   TurnScopeBootstrapRequestSchema,
   TurnScopeBootstrapSchema,
   TurnIdSchema,
+  InterruptSubagentParamsSchema,
+  MessageSubagentParamsSchema,
   TurnPermissionsParamsSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
@@ -76,6 +80,7 @@ import {
   sanitizeUnknownError,
 } from "../core/security/LogSanitizer";
 import { buildRunEngineRuntimeDebugPayload } from "../core/observability/runtime";
+import { runtimeFailureCause } from "./RuntimeDiagnostic";
 import { formatDiagnosticLogLine } from "../lib/diagnostic-log";
 import { parseTraceparent } from "@repo/observability";
 import { reportBrainError } from "../core/observability/BrainErrorReporter";
@@ -236,7 +241,7 @@ export class RunEngineRequestHandler {
   private readonly interruptRegistry: RunInterruptRegistry;
   private readonly approvalResolutionRegistry: RunApprovalResolutionRegistry;
   private readonly userInputResponses = new UserInputResponses();
-  private readonly permissionOwners = new Map<TurnId, RuntimeKernelNativeRunner>();
+  private readonly nativeTurnOwners = new Map<TurnId, RuntimeKernelNativeRunner>();
   private readonly contextCompactionRegistry: RunContextCompactionRegistry;
   private readonly threadInputRegistry: RunThreadInputRegistry;
   private turnToRunMapLoaded = false;
@@ -267,6 +272,25 @@ export class RunEngineRequestHandler {
       dependencies.threadInputRegistry ?? new InMemoryRunThreadInputRegistry();
   }
 
+  private async recordRuntimeFailure(identity: Pick<TurnRuntimeIdentity, "turnId" | "runAttemptId">,
+    phase: RuntimeDiagnostic["phase"], cause: RuntimeDiagnostic["cause"]) {
+    if (this.env.ENVIRONMENT !== "development") return;
+    const { turnId, runAttemptId } = identity;
+    const diagnostic: RuntimeDiagnostic = { turnId, runAttemptId, at: new Date().toISOString(), phase, cause };
+    try {
+      const key = "failure:" + turnId;
+      // Reconciliation describes the aftermath. Keep the original exception if known.
+      if (phase === "reconciliation") {
+        const saved = RuntimeDiagnosticSchema.safeParse(await this.ctx.storage.get(key));
+        if (saved.success && saved.data.turnId === turnId && saved.data.runAttemptId === runAttemptId) return;
+      }
+      await this.ctx.storage.put(key, diagnostic);
+      console.warn(formatDiagnosticLogLine("run/runtime", "execution-failed", diagnostic));
+    } catch {
+      console.warn("[run/runtime] Failed to record execution diagnostic");
+    }
+  }
+
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
   async reconcileRuntimeClaims(): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
@@ -284,7 +308,9 @@ export class RunEngineRequestHandler {
         // Provider/tool/lease obligations remain unknown and unreleased.
         const fenced = await withTurnAdmissionRepository(this.env, repository =>
           repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
-        if (!fenced || !identity.preparing) return;
+        if (!fenced) return;
+        await this.recordRuntimeFailure(identity, "reconciliation", "owner_missing");
+        if (!identity.preparing) return;
         // Only new attempts carry this durable pre-runtime marker. Older
         // claims and any attempt already handed to the runtime stay fenced.
         await settleEmptyRuntimeLifecycle({
@@ -313,6 +339,22 @@ export class RunEngineRequestHandler {
       waitForChange: new URL(request.url).searchParams.get("waitForChange") === "1",
       signal: request.signal,
     });
+    if (this.env.ENVIRONMENT === "development" && new URL(request.url).searchParams.get("diagnostics") === "1") {
+      const identity = this.turnRuntimeIdentities.get(input.value.turnId);
+      const diagnostic = RuntimeDiagnosticSchema.safeParse(await this.ctx.storage.get("failure:" + input.value.turnId));
+      if (identity) {
+        const runCache = replay.nextSequence === null
+          ? {
+              ...await new RunEventRepository(this.createRuntimeState()).inspectSize(identity.runId),
+              ...await new RunRepository(this.createRuntimeState()).inspectRecord(identity.runId),
+            } : undefined;
+        return runEngineJsonResponse(request, this.env, {
+          ...replay, runCache,
+          diagnostic: diagnostic.success && diagnostic.data.turnId === identity.turnId &&
+            diagnostic.data.runAttemptId === identity.runAttemptId ? diagnostic.data : undefined,
+        });
+      }
+    }
     return runEngineJsonResponse(request, this.env, replay);
   }
 
@@ -646,6 +688,35 @@ export class RunEngineRequestHandler {
     });
   }
 
+  async handleSubagentRequest(request: Request, command: "interrupt-subagent" | "message-subagent"): Promise<Response> {
+    let payload: z.infer<typeof MessageSubagentParamsSchema> | z.infer<typeof InterruptSubagentParamsSchema>;
+    try {
+      const body = await parseRequestBody(request, command);
+      if (command === "message-subagent") payload = MessageSubagentParamsSchema.parse(body);
+      else payload = InterruptSubagentParamsSchema.parse(body);
+    } catch {
+      return runEngineErrorResponse(request, this.env, "Invalid subagent command", 400);
+    }
+    await this.ensureTurnToRunMapLoaded();
+    const identity = this.turnRuntimeIdentities.get(payload.turnId);
+    if (!identity || !payload.sessionId || !sameTurnRuntimeIdentity(
+      { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
+      { ...payload, sessionId: payload.sessionId },
+    )) {
+      return runEngineErrorResponse(request, this.env, "Turn identity mismatch", 409);
+    }
+    const owner = this.nativeTurnOwners.get(payload.turnId);
+    if ("messageId" in payload) {
+      const { text, ...target } = payload;
+      return owner?.messageChild(target.turnId, target.delegationId, target.childTurnId, target.messageId, text)
+        ? runEngineJsonResponse(request, this.env, { ...target, accepted: true })
+        : runEngineErrorResponse(request, this.env, "This subagent cannot accept messages.", 409);
+    }
+    const accepted = owner?.interruptChild(payload.turnId, payload.delegationId, payload.childTurnId);
+    return accepted ? runEngineJsonResponse(request, this.env, { accepted })
+      : runEngineErrorResponse(request, this.env, "This subagent is no longer active.", 409);
+  }
+
   async handleTurnPermissionsRequest(request: Request): Promise<Response> {
     let payload: z.infer<typeof TurnPermissionsParamsSchema>;
     try {
@@ -661,7 +732,7 @@ export class RunEngineRequestHandler {
     )) {
       return runEngineErrorResponse(request, this.env, "Turn identity mismatch", 409);
     }
-    const state = this.permissionOwners.get(payload.turnId)?.turnPermissions(payload.turnId, payload.change);
+    const state = this.nativeTurnOwners.get(payload.turnId)?.turnPermissions(payload.turnId, payload.change);
     return state ? runEngineJsonResponse(request, this.env, state)
       : runEngineErrorResponse(request, this.env, "Refresh the current turn permissions.", 409);
   }
@@ -1626,7 +1697,7 @@ export class RunEngineRequestHandler {
           throw new DOMException("Run cancelled before Native checkout reservation", "AbortError");
         };
         startupPhase = "workspace-scope";
-        const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, nativeCredentials,
+        const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, claimedAdmission, nativeCredentials,
           receipt => { preparationCleanup = receipt; }, assertCanStartCheckout, attemptController.signal,
           phase => { startupPhase = phase; });
         const taskCheckoutLifecycle = resources.checkoutLifecycle;
@@ -1677,7 +1748,7 @@ export class RunEngineRequestHandler {
               );
             },
           );
-          this.permissionOwners.set(turnId, runtimeRunner);
+          this.nativeTurnOwners.set(turnId, runtimeRunner);
           this.contextCompactionRegistry.register(turnId, async () => {
             await runtimeRunner.compact(turnId);
           });
@@ -1859,7 +1930,7 @@ export class RunEngineRequestHandler {
             this.interruptRegistry.unregister(turnId);
             this.approvalResolutionRegistry.unregister(turnId);
             this.userInputResponses.unregister(turnId);
-            this.permissionOwners.delete(turnId);
+            this.nativeTurnOwners.delete(turnId);
             this.contextCompactionRegistry.unregister(turnId);
             this.threadInputRegistry.unregister(turnId);
           }
@@ -1875,6 +1946,10 @@ export class RunEngineRequestHandler {
         claimId: string;
       } | null;
       if (claimedExecution) {
+        if (payload.identity) {
+          await this.recordRuntimeFailure(payload.identity, startupPhase === "runtime" ? "runtime" : "startup",
+            runtimeFailureCause(error));
+        }
         // Keep upstream prose, repository data and credential bindings out of diagnostics.
         if (this.env.ENVIRONMENT === "development" && startupPhase !== "runtime") {
           console.warn(formatDiagnosticLogLine("run/runtime", "startup-failed", {
@@ -1927,7 +2002,7 @@ export class RunEngineRequestHandler {
                   repository.getByTurnId(claimedExecution.turnId),
                 ),
               interruptReason: startupInterruptReason,
-              failure: preparationCleanup
+              failure: preparationCleanup || (domainError && startupFailureReasons.has(domainError.code))
                 ? toStartupLifecycleFailure(error, domainError, payload.correlationId)
                 : {
                     code: "workspace_prepare_failed", retryable: false, correlationId: payload.correlationId,
@@ -1941,10 +2016,9 @@ export class RunEngineRequestHandler {
             );
           }
         } catch (recoveryError) {
-          console.error(
-            "Failed to settle an owned execution claim",
-            recoveryError,
-          );
+          console.error(formatDiagnosticLogLine("run/runtime", "claim-settlement-failed", {
+            turnId: claimedExecution.turnId, cause: runtimeFailureCause(recoveryError),
+          }));
         }
       }
       if (domainError) {
@@ -2102,11 +2176,24 @@ export class RunEngineRequestHandler {
 }
 
 
+// These domain failures have user-facing diagnostics even if snapshot
+// acquisition failed before the checkout handed us a cleanup disposition.
+// Other preparation failures retain the generic message at that boundary.
+const startupFailureReasons = new Map([
+  ["TASK_SNAPSHOT_AUTH_REQUIRED", "github_repository_access_required"],
+  ["TASK_SNAPSHOT_AUTH_INVALID", "github_repository_access_required"],
+  ["CLOUD_REPOSITORY_ACCESS_DENIED", "github_repository_access_required"],
+  ["TASK_SNAPSHOT_RESOLUTION_FAILED", "repository_snapshot_unavailable"],
+  ["CLOUD_ENVIRONMENT_UNAVAILABLE", "cloud_environment_unavailable"],
+  ["NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE", "cloud_worker_unavailable"],
+]);
+
 function toStartupLifecycleFailure(
   error: unknown,
   domainError: DomainError | null,
   correlationId: string,
 ): ProtocolError {
+  const reason = domainError && startupFailureReasons.get(domainError.code);
   const message = sanitizeLogText(
     domainError?.message ?? sanitizeUnknownError(error),
   ).slice(0, 10_000);
@@ -2119,10 +2206,7 @@ function toStartupLifecycleFailure(
       ? {
           domainCode: sanitizeLogText(domainError.code),
           httpStatus: domainError.status,
-          ...(domainError.code === "TASK_SNAPSHOT_AUTH_REQUIRED" ||
-          domainError.code === "TASK_SNAPSHOT_AUTH_INVALID"
-            ? { reason: "github_repository_access_required" }
-            : {}),
+          ...(reason ? { reason } : {}),
         }
       : null,
   };

@@ -58,11 +58,13 @@ const CACHE_RETENTION_MULTIPLIER = 10;
 const AUTH_FAILURE_PATTERNS = [
   /authentication failed/i,
   /could not read username/i,
-  /access denied/i,
-  /permission denied/i,
-  /denied to/i,
-  /repository not found/i,
-  /http.*\b(401|403)\b/i,
+  /http basic: access denied/i,
+  /(?:http(?:\/[\d.]+)?|requested url returned error):?\s+401\b/i,
+];
+const REPOSITORY_FAILURE_PATTERNS = [
+  /remote: .*denied to/i,
+  /repository (?:.* )?not found/i,
+  /(?:http(?:\/[\d.]+)?|requested url returned error):?\s+403\b/i,
 ];
 const NOT_GIT_REPOSITORY_PATTERNS = [/not a git repository/i];
 const BRANCH_MISSING_PATTERNS = [
@@ -695,14 +697,16 @@ function mapGitFailure(error: string): WorkspaceBootstrapResult {
     return {
       status: "needs-auth",
       message:
-        "GitHub authorization is required to access this repository. Reconnect GitHub and retry.",
+        "GitHub could not authenticate this checkout. Check your GitHub connection in Settings.",
       clonedDuringBootstrap: false,
     };
   }
 
   return {
     status: "sync-failed",
-    message: sanitizeError(error),
+    message: matchesAny(error, REPOSITORY_FAILURE_PATTERNS)
+      ? "GitHub could not open this repository. Check the selected repository and its access in Git & worktrees."
+      : sanitizeError(error),
     clonedDuringBootstrap: false,
   };
 }

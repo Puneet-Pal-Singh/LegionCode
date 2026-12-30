@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import {
   workflowPhaseLabel,
@@ -6,15 +7,15 @@ import {
 
 interface WorkflowSummaryButtonProps {
   expanded: boolean;
-  phase: TurnWorkflowProjection["phase"];
-  title: string;
+  projection: TurnWorkflowProjection;
+  title: ReactNode;
   collapsible: boolean;
   onToggle: () => void;
 }
 
 export function WorkflowSummaryButton({
   expanded,
-  phase,
+  projection,
   title,
   collapsible,
   onToggle,
@@ -22,7 +23,7 @@ export function WorkflowSummaryButton({
   const content = (
     <>
       <span className="truncate">{title}</span>
-      <span className="sr-only">{workflowPhaseLabel(phase)}</span>
+      <span className="sr-only">{workflowPhaseLabel(projection.phase, projection.items)}</span>
     </>
   );
 

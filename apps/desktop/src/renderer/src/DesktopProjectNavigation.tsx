@@ -1,19 +1,17 @@
 import { WorkspaceIdSchema } from "@repo/platform-protocol";
-import type { ReviewedHandoff } from "./useDesktopHandoff";
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps, type DeviceAgentRequest } from "@legioncode/client-ui";
 import { desktopRecents, desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
+import { useCloudThreadLink } from "./useCloudThreadLink";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
-type Destination = { kind: "agent-settings"; request: DeviceAgentRequest } | { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
+type Destination = { kind: "worktrees"; id: string; grant: string } | { kind: "agent-settings"; request: DeviceAgentRequest } | { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
 type Pending = { owner: string | null; location: Location; destination: Destination };
 type Actions = Omit<ThreadSidebarProps, "model">;
 
 export function useDesktopProjectNavigationShell(
   cloud: DesktopCloudProjects, location: Location, change: (location: Location) => void,
 ) {
-  const [transfer, setTransfer] = useState<ReviewedHandoff | null>(null);
-  useLayoutEffect(() => { setTransfer(null); }, [cloud.accountKey]);
   const [local, setLocal] = useState<LocalProjects | null>(null);
   const localActions = useRef<Actions | null>(null);
   const { sessions } = cloud;
@@ -22,10 +20,22 @@ export function useDesktopProjectNavigationShell(
     local, location, setupChatIds, sessions.selectedSession, sessions.workspaceSelection, sessions.sessions, sessions.workspaces,
   ]);
   const pending = useRef<Pending | null>(null);
-  const open = (next: Location, destination?: Destination) => {
+  const [, requestNavigation] = useReducer((revision: number) => revision + 1, 0);
+  const environmentGuard = useRef<((proceed: () => void) => void) | null>(null);
+  const navigate = (next: Location, destination?: Destination) => {
     pending.current = destination ? { location: next, destination, owner: cloud.accountKey } : null;
+    // Opening a worker from Cloud leaves placement unchanged. Wake the
+    // destination sidebar so it consumes this request on the next commit.
+    if (destination && next === location) requestNavigation();
     change(next);
   };
+  const open = (next: Location, destination?: Destination) => {
+    if (next !== location && environmentGuard.current) environmentGuard.current(() => navigate(next, destination));
+    else navigate(next, destination);
+  };
+  // The setup editor has already saved and pinned this chat before navigation.
+  const openSavedSetup = () => navigate("cloud");
+  const link = useCloudThreadLink(cloud, id => open("cloud", { kind: "thread", id }));
   const switchLocation = (next: Location) => {
     if (next === location) return;
     const { selectedLocal, selectedCloud } = lists;
@@ -37,7 +47,7 @@ export function useDesktopProjectNavigationShell(
       open(next, { kind: "picker" });
     } else open(next);
   };
-  return { cloud, lists, transfer, setTransfer, setLocal, localActions, location, pending, open, switchLocation };
+  return { cloud, lists, link, setLocal, localActions, location, pending, open, switchLocation, environmentGuard, openSavedSetup };
 }
 
 export const DesktopNavigation = createContext<ReturnType<typeof useDesktopProjectNavigationShell> | null>(null);
@@ -50,9 +60,10 @@ export function useProjectNavigation() {
 
 /** Activate a view before invoking its commands so grant and draft checks
  * run against the destination controller, never a stale hidden callback. */
-export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgent, ...actions }: Actions & {
+export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgent, onOpenWorktrees, ...actions }: Actions & {
   location: Location;
   onNewProject?: () => void;
+  onOpenWorktrees?: (id: string, grant: string) => void;
   onOpenDeviceAgent?: (request: DeviceAgentRequest) => void;
 }) {
   const { cloud, lists, location: active, localActions, pending, open } = useProjectNavigation();
@@ -68,6 +79,7 @@ export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgen
     if (request.owner !== cloud.accountKey) return;
     const destination = request.destination;
     if (destination.kind === "thread") actions.onSelect(destination.id);
+    else if (destination.kind === "worktrees") onOpenWorktrees?.(destination.id, destination.grant);
     else if (destination.kind === "agent-settings") onOpenDeviceAgent?.(destination.request);
     else if (destination.kind === "picker") actions.onAddWorkspace?.();
     else actions.onCreate?.(destination.id);

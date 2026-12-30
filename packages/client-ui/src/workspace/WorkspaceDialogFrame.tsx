@@ -1,4 +1,5 @@
 import { useRef, type ReactNode, type RefObject } from "react";
+import { ICON_BUTTON } from "../actionStyles.js";
 import { X } from "lucide-react";
 import { useModalFocus } from "../hooks/modal-focus.js";
 
@@ -35,11 +36,11 @@ export function WorkspaceDialogFrame({
       aria-modal="true"
       aria-labelledby={labelledBy}
       tabIndex={-1}
-      className={`lc-dialog-surface relative flex max-h-[calc(100dvh-3rem)] min-h-0 w-full max-w-2xl flex-col overflow-hidden ${className}`}
+      className={`relative flex max-h-[calc(100dvh-3rem)] min-h-0 w-full max-w-2xl flex-col overflow-hidden ui-surface-modal ${className}`}
     >
       {onClose ? (
         <button type="button" onClick={onClose} disabled={closeDisabled} aria-label={closeLabel}
-          className="lc-dialog-icon absolute right-4 top-4 z-10 p-2">
+          className={ICON_BUTTON + " absolute right-4 top-4 z-10"}>
           <X size={17} />
         </button>
       ) : null}

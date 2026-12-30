@@ -1,0 +1,8 @@
+kind: install
+match: go.mod
+start: Set GOMODCACHE to $PWD/.go-modules.
+script: |-
+  test -f go.mod
+  export GOMODCACHE="$PWD/.go-modules"
+  go mod download
+  go mod verify

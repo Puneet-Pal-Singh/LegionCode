@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
   GetTurnDiffRequestSchema,
+  usesHarnessBinding,
   GetTurnDiffResponseSchema,
   TurnAdmissionSchema,
   TurnDiffPayloadSchema,
@@ -32,7 +33,7 @@ export class LocalTurnArtifactReads {
     if (this.options.harnessTurns) {
       const request = GetTurnDiffRequestSchema.parse(input);
       const admission = await this.options.turns.getTurn(request.turnId);
-      if (admission.run.harnessSelection?.selection)
+      if (usesHarnessBinding(admission.run.harnessSelection?.selection))
         return this.options.harnessTurns.getTurnDiff(request);
     }
     const verified = await this.loadVerifiedDiff(input);

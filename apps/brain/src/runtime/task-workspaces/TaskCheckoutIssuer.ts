@@ -1,3 +1,4 @@
+import type { CloudCheckoutPin } from "./CloudCheckout";
 import { toPersistedReference, validateNativeOriginalSessionReference } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { nativeCheckoutBootstrapIntent, bootstrapNativeCheckoutBeforeReady } from "./NativeCheckoutBootstrap";
 import type { NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -55,6 +56,8 @@ import {
 } from "./ResumeWorkspaceSnapshotStore";
 
 export interface IssuedTaskCheckout {
+  /** Only a newly issued checkout without restored progress may start empty. */
+  readonly fresh?: true;
   readonly checkout: TaskCheckout;
   readonly authorizedCommitId: string;
   readonly workspaceScope: SecureExecutionWorkspaceScope;
@@ -70,6 +73,7 @@ export type SecureExecutionSessionFactory = (input: {
   readonly persistedReference?: PersistedSecureExecutionSessionReference;
   readonly executionDomain?: ServerExecutionDomainBinding;
   readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
+  readonly requireRetirement?: boolean;
 }) => SecureExecutionSessionPort;
 
 export interface BeforeTaskCheckoutSessionAcquireInput {
@@ -84,6 +88,8 @@ export type BeforeTaskCheckoutSessionAcquire = (
 type BeforeNewTaskCheckout = () => Promise<(() => void) | undefined>;
 
 interface TaskCheckoutCommonIssueOptions {
+  /** Server-owned frozen selection, never derived from a provider or request body. */
+  readonly selection?: CloudCheckoutPin;
   readonly resumeSnapshot?: ResumeWorkspaceSnapshotRef;
   readonly failureCleanup?: (receipt: NativePreparationCleanupReceipt) => void;
 }
@@ -100,6 +106,7 @@ type CheckoutIssuanceMode =
   | { readonly kind: "legacy" }
   | {
       readonly kind: "admitted";
+      readonly workerParent?: TaskCheckout;
       readonly beforeSessionAcquire: BeforeTaskCheckoutSessionAcquire | undefined;
       readonly beforeNewCheckout: BeforeNewTaskCheckout | undefined;
     };
@@ -122,6 +129,7 @@ export class TaskCheckoutIssuer {
         input.persistedReference,
         input.executionDomain,
         input.nativeCheckoutIntent,
+        input.requireRetirement,
       );
     },
   ) {}
@@ -143,6 +151,26 @@ export class TaskCheckoutIssuer {
       kind: "admitted",
       beforeSessionAcquire: options?.beforeSessionAcquire,
       beforeNewCheckout: options?.beforeNewCheckout,
+    });
+  }
+
+  /** A worker never resumes, recaptures a moving branch, or inherits progress. */
+  issueWorker(
+    payload: ExecuteRunPayload,
+    parent: TaskCheckout,
+    workerAttempt: TaskCheckout["runAttemptId"],
+    options: Pick<AdmittedTaskCheckoutIssueOptions, "beforeSessionAcquire" | "beforeNewCheckout" | "failureCleanup"> & { selection: CloudCheckoutPin },
+  ): Promise<IssuedTaskCheckout> {
+    const identity = payload.identity;
+    if (!identity || parent.status !== "active" || identity.runAttemptId !== parent.runAttemptId ||
+        identity.threadId !== parent.threadId || identity.turnId !== parent.turnId ||
+        workspaceIdFromExternalId(identity.workspaceId) !== parent.workspaceId || workerAttempt === parent.runAttemptId)
+      throw new Error("WORKER_PARENT_SCOPE_MISMATCH");
+    return this.issueSelected({
+      ...payload, identity: { ...identity, runAttemptId: RunAttemptIdSchema.parse(workerAttempt) },
+    }, { selection: options.selection, failureCleanup: options.failureCleanup }, {
+      kind: "admitted", workerParent: Object.freeze({ ...parent }),
+      beforeSessionAcquire: options.beforeSessionAcquire, beforeNewCheckout: options.beforeNewCheckout,
     });
   }
 
@@ -186,6 +214,7 @@ export class TaskCheckoutIssuer {
       options = options
         ? Object.freeze({
             failureCleanup,
+            selection: options.selection,
             resumeSnapshot: options.resumeSnapshot
               ? Object.freeze(
                   ResumeWorkspaceSnapshotRefSchema.parse(
@@ -262,7 +291,9 @@ export class TaskCheckoutIssuer {
       identity.runAttemptId,
       payload.correlationId,
     );
+    const workerParent = mode.kind === "admitted" ? mode.workerParent : undefined;
     if (existing) {
+      if (workerParent) throw new Error("WORKER_ATTEMPT_ALREADY_ISSUED");
       assertWriterBase(existing.snapshot);
       expose(); // Existing physical ownership cannot be inferred clean from a failed resume.
       if (
@@ -283,15 +314,22 @@ export class TaskCheckoutIssuer {
         existing.checkout,
         existing.snapshot,
         mode.kind,
+        options?.selection,
         resumeSnapshot,
       );
     }
 
     noExistingOwnership(); // Positive lookup absence, before any new secure acquire.
     const assertCanReserve = mode.kind === "admitted" ? await mode.beforeNewCheckout?.() : undefined;
-    const capturedSnapshot = resumeSnapshot
+    const owner = workerParent && await this.findExistingCheckout(workerParent.runAttemptId, payload.correlationId);
+    if (workerParent && (!owner || owner.checkout.status !== "active" ||
+        owner.checkout.checkoutId !== workerParent.checkoutId || owner.checkout.leaseId !== workerParent.leaseId ||
+        owner.snapshot.snapshotId !== workerParent.snapshotId || owner.snapshot.authorizedTreeId !== workerParent.startTreeId))
+      throw new Error("WORKER_PARENT_UNAVAILABLE");
+    const capturedSnapshot = owner ? owner.snapshot : resumeSnapshot
       ? await this.findResumeBaseSnapshot(payload, resumeSnapshot)
       : await this.capture.capture({
+          pin: options?.selection,
           userId: payload.userId,
           workspaceId: payload.workspaceId,
           repository: {
@@ -350,6 +388,7 @@ export class TaskCheckoutIssuer {
             startTreeId: snapshot.authorizedTreeId,
             createdAt: new Date().toISOString(),
             issuanceToken: crypto.randomUUID(),
+            ...(workerParent ? { workerParent } : {}),
           }
         : undefined;
     assertCanReserve?.();
@@ -367,6 +406,9 @@ export class TaskCheckoutIssuer {
           reservationDispatched = true;
           return repository.reserveIssuance(snapshot, reservation);
         });
+        // Only an acknowledged unique reservation excludes competing ownership.
+        // No worker session can exist until we reach the session factory.
+        if (workerParent) noExistingOwnership();
         await this.withIssuance((repository) =>
           repository.beginIssuanceCallback(checkoutId, reservation.issuanceToken),
         );
@@ -390,8 +432,12 @@ export class TaskCheckoutIssuer {
         );
       }
       const bootstrapIntent = executionDomain?.domain === "legioncode_native"
-        ? nativeCheckoutBootstrapIntent(snapshot, checkoutId, filesystemRoot) : undefined;
+        ? nativeCheckoutBootstrapIntent(snapshot, checkoutId, filesystemRoot, options?.selection?.snapshot) : undefined;
+      if (workerParent && !bootstrapIntent) throw new Error("WORKER_SIGNED_CHECKOUT_REQUIRED");
+      assertCanReserve?.();
+      if (workerParent) expose();
       executionSession = this.sessionFactory({
+        requireRetirement: !!workerParent,
         nativeCheckoutIntent: bootstrapIntent,
         sessionId: payload.sessionId,
         runId: payload.runId,
@@ -442,7 +488,17 @@ export class TaskCheckoutIssuer {
         ? {
             checkout: await this.withIssuance((repository) =>
               repository.completeIssuance(checkout, reservation.issuanceToken),
-            ),
+            ).catch(error => {
+              // Reuse only this still-held session, with the original one-shot
+              // token and an exact ready receipt. Never bootstrap a second time.
+              if (!workerParent || !executionDomain || !digest) throw error;
+              const domain = { digest, value: JSON.parse(serializeExecutionDomain(executionDomain)) as JsonValue };
+              const original = JSON.parse(JSON.stringify(toPersistedReference(session))) as JsonValue;
+              return this.withIssuance(repository => {
+                if (!repository.confirmWorkerIssuance) throw error;
+                return repository.confirmWorkerIssuance(checkout, reservation.issuanceToken, domain, original);
+              });
+            }),
           }
         : await withBrainPersistenceRepository(
             this.env,
@@ -475,7 +531,7 @@ export class TaskCheckoutIssuer {
             ),
         };
       }
-      return issuedCheckout;
+      return { ...issuedCheckout, fresh: true };
     } catch (error) {
       if (reservation && reservationDispatched) {
         try {
@@ -789,6 +845,7 @@ export class TaskCheckoutIssuer {
     checkout: TaskCheckout,
     snapshot: WorkspaceSnapshot,
     mode: CheckoutIssuanceMode["kind"],
+    selection?: CloudCheckoutPin,
     resumeSnapshot?: ResumeWorkspaceSnapshotRef,
   ): Promise<IssuedTaskCheckout> {
     const identity = payload.identity!;
@@ -926,7 +983,7 @@ export class TaskCheckoutIssuer {
     }
     if (executionDomain?.domain === "legioncode_native") {
       if (!executionSession.verifyNativeCheckoutReady) throw new Error("NATIVE_BOOTSTRAP_OWNER_REQUIRED");
-      await executionSession.verifyNativeCheckoutReady(nativeCheckoutBootstrapIntent(snapshot, checkout.checkoutId, checkout.filesystemRoot));
+      await executionSession.verifyNativeCheckoutReady(nativeCheckoutBootstrapIntent(snapshot, checkout.checkoutId, checkout.filesystemRoot, selection?.snapshot));
     }
     // The unmarked response must also remain unmarked; never adopt a marked
     // response just because a legacy caller omitted the domain expectation.

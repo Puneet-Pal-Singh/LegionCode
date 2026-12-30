@@ -156,7 +156,6 @@ function StatusIndicator({ status, activity }: { status: RowStatus; activity: bo
 export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactElement {
   const workspaceSelectionId = props.workspaceSelectionId;
   const expanded = props.expanded || !props.onToggle;
-
   return (
     <section role="group" data-sidebar-owner={workspaceSelectionId} className="space-y-0.5" aria-label={props.label}>
       {workspaceSelectionId && props.onToggle && props.project && (

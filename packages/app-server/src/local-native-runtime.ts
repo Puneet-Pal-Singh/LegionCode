@@ -1,3 +1,8 @@
+import { personalInstructions } from "@repo/platform-protocol/skills";
+import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
+import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
+import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
+import { isDeviceChat } from "@repo/platform-protocol";
 import { mcpCatalogFailure } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { contextAction, contextAdmissions } from "./local-context-history.js";
 import type { LocalSkills } from "./skills/service.js";
@@ -26,6 +31,7 @@ import {
 import {
   isExecutionLimitCode,
   PermissionProfileIdSchema,
+  ProviderIdSchema,
   LocalTurnConfigurationSchema,
   TurnAdmissionSchema,
   PRODUCT_MODES,
@@ -93,13 +99,14 @@ export interface LocalNativeQueuedPreparation {
 }
 
 export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialPorts {
+  readonly runDeviceChat?: DeviceChatRunner;
   readonly connectBuildHooks?: LocalBuildHookConnection;
   readonly connectCommandHooks?: LocalCommandHookConnection;
   readonly loadBuildObservers?: LocalBuildObservers;
   readonly persistence: Pick<
     LocalPersistence,
     "turnAdmissions" | "lifecycleEvents" | "turnArtifacts"
-  > & Partial<Pick<LocalPersistence, "threadInputs">>;
+  > & Partial<Pick<LocalPersistence, "threadInputs" | "childResults">>;
   readonly workerId: WorkerId;
   readonly permissionProfileId: PermissionProfileId;
   readonly resolvePermissionPolicy: (productMode: ProductMode) => Promise<PermissionPolicy>;
@@ -144,6 +151,8 @@ export function createLocalNativeRuntime(
       "Native runtime requires the trusted absolute filesystem helper path",
     );
   }
+  const childResults = options.persistence.childResults;
+  const subagents = childResults ? { mode: "plan" as const, build: options.capability?.artifactCapture === "required", providerId: ProviderIdSchema.parse("openai") } : undefined;
   const approvals = createApprovalWaitPort(options.persistence.lifecycleEvents);
   const availableCapability: LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding> =
     options.capability
@@ -167,6 +176,12 @@ export function createLocalNativeRuntime(
       });
       binding.assertCurrent();
       const configuration = readConfiguration(preparedAdmission);
+      // A Cloud report can only narrow the parent turn's permissions. Its
+      // content must never activate a workspace skill or authorize a tool.
+      const report = preparedAdmission.clientRequestId.startsWith("agent-report-");
+      if (report && (configuration.mode !== "plan" || configuration.productMode !== PRODUCT_MODES.ASK_ALWAYS)) {
+        throw new Error("Cloud reports require a read-only parent turn.");
+      }
       assertLocalTurnReasoningEffort(modelSnapshot, configuration.reasoningEffort);
       const selectedProfileId = profileFor(configuration);
       const folder = "folderAnchor" in binding ? binding : undefined;
@@ -189,7 +204,13 @@ export function createLocalNativeRuntime(
             : undefined,
           createExecutionPorts(admission, bound, signal, authorization) {
             if ("folderAnchor" in bound) throw new Error("Captured execution requires a repository binding");
-            return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization);
+            return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization, childReader ? {
+              prepare: childReader.prepare,
+              execute: async (input) => {
+                if (!supervisor) throw new Error("No delegated task was scheduled for this attempt.");
+                return supervisor.delegate(input);
+              },
+            } : undefined);
           },
         } : repositoryCapability;
       let permissionPolicy: Promise<PermissionPolicy> | undefined;
@@ -225,13 +246,17 @@ export function createLocalNativeRuntime(
           binding.assertCurrent();
           return granted;
         },
-      } : undefined, preparedAdmission.run.userId, availableToolIds);
+      } : undefined, preparedAdmission.run.userId, availableToolIds, preparedAdmission.run.id);
       const filesystem = new NativeFilesystemBridge({
         helperPath,
         rootDirectory: binding.rootDirectory,
         ...(folder ? { observeExecution: folder.observeNativeExecution } : {}),
       });
       const providerRequests = new NativeProviderRequests();
+      const childReader = subagents && !folder && (configuration.mode === subagents.mode || subagents.build) &&
+        preparedAdmission.run.providerId === subagents.providerId && modelSnapshot.capabilities?.supportsTools !== false
+        ? createChildReader() : undefined;
+      let supervisor: ReturnType<typeof createSubagentSupervisor> | undefined;
       let hookTarget: LocalBuildHookTarget | null = null;
       let commandHooks: LocalCommandHookTarget | undefined;
       let manifestGitClosureUnknown = false;
@@ -320,18 +345,18 @@ export function createLocalNativeRuntime(
           return binding;
         },
         createReadExecutionService(admission, bound) {
-          return createNativeReadExecutionService({
-            attempt: {
-              workspaceId: admission.run.workspaceId,
-              threadId: admission.run.threadId,
-              runId: admission.run.id,
-              turnId: admission.turn.id,
-              runAttemptId: admission.runAttemptId,
-            },
-            binding: bound,
+          const attempt = {
+            workspaceId: admission.run.workspaceId, threadId: admission.run.threadId,
+            runId: admission.run.id, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
+          };
+          const reader = {
             readFile: filesystem.readFile.bind(filesystem),
-            readWindow: filesystem.readWindow.bind(filesystem),
             listDirectory: filesystem.listDirectory.bind(filesystem),
+          };
+          childReader?.prepare({ attempt, binding: bound, reader });
+          return createNativeReadExecutionService({
+            attempt, binding: bound, ...reader,
+            readWindow: filesystem.readWindow.bind(filesystem),
           });
         },
         async createKernelPorts(admission, bound, signal, execution) {
@@ -353,25 +378,30 @@ export function createLocalNativeRuntime(
             if ("folderAnchor" in bound) return;
             try {
               const git = await options.createGitService(bound, signal);
-              await manifests.create(await readManifest(admission, bound, git, signal));
+              const manifest = await readManifest(admission, bound, git, signal);
+              await manifests.create(manifest);
+              return manifest;
             } catch (error) {
               // A rejected Git operation does not prove physical closure.
               manifestGitClosureUnknown = true;
               throw error;
             }
           };
-          const [manifest, conversation] = await Promise.allSettled([
+          const [loaded, conversation] = await Promise.allSettled([
             loadManifest(),
             readConversation(options.persistence, admission, signal, options.media),
           ]);
-          if (manifest.status === "rejected") throw manifest.reason;
+          if (loaded.status === "rejected") throw loaded.reason;
+          const manifest = loaded.value;
           if (conversation.status === "rejected") throw conversation.reason;
           const { messages, settledCallIds } = conversation.value;
           bound.assertCurrent();
           signal.throwIfAborted();
           const user = admission.userMessage;
           const text = user.type === "user_message" ? user.content.text : undefined;
-          const context = options.skills && typeof text === "string"
+          const personal = !report && typeof text === "string" && configuration.personalSkills
+            ? personalInstructions(text, configuration.personalSkills, configuration.mode) : undefined;
+          const context = !report && options.skills && typeof text === "string"
             ? await options.skills.withCatalog(bound, signal, access =>
                 skillContext(access, text, modelSnapshot.contextWindow, configuration.mode))
             : undefined;
@@ -383,7 +413,9 @@ export function createLocalNativeRuntime(
             model: modelSnapshot,
             resolveCredential: createLocalNativeCredentialResolver(credentialReference, options.acquireRuntimeCredential),
           });
-          const gateway = {
+          const gateway: typeof protectedGateway = {
+            generateChildResultText: (...args) =>
+              providerRequests.track(() => protectedGateway.generateChildResultText(...args)),
             generateText: (request: Parameters<typeof protectedGateway.generateText>[0]) =>
               providerRequests.track(() => {
                 signal.throwIfAborted();
@@ -392,13 +424,21 @@ export function createLocalNativeRuntime(
                 return protectedGateway.generateText(request);
               }),
           };
+          if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
+            supervisor = createSubagentSupervisor({
+              admission, configuration, childReader, binding: bound, manifest, signal, results: childResults,
+              gateway, toolAuthorization, approvals,
+            });
+          }
           const provider = createLocalNativeProviderPorts({
+            childResultInference: supervisor?.childResultInference,
             admission,
             messages,
             settledCallIds,
-            skillContext: context,
+            skillContext: [personal, context].filter(Boolean).join("\n\n") || undefined,
             gateway,
             metadata: {
+              ...(report ? { featureFlags: { agenticLoopMaxToolCalls: 0 } } : {}),
               modelCapabilities: modelSnapshot.capabilities,
               ...(modelSnapshot.contextWindow !== undefined
                 ? { contextWindowTokens: modelSnapshot.contextWindow } : {}),
@@ -410,6 +450,10 @@ export function createLocalNativeRuntime(
           });
           // The provider has verified these tools against the captured backend.
           for (const id of execution ? Object.keys(execution.tools) : provider.availableToolIds) availableToolIds.add(id);
+          if (supervisor) {
+            availableToolIds.add("subagent_spawn");
+            availableToolIds.add("subagent_wait");
+          }
           let hooks: ReturnType<typeof createLocalBuildHooks> | undefined;
           if (execution && admission.run.mode === "auto_edit" && !("folderAnchor" in bound)) {
             hookTarget = await options.connectBuildHooks?.(bound) ?? null;
@@ -423,6 +467,7 @@ export function createLocalNativeRuntime(
           }
           const kernelPorts = {
             ...provider,
+            delegate: supervisor?.delegate,
             ...(hooks ? { hooks } : {}),
             ...("folderAnchor" in bound ? { folderReadScope: Object.freeze({
               kind: "folder_read_only" as const,
@@ -449,6 +494,7 @@ export function createLocalNativeRuntime(
         // The provider cancellation poll races its observer with cancellation.
         // Keep the original adapter promises until they actually settle before
         // accepting writer release, closing this binding or publishing closure.
+        if (supervisor && !(await supervisor.drain())) return false;
         await providerRequests.drain();
         await hookTarget?.drain();
         await commandHooks?.drain();
@@ -493,7 +539,12 @@ export function createLocalNativeRuntime(
           }
           return { mode: liveMode, revision };
         },
-        interrupt: executor.interrupt.bind(executor),
+        child: (turnId) => supervisor?.child(turnId),
+        async interrupt(turnId, reason) {
+          if (supervisor && turnId === preparedAdmission.turn.id) {
+            await Promise.all([supervisor.stop(reason), executor.interrupt(turnId, reason)]);
+          } else await executor.interrupt(turnId, reason);
+        },
         acceptThreadInputAttempt: executor.acceptThreadInputAttempt.bind(executor),
         supportsImageInput: resolveImageInputSupport(modelSnapshot) === true,
         resolveApproval: executor.resolveApproval,
@@ -538,6 +589,7 @@ export function createLocalNativeRuntime(
       };
   };
   return {
+    runDeviceChat: options.runDeviceChat,
     createTitleGenerator(admission, model, credentialReference) {
       return createLocalNativeThreadTitleGenerator({
         admission, model, credentialReference, acquireRuntimeCredential: options.acquireRuntimeCredential,
@@ -550,6 +602,10 @@ export function createLocalNativeRuntime(
       return requireLocalNativeCredentialReference(reference, providerId);
     },
     async reconcileLostTurn(admission) {
+      if (admission.run.workerId === workerId && admission.run.mode === "plan" &&
+          isDeviceChat(admission.run.harnessSelection?.selection)) {
+        return recoverDeviceChat(admission, options.persistence.lifecycleEvents);
+      }
       const folder = admission.run.executionCapability === "folder_read_only";
       if (folder) {
         const admissions = options.persistence.turnAdmissions;
@@ -562,7 +618,7 @@ export function createLocalNativeRuntime(
       return reconcileLocalNativePlanTurn({
         admission,
         ...(folder ? { verifiedFolderAdmission: true as const } : {}),
-        lifecycleEvents: options.persistence.lifecycleEvents,
+        lifecycleEvents: childResults?.lifecycleForRecovery(admission.turn.id) ?? options.persistence.lifecycleEvents,
         workerId,
         permissionProfileId,
         producerId: workerId,
@@ -571,6 +627,7 @@ export function createLocalNativeRuntime(
     },
     folderPlanAvailable: true,
     configurationOptions: {
+      ...(subagents ? { subagents } : {}),
       modes: availableCapability.artifactCapture === "required" ? ["plan", "build"] : ["plan"],
       productModes: Object.values(PRODUCT_MODES),
       productModesByMode: {

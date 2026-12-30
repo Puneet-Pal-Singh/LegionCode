@@ -1,4 +1,6 @@
-import { useId } from "react";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../actionStyles.js";
+import { EnvironmentDialog } from "./EnvironmentDialog.js";
+import { useId, useState } from "react";
 import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import { WorkspaceBranchField } from "./WorkspaceBranchField.js";
 import { WorkspaceDialogFrame } from "./WorkspaceDialogFrame.js";
@@ -23,6 +25,7 @@ export function HostedWorkspaceConfigurationForm({ editor, onClose }: {
   editor: ReturnType<typeof useHostedWorkspaceConfiguration>;
   onClose: () => void;
 }) {
+  const [discarding, setDiscarding] = useState(false);
   const titleId = useId();
   const nameId = useId();
   const visible = editor.configuration !== null;
@@ -33,11 +36,16 @@ export function HostedWorkspaceConfigurationForm({ editor, onClose }: {
     if (editor.status === "saving") return;
     const changed = editor.configuration && (editor.name !== editor.configuration.name ||
       editor.branch !== editor.configuration.selectedBranch);
-    if (!changed || window.confirm("Discard unsaved project changes?")) onClose();
+    if (changed) setDiscarding(true);
+    else onClose();
   };
   return (
     <WorkspaceDialogFrame labelledBy={titleId} onClose={close} closeDisabled={editor.status === "saving"} closeLabel="Close project settings">
-      <section className="flex min-h-0 flex-col overflow-y-auto px-5 py-6 sm:px-7">
+      {discarding && <EnvironmentDialog title="Discard project changes?" danger action="Discard changes" width={420}
+        close={() => setDiscarding(false)} save={onClose}>
+        The project name and starting branch will return to their saved values.
+      </EnvironmentDialog>}
+      <section className="flex min-h-0 flex-col overflow-y-auto p-5 sm:p-6">
         <div className="shrink-0 pr-10">
           <h1 id={titleId} className="text-2xl font-medium tracking-tight sm:text-[28px] sm:leading-[34px]">Project settings</h1>
           <p className="mt-2 text-sm lc-dialog-muted">Name and starting branch for future tasks.</p>
@@ -67,9 +75,9 @@ export function HostedWorkspaceConfigurationForm({ editor, onClose }: {
                 Use repository default ({defaultBranch})
               </button>}
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--lc-color-border-subtle)] pt-4">
-              <button type="button" onClick={close} disabled={editor.status === "saving"} className="lc-dialog-button px-3 py-2 text-sm">{editor.notice ? "Done" : "Cancel"}</button>
+              <button type="button" onClick={close} disabled={editor.status === "saving"} className={SECONDARY_BUTTON}>{editor.notice ? "Done" : "Cancel"}</button>
               <button type="submit" disabled={!editor.canSave}
-                className="lc-dialog-primary flex min-h-11 items-center justify-center gap-2 px-5 text-sm font-semibold disabled:cursor-not-allowed">
+                className={PRIMARY_BUTTON}>
                 {editor.status === "saving" ? "Saving…" : "Save changes"}
               </button>
             </div>

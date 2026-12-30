@@ -1,0 +1,65 @@
+import { runPrivateWorkerProcess, workerToolsAvailable } from "@legioncode/execution-engine/runtime/desktop/PrivateWorkerProcess";
+import { resolveTrustedMacGitExecutable } from "./local-mac-git-execution.js";
+import { initializeWorkerGit, parseWorkerCommand } from "./local-worker-git.js";
+import type { openWorkerStorage } from "./local-worker-storage.js";
+
+type Storage = Awaited<ReturnType<typeof openWorkerStorage>>;
+type Repository = Awaited<ReturnType<Storage["prepareRepository"]>>;
+type Permits = Parameters<Repository["verify"]>[0];
+
+export async function openWorkerShell(storage: Storage, assertCurrent: () => Promise<void>, signal: AbortSignal) {
+  if (process.platform !== "darwin") return;
+  let git: string;
+  try { git = resolveTrustedMacGitExecutable(); }
+  catch { return; }
+  if (!workerToolsAvailable(git)) return;
+
+  const root = storage.pin.path;
+  const repository = await storage.prepareRepository();
+  const files = new Set(repository.paths);
+  const unavailable = () => new Error("Private worker command unavailable");
+
+  function session<T>(active: AbortSignal, operation: (
+    run: (request: ReturnType<typeof parseWorkerCommand>) => ReturnType<typeof runPrivateWorkerProcess>,
+    scratch: string,
+  ) => Promise<T>) {
+    return repository.withScratch(async scratch => {
+      async function verify() {
+        active.throwIfAborted();
+        await scratch.assertCurrent();
+        await repository.directory.assertCurrent();
+        await assertCurrent();
+        active.throwIfAborted();
+      }
+      return operation(async request => {
+        await verify();
+        const result = await runPrivateWorkerProcess({
+          ...request, git, root, scratch: scratch.path, signal: active,
+          rootFd: storage.pin.rootDirectory.fd, scratchFd: scratch.fd, gitFd: repository.directory.fd,
+        });
+        await verify();
+        return result;
+      }, scratch.path);
+    });
+  }
+
+  await session(signal, async (run, template) => {
+    const probe = await run({ kind: "bash", command: "printf ready" });
+    if (probe.exitCode || probe.stdout !== "ready") throw unavailable();
+    await initializeWorkerGit(root, template, repository.paths, args => run({ kind: "git", args }));
+  });
+
+  return async (command: string, active: AbortSignal, permits: Permits) => {
+    try {
+      const request = parseWorkerCommand(command, files);
+      await repository.verify(permits, active);
+      const result = await session(active, run => run(request));
+      await assertCurrent();
+      active.throwIfAborted();
+      return JSON.stringify(result);
+    } catch {
+      active.throwIfAborted();
+      throw unavailable();
+    }
+  };
+}

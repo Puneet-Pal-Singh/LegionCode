@@ -56,15 +56,15 @@ export function useDesktopRepositoryPicker({ active, account, canOpen, settings,
     }
   }, [active, canOpen, linked, intent, owner, settings, setSettings]);
 
-  const manageGitHubAccess = async () => {
+  const restoreGitHubAccess = async () => {
     if (!active || !owner || intent?.phase !== "picker" || intent.owner !== owner) return;
     const pending: Intent = { owner, phase: "manage" };
     setIntent(pending);
-    const next = await account.perform("reauthorize");
+    const next = await account.perform("restore");
     setIntent(current => current !== pending ? current :
       ownerOf(next) === owner && githubLinked(next) ? { owner, phase: "picker" } : null);
   };
 
   const pickerOpen = active && linked && intent?.phase === "picker" && intent.owner === owner;
-  return { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings };
+  return { pickerOpen, openPicker, closePicker, restoreGitHubAccess, closeSettings };
 }

@@ -116,7 +116,8 @@ interface RuntimeSessionStore {
   deleteExecutionSession: (
     sessionId: string,
     expectedLease: SandboxExecutionLease,
-  ) => Promise<void>;
+    requireRetirement?: boolean,
+  ) => Promise<void | true>;
 }
 
 function generateSessionId(): string {
@@ -1206,9 +1207,11 @@ export async function handleExecuteTask(
         409,
       );
     }
-    if (marked) {
+    if (marked || validation.data.action === "bash.execute") {
       const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
       if (denied !== null) return denied;
+    }
+    if (marked) {
       // The physical owner validates Ready on the original lease before dispatch.
       // The HTTP route cannot qualify the sandbox or use the generic port instead.
       if (borrowedLease || auth.session.cleanupInProgress || auth.session.lease.owner !== sessionId ||
@@ -1403,7 +1406,13 @@ export async function handleDeleteSession(
       );
     }
 
-    await sessionStore.deleteExecutionSession(sessionId, auth.session.lease);
+    const confirm = request.headers.get("X-Confirm-Native-Retirement") === "1";
+    const retired = await sessionStore.deleteExecutionSession(sessionId, auth.session.lease, confirm);
+    if (confirm) {
+      if (retired !== true) throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
+      const { leaseId, sandboxId, generation, executionDomainDigest } = auth.session.lease;
+      return jsonResponse({ sessionId, leaseId, sandboxId, generation, executionDomainDigest, retired: true }, 200);
+    }
     console.log(
       `[api/delete-session] Session deleted: ${sessionId.substring(0, 8)}...`,
     );
