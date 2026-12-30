@@ -1,3 +1,5 @@
+import type { LocalPersistence } from "@repo/event-store/local";
+import { WorkerInbox } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
 import { z } from "zod";
 import { ItemIdSchema, ToolCallItemContentSchema, type TurnAdmission } from "@repo/platform-protocol";
 import { isLocalChildTool } from "@legioncode/execution-engine/runtime/desktop/LocalChildTools";
@@ -9,6 +11,7 @@ import type { createChildPolicy } from "./local-subagent-policy.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
 
+type Delivery = LocalPersistence["childResults"]["workerDeliveryForNested"];
 type Policy = ReturnType<typeof createChildPolicy>;
 export type NestedCheckout = { checkout: WorkerCheckout; permits: Policy["permits"]; editor?: WorkerEditor };
 const windowSchema = z.object({
@@ -23,12 +26,15 @@ export function localNestedWorkspace(input: {
   editor?: WorkerEditor;
   policy: Policy;
   child: TurnAdmission;
+  owner: Parameters<Delivery>[0]["owner"];
+  deliver: Delivery;
+  ownerActive: () => boolean;
   binding: LocalWorkspaceExecutionBinding;
   lifetime: AbortSignal;
   checkouts: Set<WorkerCheckout>;
   active: Map<string, NestedCheckout>;
   commands: ReturnType<typeof createChildCommands>;
-}): CloudChildWorkspace {
+}): CloudChildWorkspace & { localInbox: CloudChildWorkspace["mailbox"]["inbox"] } {
   const { tools, editor, policy, binding, lifetime, active, checkouts } = input;
   const { run, turn, runAttemptId } = input.child;
   const attempt = { userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
@@ -39,7 +45,24 @@ export function localNestedWorkspace(input: {
   return {
     tools,
     ...input.commands,
+    localInbox(workerId, childTurnId, signal, record) {
+      const recipient = { workerId, childTurnId };
+      return new WorkerInbox(async command => {
+        // Registration outlives cancellation until closeInbox settles the journal.
+        if (registration?.id !== workerId || registration.turn !== childTurnId)
+          throw new Error("Inactive nested registration");
+        if (command.type !== "closeInbox") {
+          lifetime.throwIfAborted();
+          signal.throwIfAborted();
+          registration.controller.signal.throwIfAborted();
+          if (!input.ownerActive()) throw new Error("Inactive nested owner");
+        }
+        return input.deliver({ owner: input.owner, ...recipient }, command);
+      }, recipient, signal, record);
+    },
     register(id, turn, controller, enqueue, nested) {
+      if (!nested || nested.parent !== input.owner.worker?.id || input.owner.child.turnId !== attempt.turnId ||
+          turn !== id + "_1" || !input.ownerActive()) throw new Error("Invalid nested registration");
       if (registration || lease || active.has(id)) throw new Error("Duplicate nested worker");
       const unregister = input.commands.register(id, turn, controller, enqueue, nested);
       registration = { id, turn, controller };

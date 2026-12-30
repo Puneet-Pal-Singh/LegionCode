@@ -1,0 +1,63 @@
+import type { LocalChildChannel } from "@legioncode/execution-engine/runtime/engine/KernelAgenticProvider";
+import type { LocalPersistence } from "@repo/event-store/local";
+import type { ObservedDelegation, ToolCallId } from "@repo/platform-protocol";
+
+type Id = ObservedDelegation["delegationId"];
+type Store = ReturnType<LocalPersistence["childResults"]["workerInbox"]>;
+
+export function localInbox(store: Store, current: () => void) {
+  // A live count wakes the provider. Only SQLite holds pending bodies and
+  // selects which entries cross the dispatch fence.
+  let pending = 0;
+  let stopped = false;
+  let notify: LocalChildChannel["inbox"]["applied"] | undefined;
+  const enqueue = (...args: Parameters<Store["enqueue"]>) => {
+    if (stopped) return false;
+    current();
+    const result = store.enqueue(...args);
+    if (result === "queued") pending++;
+    return result !== "rejected";
+  };
+  return {
+    get length() { return pending; },
+    parent(id: ToolCallId, text: string, applied: LocalChildChannel["inbox"]["applied"]) {
+      if (!enqueue({ kind: "parent", id, text })) return false;
+      notify = applied;
+      return true;
+    },
+    receive(sender: Id, id: string, text: string, sibling?: Parameters<Store["enqueue"]>[1]) {
+      return enqueue({ kind: "peer", sender, id, text }, sibling);
+    },
+    report(id: ToolCallId, sender: Id, text: string) {
+      if (!enqueue({ kind: "report", sender, id, text })) throw new Error("Nested report unavailable");
+    },
+    snapshot() {
+      current();
+      const batch = store.snapshot();
+      if (stopped || !pending || batch.entries.length !== pending) throw new Error("Worker inbox changed");
+      return {
+        entries: batch.entries,
+        dispatch() {
+          current();
+          batch.dispatch();
+        },
+        accept() {
+          current();
+          batch.accept();
+          pending -= batch.entries.length;
+        },
+      };
+    },
+    async applied(count: number) {
+      if (!notify) throw new Error("Missing worker observer");
+      await notify(count);
+    },
+    cancel() {
+      if (stopped) return;
+      stopped = true;
+      store.cancel();
+      pending = 0;
+      notify = undefined;
+    },
+  };
+}

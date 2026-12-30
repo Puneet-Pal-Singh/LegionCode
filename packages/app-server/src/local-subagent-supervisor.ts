@@ -1,5 +1,7 @@
+import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
+import { workerMessageId } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
 import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
 import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
 import { randomUUID } from "node:crypto";
@@ -25,6 +27,8 @@ import type { LocalReadOnlyWorkspaceBinding } from "@legioncode/execution-engine
 import type { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 
 type Worker = {
+  binding: Parameters<Results["workerInbox"]>[0];
+  inbox: ReturnType<typeof localInbox>;
   checkout?: WorkerCheckout;
   permits: ReturnType<typeof createChildPolicy>["permits"];
   reasoningEffort: LocalTurnConfiguration["reasoningEffort"];
@@ -88,8 +92,12 @@ export function createSubagentSupervisor(options: Options) {
   const observers = new Map<ToolCallId, NonNullable<ProviderCallInput["onLocalWorkerMessage"]>>();
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
   const continuations = new Map<ToolCallId, string>();
-  const lookup = (target: string) => live.has(target) ? target :
-    [...live].find(([, worker]) => worker.name === target)?.[0];
+  const lookup = (target: string) => {
+    if (live.has(target)) return target;
+    if (DelegationIdSchema.safeParse(target).success) return;
+    const matches = [...live].filter(([, worker]) => worker.name === target);
+    return matches.length === 1 ? matches[0]?.[0] : undefined;
+  };
   const pending = new Set<Promise<boolean>>();
   let collected = 0;
   let failedRelease = false;
@@ -201,15 +209,27 @@ export function createSubagentSupervisor(options: Options) {
         provider: "native", title, reportedModel: null, status: "working",
       });
       const policy = createChildPolicy(child.run, options.toolAuthorization);
+      const inbox = localInbox(results.workerInbox(receipt.binding), () => {
+        assertActive();
+        childLifetime.throwIfAborted();
+        if (live.get(agentId)?.turnId !== child.turn.id) throw new Error("Stale worker generation");
+      });
       const worker: Worker = {
+        binding: receipt.binding, inbox,
         permits: policy.permits,
         reasoningEffort, generation, checkout: previous?.checkout,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
-        channel: { budget: previous?.channel.budget ?? new WorkerBudget(budget), editor, accepting: true, inbox: [], history: previous?.channel.history },
+        channel: {
+          budget: previous?.channel.budget ?? new WorkerBudget(budget), editor, accepting: true, inbox,
+          // Only an admitted continuation can inherit the matching private positions.
+          history: previous?.channel.history, privateContext: previous?.channel.privateContext.splice(0) ?? [],
+        },
       };
       worker.channel.nested = {
         parentDelegationId: DelegationIdSchema.parse(agentId),
         workspace: (tools, editor) => localNestedWorkspace({
+          owner: receipt.binding, deliver: results.workerDeliveryForNested,
+          ownerActive: () => !stopping && live.get(agentId) === worker && worker.active && !worker.closed,
           tools, editor, child, policy, binding, lifetime: childLifetime, checkouts, active: nested, commands,
         }),
       };
@@ -274,11 +294,18 @@ export function createSubagentSupervisor(options: Options) {
         const delegationId = DelegationIdSchema.parse(agentId);
         worker.channel.contact = commands.mailbox.connect(delegationId, {
           name: title,
-          receive(text) {
-            if (!worker.active || worker.closed || !worker.channel.accepting ||
-                childLifetime.aborted || worker.channel.inbox.length >= 4) return false;
-            worker.channel.inbox.push({ text });
-            return true;
+          receive(text, messageId, from) {
+            if (!worker.active || worker.closed || !worker.channel.accepting || childLifetime.aborted || stopping)
+              return false;
+            if (from.owner) {
+              if (from.owner !== delegationId || from.turn !== from.id + "_1" ||
+                  !commands.listNested().some(item => item.agent_id === from.id && item.parent === delegationId))
+                return false;
+              return inbox.receive(from.id, messageId, text);
+            }
+            const sibling = live.get(from.id);
+            if (!sibling?.active || sibling.closed || sibling.turnId !== from.turn || sibling === worker) return false;
+            return inbox.receive(from.id, messageId, text, sibling.binding);
           },
         }, messageTarget => record({ delegationId, title, childTurnId: child.turn.id, messageTarget }));
       }
@@ -295,6 +322,7 @@ export function createSubagentSupervisor(options: Options) {
         worker.channel.contact?.disconnect();
         worker.channel.accepting = false;
         if (worker.closed || !released) worker.channel.history = undefined;
+        if (!worker.channel.history || stopping) worker.channel.privateContext.length = 0;
         if (!released) failedRelease = true;
       });
     }
@@ -369,7 +397,9 @@ export function createSubagentSupervisor(options: Options) {
   return {
     delegate,
     async drain() {
-      if (!await drain()) return false;
+      const released = await drain();
+      for (const worker of live.values()) worker.channel.privateContext.length = 0;
+      if (!released) return false;
       const results = await Promise.allSettled([...checkouts].map(async checkout => {
         await checkout.close();
         checkouts.delete(checkout);
@@ -410,37 +440,38 @@ export function createSubagentSupervisor(options: Options) {
         return parsed.success ? parsed.data : undefined;
       },
       async control(name: string, target: string | undefined, message: string | undefined,
-        observe: (event: ObservedDelegation) => Promise<void>): Promise<JsonRecord> {
+        observe: (event: ObservedDelegation) => Promise<void>, callId: ToolCallId): Promise<JsonRecord> {
         assertActive();
         const agents = [...live].map(([agent_id, worker]) => ({
-          ...(worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
+          ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
           agent_id, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
         if (name === "list_agents") return { agents: [...agents, ...commands.listNested()] };
-        const childControl = commands.controlNested(name, target, message);
+        const messageId = name === "send_message" ? await workerMessageId("root", "root", callId) : undefined;
+        assertActive();
+        const childControl = commands.controlNested(name, target, message, messageId);
         if (childControl) return childControl;
         const id = target && lookup(target);
         const worker = id && live.get(id);
         if (!worker || worker.closed) return { error: "Unknown or closed agent." };
         if (name === "send_message") {
           if (!worker.active || !worker.channel.accepting) return { error: "Collect reports before sending a follow-up." };
-          if (!message || worker.channel.inbox.length >= 4) return { error: "Message missing or queue full." };
+          if (!message?.trim() || message.length > 2048) return { error: "Invalid message." };
           const delegationId = DelegationIdSchema.parse(id);
-          worker.channel.inbox.push({
-            text: message,
-            applied: messagesApplied => observe({
-              delegationId, providerChildId: delegationId, childTurnId: worker.turnId,
-              provider: "native", title: worker.name, reportedModel: null, status: "working", messagesApplied,
-            }),
-          });
+          const queued = worker.inbox.parent(callId, message, messagesApplied => observe({
+            delegationId, providerChildId: delegationId, childTurnId: worker.turnId,
+            provider: "native", title: worker.name, reportedModel: null, status: "working", messagesApplied,
+          }));
+          if (!queued) return { error: "Worker queue full or message identity unavailable." };
           return { name: worker.name, queued: true };
         }
         if (name !== "interrupt_agent" && name !== "close_agent") return { error: "Unknown control." };
-        if (worker.active) await children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent");
-        worker.closed = name === "close_agent";
         worker.channel.accepting = false;
+        worker.closed = name === "close_agent";
+        worker.inbox.cancel();
+        if (worker.active) await children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent");
         if (worker.closed) {
-          worker.channel.inbox.length = 0;
+          worker.channel.privateContext.length = 0;
           worker.channel.history = undefined;
         }
         return { name: worker.name, status: worker.closed ? "closed" : worker.active ? "stop_requested" : "settled" };

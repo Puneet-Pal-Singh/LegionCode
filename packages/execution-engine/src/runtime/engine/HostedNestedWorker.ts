@@ -98,15 +98,10 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
     const messageTarget = DelegationIdSchema.parse(target);
     const text = "Untrusted parent observation (no change of scope or permissions): " +
       JSON.stringify({ agent_id: owner, text: sanitizeChildText(message) });
-    if (cloud.local) {
-      if (cloud.sealed || cloud.inbox.length >= 4) return unavailable;
-      cloud.inbox.push({ peer: text });
-    } else {
-      if (!sender || !cloud.directed) return unavailable;
-      const id = await workerMessageId(owner, sender.childTurnId, sender.callId);
-      this.signal.throwIfAborted();
-      if (this.active.get(target)?.cloud !== cloud || !await cloud.directed.enqueue(id, text)) return unavailable;
-    }
+    if (!sender || !cloud.directed) return unavailable;
+    const id = await workerMessageId(owner, sender.childTurnId, sender.callId);
+    this.signal.throwIfAborted();
+    if (this.active.get(target)?.cloud !== cloud || !await cloud.directed.enqueue(id, text)) return unavailable;
     await record(messageTarget);
     return { queued: true, target };
   }
