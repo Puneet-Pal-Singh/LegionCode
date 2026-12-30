@@ -7,7 +7,8 @@ type Storage = Awaited<ReturnType<typeof openWorkerStorage>>;
 type Repository = Awaited<ReturnType<Storage["prepareRepository"]>>;
 type Permits = Parameters<Repository["verify"]>[0];
 
-export async function openWorkerShell(storage: Storage, assertCurrent: () => Promise<void>, signal: AbortSignal) {
+export async function openWorkerShell(storage: Storage, assertCurrent: () => Promise<void>,
+    signal: AbortSignal, policy: Permits) {
   if (process.platform !== "darwin") return;
   let git: string;
   try { git = resolveTrustedMacGitExecutable(); }
@@ -46,6 +47,9 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
   await session(signal, async (run, template) => {
     const probe = await run({ kind: "bash", command: "printf ready" });
     if (probe.exitCode || probe.stdout !== "ready") throw unavailable();
+    // History is a second copy of the capture. Recheck the whole manifest
+    // before staging, including paths whose grants changed during capture.
+    await repository.verify(policy, signal);
     await initializeWorkerGit(root, template, repository.paths, args => run({ kind: "git", args }));
   });
 
@@ -54,6 +58,7 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
       const request = parseWorkerCommand(command, files);
       await repository.verify(permits, active);
       const result = await session(active, run => run(request));
+      await repository.verify(permits, active);
       await assertCurrent();
       active.throwIfAborted();
       return JSON.stringify(result);

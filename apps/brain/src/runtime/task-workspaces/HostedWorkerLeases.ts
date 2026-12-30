@@ -29,6 +29,8 @@ export async function workerCheckoutAttempt(parent: TaskCheckout, delegationId: 
 
 function sameCheckout(current: TaskCheckout, issued: TaskCheckout) {
   return current.status === "active" && current.checkoutId === issued.checkoutId &&
+    current.workspaceId === issued.workspaceId && current.threadId === issued.threadId && current.turnId === issued.turnId &&
+    current.gitDir === issued.gitDir && current.indexFile === issued.indexFile &&
     current.runAttemptId === issued.runAttemptId && current.snapshotId === issued.snapshotId &&
     current.startTreeId === issued.startTreeId && current.filesystemRoot === issued.filesystemRoot &&
     current.secureSessionId === issued.secureSessionId && current.workingBranch === issued.workingBranch;
@@ -94,7 +96,9 @@ export class HostedWorkerLeases {
       throw new Error("WORKER_CHECKOUT_DRAIN_UNCONFIRMED");
   }
 
-  private async provision(delegation: string, lifetime: AbortSignal, ownership: { uncertain: boolean }): Promise<HostedWorkerLease> {
+  private async provision(delegation: string, signal: AbortSignal, ownership: { uncertain: boolean }): Promise<HostedWorkerLease> {
+    const expired = new AbortController();
+    const lifetime = AbortSignal.any([signal, expired.signal]);
     const { payload, parent, orchestrator } = this;
     const { userId, sessionId, runId, correlationId } = payload;
     const signed = this.authority === "signed";
@@ -116,7 +120,8 @@ export class HostedWorkerLeases {
     if (signed !== Boolean(original.nativeSandboxBinding) || signed !== Boolean(original.lease.executionDomainDigest) ||
         original.sessionId !== source.secureSessionId || original.lease.leaseId !== source.leaseId ||
         original.lease.sandboxId !== source.sandboxId || original.lease.generation !== source.generation ||
-        typeof leaseExpiry !== "number" || leaseExpiry <= Date.now() || original.expiresAt <= Date.now()) throw new Error("WORKER_PARENT_UNAVAILABLE");
+        typeof leaseExpiry !== "number" || !Number.isFinite(leaseExpiry) || !Number.isFinite(original.expiresAt) ||
+        leaseExpiry <= Date.now() || original.expiresAt <= Date.now()) throw new Error("WORKER_PARENT_UNAVAILABLE");
     const parentObject = original.nativeSandboxBinding?.sandboxObjectId;
     let intent: ReturnType<typeof nativeCheckoutBootstrapIntent> | undefined;
     ownership.uncertain = true;
@@ -151,12 +156,14 @@ export class HostedWorkerLeases {
           },
         });
     const { checkout, executionSession, workspaceScope } = issued;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let ready = false;
     let active = false;
     let service: ExecutionService | undefined;
     const stop = new AbortController();
     let closing: Promise<void> | undefined;
     const retire = async () => {
+      clearTimeout(timer);
       lifetime.removeEventListener("abort", onAbort);
       stop.abort();
       const release = async () => {
@@ -194,6 +201,8 @@ export class HostedWorkerLeases {
       check();
       if (issued.authorizedCommitId !== parent.authorizedCommitId || checkout.snapshotId !== source.snapshotId ||
           checkout.startTreeId !== source.startTreeId || checkout.runAttemptId !== runAttemptId ||
+          workspaceScope.root !== checkout.filesystemRoot || workspaceScope.runAttemptId !== runAttemptId ||
+          checkout.workspaceId !== source.workspaceId || checkout.threadId !== source.threadId || checkout.turnId !== source.turnId ||
           workspaceScope.root === source.filesystemRoot || checkout.workingBranch === source.workingBranch)
         throw new Error("WORKER_BASE_MISMATCH");
       const handle = signed
@@ -210,6 +219,26 @@ export class HostedWorkerLeases {
           handle.lease.generation !== checkout.generation || handle.expiresAt <= Date.now() || leaseExpiry <= Date.now() ||
           !matches(await orchestrator.resolveActiveCheckout(parent.workspaceScope, correlationId), source))
         throw new Error("WORKER_ORIGINAL_MISMATCH");
+      // Bound even an uncollected worker to the earliest original grant.
+      // Timers can run late, so check both durable bindings at dispatch too.
+      const deadline = Math.min(original.expiresAt, leaseExpiry, handle.expiresAt, handle.lease.expiresAt);
+      if (!Number.isFinite(deadline) || deadline <= Date.now()) throw new Error("WORKER_LEASE_EXPIRED");
+      timer = setTimeout(() => expired.abort(), Math.min(deadline - Date.now(), 2_147_483_647));
+      const assertLease = async () => {
+        check();
+        try {
+          const [owner, worker] = await Promise.all([
+            orchestrator.resolveActiveCheckout(parent.workspaceScope, correlationId),
+            orchestrator.resolveActiveCheckout(workspaceScope, correlationId),
+          ]);
+          if (!matches(owner, source) || !matches(worker, checkout) || deadline <= Date.now())
+            throw new Error("WORKER_LEASE_MISMATCH");
+        } catch (error) {
+          expired.abort();
+          throw error;
+        }
+        check();
+      };
       check();
       service = new ExecutionService(this.env, sessionId, runId, signed ? undefined : userId, workspaceScope, executionSession);
       if (!signed) {
@@ -220,15 +249,15 @@ export class HostedWorkerLeases {
         const bootstrapper = WorkspaceBootstrapService.fromEnv(this.env, sessionId, runId, userId,
           workspaceScope, service, { authorizedCommitId: parent.authorizedCommitId, workingBranch: checkout.workingBranch }, lifetime);
         const result = await bootstrapper.bootstrap({ runId, repositoryContext, mode: "read_only" });
-        if (result.status !== "ready" || !result.clonedDuringBootstrap ||
-            handle.lease.expiresAt <= Date.now() || handle.expiresAt <= Date.now() ||
-            leaseExpiry <= Date.now() || !matches(await orchestrator.resolveActiveCheckout(parent.workspaceScope, correlationId), source))
+        if (result.status !== "ready" || !result.clonedDuringBootstrap)
           throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
-        check();
       }
-      ready = true;
+      await assertLease();
       const executor = hostedWorkerExecutor(service, parent.workspaceScope, workspaceScope,
-        AbortSignal.any([lifetime, stop.signal]), payload.input.mode === "build" && payload.input.agentType === "coding");
+        AbortSignal.any([lifetime, stop.signal]), payload.input.mode === "build" && payload.input.agentType === "coding",
+        assertLease);
+      check();
+      ready = true;
       lifetime.addEventListener("abort", onAbort, { once: true });
       return Object.freeze({ executor, close });
     } catch (error) {
