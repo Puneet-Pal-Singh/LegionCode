@@ -93,7 +93,7 @@ async function completedAnswer(
 export async function localContinuation(
   store: LocalPersistence, current: TurnAdmission, selection: HarnessSelection, signal: AbortSignal,
 ) {
-  if (selection.harness !== "codex" || current.userMessage.type !== "user_message" ||
+  if (!["codex", "claude", "opencode"].includes(selection.harness) || current.userMessage.type !== "user_message" ||
       current.userMessage.content.reviewTargets || current.userMessage.content.reviewSource) return;
   let parent = current.turn.parentTurnId;
   for (let depth = 0; parent && depth < maxTurns; depth++) {
@@ -108,6 +108,7 @@ export async function localContinuation(
     const writer = await verifiedWriter(store, prior, current, selection);
     if (!writer) return;
     if (writer.harness !== selection.harness) continue;
+    if (writer.modelId !== selection.modelId && selection.harness !== "codex") return;
     // Dynamic tools are frozen into the original thread. Never revive a review grant.
     if (prior.userMessage.content.reviewTargets) return;
     const completed = await completedAnswer(store, prior, writer, signal);

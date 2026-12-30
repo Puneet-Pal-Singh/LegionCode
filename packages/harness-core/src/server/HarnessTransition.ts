@@ -14,14 +14,15 @@ export function assertCompatibleResume(
   const next = command.selection;
   const session = command.resumeSession;
   const binding = compareHarnessBinding(prior, next);
-  const localCodex = command.selection.harness === "codex" && next.policyId === "perm_localagentedit";
+  const localCodex = next.harness === "codex" && next.policyId === "perm_localagentedit";
+  const localReview = (next.harness === "claude" || next.harness === "opencode") && next.policyId === "perm_localagentreview";
   if (
     command.mode !== "start" || !session ||
     session.runAttemptId !== prior.runAttemptId ||
     session.instanceId !== prior.instanceId ||
     session.processGeneration === generation ||
     next.runAttemptId === prior.runAttemptId || next.turnId === prior.turnId ||
-    (localCodex ? next.selectionRevision < prior.selectionRevision : next.selectionRevision !== prior.selectionRevision) ||
+    (localCodex || localReview ? next.selectionRevision < prior.selectionRevision : next.selectionRevision !== prior.selectionRevision) ||
     next.userId !== prior.userId || next.workspaceId !== prior.workspaceId ||
     next.workspaceGrantId !== prior.workspaceGrantId || next.threadId !== prior.threadId ||
     next.environmentId !== prior.environmentId ||

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { localContinuation } from "./LocalHarnessContext.js";
+import { restoreClaudeTranscript } from "./LocalClaudeContinuation.js";
 import { attemptDirectory, restoreCodexRollout } from "./LocalCodexContinuation.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
@@ -257,6 +258,7 @@ export class LocalHarnessComposition {
       this.registerInstance(binding.scope, new OpenCodeV2Driver({
         executable: options.executable,
         protocolVersion: options.protocolVersion,
+        continuation: options.continuation,
         acquireSelectedApiKey: options.acquireSelectedApiKey.bind(options),
         resolvePolicy: options.resolvePolicy.bind(options),
         assertEffectivePolicy: options.assertEffectivePolicy.bind(options),
@@ -579,7 +581,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
         const billingSource = reference ? "api_key" : "external";
         const writable = harness === "codex";
         const permissionProfileId = PermissionProfileIdSchema.parse(writable ? "perm_localagentedit" : "perm_localagentreview");
-        const policyRevision = writable ? "local-codex-rollout-v2" : "local-single-process-v1";
+        const policyRevision = writable ? "local-codex-rollout-v2" : "local-review-session-v2";
         const scope: HarnessInstanceScope = {
           userId, workspaceId, environmentId, instanceId, connectionId, harness, transport,
           runtimeVersion, protocolVersion, authOwnerGeneration: reference ? reference.ownerGeneration : publicZenGeneration,
@@ -641,12 +643,17 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
             await mkdir(journalDirectory, { mode: 0o700 });
             const env = await environment(instanceDirectory);
             if (command.resumeSession) {
-              if (harness !== "codex") throw new Error("Unsupported native continuation");
-              await restoreCodexRollout(storage, instanceDirectory, command.resumeSession);
+              if (harness === "codex")
+                await restoreCodexRollout(storage, instanceDirectory, command.resumeSession, grant.path, command.selection.runtimeVersion);
+              else if (harness === "claude")
+                await restoreClaudeTranscript(storage, instanceDirectory, command.resumeSession, grant.path);
+              else if (harness !== "opencode" || !options.openCodeOptions?.continuation)
+                throw new Error("Unsupported native continuation");
             }
             await agent.assertCurrent();
             boundary = await createLocalSingleProcessHost({
               harness, workspaceRoot: grant.path, instanceDirectory, journalDirectory,
+              ...(harness === "claude" && command.resumeSession ? { claudeResumeId: command.resumeSession.externalSessionId } : {}),
               writable, executable: binary.path, publicZen: connectionId === publicZenConnection,
             });
             return { ...env, instanceDirectory, journalDirectory, launchPolicy: boundary.launchPolicy };

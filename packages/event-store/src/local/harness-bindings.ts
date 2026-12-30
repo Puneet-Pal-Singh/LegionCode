@@ -1326,7 +1326,7 @@ export async function validateHarnessOpeningCommand(input:ReserveHarnessOpeningI
   assertHarnessOpeningSelection(selection,intent);
   const resume = command.resumeSession;
   if(command.mode!=="start" || (resume && (
-      intent.executionLease.kind !== "local" || command.selection.harness !== "codex" ||
+      intent.executionLease.kind !== "local" || !["codex", "claude", "opencode"].includes(command.selection.harness) ||
       resume.instanceId !== command.selection.instanceId || resume.runAttemptId === command.selection.runAttemptId ||
       resume.processGeneration === intent.processGeneration)) ||
     createStableEventFingerprint(command.selection)!==createStableEventFingerprint(JSON.parse(selection.selectionJson)) ||
