@@ -43,10 +43,11 @@ async function nativeModels(binary: Binary, discover: DiscoverFreeModels) {
   }
 }
 
-export async function publicZenModels(binary: Binary, discover: DiscoverFreeModels): Promise<HarnessModelsResponse["models"]> {
+export async function publicZenModels(binary: Binary, discover: DiscoverFreeModels, signal?: AbortSignal): Promise<HarnessModelsResponse["models"]> {
   const native = await nativeModels(binary, discover);
   const response = await fetch("https://opencode.ai/zen/v1/models", {
-    credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000),
+    credentials: "omit", redirect: "error", cache: "no-store",
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
   });
   if (!response.ok || !response.body) throw new Error("Zen prices unavailable");
   const chunks: Uint8Array[] = [];

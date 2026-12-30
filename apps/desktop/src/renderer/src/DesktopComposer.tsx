@@ -439,7 +439,9 @@ function ThreadComposer({
         ? "Use the attached MCP tools. Ask for any missing details before calling them." : prompt;
       const sent = desktopDraftPrompt(goal ? "Task goal\n" + goal + "\n\n" + message : message, annotations);
       const reviewers = build && threadId && showNativeRoute && !device && !delivery
-        ? devicePatchReviewTargets(input, harnesses) : undefined;
+        ? await devicePatchReviewTargets(input, harnesses) : undefined;
+      if (reviewers && editVersion.current !== version)
+        throw new Error("The draft changed while checking reviewers. Send again to confirm the updated request.");
       if (outstanding && !delivery && !pendingConfiguration) {
         outstanding.current = { sent, raw: prompt, annotationIds: annotations.map(entry => entry.id) };
       }

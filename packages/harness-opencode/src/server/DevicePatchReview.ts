@@ -210,9 +210,10 @@ async function withPrivateServer<T>(
 }
 
 /** Inspect only the pinned binary's built-in catalog in an empty, credential-free home. */
-export async function discoverOpenCodeFreeModels(executable: string): Promise<ReadonlyMap<string, string>> {
+export async function discoverOpenCodeFreeModels(executable: string, parent?: AbortSignal): Promise<ReadonlyMap<string, string>> {
   const cwd = await mkdtemp(join(tmpdir(), "legioncode-zen-"));
-  const signal = AbortSignal.timeout(20_000);
+  const deadline = AbortSignal.timeout(20_000);
+  const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
   try {
     return await withPrivateServer(executable, cwd, {}, signal, async (owner, directory) => {
       const { transport } = owner;

@@ -17,7 +17,7 @@ import { MCP_CONTENT, MCP_PICKER } from "../shared/mcp-content";
 import { WEB_MCP_LIST } from "../shared/web-mcp";
 import { MCP_CHANNEL } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, ProfileCommand } from "../shared/local-provider-profile";
-import { interactiveProfile, codexProfilePaths, localProviderProfile, localProviderCatalog } from "./local-provider-profile";
+import { interactiveProfile, codexProfilePaths, localProviderProfile, localProviderCatalog, publicReviewCatalog } from "./local-provider-profile";
 import { LocalHooksCommandSchema } from "../shared/local-hooks";
 import { chooseHookCommand } from "./hooks/choose-hook-command";
 import { ENTIRE_CHANNEL, EntireCommandSchema } from "../shared/entire-connector";
@@ -614,7 +614,10 @@ handleNativeInvoke(MCP_CHANNEL, (_event, command) => {
   return mcp.manage(command);
 });
 handleNativeInvoke(PROFILE_CHANNEL, (_event, kind, command) => localProviderProfile(CatalogKind.parse(kind), ProfileCommand.parse(command), providerCredentialStore));
-handleNativeInvoke(CATALOG_CHANNEL, (_event, kind) => localProviderCatalog(CatalogKind.parse(kind), providerCredentialStore));
+handleNativeInvoke(CATALOG_CHANNEL, async (_event, kind) => {
+  if (kind !== "public-review") return localProviderCatalog(CatalogKind.parse(kind), providerCredentialStore);
+  return publicReviewCatalog();
+});
 handleNativeInvoke(AGENT_INSTALL_GUIDE_CHANNEL, (_event, input, page) => {
   const kind = GuideAgent.parse(input);
   if (page === "keys") return shell.openExternal({
