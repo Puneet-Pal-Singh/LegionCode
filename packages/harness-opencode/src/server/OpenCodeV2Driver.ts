@@ -123,7 +123,11 @@ export class OpenCodeV2Driver implements HarnessDriver {
           !configuration.agent.trim()))
     )
       throw new OpenCodeTransportError("model or agent configuration", false);
-    Object.freeze(configuration.model);
+    // The pinned server materializes an omitted variant as "default" in receipts and events.
+    const model = Object.freeze({
+      ...configuration.model,
+      variant: configuration.model.variant ?? "default",
+    });
     if (
       !Number.isSafeInteger(configuration.priorThreadTokens) ||
       configuration.priorThreadTokens < 0
@@ -145,7 +149,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
         command,
         host,
         permissions: nativePermissions,
-        model: configuration.model,
+        model,
         agent: configuration.agent,
         nativePid,
         externalSessionId,
@@ -162,7 +166,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
         }),
         command.selection,
         host.workspaceRoot,
-        configuration.model,
+        model,
       );
       await payer.authorize(attemptSignal);
     } catch {
@@ -260,7 +264,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
       native = await OpenCodeSession.create(
         owner.transport,
         {
-          model: configuration.model,
+          model,
           permissions: nativePermissions,
           agent: configuration.agent,
           location: { directory: host.workspaceRoot },
@@ -318,7 +322,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
       mapper = new OpenCodeEventMapper({
         selection: command.selection,
         session,
-        model: configuration.model,
+        model,
         permissions: nativePermissions,
         priorThreadTokens: configuration.priorThreadTokens,
       });
