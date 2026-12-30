@@ -86,3 +86,4 @@ export {
 export type { LocalHarnessControlPlanePort } from "./local/harness-control-plane.js";
 
 export type { LocalThreadUserHistoryInput, LocalThreadUserHistoryPage, LocalThreadUserHistoryWindow, LocalThreadUserHistoryContinuation } from "./local-thread-user-history.js";
+export { WorkerParentSchema, transitionWorkerDelivery, type WorkerDelivery, type WorkerDeliveryStore } from "./worker-delivery.js";

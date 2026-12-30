@@ -146,8 +146,13 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
       {Array.from(previousTurns, turn => {
         const task = report.unsuccessfulTasks?.find(item => item.childTurnId === turn);
         const replies = earlier.filter(reply => reply.childTurnId === turn);
-        if (!task && !replies.length) return null;
+        const completed = report.completedTasks?.find(item => item.childTurnId === turn);
+        if (!task && !completed && !replies.length) return null;
         return <div key={turn ?? "unscoped"} className="mb-5">
+          {completed && <details className="text-zinc-400">
+            <summary className="cursor-pointer">Completed</summary>
+            <WorkspaceActivity inspections={completed.inspections} />
+          </details>}
           {task && <details className="text-zinc-400">
             <summary className="cursor-pointer">{task.status === "failed" ? "Failed" : "Interrupted"}</summary>
             <p className="whitespace-pre-wrap">{task.task}</p>

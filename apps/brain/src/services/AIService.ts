@@ -75,6 +75,7 @@ export class AIService {
   }
 
   async generateText({
+    beforeWorkerDispatch,
     onVisibleDelta,
     messages,
     model,
@@ -103,6 +104,7 @@ export class AIService {
     system?: string;
     tools?: Record<string, CoreTool>;
     signal?: AbortSignal;
+    beforeWorkerDispatch?: () => Promise<void>;
     onVisibleDelta?: VisibleDeltaSink;
   }): Promise<GenerateTextResult> {
     const selection = await resolveSelectionWithPreferences({
@@ -113,6 +115,7 @@ export class AIService {
         this.resolveModelSelection(selectedProviderId, selectedModelId),
     });
     return generateTextWithSelection({
+      beforeWorkerDispatch,
       onVisibleDelta,
       selection,
       defaultAdapter: this.adapter,

@@ -56,6 +56,7 @@ export function withLiveLifecycleReads(store: LifecycleEventStore): LifecycleEve
 
   return {
     replay,
+    workerDelivery: store.workerDelivery?.bind(store),
     invalidate: notify,
     async append(event) {
       const saved = await store.append(event);

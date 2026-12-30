@@ -208,7 +208,20 @@ export function createProtectedProviderGateway(
   return {
     async generateText(request) {
       const identity = readIdentity(request);
-      const result = await generateWithVisibleDeltas(adapter, generationParams(request), streaming ? request.onVisibleDelta : undefined);
+      const params = generationParams(request);
+      request.signal?.throwIfAborted();
+      // Resolve credentials and serialize the complete body before crossing
+      // the dispatch fence, including progress-only requests without waits.
+      const dispatch = request.beforeWorkerDispatch;
+      const result = dispatch
+        ? await adapter.generateBoundResponses(params, async ({ endpoint, serializedBody }) => {
+            if (endpoint !== CHILD_RESPONSES_ENDPOINT ||
+                Buffer.byteLength(serializedBody, "utf8") > MAX_CHILD_PROVIDER_REQUEST_BYTES)
+              throw invalidChildProviderRequest();
+            await dispatch();
+            request.signal?.throwIfAborted();
+          })
+        : await generateWithVisibleDeltas(adapter, params, streaming ? request.onVisibleDelta : undefined);
       return normalize(account(request, result), request.context.phase, identity);
     },
     async generateChildResultText(request, custody, readRegisteredProviderCallId, readRegisteredCanonicalCallId) {
@@ -263,6 +276,8 @@ export function createProtectedProviderGateway(
             ...(projected.history.length ? { history: projected.history } : {}),
           });
           signal?.throwIfAborted();
+          await request.beforeWorkerDispatch?.();
+          signal?.throwIfAborted();
           const { dispatchToken } = await custody.dispatchProviderRequest(lookup);
           if (!dispatchToken) throw invalidChildProviderRequest();
           dispatch = { ...lookup, dispatchToken };
@@ -272,6 +287,7 @@ export function createProtectedProviderGateway(
         if (!dispatch || result.finishReason !== "completed") throw invalidChildProviderRequest();
         const { raw: _raw, ...usage } = result.usage;
         const response = normalize(account({ ...request, messages: projected.messages }, { ...result, usage }), phase, identity);
+        signal.throwIfAborted();
         const responseJson = JSON.stringify(response);
         const applied = await custody.settleProviderRequest({ ...dispatch, responseJson });
         if (

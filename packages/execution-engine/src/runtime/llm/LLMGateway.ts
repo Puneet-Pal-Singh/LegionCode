@@ -160,6 +160,7 @@ export class LLMGateway implements ILLMGateway {
           let response: Awaited<ReturnType<LLMRuntimeAIService["generateText"]>>;
           try {
             response = await this.deps.aiService.generateText({
+              beforeWorkerDispatch: req.beforeWorkerDispatch,
               ...(publish ? { onVisibleDelta: async (delta: string) => {
                 signal.throwIfAborted();
                 await publish(delta);
