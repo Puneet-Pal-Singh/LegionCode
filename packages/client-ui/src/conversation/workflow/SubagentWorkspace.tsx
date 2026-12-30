@@ -2,12 +2,13 @@ import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useSt
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
 import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
-import type { ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
+import type { AppServerClient, ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
 
 export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
+    "attemptEnded" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
     firstObservedAt?: string;
     lastObservedAt?: string;
@@ -24,10 +25,16 @@ export interface Subagent {
   stopping?: boolean;
 }
 
+type Reader = Pick<AppServerClient, "readWorkerReplies">;
+const ReplyReaders = createContext<((reader: Reader) => () => void) | null>(null);
 const ChildCommands = createContext<((owner: ChildOwner) => () => void) | null>(null);
 
-export function useCloudChildOwner(client: ChildOwner["client"], scope?: ConversationScope | null) {
+export function useCloudChildOwner(client: ChildOwner["client"] & Reader, scope?: ConversationScope | null) {
   const register = useContext(ChildCommands);
+  const registerReader = useContext(ReplyReaders);
+  // Hosted controls pass null after settlement. Local controls omit cloudScope.
+  const hosted = scope !== undefined;
+  useLayoutEffect(() => hosted ? registerReader?.(client) : undefined, [hosted, registerReader, client]);
   const { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } = scope ?? {};
   useLayoutEffect(() => {
     if (workspaceId && sessionId && threadId && turnId && runId && runAttemptId) {
@@ -37,6 +44,7 @@ export function useCloudChildOwner(client: ChildOwner["client"], scope?: Convers
 }
 
 interface Directory {
+  reader?: Reader;
   commands: ReturnType<typeof useCloudChildCommands>;
   agents: readonly Subagent[];
   selected: string | null;
@@ -84,6 +92,11 @@ export function SubagentWorkspace({ scope, show, children }: {
   show: () => void;
   children: ReactNode;
 }) {
+  const [reader, setReader] = useState<Reader>();
+  const registerReader = useCallback((next: Reader) => {
+    setReader(next);
+    return () => setReader(last => last === next ? undefined : last);
+  }, []);
   const [owner, setOwner] = useState<ChildOwner>();
   const registerOwner = useCallback((next: ChildOwner) => {
     setOwner(next);
@@ -112,7 +125,7 @@ export function SubagentWorkspace({ scope, show, children }: {
   }, [scope, groups]);
   const commands = useCloudChildCommands(scope, owner, agents.find(agent => agent.id === selection.id));
   const value: Directory = {
-    commands,
+    reader, commands,
     agents, selected: selection.id, request: selection.request,
     open(id) {
       setSelection(last => ({ scope, id, request: last.request + 1 }));
@@ -123,11 +136,13 @@ export function SubagentWorkspace({ scope, show, children }: {
   return (
     <Registrations.Provider value={register}>
       <ChildCommands.Provider value={registerOwner}>
-        <Workspace.Provider value={value}>
-          <StartedChatDirectory scope={scope}>
-            <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
-          </StartedChatDirectory>
-        </Workspace.Provider>
+        <ReplyReaders.Provider value={registerReader}>
+          <Workspace.Provider value={value}>
+            <StartedChatDirectory scope={scope}>
+              <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+            </StartedChatDirectory>
+          </Workspace.Provider>
+        </ReplyReaders.Provider>
       </ChildCommands.Provider>
     </Registrations.Provider>
   );

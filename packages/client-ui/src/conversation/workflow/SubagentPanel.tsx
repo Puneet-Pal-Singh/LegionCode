@@ -1,5 +1,7 @@
 import { SectionHeading, summaryActionClass, summaryRowClass } from "../../workspace/SummaryRows.js";
 import { cn } from "../../classnames.js";
+import { MessageActions } from "../chat-message/MessageActions.js";
+import { useWorkerReplies } from "./useWorkerReplies.js";
 import { WorkerUpdates, SubagentReply } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
@@ -102,8 +104,17 @@ function Report({ report, replies, nested, current = false, turn }: {
   );
 }
 
+function PrivateReply({ text }: { text: string }) {
+  return <article className="mb-4">
+    <p className="whitespace-pre-wrap">{text}</p>
+    <MessageActions content={text} isUser={false} />
+  </article>;
+}
+
 function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagent[] }) {
   const { report } = agent;
+  const { saved, issue, retry, loading } = useWorkerReplies(agent);
+  const answer = report.childTurnId && saved?.get(report.childTurnId);
   const current = report.replies.filter(reply => reply.childTurnId === report.childTurnId);
   const earlier = report.replies.filter(reply => reply.childTurnId !== report.childTurnId);
   const previousTurns = new Set([...(earlier.some(reply => !reply.childTurnId) ? [undefined] : []),
@@ -113,7 +124,7 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
   useLayoutEffect(() => {
     const node = container.current;
     if (node && follow.current) node.scrollTop = node.scrollHeight;
-  }, [report.replies, report.sentMessages, report.inspections, report.cloudPreview, report.childTurnId]);
+  }, [report.replies, report.sentMessages, report.inspections, report.cloudPreview, report.childTurnId, saved]);
   return (
     <div ref={container} tabIndex={0} role="region" aria-label="Subagent replies"
       className="min-h-0 flex-1 overflow-y-auto px-[16px] pb-4 pt-[26px] text-[length:var(--lc-text-body)] leading-relaxed [overflow-wrap:anywhere]"
@@ -127,7 +138,8 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
         const task = report.unsuccessfulTasks?.find(item => item.childTurnId === turn);
         const replies = earlier.filter(reply => reply.childTurnId === turn);
         const completed = report.completedTasks?.find(item => item.childTurnId === turn);
-        if (!task && !completed && !replies.length) return null;
+        const text = turn && saved?.get(turn);
+        if (!task && !completed && !text && !replies.length) return null;
         return <div key={turn ?? "unscoped"} className="mb-5">
           {completed && <details className="text-zinc-400">
             <summary className="cursor-pointer">Completed</summary>
@@ -138,9 +150,15 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
             <WorkspaceActivity inspections={task.inspections} />
           </details>}
           <Report report={report} replies={replies} turn={turn} />
+          {text && <PrivateReply text={text} />}
         </div>;
       })}
       <Report report={report} replies={current} nested={nested} current />
+      {answer && <PrivateReply text={answer} />}
+      {loading && <p role="status" className="text-zinc-400">Loading worker replies…</p>}
+      {issue && <p role="status" className="text-zinc-400">{issue}{" "}
+        <button type="button" className="underline" onClick={retry}>Retry</button>
+      </p>}
       {report.undeliveredMessages && (
         <p role="status" className="mb-3 text-xs text-zinc-400">
           {report.undeliveredMessages === 1 ? "One queued message was" : `${report.undeliveredMessages} queued messages were`} not applied before this worker stopped.
@@ -149,7 +167,7 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
       {report.cloudPreview ? (
         <p aria-busy="true" className="whitespace-pre-wrap">{report.cloudPreview}<span aria-hidden className="motion-safe:animate-pulse"> ▍</span></p>
-      ) : !current.length && report.status !== "working" && !report.parentEnded && (
+      ) : !loading && !answer && !current.length && report.status !== "working" && !report.parentEnded && (
         <p role="status" className="text-zinc-400">{outcome(agent)}</p>
       )}
     </div>
@@ -269,7 +287,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         </div>
       </header>
       {host.detail && visible && <div hidden={host !== current} className="min-h-0 flex-1 overflow-auto px-[16px] pb-4 pt-[26px]">{host.detail}</div>}
-      {!current.detail && <Replies key={current.id} agent={current} nested={children} />}
+      {!current.detail && visible && <Replies key={current.id} agent={current} nested={children} />}
       <CloudChildComposer agent={current} />
     </section>
   );
