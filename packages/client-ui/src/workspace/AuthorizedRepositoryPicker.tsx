@@ -4,12 +4,12 @@ import {
   BookMarked,
   Check,
   GitBranch,
-  ExternalLink,
   Github,
   Lock,
   Search,
 } from "lucide-react";
-import { AppServerClientError, AppServerTransportError } from "@legioncode/sdk";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../actionStyles.js";
+import { useCloudRepositories } from "./useCloudRepositories.js";
 import type { AppServerClient, RepositoryReadBranch as Branch, RepositoryReadRepository as Repository } from "@legioncode/sdk";
 import { readDevicePreferences } from "../settings/devicePreferences.js";
 import { WorkspaceBranchField } from "./WorkspaceBranchField.js";
@@ -19,119 +19,52 @@ export type AuthorizedRepositoryReadPort = Pick<AppServerClient, "listRepositori
 export interface AuthorizedRepositoryPickerProps {
   accountId: string | null;
   readPort: AuthorizedRepositoryReadPort;
-  onManageGitHubAccess: () => void;
+  onRestoreGitHubAccess: () => void;
   onRepoSelect: (repo: Repository, branch: string) => void | Promise<void>;
   onClose?: () => void;
 }
 
 type LoadState = "loading" | "ready" | "error";
 
-function repositoryFailure(error: unknown): "error" | "denied" {
-  if (!(error instanceof AppServerClientError)) return "error";
-  if (error.serverCode === "unauthorized" || error.serverCode === "forbidden") return "denied";
-  const status = error.cause instanceof AppServerTransportError ? error.cause.statusCode : undefined;
-  return status === 401 || status === 403 ? "denied" : "error";
-}
-
 export function AuthorizedRepositoryPicker({
   accountId,
   readPort,
-  onManageGitHubAccess,
+  onRestoreGitHubAccess,
   onRepoSelect,
   onClose,
 }: AuthorizedRepositoryPickerProps) {
   const [{ repositoryScope: type, repositorySort: sort, requireBranchChoice }] = useState(readDevicePreferences);
   const searchRef = useRef<HTMLInputElement>(null);
-  const repositoryRequestRef = useRef(0);
   const branchRequestRef = useRef(0);
-
-  useEffect(() => {
-    return () => {
-      branchRequestRef.current += 1;
-    };
-  }, []);
-  const [repos, setRepos] = useState<Repository[]>([]);
+  const { repos, state: visibleRepoState, errorMessage, hasMore, loadMore, retry } = useCloudRepositories(
+    accountId, readPort.listRepositories, { type, sort },
+  );
   const [query, setQuery] = useState("");
   const [selectedRepo, setSelectedRepo] = useState<Repository | null>(null);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [selectedBranch, setSelectedBranch] = useState("");
-  const [repoState, setRepoState] = useState<LoadState | "denied">("loading");
   const [branchState, setBranchState] = useState<LoadState>("ready");
   const [isOpening, setIsOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
-  const currentAccountId = accountId;
-  const [repositoryScope, setRepositoryScope] = useState({ accountId, readPort });
-  const accountDataIsCurrent = repositoryScope.accountId === currentAccountId && repositoryScope.readPort === readPort;
-  const visibleRepos = useMemo(
-    () => (accountDataIsCurrent ? repos : []),
-    [accountDataIsCurrent, repos],
-  );
-  const visibleSelectedRepo = accountDataIsCurrent ? selectedRepo : null;
-  const visibleRepoState = accountDataIsCurrent ? repoState : "loading";
-
-  const loadRepositories = async () => {
-    const requestId = ++repositoryRequestRef.current;
-    setRepositoryScope({ accountId: currentAccountId, readPort });
-    setRepos([]);
+  const visibleSelectedRepo = repos.find(repo => repo.id === selectedRepo?.id);
+  useEffect(() => {
     setSelectedRepo(null);
     setSelectedBranch("");
     setBranches([]);
     setBranchState("ready");
     setOpenError(null);
-    setRepoState("loading");
-    try {
-      const { repositories: nextRepos } = await readPort.listRepositories({ type, sort });
-      if (requestId !== repositoryRequestRef.current) return;
-      setRepositoryScope({ accountId: currentAccountId, readPort });
-      setRepos(nextRepos);
-      setRepoState("ready");
-    } catch (error) {
-      if (requestId === repositoryRequestRef.current) setRepoState(repositoryFailure(error));
-    }
-  };
-
-  useEffect(() => {
-    const requestId = ++repositoryRequestRef.current;
-    branchRequestRef.current += 1;
-    void readPort.listRepositories({ type, sort })
-      .then(({ repositories: nextRepos }) => {
-        if (requestId !== repositoryRequestRef.current) return;
-        setRepositoryScope({ accountId: currentAccountId, readPort });
-        setSelectedRepo(null);
-        setSelectedBranch("");
-        setBranches([]);
-        setBranchState("ready");
-        setRepos(nextRepos);
-        setRepoState("ready");
-      })
-      .catch((error: unknown) => {
-        if (requestId !== repositoryRequestRef.current) return;
-        setRepos([]);
-        setSelectedRepo(null);
-        setSelectedBranch("");
-        setBranches([]);
-        setBranchState("ready");
-        setOpenError(null);
-        setRepositoryScope({ accountId: currentAccountId, readPort });
-        setRepoState(repositoryFailure(error));
-      });
-    return () => {
-      if (repositoryRequestRef.current === requestId) {
-        repositoryRequestRef.current += 1;
-      }
-      branchRequestRef.current += 1;
-    };
-  }, [currentAccountId, readPort, type, sort]);
+    return () => { branchRequestRef.current += 1; };
+  }, [accountId, readPort]);
 
   const filteredRepos = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    if (!normalized) return visibleRepos;
-    return visibleRepos.filter((repo) =>
+    if (!normalized) return repos;
+    return repos.filter((repo) =>
       `${repo.full_name} ${repo.description ?? ""} ${repo.language ?? ""}`
         .toLowerCase()
         .includes(normalized),
     );
-  }, [query, visibleRepos]);
+  }, [query, repos]);
 
   const selectRepository = async (repo: Repository) => {
     const requestId = ++branchRequestRef.current;
@@ -164,7 +97,7 @@ export function AuthorizedRepositoryPicker({
 
   const openWorkspace = async () => {
     if (
-      !selectedRepo ||
+      !visibleSelectedRepo ||
       !selectedBranch ||
       branchState !== "ready" ||
       !branches.some((branch) => branch.name === selectedBranch) ||
@@ -174,7 +107,7 @@ export function AuthorizedRepositoryPicker({
     setIsOpening(true);
     setOpenError(null);
     try {
-      await onRepoSelect(selectedRepo, selectedBranch);
+      await onRepoSelect(visibleSelectedRepo, selectedBranch);
     } catch {
       setOpenError("Could not add this project. Try again.");
       setIsOpening(false);
@@ -231,39 +164,30 @@ export function AuthorizedRepositoryPicker({
           ) : visibleRepoState === "denied" ? (
             <StatusRow
               icon={<Github size={17} />}
-              label="Allow GitHub repository access to choose a project."
-              action="Manage GitHub access"
-              onAction={onManageGitHubAccess}
+              label={errorMessage ?? "GitHub repository access is missing."}
+              action="Restore existing access"
+              onAction={onRestoreGitHubAccess}
             />
-          ) : visibleRepoState === "error" ? (
+          ) : errorMessage ? (
             <StatusRow
               icon={<AlertCircle size={17} />}
-              label="Repository access could not be loaded."
+              label={errorMessage}
               action="Retry"
-              onAction={() => void loadRepositories()}
+              onAction={() => void retry()}
             />
           ) : filteredRepos.length === 0 ? (
             <div className="flex h-full min-h-56 flex-col items-center justify-center px-4 text-center">
               <Github size={22} className="lc-dialog-muted" />
               <h2 className="mt-4 text-sm font-semibold">
                 {repos.length > 0
-                  ? "No matching repositories"
+                  ? hasMore ? "No matches in loaded repositories" : "No matching repositories"
                   : "No repositories are available"}
               </h2>
               <p className="mt-1 text-sm lc-dialog-muted">
                 {repos.length > 0
                   ? "Try another repository name."
-                  : "Grant access on GitHub, then refresh this list."}
+                  : "Check the repository filter and your GitHub account in Settings."}
               </p>
-              {repos.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={onManageGitHubAccess}
-                  className="mt-5 inline-flex min-h-10 items-center gap-2 lc-dialog-button px-3 text-sm font-medium"
-                >
-                  Manage GitHub access <ExternalLink size={13} />
-                </button>
-              ) : null}
             </div>
           ) : (
             filteredRepos.map((repo) => {
@@ -311,7 +235,7 @@ export function AuthorizedRepositoryPicker({
                 disabled={
                   !selectedBranch || branchState !== "ready" || isOpening
                 }
-                className="lc-dialog-primary flex h-10 shrink-0 items-center justify-center gap-2 px-4 text-base font-medium disabled:cursor-not-allowed"
+                className={PRIMARY_BUTTON}
               >
                 {isOpening ? "Adding project…" : "Add project"}
               </button>
@@ -323,23 +247,18 @@ export function AuthorizedRepositoryPicker({
             </p>
           ) : null}
           <div className="flex items-center justify-between text-sm">
-            {(visibleRepoState === "ready" && visibleRepos.length > 0) || visibleRepoState === "error" ? (
-              <button
-                type="button"
-                onClick={onManageGitHubAccess}
-                className="inline-flex items-center gap-2 lc-dialog-muted hover:underline"
-              >
-                Manage GitHub access <ExternalLink size={13} />
+            <span />
+            {hasMore && (
+              <button type="button" disabled={isOpening} className="text-zinc-200 hover:underline" onClick={() => void loadMore()}>
+                Load more repositories
               </button>
-            ) : (
-              <span />
             )}
             {onClose ? (
               <button
                 type="button"
                 disabled={isOpening}
                 onClick={onClose}
-                className="lc-dialog-button px-3 py-1.5 font-medium disabled:opacity-40"
+                className={SECONDARY_BUTTON}
               >
                 Cancel
               </button>
