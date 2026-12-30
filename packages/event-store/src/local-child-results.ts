@@ -93,10 +93,12 @@ export class LocalChildResults {
     return this.updateDelivery(root.turnId, command);
   });
 
-  private updateDelivery(turnId: LocalTurnArtifactScope["turnId"], command: Parameters<WorkerDeliveryStore>[1] | null) {
+  private updateDelivery(turnId: LocalTurnArtifactScope["turnId"], command: Parameters<WorkerDeliveryStore>[1] | null, completing = false) {
     const key = "private_worker_delivery_v1:" + turnId;
     const row = this.database.prepare("SELECT value FROM metadata WHERE key=?").get(key) as StoredValue | undefined;
     const { entries, messages } = transitionWorkerDelivery(row ? JSON.parse(row.value) : [], command);
+    if (completing && entries.some(entry => entry.state !== "accepted"))
+      throw conflict("Parent cannot complete with unconfirmed worker deliveries");
     if (entries.length) this.database.prepare("INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)")
       .run(key, JSON.stringify(entries));
     return messages;
@@ -874,6 +876,7 @@ export class LocalChildResults {
         if (!same(receipt.evidence, evidence)) throw conflict("Immutable provider response evidence changed");
         return publicProviderReceipt(receipt);
       }
+      this.requireProviderOpen(exact, input.requestId);
       const results = this.readProviderClaims(receipt).map(({ input: result }) => result);
       this.inputs.acknowledgeChildResultsWithin(results, childProviderReceiptKey(exact, input.requestId));
       if (results.length > 0) this.graph.advance(exact.root.turnId);
@@ -907,12 +910,14 @@ export class LocalChildResults {
   }
 
   assertProviderSuccessAllowedWithin(event: LifecycleEvent): void {
+    if (isTerminal(event) && event.type !== "turn.completed") this.updateDelivery(event.turnId, null);
     if (event.type !== "run_attempt.succeeded" && event.type !== "turn.completed") return;
     const registered = this.readRoot(event.turnId);
     if (!registered) return;
     const { root, rootEpoch } = registered;
     const scope = { root, rootEpoch };
     this.assertEvents(root, [event]);
+    this.updateDelivery(event.turnId, null, true);
     if (registered.seal === "stopped") throw conflict("Stopped root cannot append successful terminal evidence");
     if (this.activeProviderRequest(scope) !== null) throw conflict("Root cannot complete with an unresolved provider request");
     this.assertChildTerminalsWithin(scope);
@@ -1062,7 +1067,6 @@ export class LocalChildResults {
   }
 
   assertLifecycleOwnerWithin(event: LifecycleEvent, bindingId?: string): void {
-    if (isTerminal(event)) this.updateDelivery(event.turnId, null);
     const binding = this.readBinding(bindingKey(event.turnId));
     if (binding?.bindingId !== bindingId)
       throw conflict("Child lifecycle append requires its exact indexed binding");

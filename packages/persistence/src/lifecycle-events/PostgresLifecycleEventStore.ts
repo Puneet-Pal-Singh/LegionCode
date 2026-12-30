@@ -107,7 +107,7 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
             await projectAssistantMessageDelta(tx, appended, admission);
           }
           if (isTerminalLifecycleEventType(appended.type)) {
-            await updateDelivery(tx, appended.turnId, appended.runAttemptId, null);
+            await updateDelivery(tx, appended.turnId, appended.runAttemptId, null, appended.type === "turn.completed");
             const settledCurrent = await projectTerminalStatus(tx, appended, admission);
             await projectUndeliveredThreadInputs(tx, appended, admission, settledCurrent);
           }
@@ -480,10 +480,12 @@ async function appendOne(
   return saved;
 }
 
-async function updateDelivery(tx: SqlClient, turn: string, attempt: string, command: Parameters<WorkerDeliveryStore>[1] | null) {
+async function updateDelivery(tx: SqlClient, turn: string, attempt: string, command: Parameters<WorkerDeliveryStore>[1] | null, completing = false) {
   const { rows } = await tx.query(`SELECT entries FROM private_worker_deliveries
     WHERE turn_id=$1 AND run_attempt_id=$2 FOR UPDATE`, [turn, attempt]);
   const { entries, messages } = transitionWorkerDelivery(rows[0]?.entries ?? [], command);
+  if (completing && entries.some(entry => entry.state !== "accepted"))
+    throw new Error("Parent cannot complete with unconfirmed worker deliveries");
   if (entries.length) {
     const args = [turn, attempt, JSON.stringify(entries)];
     await tx.query(rows.length
