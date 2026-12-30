@@ -201,6 +201,45 @@ export function useDesktopConversation(
   const active = useConversationTurnLifecycle(admittedTurnId ?? latest?.turn.id, followsLatest && !settled, lifecycleClient);
   const activeProjection = settled ?? (followsLatest && active.isReplayReady && active.projection?.turnId === latest?.turn.id
     ? active.projection : null);
+  // Only the host dispatches approved reviews. A newly admitted turn is
+  // discovered through canonical history, including after reopening a chat.
+  const reviewContent = latest?.userMessage.type === "user_message" ? latest.userMessage.content : undefined;
+  const remaining = Array.isArray(reviewContent?.reviewTargets)
+    ? reviewContent.reviewTargets.length : reviewContent?.reviewsRemaining;
+  const terminalState = activeProjection?.terminal?.state;
+  useEffect(() => {
+    if (!followsLatest || !terminalState || typeof remaining !== "number" || !latest) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let tries = 0;
+    const check = async () => {
+      if (!remaining || terminalState !== "completed") {
+        refreshHarnessSelection?.();
+        return;
+      }
+      try {
+        const saved = await client.getThread(thread.id, controller.signal);
+        if (controller.signal.aborted) return;
+        if (saved.workspaceId !== thread.workspaceId || saved.id !== thread.id) throw new Error();
+        if ((saved.activeRunId && saved.activeRunId !== latest.run.id) ||
+            (saved.lastTerminalTurnId && saved.lastTerminalTurnId !== latest.turn.id)) {
+          refreshHarnessSelection?.();
+          setReload(value => value + 1);
+          return;
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+      }
+      if (++tries < 30) timer = window.setTimeout(check, 1000);
+      else {
+        refreshHarnessSelection?.();
+        setError("The next review could not be confirmed. Check the saved patch and agent access before retrying.");
+      }
+    };
+    timer = window.setTimeout(check, 750);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [client, thread.id, thread.workspaceId, latest, terminalState, followsLatest, remaining, refreshHarnessSelection]);
+
   const projections = useMemo(
     () => mergeLifecycleProjections(replayedProjections, {}, activeProjection),
     [replayedProjections, activeProjection],
@@ -291,6 +330,7 @@ export function useDesktopConversation(
     queuedSource?: LocalTurnStartParams["queuedSource"],
     draftImageIds: readonly string[] = [],
     reviewTurnId?: TurnAdmission["turn"]["id"],
+    reviewTargets?: LocalTurnStartParams["reviewTargets"],
   ): Promise<boolean> {
     const recordTurn = beginReplyTiming("desktop");
     const controller = scope.current;
@@ -339,6 +379,7 @@ export function useDesktopConversation(
         clientRequestId: pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
         ...(external ? {} : { ...configuration, expectedSelection }),
         ...(queuedSource ? { queuedSource } : {}),
+        ...(reviewTargets ? { reviewTargets } : {}),
         harnessSelection,
         ...(images?.length ? { images } : {}),
       },
@@ -351,6 +392,7 @@ export function useDesktopConversation(
     if (
       pendingRequest.current &&
       (pendingRequest.current.prompt !== params.data.prompt ||
+        JSON.stringify(pendingRequest.current.reviewTargets) !== JSON.stringify(params.data.reviewTargets) ||
         pendingRequest.current.contextAction !== params.data.contextAction ||
         JSON.stringify(pendingRequest.current.mcpTools) !== JSON.stringify(params.data.mcpTools) ||
         JSON.stringify(pendingRequest.current.images ?? []) !==
@@ -661,6 +703,7 @@ function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurn
       admission.clientRequestId !== request.clientRequestId ||
       admission.userMessage.type !== "user_message" ||
       admission.userMessage.content.text !== request.prompt ||
+      JSON.stringify(admission.userMessage.content.reviewTargets) !== JSON.stringify(request.reviewTargets) ||
       configuration.contextAction !== request.contextAction ||
       JSON.stringify(configuration.mcpTools) !== JSON.stringify(request.mcpTools) ||
       (requested.selection

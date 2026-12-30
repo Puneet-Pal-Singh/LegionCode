@@ -41,6 +41,11 @@
     "react-dom": "^19.2.0",
     "zod": "^3.25.0"
   },
+  "optionalDependencies": {
+    "@openai/codex": "0.167.0-darwin-arm64",
+    "@opencode/cli-darwin-arm64": "2.2.5",
+    "@anthropic-ai/claude-agent-sdk-darwin-arm64": "0.3.318"
+  },
   "devDependencies": {
     "@playwright/test": "1.66.1",
     "@types/node": "^24.10.1",

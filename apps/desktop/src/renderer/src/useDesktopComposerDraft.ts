@@ -11,7 +11,6 @@ export interface DesktopComposerDraftValue {
   readonly input: string;
   readonly goal?: string;
   readonly mcpTools?: LocalTurnConfiguration["mcpTools"];
-  readonly harnessChoice?: { harnessId: string; modelId: string; effort?: string };
   readonly configuration: LocalTurnConfiguration;
   readonly configurationTouched: boolean;
   readonly reasoning?: { readonly modelKey: string; readonly effort: NonNullable<LocalTurnConfiguration["reasoningEffort"]> };

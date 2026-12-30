@@ -37,9 +37,15 @@ import {
   CodexAuthentication,
   type CodexSelectedApiKeyLease,
 } from "./CodexAuthentication.js";
+import {
+  createReviewHandler,
+  reviewTools,
+  type CodexReviews,
+} from "./CodexReviewTools.js";
 
 type CodexOpen = Parameters<HarnessDriver["open"]>[0];
-type CodexDriverOptions = {
+export type CodexDriverOptions = {
+  reviews?: CodexReviews;
   experimentalQuestions?: boolean;
   modelProvider?: string;
   policy?: Readonly<{ id: string; revision: string }>;
@@ -90,9 +96,17 @@ export class CodexDriver implements HarnessDriver {
     private readonly executable: string,
     options: CodexDriverOptions = {},
   ) {
-    const { apiKeyCustody } = options;
+    const { apiKeyCustody, reviews } = options;
     this.options = Object.freeze({
       ...options,
+      ...(reviews
+        ? {
+            reviews: Object.freeze({
+              list: reviews.list.bind(reviews),
+              request: reviews.request.bind(reviews),
+            }),
+          }
+        : {}),
       ...(options.accountBinding
         ? { accountBinding: Object.freeze({ ...options.accountBinding }) }
         : {}),
@@ -207,6 +221,9 @@ export class CodexDriver implements HarnessDriver {
       // API-key login sends the bound key over private stdio after initialization.
       omitEnvironment: ["OPENAI_API_KEY"],
     });
+    const review = this.options.reviews && command.mode === "start"
+      ? createReviewHandler(this.options.reviews)
+      : null;
     let stopped = false;
     const stopRequest = new AbortController();
     let externalTurnId: string | null = null;
@@ -231,6 +248,9 @@ export class CodexDriver implements HarnessDriver {
       rejectTurn = reject;
     });
     void turnReady.catch(() => undefined);
+    // A start receipt binds the ID before the native turn can accept Stop.
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
     let resolveDone!: () => void;
     let rejectDone!: (error: Error) => void;
     const done = new Promise<void>((resolve, reject) => {
@@ -254,6 +274,7 @@ export class CodexDriver implements HarnessDriver {
       authentication.cancel();
       pendingReplies.clear();
       pendingQuestions.clear();
+      markStarted();
       rejectTurn(new Error("Codex execution unavailable"));
       rejectDone(new Error("Codex execution outcome requires reconciliation"));
       host.fence();
@@ -392,6 +413,18 @@ export class CodexDriver implements HarnessDriver {
         });
         return;
       }
+      if (method === "turn/started") {
+        enqueue(raw, async () => {
+          const event = z.object({
+            threadId: z.string(),
+            turn: z.object({ id: z.string(), status: z.literal("inProgress") }),
+          }).parse(raw);
+          if (event.threadId !== session?.externalSessionId || event.turn.id !== externalTurnId)
+            throw new Error("Codex start identity mismatch");
+          markStarted();
+        });
+        return;
+      }
       if (
         ![
           "item/started",
@@ -403,6 +436,8 @@ export class CodexDriver implements HarnessDriver {
         return;
       const terminalFrame =
         method === "turn/completed" ? nativeTerminalEvent.safeParse(raw) : null;
+      // A terminal can share a chunk with turn/start before its promise resumes.
+      if (review && terminalFrame) foregroundRepliesFenced = true;
       // Native foreground requests are no longer actionable once their terminal
       // arrives. Keep their origins for later serverRequest/resolved notifications.
       if (
@@ -485,6 +520,7 @@ export class CodexDriver implements HarnessDriver {
           // deduplication receipt and is never retried by this driver.
           terminalPayloadFingerprint = fingerprint;
           terminal = status;
+          markStarted();
           resolveDone();
           return;
         }
@@ -531,7 +567,38 @@ export class CodexDriver implements HarnessDriver {
       });
     };
     const request = (raw: CodexServerRequest) => {
-      // Internal-only auth, dynamic-tool and unsupported permission/question APIs are never exposed.
+      if (review && raw.method === "item/tool/call") {
+        const active = () =>
+          !!raw.isPending?.() &&
+          !foregroundRepliesFenced &&
+          !stopped &&
+          !stopRequest.signal.aborted &&
+          !signal.aborted &&
+          !host.mutationsFenced;
+        if (!startIssued || !active()) {
+          raw.reject(-32600);
+          return;
+        }
+        enqueue(raw.params, async () => {
+          if (!session || !externalTurnId || !active()) return;
+          const check = await authorizeEffect();
+          const result = await review(
+            raw.params,
+            session.externalSessionId,
+            externalTurnId,
+            () => {
+              if (!active()) return false;
+              check();
+              return true;
+            },
+          );
+          if (active()) {
+            check();
+            raw.reply(result);
+          }
+        });
+        return;
+      }
       if (
         raw.method === "item/tool/requestUserInput" &&
         this.options.experimentalQuestions === true
@@ -690,7 +757,8 @@ export class CodexDriver implements HarnessDriver {
         transport,
         "0.0.0",
         // The pinned account/read workspace evidence is marked experimental.
-        this.options.experimentalQuestions === true ||
+        review !== null ||
+          this.options.experimentalQuestions === true ||
           selection.billingSource === "subscription",
       );
       if (initialized.codexHome !== host.instanceDirectory)
@@ -745,7 +813,11 @@ export class CodexDriver implements HarnessDriver {
             threadId: command.resumeSession.externalSessionId,
             excludeTurns: true,
           })
-        : await native.open({ ...common, ephemeral: false });
+        : await native.open({
+            ...common,
+            ephemeral: false,
+            ...(review ? { dynamicTools: reviewTools } : {}),
+          });
       session = HarnessSessionSchema.parse({
         runAttemptId: selection.runAttemptId,
         instanceId: selection.instanceId,
@@ -967,7 +1039,16 @@ export class CodexDriver implements HarnessDriver {
               // The original start response alone binds the native Turn. Keep
               // observing it while Stop fences further mutations.
               await turnReady;
-              if (!stopped && !terminal) await native.interrupt();
+              if (!stopped && !terminal) {
+                const deadline = setTimeout(fail, 5000);
+                try {
+                  await started;
+                } finally {
+                  clearTimeout(deadline);
+                }
+                if (stopped) throw new Error("Codex start could not be confirmed");
+                if (!terminal) await native.interrupt();
+              }
               return { accepted: true };
             }
             if (control.kind === "steer") {

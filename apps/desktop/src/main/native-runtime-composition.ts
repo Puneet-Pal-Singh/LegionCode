@@ -86,7 +86,7 @@ export async function createDesktopNativeComposition(
     ...discovery,
     createHarnessTurns: createDesktopHarnessTurns(credentials, {
       writerOwner: leases,
-      codexProbe: hostBroker?.codexProbeAvailable === true,
+      git: { gitExecutable, processHelperPath, filesystemHelperPath, protectedCredentialDirectory },
     }),
     createWorktreeSourceObservation: leases
       ? (workspaces) => new LocalWorktreeSourceObservation(workspaces, hostBroker, leases) : undefined,

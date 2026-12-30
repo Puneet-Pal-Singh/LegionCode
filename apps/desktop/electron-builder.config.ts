@@ -133,7 +133,13 @@ const config: Configuration = {
     }
   },
   npmRebuild: true,
-  asarUnpack: ["**/node_modules/better-sqlite3/**", "**/node_modules/node-pty/**"],
+  asarUnpack: [
+    "**/node_modules/better-sqlite3/**",
+    "**/node_modules/node-pty/**",
+    "**/node_modules/@openai/codex/vendor/**",
+    "**/node_modules/@opencode/cli-darwin-arm64/bin/**",
+    "**/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
+  ],
   directories: {
     output: "release",
   },

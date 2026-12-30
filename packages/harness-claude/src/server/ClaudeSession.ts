@@ -33,7 +33,7 @@ import { claudeProcessAdapter } from "./sdk/ClaudeProcessAdapter.js";
 import { ClaudeQueryRunner } from "./sdk/ClaudeQueryRunner.js";
 
 type Opening = Parameters<HarnessDriver["open"]>[0] &
-  Pick<ClaudeDriverOptions, "proveQuiescence">;
+  Pick<ClaudeDriverOptions, "proveQuiescence" | "executable">;
 interface NativePermission {
   readonly reply: ScopedRequestReply<boolean>;
   readonly committed: Promise<void>;
@@ -128,6 +128,7 @@ export class ClaudeSession implements HarnessLiveSession {
     try {
       const foreground = new Promise<SDKResultMessage>((resolve, reject) => {
         this.runner = new ClaudeQueryRunner({
+          pathToClaudeCodeExecutable: this.opening.executable,
           cwd: this.opening.host.workspaceRoot,
           instanceDirectory: this.opening.host.instanceDirectory,
           journalDirectory: this.opening.host.journalDirectory,
@@ -157,6 +158,8 @@ export class ClaudeSession implements HarnessLiveSession {
             if (
               !this.active ||
               options.signal.aborted ||
+              (this.opening.executable !== undefined &&
+                options.command !== this.opening.executable) ||
               options.cwd !== this.opening.host.workspaceRoot
             )
               throw new HarnessHostError("stale_session");

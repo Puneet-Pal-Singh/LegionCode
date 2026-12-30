@@ -61,6 +61,8 @@ export interface HarnessConnectionSettingsProps {
   localProfiles?: Partial<Record<CatalogEntry["kind"], (options: {
     instance?: HarnessInstanceStatus;
     onSaved: (instance: HarnessInstanceStatus) => void;
+    projectAccounts: readonly HarnessInstanceStatus[];
+    connectKey: (connectionId: string) => void;
     locked: boolean;
     actions: ReactNode;
     installationPrompt: ReactNode;
@@ -397,6 +399,11 @@ function ScopedSettings({
         {profile ? active && profile({
           instance: subscription,
           onSaved: showSavedInstance,
+          projectAccounts: projectInstances,
+          connectKey: connectionId => {
+            if (entry.kind === "codex" || entry.kind === "opencode" || entry.kind === "claude")
+              void submit({ harness: entry.kind, connectionId });
+          },
           locked: locked || checking || (scopeAvailable && status.state !== "ready"),
           actions,
           installationPrompt,

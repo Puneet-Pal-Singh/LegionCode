@@ -1,4 +1,21 @@
-import { createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, realpath } from "node:fs/promises";
+import { join } from "node:path";
+import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
+import { LocalAgentCatalog, type LocalAgentSource } from "./LocalAgentCatalog.js";
+import { codexRuntimePin } from "@repo/harness-codex/server";
+import { selectedClaudeEnvironment } from "@repo/harness-claude/server";
+import { codexApiKeyIdentityFingerprint } from "@repo/harness-codex/server";
+import {
+  createOpenCodeServerPassword, openCodeServerEnvironment, OPENCODE_TRANSPORT, OPENCODE_VERSION, pinOpenCodeExecutable,
+} from "@repo/harness-opencode/server";
+import { localAgentDrivers as createAgentDrivers } from "./LocalAgentDrivers.js";
+import type { LocalAgentInput } from "./LocalAgentKey.js";
+import { localClaude } from "./LocalAgentClaude.js";
+import { localCodex } from "./LocalAgentCodex.js";
+import { localOpenCode } from "./LocalAgentOpenCode.js";
+import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-claude/settings";
+import { resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
 import { CodexDriver, codexRuntime } from "@repo/harness-codex/server";
 import { ClaudeDriver, type ClaudeDriverOptions } from "@repo/harness-claude/server";
 import { OpenCodeV2Driver } from "@repo/harness-opencode/server";
@@ -11,11 +28,34 @@ import { LocalWorkspaceLease } from "./LocalWorkspaceLease.js";
 import { LocalGitSnapshots } from "./LocalGitSnapshots.js";
 import { LocalTurnArtifacts } from "./LocalTurnArtifacts.js";
 import { LocalTurnService, type LocalHarnessRuntimeServices, type LocalHarnessRuntimeBinding } from "./LocalTurnService.js";
+import { prepareHarnessWorkspace, type HarnessGitOptions } from "./LocalHarnessWorkspace.js";
 import { LocalHarnessExecution } from "./LocalHarnessExecution.js";
 import { settleLocalHarnessAttachment } from "./LocalHarnessSettlement.js";
 
 import type { LocalThreadService } from "../local-threads.js";
 import { LocalWorkspaceService } from "../local-workspace.js";
+
+import { HarnessHostError, ProcessSupervisor, type HarnessLaunchPolicy } from "@repo/harness-core/server";
+import { OPENCODE_SERVER_ARGUMENTS } from "@repo/harness-opencode/server";
+import { bindSingleProcessHost } from "./LocalSingleProcessHost.js";
+import type { LocalScope } from "./LocalSingleProcessPolicy.js";
+
+async function createLocalSingleProcessHost(input: LocalScope) {
+  const host = await bindSingleProcessHost(input, new ProcessSupervisor(1), {
+    requireLaunch(condition): asserts condition {
+      if (!condition) throw new HarnessHostError("invalid_launch");
+    },
+    HarnessHostError,
+    resolveInstanceDirectory,
+    pinHarnessExecutable,
+    codexPin: codexRuntimePin("darwin", "arm64"),
+    openCodeArguments: OPENCODE_SERVER_ARGUMENTS,
+    openCodeServerEnvironment,
+    selectedClaudeEnvironment,
+  });
+  const launchPolicy: HarnessLaunchPolicy = host.launchPolicy;
+  return { ...host, launchPolicy };
+}
 
 type ExecutionGrant = Awaited<ReturnType<LocalWorkspaceService["requireExecutionGrant"]>>;
 type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspaceRoot">;
@@ -28,6 +68,11 @@ type DriverBinding = LocalHarnessRuntimeBinding & {
   readonly claudeOptions?: ClaudeDriverOptions;
   readonly openCodeOptions?: ConstructorParameters<typeof OpenCodeV2Driver>[0];
 };
+type PreparationOptions = {
+  readonly git: HarnessGitOptions;
+  /** The host must reject revoked accounts and stale generation or policy bindings. */
+  readonly assertAccountActive: (selection: HarnessSelection) => Promise<void>;
+};
 type DriverServices = LocalHarnessRuntimeServices<DriverBinding>;
 
 /** Private Node bootstrap, constructed after the one local SQLite writer and
@@ -39,6 +84,7 @@ export type LocalHarnessBootstrap = (context: {
   readonly workspaceService: LocalWorkspaceService;
   readonly threadService: LocalThreadService;
   readonly leases: LocalWorkspaceLease;
+  readonly createPrepare: (options: PreparationOptions) => LocalHarnessRuntimeBinding["prepare"];
   readonly fenceConnection: (origin: Pick<HarnessInstanceScope, "connectionId" | "authOwnerGeneration">) => void;
 }) => DriverServices;
 
@@ -51,8 +97,12 @@ export class LocalHarnessComposition {
   readonly turnService: LocalTurnService<DriverBinding>;
   readonly leases: LocalWorkspaceLease;
   readonly artifacts: LocalTurnArtifacts;
+  private readonly storageDirectory: string;
   private runtimeServices: DriverServices | undefined;
-  private readonly registrations = new Map<string, HarnessSelection>();
+  private readonly registrations = new Map<string, {
+    readonly selection: HarnessSelection;
+    readonly assertActive: DelegatedExecutionDependencies["assertActive"];
+  }>();
   private readonly registry = new HarnessRegistry();
   private readonly sessions = new HarnessSessionManager(this.registry);
   readonly harnessExecution = new HarnessExecutionPort(this.sessions);
@@ -73,6 +123,7 @@ export class LocalHarnessComposition {
     this.harnessOperations = owners.harnessOperations;
     this.leases = new LocalWorkspaceLease(persistence, this.workspaceService,
       (turnId) => this.turnService.hasExecutionOwner(turnId), owners.writerOwner);
+    this.storageDirectory = owners.storageDirectory;
     this.artifacts = new LocalTurnArtifacts(persistence, owners.storageDirectory);
     this.turnService = new LocalTurnService<DriverBinding>({
       persistence, threads: this.threadService, workspace: this.workspaceService, leases: this.leases,
@@ -84,7 +135,7 @@ export class LocalHarnessComposition {
         });
         await this.leases.releaseWriter(admission);
         // Never reuse a prior attempt’s host, policy or credential callbacks.
-        if (this.registrations.get(selection.instanceId) === selection) {
+        if (this.registrations.get(selection.instanceId)?.selection === selection) {
           this.registry.unregister(selection.instanceId);
           this.registrations.delete(selection.instanceId);
         }
@@ -120,7 +171,7 @@ export class LocalHarnessComposition {
       }),
       composeRuntime: (binding, prepared, selection) => {
         this.registerSelectedDriver(binding);
-        this.registrations.set(selection.instanceId, selection);
+        this.registrations.set(selection.instanceId, { selection, assertActive: prepared.execution.assertActive });
         return this.createRuntime(prepared.dependencies, prepared.execution, selection);
       },
     });
@@ -137,15 +188,54 @@ export class LocalHarnessComposition {
     this.bindRuntimeServices(factory({
       persistence: this.persistence, environmentId: this.environmentId,
       workspaceService: this.workspaceService, threadService: this.threadService, leases: this.leases,
+      createPrepare: (options) => this.createPrepare(options),
       fenceConnection: this.fenceConnection.bind(this),
     }));
+  }
+
+  private createPrepare(options: PreparationOptions): LocalHarnessRuntimeBinding["prepare"] {
+    return async (input) => {
+      const { admission, selection, physical: { root, writer }, grant, leaseId, signal } = input;
+      signal.throwIfAborted();
+      const { run, turn, runAttemptId } = admission;
+      const attempt = writer.attempt;
+      if (grant.version !== 2 || grant.path !== root.filesystemRoot ||
+          grant.gitMetadataIdentity !== root.metadataIdentity || grant.grant.grantedAt !== root.workspace.grantedAt ||
+          grant.grant.workspaceId !== run.workspaceId || root.workspace.workspaceId !== run.workspaceId ||
+          writer.rootDirectory !== root.rootDirectory || writer.filesystemRoot !== root.filesystemRoot ||
+          attempt.workspaceId !== run.workspaceId || attempt.threadId !== run.threadId ||
+          attempt.runId !== run.id || attempt.turnId !== turn.id || attempt.runAttemptId !== runAttemptId ||
+          selection.runAttemptId !== runAttemptId || selection.turnId !== turn.id ||
+          selection.environmentId !== this.environmentId || leaseId !== this.leases.leaseId(admission)) {
+        throw new Error("Harness preparation requires the admitted workspace writer and grant");
+      }
+      const active = { selection, leaseId, filesystemRoot: root.filesystemRoot };
+      const { frozen } = await this.assertFrozenExecution(active);
+      if (frozen.attachment) throw new Error("Attached harness execution requires recovery");
+      await this.leases.assertActive(active);
+      const assertActive = async () => {
+        signal.throwIfAborted();
+        await options.assertAccountActive(selection);
+        await writer.assertCurrent();
+        root.assertCurrent();
+        signal.throwIfAborted();
+      };
+      await assertActive();
+      const workspace = await prepareHarnessWorkspace(input, options.git, this.storageDirectory);
+      await assertActive();
+      return {
+        leaseId,
+        dependencies: { ...workspace, producerId: run.workerId, artifactCapture: "required" },
+        execution: { assertActive },
+      };
+    };
   }
 
   private registerSelectedDriver(binding: DriverBinding): void {
     if (binding.scope.harness === "codex") {
       if (!binding.codexExecutable) throw new Error("Selected Codex installation is unavailable");
       this.registerCodexInstance({ ...binding.scope, harness: "codex" }, binding.codexExecutable, binding.configureHost, {
-        ...binding.codexOptions, policy: { id: binding.permissionProfileId, revision: binding.policyRevision },
+        ...binding.codexOptions, reviews: binding.reviews, policy: { id: binding.permissionProfileId, revision: binding.policyRevision },
       });
     } else if (binding.scope.harness === "claude") {
       if (!binding.claudeOptions) throw new Error("Missing Claude Code launch authority");
@@ -269,7 +359,7 @@ export class LocalHarnessComposition {
     if (reservation.status !== "reserved") throw new Error("Local harness opening cannot be replayed");
     return {
       beginDispatch: async () => {
-        await this.leases.assertActive(command);
+        await this.assertDispatchActive(command);
         if (host.mutationsFenced) throw new Error("Local harness dispatch is fenced");
         await bindings.beginOpeningDispatch(opening);
       },
@@ -292,7 +382,7 @@ export class LocalHarnessComposition {
    * Runtime still owns quiescence, terminal/artifact settlement and lease release.
    */
   fenceConnection(origin: Pick<HarnessInstanceScope, "connectionId" | "authOwnerGeneration">): void {
-    for (const [instanceId, selection] of this.registrations) {
+    for (const [instanceId, { selection }] of this.registrations) {
       if (selection.connectionId === origin.connectionId && selection.authOwnerGeneration === origin.authOwnerGeneration) {
         this.sessions.fenceInstance(instanceId);
         this.registrations.delete(instanceId);
@@ -301,10 +391,28 @@ export class LocalHarnessComposition {
   }
 
   private async assertLocalExecution(input: Parameters<DelegatedExecutionDependencies["assertActive"]>[0]) {
-    const selection = input.selection;
+    this.requireRegistration(input.selection);
+    return this.assertFrozenExecution(input);
+  }
+
+  private requireRegistration(selection: HarnessSelection) {
     const registered = this.registrations.get(selection.instanceId);
-    if (!registered || JSON.stringify(registered) !== JSON.stringify(HarnessSelectionSchema.parse(selection)))
+    if (!registered || JSON.stringify(registered.selection) !== JSON.stringify(HarnessSelectionSchema.parse(selection)))
       throw new Error("Local harness registration belongs to a different attempt or account");
+    return registered;
+  }
+
+  /** Host setup and opening persistence can outlive the kernel's last account check. */
+  private async assertDispatchActive(command: Parameters<DelegatedExecutionDependencies["assertActive"]>[0]) {
+    const registered = this.requireRegistration(command.selection);
+    await this.leases.assertActive(command);
+    await registered.assertActive(command);
+    if (this.registrations.get(command.selection.instanceId) !== registered)
+      throw new Error("Local harness registration was fenced before dispatch");
+  }
+
+  private async assertFrozenExecution(input: Parameters<DelegatedExecutionDependencies["assertActive"]>[0]) {
+    const { selection } = input;
     const admission = await this.persistence.turnAdmissions.getByTurn(selection.turnId);
     if (!admission || admission.run.id !== selection.runId ||
         admission.run.threadId !== selection.threadId || admission.run.userId !== selection.userId ||
@@ -379,7 +487,7 @@ export class LocalHarnessComposition {
           // A host may be prepared before its process starts. A later revoke,
           // workspace switch or grant replacement must fence that launch too.
           await this.assertCurrentGrant(threadId, grant);
-          if (command) await this.leases.assertActive(command);
+          if (command) await this.assertDispatchActive(command);
           // Stop or connection revocation can fence CORE during the grant lookup.
           if (host.mutationsFenced) throw new Error("Local harness launch is fenced");
           return launchPolicy.launch(request);
@@ -399,4 +507,141 @@ export class LocalHarnessComposition {
       throw new Error("The local workspace grant changed before process launch");
     }
   }
+}
+
+
+async function verifyBinary(harness: keyof typeof versions, executable: string) {
+  const signal = new AbortController().signal;
+  const path = await realpath(executable);
+  if (harness === "codex") {
+    const pin = codexRuntimePin(process.platform, process.arch);
+    return pinHarnessExecutable(path, { size: pin.binarySize, sha256: pin.binarySha256 }, signal);
+  }
+  if (harness === "opencode") return pinOpenCodeExecutable(path, signal);
+  // Native binary from @anthropic-ai/claude-agent-sdk-darwin-arm64 0.3.318.
+  return pinHarnessExecutable(path, {
+    size: 319598464, sha256: "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
+  }, signal);
+}
+
+const versions = {
+  codex: { runtimeVersion: codexRuntime.version, protocolVersion: codexRuntime.schemaSha256, transport: "codex_app_server_stdio" },
+  opencode: { runtimeVersion: OPENCODE_VERSION, protocolVersion: OPENCODE_VERSION, transport: "opencode_v2" },
+  claude: { runtimeVersion: CLAUDE_CODE_VERSION, protocolVersion: CLAUDE_AGENT_SDK_VERSION, transport: "claude_agent_sdk" },
+} as const;
+
+type Launch = Awaited<ReturnType<typeof createLocalSingleProcessHost>>;
+type Host = LocalAgentSource & { storageDirectory: string; git: HarnessGitOptions };
+
+/** The caller owns the vault and the private installation. No paths, environment or
+ * key material can be selected by a chat, repository, model, or renderer. */
+export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
+  return context => {
+    const catalog = new LocalAgentCatalog(context, host, verifyBinary, versions);
+    return {
+      operations: catalog,
+      async resolveBinding({ selection, thread, grant }) {
+        const { instanceId, connectionId, modelId } = selection;
+        const { environmentId } = context;
+        const { workspaceId, userId } = thread;
+        const agent = await catalog.resolve({ instanceId, connectionId, workspaceId, environmentId })
+          .catch(() => { throw new AppServerOperationError(503, "server_unavailable",
+            "Check the selected agent runtime and API key.", "local_harness_execution_unavailable", false); });
+        const { reference, binary, harness, transport, runtimeVersion, protocolVersion, providerId } = agent;
+        if (grant.version !== 2 || grant.grant.workspaceId !== workspaceId || harness !== selection.harness ||
+            !agent.models.some(model => model.id === modelId)) {
+          throw new AppServerOperationError(409, "conflict", "Refresh the selected agent, model and workspace.",
+            "local_harness_selection_changed", false);
+        }
+        const writable = harness === "codex";
+        const permissionProfileId = PermissionProfileIdSchema.parse(writable ? "perm_localagentedit" : "perm_localagentreview");
+        const policyRevision = "local-single-process-v1";
+        const scope: HarnessInstanceScope = {
+          userId, workspaceId, environmentId, instanceId, connectionId, harness, transport,
+          runtimeVersion, protocolVersion, authOwnerGeneration: reference.ownerGeneration,
+          workspaceGrantId: createHash("sha256").update(JSON.stringify([
+            workspaceId, grant.grant.grantedAt, grant.gitMetadataIdentity,
+          ])).digest("hex"),
+        };
+        const assertAccountActive = async (actual: HarnessSelection) => {
+          if (actual.policyId !== permissionProfileId || actual.policyRevision !== policyRevision ||
+              actual.modelId !== modelId || actual.billingSource !== "api_key" ||
+              actual.threadId !== thread.id || Object.entries(scope).some(([key, value]) =>
+                actual[key as keyof HarnessInstanceScope] !== value)) throw new Error("Agent selection changed");
+          await agent.assertCurrent();
+        };
+
+        let boundary: Launch | undefined;
+        const drivers = await localAgentDrivers({
+          scope, policy: { id: permissionProfileId, revision: policyRevision }, executable: binary.path, reference,
+          acquire: signal => host.acquire(reference, signal),
+          assertCurrent: agent.assertCurrent,
+          assertProcess: async (pid, generation) => {
+            if (!boundary) throw new Error("No agent process has been reserved");
+            await boundary.assertProcess(pid, generation);
+          },
+          close: async (generation, timeoutMs) => boundary ? boundary.close(generation, timeoutMs) : false,
+        });
+        const { environment, ...options } = drivers;
+        return {
+          ...options, scope, providerId, permissionProfileId, policyRevision,
+          ...(options.claudeOptions ? { claudeOptions: { ...options.claudeOptions, executable: binary.path } } : {}),
+          workerId: WorkerIdSchema.parse("worker_localdesktop"),
+          mode: writable ? "ask" : "review", billingSource: "api_key",
+          prepare: context.createPrepare({ git: host.git, assertAccountActive }),
+          async configureHost(command) {
+            if (boundary || command.filesystemRoot !== grant.path) throw new Error("Invalid agent opening");
+            await assertAccountActive(command.selection);
+            await binary.assertCurrent();
+            const storage = await resolveInstanceDirectory(grant.path, await realpath(host.storageDirectory));
+            const directory = await mkdtemp(join(storage, "agent-"));
+            const instanceDirectory = join(directory, "profile");
+            const journalDirectory = join(directory, "journal");
+            await mkdir(instanceDirectory, { mode: 0o700 });
+            await mkdir(journalDirectory, { mode: 0o700 });
+            const env = await environment(instanceDirectory);
+            await agent.assertCurrent();
+            boundary = await createLocalSingleProcessHost({
+              harness, workspaceRoot: grant.path, instanceDirectory, journalDirectory,
+              writable, executable: binary.path,
+            });
+            return { ...env, instanceDirectory, journalDirectory, launchPolicy: boundary.launchPolicy };
+          },
+        };
+      },
+    };
+  };
+}
+
+type LocalDrivers = Pick<DriverBinding, "codexExecutable" | "codexOptions" | "openCodeOptions" | "claudeOptions"> & {
+  environment: (instanceDirectory: string) => Promise<{
+    selectedEnvironment: Readonly<Record<string, string>>;
+    inheritedEnvironment: Readonly<Record<string, string>>;
+  }>;
+};
+
+function localAgentDrivers(input: LocalAgentInput): Promise<LocalDrivers> {
+  return createAgentDrivers(input, async key => {
+    const { scope } = key;
+    switch (scope.harness) {
+      case "codex": {
+        if (scope.transport !== "codex_app_server_stdio" || scope.runtimeVersion !== codexRuntime.version ||
+            scope.protocolVersion !== codexRuntime.schemaSha256)
+          throw new Error("Unsupported local Codex runtime");
+        const driver = await localCodex(key, codexApiKeyIdentityFingerprint);
+        if (!CodexDriver.supportsBinding({ ...scope, billingSource: "api_key" }, driver.codexExecutable, driver.codexOptions))
+          throw new Error("Invalid local Codex binding");
+        return driver;
+      }
+      case "opencode":
+        if (scope.transport !== OPENCODE_TRANSPORT || scope.runtimeVersion !== OPENCODE_VERSION ||
+            scope.protocolVersion !== OPENCODE_VERSION)
+          throw new Error("Unsupported local OpenCode runtime");
+        return localOpenCode(key, isolated => openCodeServerEnvironment(isolated, createOpenCodeServerPassword()));
+      case "claude":
+        return localClaude(key, selectedClaudeEnvironment);
+      default:
+        throw new Error("Unsupported local agent");
+    }
+  });
 }

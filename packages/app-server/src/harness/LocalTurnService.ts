@@ -21,8 +21,9 @@ import type { LocalThreadService } from "../local-threads.js";
 import type { LocalWorkspaceService } from "../local-workspace.js";
 import type { LocalWorkspaceLease } from "./LocalWorkspaceLease.js";
 import type { LocalHarnessOperations } from "./LocalHarnessOperations.js";
-import type { HarnessOperations } from "./HarnessOperations.js";
 import { reconcileLocalHarnessRestart } from "./LocalHarnessRestart.js";
+import { LocalAgentReviews, type ReviewOrigin } from "./LocalAgentReviews.js";
+import { localHarnessPrompt } from "./LocalHarnessContext.js";
 
 type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspaceRoot">;
 /** Private in-process composition over canonical ports. Never a renderer/HTTP/IPC payload. */
@@ -34,6 +35,7 @@ export interface LocalHarnessRuntimeBinding {
   readonly mode: Run["mode"];
   readonly policyRevision: HarnessSelection["policyRevision"];
   readonly billingSource: HarnessSelection["billingSource"];
+  readonly reviews?: LocalAgentReviews;
   readonly configureHost: (command: Parameters<import("@repo/harness-core/server").HarnessInstance["createHost"]>[0]) => Promise<HostConfiguration>;
   /** Uses the already frozen selection/claim and held local lease. Supplies the
    * canonical workspace/custody adapters and enforcing host policy. Local
@@ -58,7 +60,7 @@ export interface LocalHarnessRuntimeServices<Binding extends LocalHarnessRuntime
    * Setup/selection and durable identities belong to the constructor's actual
    * same-writer control-plane module, independently of credential bootstrap.
    */
-  readonly operations: Partial<Pick<HarnessOperations, "models" | "status">>;
+  readonly operations: Parameters<LocalHarnessOperations["bindServices"]>[0];
   /** Existing main/vault or provider-owned local reference authority. Safe metadata reads only. */
   resolveBinding(input: { readonly selection: HarnessNextSelection; readonly thread: Thread;
     readonly grant: StoredLocalWorkspaceGrant }): Promise<Binding>;
@@ -73,6 +75,7 @@ interface ActiveExecution {
 /** Local admission and task composition; the kernel is the sole lifecycle/approval/artifact owner. */
 export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = LocalHarnessRuntimeBinding> {
   private readonly active = new Map<TurnId, ActiveExecution>();
+  private readonly sequences = new Set<Promise<void>>();
   private stopping = false;
   private readonly admissions = new Set<Promise<TurnAdmission>>();
   private readonly approvals: LocalApprovalService;
@@ -121,7 +124,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       "Local runtime is shutting down", "local_runtime_stopping", false);
   }
 
-  private async admit(params: LocalTurnStartParams, captured: ChatRequestBody["harnessSelection"]): Promise<TurnAdmission> {
+  private async admit(params: LocalTurnStartParams, captured: ChatRequestBody["harnessSelection"], origin?: ReviewOrigin): Promise<TurnAdmission> {
     await this.initialize();
     params = LocalTurnStartParamsSchema.parse(params);
     captured ??= params.harnessSelection;
@@ -149,6 +152,18 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       const grant = await this.options.workspace.requireExecutionGrant(thread.workspaceId);
       const binding = await this.options.resolveBinding({ selection: saved.selection, thread, grant });
       const scope = binding.scope;
+      if (origin && (origin.grant !== scope.workspaceGrantId || origin.generation !== scope.authOwnerGeneration ||
+          binding.mode !== "review" || origin.parent.turn.id !== thread.lastTerminalTurnId ||
+          origin.parent.run.threadId !== thread.id || origin.parent.run.userId !== thread.userId))
+        throw new AppServerOperationError(409, "conflict", "The review source or account changed");
+      const reviews = params.reviewTargets && new LocalAgentReviews(await Promise.all(params.reviewTargets.map(async target => {
+        const destination = await this.options.resolveBinding({ selection: target, thread, grant });
+        if (scope.harness !== "codex" || destination.mode !== "review" ||
+            destination.scope.harness !== target.harness || destination.scope.instanceId !== target.instanceId ||
+            destination.scope.connectionId !== target.connectionId || destination.scope.workspaceGrantId !== scope.workspaceGrantId)
+          throw new AppServerOperationError(409, "conflict", "Review destination changed");
+        return { selection: target, generation: destination.scope.authOwnerGeneration };
+      })));
       if (scope.userId !== thread.userId || scope.workspaceId !== thread.workspaceId ||
           scope.environmentId !== this.options.persistence.environmentId || scope.harness !== saved.selection.harness ||
           scope.instanceId !== saved.selection.instanceId || scope.connectionId !== saved.selection.connectionId) {
@@ -156,19 +171,38 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       }
       const admission = this.createAdmission(params, thread, binding, saved.selection, {
         environmentId: this.options.persistence.environmentId, selectionRevision: saved.revision, selection: saved.selection,
-      });
+      }, origin);
       const selection = HarnessSelectionSchema.parse({ ...scope, selectionRevision: saved.revision, threadId: thread.id, runId: admission.run.id,
         turnId: admission.turn.id, runAttemptId: admission.runAttemptId, modelId: admission.run.modelId,
         policyId: binding.permissionProfileId, policyRevision: binding.policyRevision, billingSource: binding.billingSource });
       // Revalidate after protected metadata resolution; writer independently validates Thread ownership.
-      await this.authorizeThread(thread.id, thread.workspaceId);
+      const current = await this.authorizeThread(thread.id, thread.workspaceId);
+      if (origin && (current.lastTerminalTurnId !== origin.parent.turn.id || current.activeRunId))
+        throw new AppServerOperationError(409, "conflict", "The conversation changed before review");
       this.assertAccepting();
       const stored = await this.options.leases.admit(admission);
       if (!stored.newlyAdmitted) return stored.admission;
       const execution: ActiveExecution = { admission: stored.admission, controller: new AbortController() };
       this.active.set(admission.turn.id, execution); // Immediate Stop owns this before preparation yields.
       if (this.stopping) execution.controller.abort();
-      execution.task = this.run(execution, binding, selection, grant);
+      execution.task = this.run(execution, reviews ? { ...binding, reviews } : binding, selection, grant);
+      if (reviews) {
+        const sequence = execution.task.then(() => reviews.dispatch({
+          lead: stored.admission, selection, operations: this.options.harnessOperations,
+          signal: execution.controller.signal, readDiff: this.options.readDiff,
+          completed: turn => this.options.leases.completed(turn),
+          submit: async (request, source) => {
+            this.assertAccepting();
+            const result = await this.admit(request, request.harnessSelection, source);
+            await this.active.get(result.turn.id)?.task;
+            return result;
+          },
+        }));
+        this.sequences.add(sequence);
+        void sequence.catch(() => {
+          console.warn("Local agent review stopped. Check the saved conversation before sending another request.");
+        }).finally(() => this.sequences.delete(sequence));
+      }
       void execution.task.catch(() => undefined); // Failures are canonical events/recovery, never raw secret-bearing logs.
       return stored.admission;
     });
@@ -177,7 +211,8 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
   private async previousAdmission(thread: Thread, params: LocalTurnStartParams, captured: ChatRequestBody["harnessSelection"]) {
     const previous = await this.options.persistence.turnAdmissions.findByRequest(thread.id, params.clientRequestId);
     if (!previous) return null;
-    if (previous.userMessage.type !== "user_message" || previous.userMessage.content.text !== params.prompt) {
+    if (previous.userMessage.type !== "user_message" || previous.userMessage.content.text !== params.prompt ||
+        JSON.stringify(previous.userMessage.content.reviewTargets) !== JSON.stringify(params.reviewTargets)) {
       throw new AppServerOperationError(409, "invalid_request", "Local submission identity already has different content");
     }
     if (captured && JSON.stringify(ChatRequestBodySchema.parse({ harnessSelection: previous.userMessage.content.harnessSelection }).harnessSelection) !== JSON.stringify(captured)) {
@@ -188,7 +223,8 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
 
   /** Adapter for the existing placement-neutral submission envelope; no hosted principal/cookie. */
   async execute(params: ChatRequestBody): Promise<HostedChatSubmissionResult> {
-    if (params.identity || params.runId || params.orchestratorBackend || params.executionBackend || params.tools ||
+    if (params.handoffContext || params.expectedCredentialId ||
+        params.identity || params.runId || params.orchestratorBackend || params.executionBackend || params.tools ||
         params.providerId || params.modelId || params.agentId || params.authMode || params.harnessId ||
         (params.harnessMode !== undefined && params.harnessMode !== "delegated")) {
       throw new AppServerOperationError(400, "invalid_request", "Local submission uses its local Thread and saved harness selection");
@@ -252,7 +288,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       ...params, decidedBy: params.decidedBy ?? admission.run.userId,
     });
   }
-  get hasActiveExecutions(): boolean { return this.admissions.size > 0 || this.active.size > 0; }
+  get hasActiveExecutions(): boolean { return this.admissions.size > 0 || this.active.size > 0 || this.sequences.size > 0; }
   hasExecutionOwner(turnId: TurnId): boolean { return this.active.has(turnId); }
   async shutdown(): Promise<void> {
     this.stopping = true;
@@ -261,6 +297,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
     // interrupted. Joining preparation first prevents losing its execution.
     await Promise.allSettled(this.admissions);
     await Promise.allSettled([...this.active.values()].map((execution) => execution.task));
+    await Promise.allSettled([...this.sequences]);
     if (this.active.size) throw new AppServerOperationError(503, "server_unavailable",
       "Local harness cleanup remains unconfirmed", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
   }
@@ -293,13 +330,15 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       });
       if (history.events.length > 0) throw new AppServerOperationError(409, "server_unavailable",
         "Local attempt already has lifecycle history; explicit recovery is required", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
+      const prompt = await localHarnessPrompt(this.options.persistence, execution.admission, selection,
+        this.prompt(execution.admission), signal);
       // The admission's platform stream sequence is not a lifecycle sequence.
       // Only a newly claimed attempt with an empty lifecycle may start at zero.
       await execution.runtime.startTurn({ run: execution.admission.run,
         turn: { ...execution.admission.turn, lastEventSequence: 0 },
         runAttemptId: execution.admission.runAttemptId,
         execution: { kind: "delegated", selection, leaseId: prepared.leaseId,
-          prompt: this.prompt(execution.admission), resumeSession: null } });
+          prompt, resumeSession: null } });
     } catch (error) {
       if (execution.runtime && prepared?.prepareRecovery) {
         const recovery = await prepared.prepareRecovery();
@@ -342,7 +381,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
     return admission.userMessage.content.text;
   }
   private createAdmission(params: LocalTurnStartParams, thread: Thread, binding: LocalHarnessRuntimeBinding,
-    next: HarnessNextSelection, intent: NonNullable<ChatRequestBody["harnessSelection"]>): TurnAdmission {
+    next: HarnessNextSelection, intent: NonNullable<ChatRequestBody["harnessSelection"]>, origin?: ReviewOrigin): TurnAdmission {
     const now = new Date().toISOString();
     const runId = RunIdSchema.parse(`run_${randomUUID().replaceAll("-", "")}`);
     const turnId = createTurnId();
@@ -355,7 +394,10 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
         startedAt: null, completedAt: null, createdAt: now, updatedAt: now, lastEventSequence: 1 }),
       userMessage: ThreadItemSchema.parse({ id: ItemIdSchema.parse(`itm_${randomUUID().replaceAll("-", "")}`),
         threadId: thread.id, runId, turnId, parentItemId: thread.activeLeafItemId, branchId: null, role: "user", type: "user_message",
-        status: "completed", createdAt: now, completedAt: now, eventSequence: 1, content: { text: params.prompt, harnessSelection: intent } }),
+        status: "completed", createdAt: now, completedAt: now, eventSequence: 1, content: { text: params.prompt, harnessSelection: intent,
+          ...(params.reviewTargets ? { reviewTargets: params.reviewTargets } : {}),
+          ...(origin ? { reviewSource: origin.source, reviewsRemaining: origin.remaining } : {}),
+        } }),
     });
   }
 }
