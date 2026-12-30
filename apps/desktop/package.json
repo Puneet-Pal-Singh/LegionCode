@@ -30,6 +30,8 @@
     "@pierre/diffs": "1.7.3",
     "@pierre/trees": "1.1.1",
     "@repo/harness-codex": "workspace:*",
+    "@repo/harness-core": "workspace:*",
+    "@repo/harness-opencode": "workspace:*",
     "@repo/platform-protocol": "workspace:*",
     "@repo/shared-types": "workspace:*",
     "@xterm/addon-fit": "0.11.0",

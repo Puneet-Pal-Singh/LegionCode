@@ -225,6 +225,12 @@ importers:
       '@repo/harness-codex':
         specifier: workspace:*
         version: link:../../packages/harness-codex
+      '@repo/harness-core':
+        specifier: workspace:*
+        version: link:../../packages/harness-core
+      '@repo/harness-opencode':
+        specifier: workspace:*
+        version: link:../../packages/harness-opencode
       '@repo/platform-protocol':
         specifier: workspace:*
         version: link:../../packages/platform-protocol

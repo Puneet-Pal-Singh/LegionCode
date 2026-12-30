@@ -19,6 +19,8 @@ export default defineConfig({
           "@legioncode/github-bridge",
           "@repo/git-service",
           "@repo/harness-codex",
+          "@repo/harness-core",
+          "@repo/harness-opencode",
           "@legioncode/sdk",
           "@repo/event-store/local",
           "@repo/platform-protocol",
