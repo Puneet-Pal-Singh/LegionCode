@@ -18,10 +18,7 @@ export async function localCodex(key: LocalAgentKey) {
       identityFingerprint: codexApiKeyIdentityFingerprint(await key.borrow()),
     },
     apiKeyCustody: {
-      acquire: async ({ command, processGeneration, signal }) => {
-        key.bind(command.selection, processGeneration);
-        return key.lease(signal);
-      },
+      acquire: key.acquireSelectedApiKey,
       assertProtectedServer: async ({ command, host, nativePid, signal }) => {
         key.bind(command.selection, host.processGeneration);
         if (host.workspaceRoot !== command.filesystemRoot || host.environment.CODEX_HOME !== host.instanceDirectory)

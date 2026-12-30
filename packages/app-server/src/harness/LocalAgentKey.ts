@@ -1,15 +1,27 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { HarnessHost, HarnessInstanceScope } from "@repo/harness-core/server";
-import type { ClaudeDriverOptions } from "@repo/harness-claude/server";
-import type { OpenCodeSelectedApiKeyLease } from "@repo/harness-opencode/server";
 import { HarnessSelectionSchema, type HarnessSelection } from "@repo/platform-protocol";
 import { RuntimeCredentialReferenceSchema, type RuntimeCredentialReference } from "@repo/shared-types";
 import { z } from "zod";
 
+type LocalScope = Readonly<z.infer<typeof scopeSchema>>;
+export type LocalCommand = { selection: HarnessSelection; filesystemRoot: string };
+export type LocalHost = {
+  processGeneration: string;
+  mutationsFenced: boolean;
+  workspaceRoot: string;
+};
+export type LocalSettlement = {
+  session: Pick<HarnessSelection, "runAttemptId" | "instanceId"> & {
+    processGeneration: string;
+    externalSessionId: string;
+  };
+  timeoutMs: number;
+};
+
 export type LocalAgentInput = {
-  scope: HarnessInstanceScope;
+  scope: LocalScope;
   policy: { id: string; revision: string };
   executable?: string;
   reference: RuntimeCredentialReference;
@@ -32,7 +44,7 @@ const connectionConfigFingerprint = digest(JSON.stringify({
 
 /** One binding per admission. Only fingerprints survive a vault borrow. */
 export class LocalAgentKey {
-  readonly scope: HarnessInstanceScope;
+  readonly scope: LocalScope;
   readonly policy: Readonly<LocalAgentInput["policy"]>;
   private readonly reference: RuntimeCredentialReference;
   private admitted?: HarnessSelection;
@@ -106,7 +118,7 @@ export class LocalAgentKey {
     return digest(await this.borrow(signal));
   }
 
-  async protect(host: HarnessHost, pid: number | null, signal?: AbortSignal): Promise<void> {
+  async protect(host: LocalHost, pid: number | null, signal?: AbortSignal): Promise<void> {
     if (host.processGeneration !== this.generation || host.mutationsFenced ||
         (pid !== null && (!Number.isSafeInteger(pid) || pid <= 0)) ||
         (this.pid !== undefined && pid !== this.pid))
@@ -117,7 +129,12 @@ export class LocalAgentKey {
     if (pid !== null) this.pid = pid;
   }
 
-  async lease(signal: AbortSignal): Promise<OpenCodeSelectedApiKeyLease> {
+  readonly acquireSelectedApiKey = async ({ command, processGeneration, signal }: {
+    command: LocalCommand;
+    processGeneration: string;
+    signal: AbortSignal;
+  }) => {
+    this.bind(command.selection, processGeneration);
     if (!this.generation || this.leased) throw new Error("Local key lease unavailable");
     this.leased = true;
     let sent = false;
@@ -127,12 +144,12 @@ export class LocalAgentKey {
       connectionConfigFingerprint,
       // CORE aborts the opening controller on fenceConnection, including after launch.
       revocationSignal: signal,
-      assertCurrent: async effect => {
+      assertCurrent: async (effect: AbortSignal) => {
         const active = AbortSignal.any([signal, effect]);
         await this.current(active);
         return () => !active.aborted;
       },
-      withKey: async dispatch => {
+      withKey: async (dispatch: (apiKey: string) => Promise<void>) => {
         if (!this.pid || sent) throw new Error("Local key delivery unavailable");
         sent = true;
         const value = await this.borrow(signal);
@@ -140,19 +157,19 @@ export class LocalAgentKey {
         await dispatch(value);
       },
     };
-  }
+  };
 
   // The native drivers independently gate publication on their ordered observation drains.
-  readonly proveQuiescence: ClaudeDriverOptions["proveQuiescence"] = async ({ session, timeoutMs }) => {
+  readonly proveQuiescence = async ({ session, timeoutMs }: LocalSettlement) => {
     if (!this.generation || session.processGeneration !== this.generation ||
         session.runAttemptId !== this.admitted?.runAttemptId || session.instanceId !== this.scope.instanceId ||
         !session.externalSessionId.trim() || !Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 60000)
       throw new Error("Invalid local settlement request");
     if (!timeoutMs || await this.input.close(this.generation, timeoutMs) !== true)
-      return { status: "unknown", session, reason: "timeout" };
+      return { status: "unknown", session, reason: "timeout" } as const;
     return {
       status: "quiescent", session, scope: "process_tree_and_background_work",
       observedAt: new Date().toISOString(), evidenceId: this.generation, observationIntegrity: "complete",
-    };
+    } as const;
   };
 }

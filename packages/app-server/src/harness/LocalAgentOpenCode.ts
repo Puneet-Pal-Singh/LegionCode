@@ -42,10 +42,7 @@ export function localOpenCode(key: LocalAgentKey) {
       return { model: openAIModel(selection.modelId), priorThreadTokens: 0 };
     },
     resolvePolicy: async command => ({ selection: key.bind(command.selection), permissions }),
-    acquireSelectedApiKey: async ({ command, processGeneration, signal }) => {
-      key.bind(command.selection, processGeneration);
-      return key.lease(signal);
-    },
+    acquireSelectedApiKey: key.acquireSelectedApiKey,
     assertEffectivePolicy: async request => {
       const { command, host, nativePid, externalSessionId } = request;
       const selection = key.bind(command.selection, host.processGeneration);
