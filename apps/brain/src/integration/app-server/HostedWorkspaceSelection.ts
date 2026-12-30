@@ -1,3 +1,4 @@
+import { personalSkills } from "../../services/workspaces/PersonalSkills";
 import { requireRepositoryClient, repositoryApiError } from "./RepositoryAccess";
 import { resolveSecureCloudAuthority, resolveSecureCloudCapabilities } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { inspectRepository } from "../../services/workspaces/CloudFilesystem";
@@ -63,6 +64,7 @@ export function composeHostedWorkspaceSelection(
   hasGitHubAccess: boolean,
 ): NonNullable<AppServerComposition["hostedWorkspaceService"]> {
   return {
+    personalSkills: params => personalSkills(env, userId, params),
     readConfiguration: (params) =>
       workspaceOperation(async () => {
         const view = await readConfiguration(env, userId, params, hasGitHubAccess);
