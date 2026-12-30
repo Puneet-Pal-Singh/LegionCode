@@ -411,12 +411,18 @@ export class LocalChildResults {
             userMessage.type === "user_message" ? userMessage.content.configuration : undefined,
           );
           const member = readMember(row, binding.child, childWorkerId);
+          // Only use the verified final answer for this exact child, never a
+          // provider preview, task input or an unscoped thread message.
+          const answer = member.executionEvidence === "completed" && result
+            ? readChildResultArtifact(this.database, binding, result.input.artifact).trimStart()
+            : "";
+          const replyPreview = answer.slice(0, 240).split(/[\r\n]/, 1)[0]?.trim() || undefined;
           return {
             binding, name: thread.title, modelId: run.modelId,
             reasoningEffort: configuration.data?.reasoningEffort,
             startedAt: thread.createdAt,
             settledAt: isTerminalEvidence(member.executionEvidence) ? this.latest(binding.child)?.createdAt : undefined,
-            ...member, result,
+            ...member, result, replyPreview,
           };
         }),
         next: graph.next,

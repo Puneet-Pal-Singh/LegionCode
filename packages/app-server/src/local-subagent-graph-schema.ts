@@ -79,6 +79,7 @@ const graphResult = z.discriminatedUnion("status", [
       reasoningEffort: z.string().min(1).max(48).optional(),
       startedAt: z.string().datetime({ offset: true }).optional(),
       settledAt: z.string().datetime({ offset: true }).optional(),
+      replyPreview: z.string().max(240).optional(),
       resultState: z.enum(["pending", "consuming", "consumed", "cancelled"]).nullable(),
     })).max(graphCapacity),
     next: cursor.nullable(),

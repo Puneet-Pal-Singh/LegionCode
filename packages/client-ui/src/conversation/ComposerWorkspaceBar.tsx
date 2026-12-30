@@ -1,10 +1,9 @@
 import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
-import { CloudTaskAccess } from "./CloudTaskAccess.js";
 import { EnvironmentTabContext } from "../workspace/EnvironmentTabContext.js";
 import { CloudEnvironments, publishedEnvironmentName, type EnvironmentControls } from "../workspace/CloudEnvironments.js";
 import { Check, ChevronDown, ChevronRight, Cloud, Folder, Folders, Plus, LaptopMinimal, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
-import { useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
@@ -57,10 +56,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const menuId = useId();
   const placementReasonId = useId();
   const isOpen = openScope === scopeKey && !disabledReason;
-  const [accessScope, setAccessScope] = useState<string>();
-  const [checkingAccess, setCheckingAccess] = useState(false);
-  const [runnerCheck, setRunnerCheck] = useState(0);
-  const [choice, setChoice] = useState<{ scope: string; name: string; config?: HostedWorkspaceConfiguration }>();
+  const [choice, setChoice] = useState<{ scope: string; name: string }>();
   const [search, setSearch] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const menuVisible = isOpen && !dialogOpen;
@@ -68,11 +64,6 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const { environments, cloudProjects } = props;
   const environmentTab = useContext(EnvironmentTabContext);
   const environmentScope = JSON.stringify([scopeKey, environments?.project.scopeKey, environments?.project.workspaceId]);
-  const showAccess = accessScope === environmentScope;
-  // Only opening or explicitly rechecking the dialog should trigger a probe.
-  // Dismissal must leave the confirmed destination available to Send.
-  const needsProbe = useEffectEvent(() => showAccess);
-  useEffect(() => { setAccessScope(undefined); }, [environmentScope]);
   const hasCloudMenu = Boolean(environments || cloudProjects);
   const currentCloudProject = cloudProjects?.items.find(item => item.id === environments?.project.workspaceId);
   const showCloud = () => {
@@ -84,25 +75,22 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   useEffect(() => {
     if (!projectClient || !workspaceId || isOpen) return;
     let active = true;
-    const probe = needsProbe();
-    if (!probe) latest.current.onDestination?.(undefined);
-    setCheckingAccess(probe);
+    latest.current.onDestination?.(undefined);
     void projectClient.readHostedWorkspaceConfiguration({
-      workspaceId, includeEnvironments: true, ...(probe && { checkRepositoryAccess: true, includeWorkspaceChecks: true }),
+      workspaceId, includeEnvironments: true,
     }).then(config => {
       if (!active) return;
       const current = workspaceId === config.workspaceId ? config : undefined;
       const name = current && publishedEnvironmentName(current);
-      setChoice({ scope: environmentScope, name: name ?? "Environment unavailable", config: current });
+      setChoice({ scope: environmentScope, name: name ?? "Environment unavailable" });
       latest.current.onDestination?.(current?.checkoutAuthority && name ? current : undefined);
     }, () => {
       if (!active) return;
       setChoice({ scope: environmentScope, name: "Environment unavailable" });
       latest.current.onDestination?.(undefined);
-    })
-      .finally(() => { if (active) setCheckingAccess(false); });
+    });
     return () => { active = false; };
-  }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision, runnerCheck]);
+  }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision]);
   const label = choice?.scope === environmentScope ? choice.name : undefined;
   const closeMenu = useCallback(() => { setOpenScope(null); setDialogOpen(false); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
@@ -217,13 +205,6 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
         renderTrigger={props.renderProjectTrigger}
         onClick={props.renderProjectTrigger ? closeMenu : openProject} />
       {props.branchControl}
-      {placement === "cloud" && props.onDestination && choice?.scope === environmentScope &&
-        <CloudTaskAccess config={choice.config} checking={checkingAccess} open={showAccess}
-          close={() => setAccessScope(undefined)} recheck={() => {
-            setCheckingAccess(true);
-            setAccessScope(environmentScope);
-            setRunnerCheck(check => check + 1);
-          }} />}
       {placement === "cloud" && props.projectless &&
         <small className="text-xs text-zinc-400">Chat only. Choose a project for files and commands.</small>}
       {isOpen && typeof document !== "undefined" ? createPortal(
@@ -270,7 +251,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
               <Folder size={14} className="shrink-0" /><span className="truncate">{currentCloudProject.label}</span>
             </div>}
             {environments ? <CloudEnvironments {...environments} onChanged={environmentTab?.refresh} onDialogOpen={() => setDialogOpen(true)} onLabel={(name, config) => {
-              setChoice({ scope: environmentScope, name, config });
+              setChoice({ scope: environmentScope, name });
               props.onDestination?.(config?.checkoutAuthority ? config : undefined);
             }} menu={name => {
               if (name) {

@@ -20,8 +20,11 @@ import {
   type GenerationResult,
   type StreamChunk,
 } from "./base/ProviderAdapter.js";
-import { createProviderInferenceAdapter, preloadProviderTransport } from "./ProviderInferenceFactory.js";
-import { OpenAIResponsesAdapter, type ResponsesDispatchGuard } from "./adapters/OpenAIResponsesAdapter.js";
+import {
+  createProviderInferenceAdapter, createResponsesAdapter, preloadProviderTransport,
+  type ProviderInferenceConfiguration,
+} from "./ProviderInferenceFactory.js";
+import type { ResponsesDispatchGuard } from "./adapters/OpenAIResponsesAdapter.js";
 
 /** Trusted process-only credential resolver. Never expose through public SDK or HTTP. */
 export interface ProtectedProviderCredential {
@@ -79,9 +82,9 @@ export function createProtectedProviderAdapter(
   const resolveCredential = options.resolveCredential;
   if (selection.discoveredRoute) preloadProviderTransport(selection.discoveredRoute.transport);
 
-  const resolveAdapter = async (
+  const resolveConfiguration = async (
     params: GenerationParams,
-  ): Promise<ProviderAdapter> => {
+  ): Promise<ProviderInferenceConfiguration> => {
     assertNotAborted(params.signal);
     if (
       params.model &&
@@ -119,15 +122,17 @@ export function createProtectedProviderAdapter(
     if (cloudflare && buildCloudflareAIRoute({ config: cloudflare, modelId: selection.modelId, transport: route.transport }) !== route.endpoint) {
       throw configurationFailure();
     }
-    return createProviderInferenceAdapter({
+    return {
       providerId: selection.providerId,
       transport: route.transport,
       endpoint: route.endpoint,
       defaultModel: route.runtimeModelId,
       headers: cloudflare ? buildCloudflareAIRouteHeaders(cloudflare) : undefined,
       apiKey: credential.apiKey,
-    });
+    };
   };
+  const resolveAdapter = async (params: GenerationParams) =>
+    createProviderInferenceAdapter(await resolveConfiguration(params));
 
   return {
     provider: selection.providerId,
@@ -148,8 +153,10 @@ export function createProtectedProviderAdapter(
       }
     },
     async generateBoundResponses(params, beforeDispatch) {
-      const adapter = await resolveAdapter(params);
-      if (!(adapter instanceof OpenAIResponsesAdapter)) throw configurationFailure();
+      const config = await resolveConfiguration(params);
+      if (config.providerId !== "openai" || config.transport !== "openai-responses" ||
+          Object.keys(config.headers ?? {}).length) throw configurationFailure();
+      const adapter = await createResponsesAdapter(config);
       return adapter.generate({ ...params, model: runtimeModelId }, beforeDispatch);
     },
     async *generateStream(

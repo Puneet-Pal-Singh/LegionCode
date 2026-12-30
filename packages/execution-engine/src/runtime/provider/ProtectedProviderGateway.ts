@@ -542,11 +542,11 @@ function sha256(value: string): string {
 
 function invalidChildProviderRequest() {
   return new ProviderError("native", "Child result provider request could not be authorized or reconciled", undefined,
-    { code: "INVALID_PROVIDER_CONFIGURATION", retryable: false });
+    { code: "SUBAGENT_REPORT_UNCONFIRMED", retryable: false });
 }
 
 class ChildProviderHistoryUnavailableError extends ProviderError {
   constructor(message: string) {
-    super("native", message, undefined, { code: "INVALID_PROVIDER_CONFIGURATION", retryable: false });
+    super("native", message, undefined, { code: "SUBAGENT_REPORT_UNCONFIRMED", retryable: false });
   }
 }

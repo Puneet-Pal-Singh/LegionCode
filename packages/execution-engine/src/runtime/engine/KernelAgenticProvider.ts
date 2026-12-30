@@ -374,7 +374,8 @@ export class KernelAgenticProvider implements ProviderPort {
         ...(child.budget.canDelegate && this.execution.canRequestModel(this.spent + 2) &&
           this.execution.hasToolCapacity(1) ? {
             spawn_agents: nestedReviewTool,
-            ...(child.nested && child.budget.remaining.steps >= 4 && child.budget.remaining.tools >= 2
+            ...(child.nested && child.budget.canDelegateWorkspace &&
+              this.execution.canRequestModel(this.spent + 3) && this.execution.hasToolCapacity(3)
               ? { spawn_agent: nestedWorkspaceTool } : {}),
           } : {}),
       };
@@ -617,7 +618,7 @@ export class KernelAgenticProvider implements ProviderPort {
       let output: ToolResult["output"];
       if (localTask && nested && channel?.nested && input.signal) {
         const available = Math.min(steps, nested.remaining.steps - 1);
-        if (available < 2 || nested.remaining.output_tokens < 768 || !nested.remaining.delegations || !nested.remaining.tools) {
+        if (available < 2 || !this.execution.hasToolCapacity(2) || nested.remaining.output_tokens < 768 || !nested.remaining.delegations || !nested.remaining.tools) {
           output = { error: "Too little budget for a nested checkout. Finish directly." };
         } else {
           nested.takeDelegation();
@@ -627,6 +628,7 @@ export class KernelAgenticProvider implements ProviderPort {
               local: true, parentDelegationId: channel.nested.parentDelegationId, inbox: [],
               workspace: lease, budget: nested, steps: available, editor: nestedEditor, generation: 1,
               reserve: childReservations(estimate.synthesis, new Map(), allowed),
+              canInspect: count => this.execution.hasToolCapacity(count + 1),
               admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
               countStep: () => {
                 if (!this.execution.canRequestModel(this.spent + 1)) throw new Error("Nested step limit reached");
@@ -643,6 +645,7 @@ export class KernelAgenticProvider implements ProviderPort {
         output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
           workspace, steps, editor, budget: new WorkerBudget(agentControls.spawn_agent.parameters.shape.budget.parse(workerArgs?.budget)),
           reserve: this.agents.reserve,
+          canInspect: count => this.execution.hasToolCapacity(count + 1),
           admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
           countStep: () => {
             if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");

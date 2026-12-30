@@ -102,6 +102,7 @@ export interface ProviderFailureMetadata {
     | "ABORTED"
     | "TIMEOUT"
     | "INVALID_RESPONSE_CONTRACT"
+    | "SUBAGENT_REPORT_UNCONFIRMED"
     | "AUTH_FAILED"
     | "PROVIDER_UNAVAILABLE"
     | "NETWORK_ERROR"

@@ -101,6 +101,7 @@ function mapProviderFailure(cause: unknown, progress: unknown): ProtocolError {
     : code === "context_length_exceeded" ? "provider_context_limit"
     : code === "PROVIDER_OFFLINE" || code === "NETWORK_ERROR" ? "provider_connection"
     : timedOut ? "provider_timeout"
+    : code === "SUBAGENT_REPORT_UNCONFIRMED" ? "subagent_report_unconfirmed"
     : code === "INVALID_RESPONSE_CONTRACT" ? "provider_invalid_response"
     : streamed ? "provider_stream_interrupted"
     : toolsRan ? "provider_after_tools" : undefined;

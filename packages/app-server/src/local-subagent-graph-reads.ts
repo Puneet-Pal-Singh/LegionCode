@@ -73,6 +73,7 @@ export class LocalSubagentGraphReads {
           reasoningEffort: child.reasoningEffort,
           startedAt: child.startedAt,
           settledAt: child.settledAt,
+          replyPreview: child.replyPreview,
           resultState: child.result?.state ?? null,
         })),
         next: page.next && publicCursor(page.next),

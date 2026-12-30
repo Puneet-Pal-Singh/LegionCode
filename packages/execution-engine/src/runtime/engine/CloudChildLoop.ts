@@ -19,6 +19,7 @@ export interface CloudChildControls {
   budget: import("./WorkerBudget.js").WorkerBudget;
   editor?: WorkerEditor;
   steps: number;
+  canInspect: (count: number) => boolean;
   admit: (ids: string[]) => boolean;
   countStep: () => void;
   reserve: ReturnType<typeof childReservations>;
@@ -174,18 +175,21 @@ export async function inspectIndependently(
       ? controls.limits.output - (start.output_tokens - remaining.output_tokens)
       : remaining.output_tokens - (terminal ? 256 : 0);
     if (steps <= 0 || outputLeft <= 0) throw new Error("Worker budget exhausted");
-    const final = steps === 1 || !toolsLeft || seen.size >= 12;
+    const final = steps === 1 || !toolsLeft || seen.size >= 12 || !controls.canInspect(1) || outputLeft < 512;
     controls.sealed = final;
     const canDelegate = !final && steps >= 3 && !terminal && controls.budget.canDelegate;
-    const canSpawn = canDelegate && !controls.local;
+    const canSpawn = canDelegate && !controls.local && steps >= 4 && toolsLeft >= 2 &&
+      controls.canInspect(2) && controls.budget.canDelegateWorkspace;
     const request: LLMTextRequest = {
       ...base, signal, messages,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
-      maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, outputLeft),
+      maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, final ? outputLeft : outputLeft - 256),
       tools: final ? undefined : canDelegate ? {
         ...tools, spawn_agents: nestedReviewTool, ...(canSpawn ? { spawn_agent: hostedSpawn } : {}),
       } : tools,
-      system: instructions + (final ? " Finish now with the evidence available. No tools remain." : ""),
+      system: instructions + (final ? " Finish now with the evidence available. No tools remain."
+        : canSpawn ? " Only for an explicitly authorized nested assignment, use spawn_agent alone for independent file access. Pass on scope, rules and acceptance criteria. spawn_agents can only review supplied evidence."
+        : ""),
     };
     await controls.reserve.acquire(task, controls.generation || terminal ? step + 1 : step, request);
     let response: LLMTextResponse;
@@ -241,7 +245,8 @@ export async function inspectIndependently(
         result = await delegate(assignment, id);
       } else {
         const nested = hostedNestedWorker(controls, child, first.args, steps - 2);
-        result = await delegate(nested.task, id, nested.cloud);
+        result = nested ? await delegate(nested.task, id, nested.cloud)
+          : { error: "Insufficient budget for nested file inspection. No worker started." };
       }
       signal.throwIfAborted();
       messages.push(buildAssistantMessage("", calls), buildToolResultMessage([

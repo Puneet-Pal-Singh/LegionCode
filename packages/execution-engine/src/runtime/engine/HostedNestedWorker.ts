@@ -12,7 +12,7 @@ export const hostedSpawn = {
 /** A serial child borrows the caller's counters, never its history, inbox or editor. */
 export function hostedNestedWorker(
   parent: CloudChildControls, owner: ObservedDelegation, input: unknown, steps: number,
-): { task: NativeAssignment; cloud: CloudChildControls } {
+): { task: NativeAssignment; cloud: CloudChildControls } | null {
   const { name, role, task, evidence, budget, owned_paths, verification } = hostedSpawn.parameters.parse(input);
   if (parent.local || parent.parentDelegationId !== undefined || verification || budget?.max_delegations ||
       (role === "worker" ? !parent.editor || !owned_paths : owned_paths !== undefined))
@@ -21,7 +21,9 @@ export function hostedNestedWorker(
   // Leave one synthesis response for the caller, including on a failed child start.
   const available = Math.min(steps, remaining.steps - 1, budget?.max_steps ?? steps);
   const output = Math.min(remaining.output_tokens - 256, budget?.max_output_tokens ?? remaining.output_tokens);
-  if (available < 1 || output < 256) throw new Error("Insufficient nested worker budget");
+  const tools = Math.min(remaining.tools, budget?.max_tools ?? remaining.tools);
+  // The spawn response may itself have spent the remaining allowance.
+  if (available < 2 || output < 512 || tools < 1 || !parent.canInspect(1)) return null;
   const editor = owned_paths && parent.editor?.fork(owned_paths);
   parent.budget.takeDelegation();
   return {
@@ -29,8 +31,8 @@ export function hostedNestedWorker(
     cloud: {
       parentDelegationId: owner.delegationId, generation: 1, editor, inbox: [],
       workspace: parent.workspace, budget: parent.budget, reserve: parent.reserve,
-      admit: parent.admit, countStep: parent.countStep, steps: available,
-      limits: { output, tools: Math.min(remaining.tools, budget?.max_tools ?? remaining.tools) },
+      canInspect: parent.canInspect, admit: parent.admit, countStep: parent.countStep, steps: available,
+      limits: { output, tools },
     },
   };
 }
