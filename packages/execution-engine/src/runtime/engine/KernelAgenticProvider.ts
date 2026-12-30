@@ -560,15 +560,11 @@ export class KernelAgenticProvider implements ProviderPort {
     let target: string | undefined;
     let workerArgs: Record<string, unknown> | undefined;
     let tasks;
-    let nestedEditor: WorkerEditor | undefined;
     if (localTask) {
       if (localTask.budget?.max_delegations) return { error: "Nested workers cannot delegate." };
       const { name, task, evidence, role, owned_paths } = localTask;
       if (role === "worker") {
-        if (!channel?.editor || !owned_paths || new Set(owned_paths).size !== owned_paths.length ||
-            owned_paths.some(path => !channel.editor?.paths.includes(path)))
-          return { error: "Choose distinct files within your assignment." };
-        nestedEditor = channel.editor.fork(owned_paths, observe);
+        if (!channel?.editor || !owned_paths) return { error: "Choose files within your assignment." };
       } else if (owned_paths) return { error: "Only workers can own paths." };
       tasks = [{ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" }];
     } else if (workspace) {
@@ -666,13 +662,15 @@ export class KernelAgenticProvider implements ProviderPort {
         const task = tasks[0]!;
         // steps already excludes synthesis. The reservation partitions the
         // whole free balance, including that one protected parent step.
-        const allocation = workers.hasRoom && this.execution.hasToolCapacity(1)
-          ? nested.reserveWorkspace(steps + 1, localTask.budget) : undefined;
-        if (!allocation) {
-          output = { error: "Insufficient nested capacity. No worker started." };
+        const allocation = this.execution.hasToolCapacity(1)
+          ? workers.reserve(channel, steps + 1, localTask, observe)
+          : { error: "Insufficient nested capacity. No worker started." };
+        if ("error" in allocation) {
+          output = { error: allocation.error };
         } else {
-          const reserve = this.nestedReserve ??= childReservations(estimate.synthesis, new Map(), allowed);
           workers.start(allocation, async budget => {
+            const nestedEditor = allocation.editor;
+            const reserve = this.nestedReserve ??= childReservations(estimate.synthesis, new Map(), allowed);
             const lease = owner.workspace(this.options.tools, nestedEditor);
             try {
               const cloud = workers.bind(task.name, {

@@ -2,7 +2,8 @@ import { agentControls, type NativeAssignment } from "../tools/NativeAgentTool.j
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { NestedScheduler } from "./NestedScheduler.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
-import { DelegationIdSchema, type ObservedDelegation } from "@repo/platform-protocol";
+import type { WorkerEditor } from "./WorkerEdits.js";
+import { DelegationIdSchema, type LocalSubagentAssignment, type ObservedDelegation } from "@repo/platform-protocol";
 
 export const hostedSpawn = {
   parameters: agentControls.spawn_agent.parameters,
@@ -12,11 +13,28 @@ export const hostedSpawn = {
 };
 
 type Id = ObservedDelegation["delegationId"];
+type WorkspaceLease = NonNullable<ReturnType<CloudChildControls["budget"]["reserveWorkspace"]>> & {
+  editor?: WorkerEditor;
+};
 
 export class NestedWorkspaceScheduler extends NestedScheduler {
   private readonly active = new Map<string, {
     cloud: CloudChildControls; controller: AbortController; name: string;
   }>();
+
+  reserve(parent: Pick<CloudChildControls, "budget" | "editor">, steps: number,
+    assignment: Pick<LocalSubagentAssignment, "budget" | "owned_paths">, observe?: Parameters<WorkerEditor["fork"]>[1],
+  ): WorkspaceLease | { error: string } {
+    if (!this.hasRoom) return { error: "Nested capacity unavailable. No worker started." };
+    const paths = assignment.owned_paths;
+    if (paths && (!parent.editor || new Set(paths).size !== paths.length ||
+        paths.some(path => !parent.editor?.paths.includes(path))))
+      return { error: "Choose distinct files within your assignment. No worker started." };
+    const editor = paths && parent.editor?.fork(paths, observe);
+    const lease = parent.budget.reserveWorkspace(steps, assignment.budget);
+    if (!lease) return { error: "Insufficient nested budget. No worker started." };
+    return { ...lease, editor };
+  }
 
   bind(name: string, cloud: CloudChildControls) {
     const workspace = cloud.workspace;
@@ -80,14 +98,13 @@ export class HostedNestedWorkers extends NestedWorkspaceScheduler {
     if (parent.local || parent.parentDelegationId !== undefined || verification || budget?.max_delegations ||
         (role === "worker" ? !parent.editor || !owned_paths : owned_paths !== undefined))
       throw new Error("Invalid nested worker authority");
-    if (!this.hasRoom || !parent.canInspect(1)) return { error: "Nested capacity unavailable. No worker started." };
-    const editor = owned_paths && parent.editor?.fork(owned_paths);
-    const lease = parent.budget.reserveWorkspace(steps, budget);
-    if (!lease) return { error: "Insufficient budget for nested file inspection. No worker started." };
+    if (!parent.canInspect(1)) return { error: "Nested capacity unavailable. No worker started." };
+    const lease = this.reserve(parent, steps, { owned_paths, budget });
+    if ("error" in lease) return lease;
     this.start(lease, budget => run(
       { name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" },
       this.bind(name, {
-        parentDelegationId: owner.delegationId, generation: 1, editor, inbox: [],
+        parentDelegationId: owner.delegationId, generation: 1, editor: lease.editor, inbox: [],
         budget, reserve: parent.reserve, steps: budget.remaining.steps, workspace: parent.workspace,
         canInspect: parent.canInspect, admit: parent.admit, countStep: parent.countStep,
       }),
