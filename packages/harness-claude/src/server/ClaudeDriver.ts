@@ -33,6 +33,8 @@ const Binding = z
   .strict();
 
 export interface ClaudeDriverOptions {
+  /** Private, verified platform binary selected by the execution host. */
+  readonly executable?: string;
   /** Independent vault evidence for the admitted account, policy and protected launch. */
   readonly resolveBinding: (input: {
     readonly selection: HarnessSelection;
@@ -56,6 +58,7 @@ export class ClaudeDriver implements HarnessDriver {
     if (!ClaudeDriver.supportsBinding(options))
       throw new HarnessHostError("invalid_launch");
     this.options = Object.freeze({
+      executable: options.executable,
       resolveBinding: options.resolveBinding.bind(options),
       proveQuiescence: options.proveQuiescence.bind(options),
     });
@@ -145,6 +148,7 @@ export class ClaudeDriver implements HarnessDriver {
     return new ClaudeSession({
       ...input,
       command,
+      executable: options.executable,
       proveQuiescence: options.proveQuiescence,
     });
   }
