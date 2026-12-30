@@ -123,7 +123,11 @@ export class OpenCodeV2Driver implements HarnessDriver {
           !configuration.agent.trim()))
     )
       throw new OpenCodeTransportError("model or agent configuration", false);
-    Object.freeze(configuration.model);
+    // The pinned server materializes an omitted variant as "default" in receipts and events.
+    const model = Object.freeze({
+      ...configuration.model,
+      variant: configuration.model.variant ?? "default",
+    });
     if (
       !Number.isSafeInteger(configuration.priorThreadTokens) ||
       configuration.priorThreadTokens < 0
@@ -145,7 +149,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
         command,
         host,
         permissions: nativePermissions,
-        model: configuration.model,
+        model,
         agent: configuration.agent,
         nativePid,
         externalSessionId,
@@ -162,7 +166,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
         }),
         command.selection,
         host.workspaceRoot,
-        configuration.model,
+        model,
       );
       await payer.authorize(attemptSignal);
     } catch {
@@ -214,7 +218,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
     let execution: Promise<void> | undefined;
     let quiescenceJob: Promise<HarnessQuiescence> | undefined;
     let stopping = false;
-    let terminalPublished = false;
+    let shutdown: Promise<boolean> | undefined;
     let provenQuiescence: HarnessQuiescence | undefined;
     let observationIntegrityLost = false;
     let observationIntegritySealed = false;
@@ -260,7 +264,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
       native = await OpenCodeSession.create(
         owner.transport,
         {
-          model: configuration.model,
+          model,
           permissions: nativePermissions,
           agent: configuration.agent,
           location: { directory: host.workspaceRoot },
@@ -318,7 +322,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
       mapper = new OpenCodeEventMapper({
         selection: command.selection,
         session,
-        model: configuration.model,
+        model,
         permissions: nativePermissions,
         priorThreadTokens: configuration.priorThreadTokens,
       });
@@ -351,16 +355,21 @@ export class OpenCodeV2Driver implements HarnessDriver {
 
       const capturedMapper = mapper;
       const fingerprint = JSON.stringify(command);
-      void owner.process.exited.then(() => {
+      void owner.process.exited.then((exit) => {
         if (
+          !owner.process.stdin.writableEnded ||
+          exit.kind !== "exited" ||
+          exit.code !== 0 ||
+          exit.signal !== null ||
           !observationIntegritySealed ||
           owner.transport.observationIntegrityLost
         )
           observationIntegrityLost = true;
         rejectForeground(new OpenCodeTransportError("process exited", true));
       });
-      void owner.transport.disconnected.then(() => {
+      void owner.transport.disconnected.then((reason) => {
         if (
+          reason !== "closed" ||
           !observationIntegritySealed ||
           owner.transport.observationIntegrityLost
         )
@@ -392,46 +401,56 @@ export class OpenCodeV2Driver implements HarnessDriver {
           provenQuiescence.observationIntegrity === "complete"
         )
           return provenQuiescence;
-        if (owner.transport.continuity !== "ready")
+        const interrupted = stopping;
+        if (!shutdown) {
+          const revision = owner.transport.observationBarrierRevision();
+          if (
+            revision === undefined ||
+            (!interrupted && !capturedMapper.foregroundEnded) ||
+            pendingObservations > 0 ||
+            !(await capturedNative.drained()) ||
+            stopping !== interrupted ||
+            pendingObservations > 0 ||
+            capturedNative.pendingNativeWork > 0 ||
+            observationIntegrityLost ||
+            !owner.transport.sealObservationStream(revision)
+          )
+            return { status: "unknown", session, reason: "work_still_running" };
+
+          // No await between sealing the verified revision and fencing dispatch.
+          // A retry joins this shutdown without reopening the stream or sending EOF twice.
+          observationIntegritySealed = true;
+          host.fence();
+          capturedNative.fence();
+          shutdown = owner.shutdownAfterSeal();
+        }
+        const timer = new AbortController();
+        let closed: boolean | undefined;
+        try {
+          closed = await Promise.race([
+            shutdown,
+            delay(timeoutMs, undefined, { signal: timer.signal }),
+          ]);
+        } finally {
+          timer.abort();
+        }
+        if (closed === undefined)
+          return { status: "unknown", session, reason: "work_still_running" };
+        if (
+          !closed ||
+          observationIntegrityLost ||
+          owner.transport.observationIntegrityLost
+        ) {
+          observationIntegrityLost = true;
           return {
             status: "unknown",
             session,
             reason: "observation_integrity_lost",
           };
-        if (pendingObservations > 0)
-          return { status: "unknown", session, reason: "work_still_running" };
-        if (
-          !Number.isSafeInteger(timeoutMs) ||
-          timeoutMs < 0 ||
-          timeoutMs > 60_000
-        )
-          throw new OpenCodeTransportError("quiescence deadline", false);
-        const barrierRevision = owner.transport.observationBarrierRevision();
-        if (barrierRevision === undefined)
-          return { status: "unknown", session, reason: "work_still_running" };
-        const interrupted = stopping;
-        if (!interrupted) {
-          if (owner.transport.continuity !== "ready")
-            return { status: "unknown", session, reason: "transport_lost" };
-          const recovery = await capturedNative.reconcile();
-          if (
-            !capturedMapper.foregroundEnded ||
-            recovery.activeSessionIds.length ||
-            capturedNative.pendingNativeWork > 0
-          ) {
-            return {
-              status: "unknown",
-              session,
-              reason: "work_still_running",
-            };
-          }
         }
-        if (
-          stopping !== interrupted ||
-          capturedNative.pendingNativeWork > 0 ||
-          owner.transport.observationBarrierRevision() !== barrierRevision
-        )
+        if (stopping !== interrupted)
           return { status: "unknown", session, reason: "work_still_running" };
+        // Process closure alone cannot attest the host's full execution scope.
         const evidence = HarnessQuiescenceSchema.parse(
           await this.options.proveQuiescence({
             host,
@@ -447,7 +466,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
           (evidence.observationIntegrity !== "complete" ||
             observationIntegrityLost ||
             owner.transport.observationIntegrityLost ||
-            owner.transport.continuity !== "ready")
+            owner.transport.continuity !== "closed")
         ) {
           observationIntegrityLost = true;
           return {
@@ -463,14 +482,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
             capturedNative.pendingNativeWork > 0)
         )
           return { status: "unknown", session, reason: "work_still_running" };
-        if (evidence.status === "quiescent" && !terminalPublished) {
-          // The real proof must include an ordered stream/drain barrier, not just process exit.
-          // Never manufacture observationIntegrity from a zero exit code or foreground completion.
-          if (!owner.transport.sealObservationStream(barrierRevision))
-            return { status: "unknown", session, reason: "work_still_running" };
-          observationIntegritySealed = true;
-          host.fence();
-          capturedNative.fence();
+        if (evidence.status === "quiescent") {
           try {
             if (capturedMapper.foregroundEnded) {
               await deliver({
@@ -492,7 +504,6 @@ export class OpenCodeV2Driver implements HarnessDriver {
                 "observation integrity barrier failed",
                 true,
               );
-            terminalPublished = true;
             provenQuiescence = evidence;
           } catch {
             observationIntegrityLost = true;

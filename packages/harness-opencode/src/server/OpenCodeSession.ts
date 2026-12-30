@@ -30,6 +30,7 @@ import { OpenCodeClient, OpenCodeTransportError } from "./OpenCodeClient.js";
  */
 export class OpenCodeSession {
   private readonly sessions = new Set<string>();
+  private readonly observed = new Map<string, number>();
   private readonly work = new OpenCodeWorkTracker();
   private readonly requests: OpenCodePendingRequests;
   private readonly promptId = SessionMessage.ID.create();
@@ -110,6 +111,16 @@ export class OpenCodeSession {
         !session.matchesRootModel(event.data.model)
       )
         return transport.invalidate("native root model changed");
+      const recordPosition = () => {
+        if (!("durable" in event)) return;
+        const { aggregateID, seq } = event.durable;
+        if (aggregateID !== sessionID || !Number.isSafeInteger(seq))
+          return transport.invalidate("session event position");
+        session.observed.set(
+          sessionID,
+          Math.max(session.observed.get(sessionID) ?? -1, seq),
+        );
+      };
       if (!session.promptSent) {
         // Creation is metadata, not execution. Any other scoped activity before
         // admitted prompt dispatch is unsafe, even if session.create is in flight.
@@ -121,7 +132,7 @@ export class OpenCodeSession {
           !sameNativePermissions(captured.permissions!, event.data.permissions)
         )
           return transport.invalidate("work before admitted prompt");
-        return;
+        return recordPosition();
       }
       const applied =
         sessionID === rootID
@@ -130,6 +141,7 @@ export class OpenCodeSession {
       await session.requests.observe(event, (withdrawal) =>
         commit(event, withdrawal, applied),
       );
+      recordPosition();
     });
     const authorizeCreate = await account.beforeCreate();
     session.root = await transport.mutate(
@@ -416,6 +428,48 @@ export class OpenCodeSession {
       ],
       continuity: this.transport.continuity,
     };
+  }
+
+  /** The live reader is serial and advances only after canonical ACK. Never
+   * substitute replay for missing observations on the volatile event stream. */
+  async drained(): Promise<boolean> {
+    const { sessions, activeSessionIds } = await this.reconcile();
+    if (activeSessionIds.length || this.pendingNativeWork) return false;
+    for (const { id, time, outcome } of sessions) {
+      if (
+        (time.busy !== undefined || (id === this.id && this.promptSent)) &&
+        (time.idle === undefined ||
+          !outcome ||
+          (time.busy !== undefined && time.idle < time.busy))
+      )
+        return false;
+      const after = this.observed.get(id);
+      if (after === undefined) return false;
+      const synced = await this.transport.inspect(
+        "session log watermark",
+        async (api, signal) => {
+          const log = api.experimental.session.log(
+            { sessionID: id, after, follow: false },
+            { signal },
+          );
+          for await (const item of log) {
+            if (item.type !== "log.synced") return false;
+            if (
+              item.aggregateID !== id ||
+              item.seq === undefined ||
+              !Number.isSafeInteger(item.seq) ||
+              item.seq < after
+            )
+              return this.transport.invalidate("session log position");
+            // A newer watermark may still be in flight on the serial reader.
+            return item.seq === after;
+          }
+          return this.transport.invalidate("missing session log watermark");
+        },
+      );
+      if (!synced) return false;
+    }
+    return true;
   }
 
   /** Session tokens and harness cost (possibly estimated); neither is account quota or a billed charge. */
