@@ -170,7 +170,7 @@ export function useConversationInputCommands(input: {
         turnId: capturedScope.turnId,
         runAttemptId: capturedScope.runAttemptId,
         expectedTerminalSequence,
-        configuration,
+        configuration: threadInputRetryConfiguration(configuration),
       });
       try {
         if (!input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
