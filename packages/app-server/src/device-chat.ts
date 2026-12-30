@@ -8,7 +8,7 @@ import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 
 type Events = Pick<RuntimeLifecycleEventStore, "appendBatch" | "replay">;
 export type DeviceChatRunner = (route: HarnessNextSelection, prompt: string,
-  binding: LocalWorkspaceExecutionBinding, signal: AbortSignal) => Promise<string>;
+  binding: LocalWorkspaceExecutionBinding, signal: AbortSignal, purpose?: "patch-review") => Promise<string>;
 
 const item = () => ItemIdSchema.parse("itm_" + randomUUID().replaceAll("-", ""));
 function options({ run, turn, runAttemptId }: TurnAdmission, sink: Events) {

@@ -30,7 +30,7 @@ import {
   APP_SERVER_PROTOCOL_VERSION,
   ChatRequestBodySchema,
   ChatImageAttachmentRefSchema,
-  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema,
+  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema, isDeviceChat,
   LocalTurnConfigurationSchema,
   HostedChatSubmissionResultSchema,
   ConversationHistoryRequestSchema,
@@ -433,11 +433,18 @@ export const LocalTurnStartParamsSchema = z.object({
     modelId: ModelIdSchema,
   }).strict().optional(),
 }).strict().superRefine((value, context) => {
-  if (value.reviewTargets && (value.harnessSelection?.selection?.harness !== "codex" ||
-      value.reviewTargets.some(target => target.harness !== "opencode" && target.harness !== "claude") ||
-      new Set(value.reviewTargets.map(target => target.harness)).size !== value.reviewTargets.length)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ["reviewTargets"],
-      message: "Choose one model per reviewer for a Codex turn." });
+  if (value.reviewTargets) {
+    const lead = value.harnessSelection?.selection;
+    const distinct = new Set(value.reviewTargets.map(target => target.harness)).size === value.reviewTargets.length;
+    const codex = lead?.harness === "codex" &&
+      value.reviewTargets.every(target => target.harness === "opencode" || target.harness === "claude");
+    const native = lead === null && value.expectedSelection && value.mode === "build" && !value.queuedSource &&
+      value.reviewTargets.every(target => isDeviceChat(target) &&
+        (target.harness === "codex" || target.harness === "opencode"));
+    if (!distinct || !(codex || native)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["reviewTargets"],
+        message: "Choose one model per supported reviewer for this turn." });
+    }
   }
   if (value.mcpTools !== undefined && value.mode !== "build") {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["mcpTools"],
