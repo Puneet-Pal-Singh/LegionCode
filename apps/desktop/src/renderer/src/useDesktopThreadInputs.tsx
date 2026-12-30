@@ -122,9 +122,9 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
         onUseSelectedModel={async (item) => {
           const selection = await client.getProviderSelection();
           if (!selection) throw new Error("Select a provider and model before updating this message.");
-          const { mode, productMode } = item.configuration;
+          const { mode, productMode, proactiveDelegation } = item.configuration;
           return queue.update(item.itemId, item.version, item.text, {
-            mode, productMode, providerId: selection.providerId, modelId: ModelIdSchema.parse(selection.modelId),
+            mode, productMode, proactiveDelegation, providerId: selection.providerId, modelId: ModelIdSchema.parse(selection.modelId),
           });
         }}
         onRemove={queue.remove}
