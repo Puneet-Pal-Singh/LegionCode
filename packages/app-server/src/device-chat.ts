@@ -3,12 +3,13 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { chatLaunchIssues, chatLaunchForm, childChatRequest, ThreadIdSchema, ItemIdSchema, type HarnessNextSelection, type TurnAdmission } from "@repo/platform-protocol";
 import { NativeUserInput, RuntimeLifecycleCoordinator, type RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
-import type { LocalTurnExecutor } from "./local-turns.js";
+import type { LocalTurnPreparation, LocalTurnResources } from "./local-turn-resources.js";
+import type { LocalTurnExecutor, LocalTurnServiceOptions } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 
 type Events = Pick<RuntimeLifecycleEventStore, "appendBatch" | "replay">;
 export type DeviceChatRunner = (route: HarnessNextSelection, prompt: string,
-  binding: LocalWorkspaceExecutionBinding, signal: AbortSignal) => Promise<string>;
+  binding: LocalWorkspaceExecutionBinding, signal: AbortSignal, purpose?: "patch-review") => Promise<string>;
 
 const item = () => ItemIdSchema.parse("itm_" + randomUUID().replaceAll("-", ""));
 function options({ run, turn, runAttemptId }: TurnAdmission, sink: Events) {
@@ -45,6 +46,26 @@ function describePair(receipt: string, response: string) {
     const detail = row.status === "Completed" ? row.answer || row.issue : row.issue;
     return "**" + row.where + " · " + row.status + "**" + (detail ? "\n\n" + detail : "");
   }).join("\n\n");
+}
+
+// Only the owner of a fresh admission may launch. A lost acknowledgement
+// must resolve to this exact candidate, including its generated attempt IDs.
+export async function admitDeviceChat(
+  admissions: LocalTurnServiceOptions["persistence"]["turnAdmissions"],
+  resources: LocalTurnResources, preparation: LocalTurnPreparation,
+  candidate: TurnAdmission, executor: LocalTurnExecutor, published: () => void,
+) {
+  if (!preparation.binding) throw new Error("Missing device chat binding");
+  preparation.binding.assertCurrent();
+  resources.assertAcceptingAdmission();
+  const { admission, newlyAdmitted } = await admissions.admit(candidate).catch(async error => {
+    const saved = await admissions.findByRequest(candidate.run.threadId, candidate.clientRequestId);
+    if (!saved || !isDeepStrictEqual(saved, candidate)) throw error;
+    return { admission: saved, newlyAdmitted: true };
+  });
+  published();
+  if (newlyAdmitted) resources.ownExecution(preparation, admission, executor);
+  return admission;
 }
 
 // The CLI receives only its own assignment. Neither CLI output nor replay can

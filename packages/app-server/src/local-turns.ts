@@ -1,4 +1,6 @@
-import { deviceChatExecutor, type DeviceChatRunner } from "./device-chat.js";
+import { startPatchReview } from "./local-patch-review.js";
+import { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
+import { admitDeviceChat, deviceChatExecutor, type DeviceChatRunner } from "./device-chat.js";
 import { deviceReportResponse } from "./device-reports.js";
 import { contextAdmissions } from "./local-context-history.js";
 import type { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
@@ -87,7 +89,7 @@ export type LocalTurnExecutor = {
 };
 export type LocalTurnServiceOptions = {
   harnessTurns?: import("./harness/LocalTurnService.js").LocalTurnService;
-  persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "readThreadUserHistory">;
+  persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "readThreadUserHistory">;
   workspaces: LocalWorkspaceService;
   threads: LocalThreadService;
   providers: LocalProviderService;
@@ -134,6 +136,7 @@ export type LocalTurnServiceOptions = {
 export type LocalTurnRuntime = NonNullable<LocalTurnServiceOptions["runtime"]>;
 
 export class LocalTurnService {
+  readonly artifactReads: LocalTurnArtifactReads;
   private readonly resources: LocalTurnResources;
   private readonly approvals: LocalApprovalService;
   private readonly userInputs = new UserInputResponses();
@@ -160,9 +163,19 @@ export class LocalTurnService {
           this.requireControl(turnId).interrupt(turnId, reason),
       },
     });
+    this.artifactReads = new LocalTurnArtifactReads({
+      turns: this, persistence: options.persistence, harnessTurns: options.harnessTurns,
+    });
     this.resources = new LocalTurnResources({
       hasUnsettledWorkspaceResources: () => options.workspaces.hasUnsettledResources,
-      onResourcesReleased: (admission) => options.onResourcesReleased?.(admission) ?? Promise.resolve(),
+      onResourcesReleased: async (admission, released, preparation) => {
+        const reviewing = await startPatchReview(options, this.resources, this.artifactReads,
+          admission, released, preparation).catch(() => {
+          console.error("Could not admit the approved local patch review");
+          return false;
+        });
+        if (!reviewing) await options.onResourcesReleased?.(admission);
+      },
       interrupt: async (admission) => {
         await this.interruption.interruptTurn({
           workspaceId: admission.run.workspaceId,
@@ -366,15 +379,8 @@ export class LocalTurnService {
       });
       const executor = deviceChatExecutor(candidate, binding, this.options.persistence.lifecycleEvents,
         runtime.runDeviceChat, route, params.prompt, !!assignment, response);
-      binding.assertCurrent();
-      this.resources.assertAcceptingAdmission();
-      const { admission, newlyAdmitted } = await this.options.persistence.turnAdmissions.admit(candidate).catch(async error => {
-        const saved = await this.options.persistence.turnAdmissions.findByRequest(thread.id, params.clientRequestId);
-        if (!saved || !isDeepStrictEqual(saved, candidate)) throw error;
-        return { admission: saved, newlyAdmitted: true };
-      });
-      published();
-      if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
+      const admission = await admitDeviceChat(this.options.persistence.turnAdmissions,
+        this.resources, preparation, candidate, executor, published);
       return await this.confirmAdmission(validateSavedAdmission(admission, params, thread));
     } finally {
       await this.resources.closePreparation(preparation);
@@ -391,6 +397,7 @@ export class LocalTurnService {
         "server_unavailable",
         "Local turn execution is not configured",
       );
+    if (params.reviewTargets && (!runtime.runDeviceChat || queued)) throw localHarnessExecutionUnavailable();
     await this.initializeTitles();
     const configuration = LocalTurnConfigurationSchema.parse({
       mode: params.mode,
@@ -462,6 +469,12 @@ export class LocalTurnService {
         if (!preparedMedia) throw error;
         // Candidate preparation has not called the sole atomic admission owner.
         throw new AppServerOperationError(503, "server_unavailable", "Image attachments are unavailable", "local_image_unavailable", false);
+      }
+      if (params.reviewTargets) {
+        candidate = TurnAdmissionSchema.parse({
+          ...candidate, userMessage: { ...candidate.userMessage,
+            content: { ...candidate.userMessage.content, reviewTargets: params.reviewTargets } },
+        });
       }
       if (params.harnessSelection && !isDeepStrictEqual(candidate.run.harnessSelection, params.harnessSelection)) {
         throw localHarnessExecutionUnavailable();

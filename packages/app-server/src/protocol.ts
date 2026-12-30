@@ -30,7 +30,7 @@ import {
   APP_SERVER_PROTOCOL_VERSION,
   ChatRequestBodySchema,
   ChatImageAttachmentRefSchema,
-  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema,
+  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema, isDeviceChat,
   LocalTurnConfigurationSchema,
   HostedChatSubmissionResultSchema,
   ConversationHistoryRequestSchema,
@@ -412,6 +412,13 @@ export function assertLocalAppServerRequestBudget(request: AppServerRequest, ser
 }
 
 
+const ReviewTargetsSchema = z.array(HarnessNextSelectionSchema).min(1).max(2)
+  .refine(targets => new Set(targets.map(target => target.harness)).size === targets.length,
+    "Choose one model per reviewer.");
+export const NativeReviewTargetsSchema = ReviewTargetsSchema.refine(targets =>
+  targets.every(target => isDeviceChat(target) && (target.harness === "codex" || target.harness === "opencode")),
+  "Native builds support only Codex and OpenCode device reviewers.");
+
 /** Local operations carry intent; the runtime supplies canonical admission records. */
 export const LocalTurnStartParamsSchema = z.object({
   workspaceId: WorkspaceIdSchema,
@@ -423,7 +430,7 @@ export const LocalTurnStartParamsSchema = z.object({
   mode: LocalTurnConfigurationSchema.shape.mode.optional(),
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
   harnessSelection: HarnessAdmissionSelectionSchema.optional(),
-  reviewTargets: z.array(HarnessNextSelectionSchema).min(1).max(2).optional(),
+  reviewTargets: ReviewTargetsSchema.optional(),
   reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
   contextAction: LocalTurnConfigurationSchema.shape.contextAction,
   personalSkills: LocalTurnConfigurationSchema.shape.personalSkills,
@@ -433,11 +440,16 @@ export const LocalTurnStartParamsSchema = z.object({
     modelId: ModelIdSchema,
   }).strict().optional(),
 }).strict().superRefine((value, context) => {
-  if (value.reviewTargets && (value.harnessSelection?.selection?.harness !== "codex" ||
-      value.reviewTargets.some(target => target.harness !== "opencode" && target.harness !== "claude") ||
-      new Set(value.reviewTargets.map(target => target.harness)).size !== value.reviewTargets.length)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ["reviewTargets"],
-      message: "Choose one model per reviewer for a Codex turn." });
+  if (value.reviewTargets) {
+    const lead = value.harnessSelection?.selection;
+    const codex = lead?.harness === "codex" &&
+      value.reviewTargets.every(target => target.harness === "opencode" || target.harness === "claude");
+    const native = lead === null && value.expectedSelection && value.mode === "build" && !value.queuedSource &&
+      NativeReviewTargetsSchema.safeParse(value.reviewTargets).success;
+    if (!(codex || native)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["reviewTargets"],
+        message: "Choose one model per supported reviewer for this turn." });
+    }
   }
   if (value.mcpTools !== undefined && value.mode !== "build") {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["mcpTools"],
