@@ -135,9 +135,10 @@ export function createLocalNativeProviderPorts(options: {
       parameters: LocalSubagentAssignmentSchema.omit({ verification: true }),
     };
   }
-  const maxToolCalls = options.childInspection
-    ? Math.min(12, executionBudget.maxToolCalls)
-    : executionBudget.maxToolCalls;
+  // A follow-up uses the unspent lifetime allowance, still bounded by the
+  // admitted turn. WorkerBudget charges nested work and provider attempts.
+  const remaining = options.childChannel?.budget.remaining;
+  const maxToolCalls = Math.min(remaining?.tools ?? Infinity, executionBudget.maxToolCalls);
   const Provider = options.childInspection ? ChildInspectionProvider : KernelAgenticProvider;
   const provider = new Provider({
     localChildren: !options.childInspection,
@@ -163,7 +164,7 @@ export function createLocalNativeProviderPorts(options: {
     ...executionBudget,
     maxToolCalls,
     maxSteps: Math.min(options.maxSteps ?? executionBudget.maxSteps, executionBudget.maxSteps,
-      options.childInspection ? 8 : Infinity),
+      remaining?.steps ?? Infinity),
   });
   return {
     provider,
