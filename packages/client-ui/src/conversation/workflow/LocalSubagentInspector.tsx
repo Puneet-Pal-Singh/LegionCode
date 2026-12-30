@@ -205,7 +205,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     const status = active && live ? "working" :
       member.executionEvidence === "completed" || member.executionEvidence === "failed" || member.executionEvidence === "interrupted"
         ? member.executionEvidence : "unknown";
-    const reportUnconfirmed = parentEnded && status === "completed" && member.resultState === "cancelled";
+    const reportUnconfirmed = status === "completed" && member.resultState === "cancelled";
     const updates = (task: Member) => messages?.flatMap(receipt =>
       receipt.target && receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
         ? [{ id: String(receipt.sequence), createdAt: receipt.at, childTurnId: receipt.turn, target: receipt.target,
@@ -321,7 +321,7 @@ function ChildComposer({ name, active, stopping, draft, change, send }: {
       <div className="flex items-center justify-between gap-2">
         <span role="status" className="text-xs text-zinc-400">
           {stopping ? "Stopping…" : !active ? "Messaging unavailable. Draft retained." : draft?.state === "error" ? "Delivery unconfirmed."
-            : draft?.state === "accepted" ? "Accepted for the next step" : draft?.state === "applied" ? "Applied" : ""}
+            : draft?.state === "accepted" ? "Queued for the next step" : draft?.state === "applied" ? "Applied" : ""}
         </span>
         <button type="submit" className={button} disabled={!active || busy || !draft?.text.trim()}>
           {busy ? "Sending…" : draft?.state === "error" ? "Retry" : "Send"}

@@ -57,7 +57,7 @@ export function CloudChildComposer({ agent }: { agent: Subagent }) {
         Delivery unconfirmed. Retry to send the same message.
       </p>}
       <div role="status" className="px-1 text-xs text-zinc-400 empty:hidden">
-        {delivery === "pending" ? "Sending…" : delivery === "accepted" ? "Message accepted" : null}
+        {delivery === "pending" ? "Sending…" : delivery === "accepted" ? "Message queued · application unconfirmed" : null}
       </div>
     </form>
   );

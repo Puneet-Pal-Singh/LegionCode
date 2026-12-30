@@ -71,8 +71,8 @@ function timeline(agents: readonly Subagent[]) {
       agent, time: at, key: JSON.stringify([agent.id, sequence ?? index]), sequence,
       unconfirmed: kind === "completed" && agent.reportUnconfirmed && index === events.length - 1,
       message: kind === "message" || kind === "followup", failed: kind === "failed",
-      label: kind === "message" ? (count && count > 1 ? "Sent " + count + " messages to " : "Sent message to ") + name
-        : kind === "followup" ? (report.provider === "native" ? "Sent message to " + name : name + " resumed working")
+      label: kind === "message" ? name + (count && count > 1 ? " applied " + count + " messages" : " applied a message")
+        : kind === "followup" ? name + " resumed working"
         : kind === "interrupted" && report.parentEnded && index === events.length - 1 ? name + " · parent ended"
         : name + " " + (kind === "started" ? verbs.working : verbs[kind]),
     }));
@@ -104,7 +104,7 @@ export function SubagentActivity({ agents }: { agents: readonly Subagent[] }) {
               className={cn(WORKFLOW_CADENCE, "flex max-w-full items-center gap-2.5 rounded-lg text-left text-zinc-400 hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-2")}
               title={unconfirmed ? label + " · Report delivery unconfirmed" : time ? label + " · " + new Date(time).toLocaleString() : label}>
               {message ? <MessageCircle aria-hidden size={16} className="shrink-0" /> : <SubagentMark name={agent.id} />}
-              <span className={failed ? "truncate text-red-400" : "truncate"}>{label}</span>
+              <span className={failed ? "truncate text-red-400" : "truncate"}>{label}{unconfirmed && " · Report delivery unconfirmed"}</span>
             </button>
           </li>
         ))}
