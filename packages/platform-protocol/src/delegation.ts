@@ -60,7 +60,7 @@ export const ObservedDelegationSchema = z
       !childTurnStarted && !reportedReply && !inspection && !cloudPreview && !workerAction && !messagesApplied)) &&
     (undeliveredMessages === undefined || (provider === "native" && childTurnId && cloudTask &&
       (status === "failed" || status === "interrupted") && !reportedReply)) &&
-    (!parentDelegationId || (provider === "native" && parentDelegationId !== delegationId)) &&
+    (!parentDelegationId || ((provider === "native" || provider === "opencode") && parentDelegationId !== delegationId)) &&
     (!workerAction || (provider === "native" && childTurnId && status === "working" &&
       (cloudTask || (providerChildId === delegationId && TurnIdSchema.safeParse(childTurnId).success)) &&
       !childTurnStarted && !reportedReply && !inspection && !messagesApplied && !cloudPreview)) &&
