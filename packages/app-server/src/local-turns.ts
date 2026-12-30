@@ -718,6 +718,7 @@ function validateSavedAdmission(
     admission.run.userId !== thread.userId ||
     admission.userMessage.type !== "user_message" ||
     admission.userMessage.content.text !== params.prompt ||
+    !isDeepStrictEqual(admission.userMessage.content.reviewTargets, params.reviewTargets) ||
     admission.userMessage.content.imageFingerprint !== imageFingerprint ||
     savedConfiguration?.contextAction !== configuration.contextAction ||
     !isDeepStrictEqual(savedConfiguration?.mcpTools, configuration.mcpTools) ||
