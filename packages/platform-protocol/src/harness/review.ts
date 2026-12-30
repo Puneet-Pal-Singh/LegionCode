@@ -51,7 +51,18 @@ export function requestedReviews(input: string): ReviewRequest[] {
   return requests;
 }
 
-export function matchesReviewRequest(request: ReviewRequest, modelId: string, name = "") {
-  const tokens = reviewWords(modelId + " " + name);
-  return request.query.every(word => tokens.includes(word));
+// Admission sees only the model ID. Display labels cannot authorize a route.
+export function matchesReviewRequest({ kind, query }: ReviewRequest, modelId: string) {
+  const free = kind === "opencode" && /^opencode\/[a-z0-9][a-z0-9._-]*-free$/.test(modelId);
+  if (!query.length) return free;
+  const requested = query.join(" ");
+  const id = reviewWords(modelId).join(" ");
+  if (requested === id) return true;
+  if (kind === "opencode") {
+    if (!modelId.startsWith("opencode/")) return false;
+    // The picker must still find exactly one model on exactly one account.
+    if (requested === "deepseek free") return free && id.startsWith("opencode deepseek ");
+    return requested === id.slice("opencode ".length);
+  }
+  return id === kind + " " + requested;
 }
