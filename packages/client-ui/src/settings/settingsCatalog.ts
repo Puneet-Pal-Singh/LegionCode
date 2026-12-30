@@ -9,7 +9,7 @@ import type { SidebarView } from "../navigation/sidebarViewPreference.js";
 export const sections = {
   general: { title: "General", icon: Settings2, terms: "sidebar projects order confirmations" },
   appearance: { title: "Appearance", icon: Palette, terms: "theme typography display accessibility" },
-  chat: { title: "Chat", icon: MessageSquareText, terms: "conversation message input composer new threads default model reasoning permissions" },
+  chat: { title: "Chat", icon: MessageSquareText, terms: "conversation message input composer new threads default model reasoning permissions proactive delegation subagents workers" },
   notifications: { title: "Notifications", icon: Bell, terms: "alerts toast" },
   shortcuts: { title: "Shortcuts", icon: Keyboard, terms: "keyboard keybindings hotkeys slash commands /skill: $" },
   storage: { title: "Storage", icon: HardDrive, terms: "disk home folders cache cleanup worktrees exports artifacts visualizations" },
@@ -158,6 +158,9 @@ export const groups: PreferenceGroup[] = [
       options: { default: "Default", menlo: "Menlo", monaco: "Monaco", consolas: "Consolas" } },
   ] },
   composerGroup,
+  { section: "chat", title: "Native agents", rows: [
+    { id: "proactiveDelegation", label: "Proactive delegation", description: "Let the native agent assign work to subagents without an explicit request when available. Existing permissions and approvals still apply." },
+  ] },
   { section: "chat", title: "Conversation", rows: [
     { id: "spellcheck", label: "Spell check", description: "Underline misspelled words while composing messages." },
     { id: "chatWidth", label: "Chat width", description: "Set the reading width for messages and the composer.",
