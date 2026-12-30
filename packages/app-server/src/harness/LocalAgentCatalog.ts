@@ -10,6 +10,7 @@ import { readLocalProviderModelInventory } from "../local-provider-model-catalog
 import { LOCAL_USER_ID } from "../local-threads.js";
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { HarnessSelection } from "@repo/platform-protocol";
+import { publicZenConnection, publicZenModels, publicZenProvider } from "./LocalAgentZen.js";
 
 type Agent = "codex" | "opencode" | "claude";
 type Context = {
@@ -57,6 +58,7 @@ export class LocalAgentCatalog {
   }
 
   async status(_scope: HarnessStatusRequest, configured: readonly HarnessInstanceStatus[]) {
+    let zen: ReturnType<typeof publicZenModels> | undefined;
     const instances = await Promise.all(configured.map(async (instance): Promise<HarnessInstanceStatus> => {
       const { harness, connectionId } = instance;
       const observedAt = new Date().toISOString();
@@ -64,6 +66,18 @@ export class LocalAgentCatalog {
         ({ ...instance, state: "unavailable", reason, observedAt });
       if (!connectionId || (harness !== "codex" && harness !== "opencode" && harness !== "claude"))
         return unavailable("Select a supported agent and a saved API key.");
+      if (connectionId === publicZenConnection) {
+        if (harness !== "opencode") return unavailable("Public Zen requires OpenCode.");
+        try {
+          await this.binary(harness);
+          await (zen ??= publicZenModels());
+          const { runtimeVersion, protocolVersion } = this.versions[harness];
+          return { ...instance, runtimeVersion, protocolVersion, state: "ready", reason: null,
+            observedAt: new Date().toISOString(), accountLabel: "OpenCode Zen · Public free", usage: null };
+        } catch {
+          return unavailable("Could not verify the bundled OpenCode runtime or free Zen prices.");
+        }
+      }
       const provider = harness === "claude" ? "anthropic" : "openai";
       try {
         const reference = await this.source.capture(provider);
@@ -87,6 +101,20 @@ export class LocalAgentCatalog {
     const { instances } = await plane.status({ workspaceId, environmentId });
     const harness = instances.find(i => i.instanceId === instanceId && i.connectionId === connectionId)?.harness;
     if (harness !== "codex" && harness !== "opencode" && harness !== "claude") throw new Error("Unknown agent");
+    if (connectionId === publicZenConnection) {
+      if (harness !== "opencode") throw new Error("Public Zen requires OpenCode");
+      const binary = await this.binary(harness);
+      const assertCurrent = async () => {
+        const current = await plane.status({ workspaceId, environmentId });
+        if (!current.instances.some(i => i.instanceId === instanceId && i.connectionId === connectionId &&
+            i.harness === harness && i.environmentId === environmentId && i.workspaceId === workspaceId))
+          throw new Error("Public Zen instance changed");
+      };
+      const models = await publicZenModels();
+      await assertCurrent();
+      return { harness, providerId: publicZenProvider, models, binary, reference: null, assertCurrent,
+        ...this.versions[harness] };
+    }
     const provider = harness === "claude" ? "anthropic" : "openai";
     const reference = await this.source.capture(provider);
     if (!reference || reference.connectionId !== connectionId || reference.providerId !== provider)
@@ -125,7 +153,9 @@ export class LocalAgentCatalog {
       return { ...params, providerId, models, observedAt: new Date().toISOString(), availability: "available", reason: null };
     } catch {
       return { ...params, models: [], observedAt: new Date().toISOString(), availability: "unavailable",
-        reason: "Verify the bundled runtime and reconnect a direct API key to list compatible models." };
+        reason: params.connectionId === publicZenConnection
+          ? "Verify the bundled OpenCode runtime and public Zen prices."
+          : "Verify the bundled runtime and reconnect a direct API key to list compatible models." };
     }
   }
 }
