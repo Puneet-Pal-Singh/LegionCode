@@ -1,7 +1,8 @@
 import type { ModelPickerHarness } from "@legioncode/client-ui";
-import { deviceChatSelection, ModelIdSchema, type HarnessNextSelection } from "@repo/platform-protocol";
-
-import { matchesReviewRequest, requestedReviews, reviewWords, type ReviewRequest } from "@repo/platform-protocol";
+import {
+  deviceChatSelection, matchesReviewRequest, ModelIdSchema, requestedReviews, reviewWords,
+  type HarnessNextSelection, type ReviewRequest,
+} from "@repo/platform-protocol";
 export { requestedReviews };
 
 export function resolveReviewers(

@@ -421,7 +421,7 @@ export const NativeReviewTargetsSchema = ReviewTargetsSchema.refine(targets =>
   "Native builds support only Codex and free OpenCode device reviewers.");
 
 // Verify each route against the same explicit request used to populate the composer.
-function matchesNativeReview(prompt: string, targets: z.infer<typeof ReviewTargetsSchema>) {
+function matchesReviewPrompt(prompt: string, targets: z.infer<typeof ReviewTargetsSchema>) {
   const requests = requestedReviews(prompt);
   return requests.length === targets.length && targets.every((target, index) => {
     const requested = requests[index]!;
@@ -457,8 +457,8 @@ export const LocalTurnStartParamsSchema = z.object({
     const codex = lead?.harness === "codex" &&
       value.reviewTargets.every(target => target.harness === "opencode" || target.harness === "claude");
     const native = lead === null && value.expectedSelection && value.mode === "build" && !value.queuedSource &&
-      NativeReviewTargetsSchema.safeParse(value.reviewTargets).success && matchesNativeReview(value.prompt, value.reviewTargets);
-    if (!(codex || native)) {
+      NativeReviewTargetsSchema.safeParse(value.reviewTargets).success;
+    if (!(codex || native) || !matchesReviewPrompt(value.prompt, value.reviewTargets)) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["reviewTargets"],
         message: "Choose one model per supported reviewer for this turn." });
     }
