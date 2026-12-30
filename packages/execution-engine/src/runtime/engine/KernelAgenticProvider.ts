@@ -374,7 +374,8 @@ export class KernelAgenticProvider implements ProviderPort {
         ...(child.budget.canDelegate && this.execution.canRequestModel(this.spent + 2) &&
           this.execution.hasToolCapacity(1) ? {
             spawn_agents: nestedReviewTool,
-            ...(child.nested && child.budget.remaining.steps >= 4 && child.budget.remaining.tools >= 2
+            ...(child.nested && child.budget.canDelegateWorkspace &&
+              this.execution.canRequestModel(this.spent + 3) && this.execution.hasToolCapacity(2)
               ? { spawn_agent: nestedWorkspaceTool } : {}),
           } : {}),
       };

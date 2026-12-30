@@ -23,6 +23,11 @@ export class WorkerBudget {
   get available() { return this.steps > 0 && this.output > 0; }
   get canDelegate() { return this.delegations > 0 && this.steps >= 3 && this.tools > 0 && this.output >= 768; }
 
+  // One spawn, one inspection and separate child and parent replies.
+  get canDelegateWorkspace() {
+    return this.canDelegate && this.steps >= 4 && this.tools >= 2 && this.output >= 1024;
+  }
+
   takeDelegation() {
     // The delegating request has already been charged. Keep a synthesis turn.
     if (this.delegations < 1 || this.steps < 2 || this.output < 512)

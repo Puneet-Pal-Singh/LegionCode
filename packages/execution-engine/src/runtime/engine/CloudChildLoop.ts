@@ -177,7 +177,8 @@ export async function inspectIndependently(
     const final = steps === 1 || !toolsLeft || seen.size >= 12;
     controls.sealed = final;
     const canDelegate = !final && steps >= 3 && !terminal && controls.budget.canDelegate;
-    const canSpawn = canDelegate && !controls.local;
+    const canSpawn = canDelegate && !controls.local && steps >= 4 && toolsLeft >= 2 &&
+      controls.budget.canDelegateWorkspace;
     const request: LLMTextRequest = {
       ...base, signal, messages,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
@@ -185,7 +186,9 @@ export async function inspectIndependently(
       tools: final ? undefined : canDelegate ? {
         ...tools, spawn_agents: nestedReviewTool, ...(canSpawn ? { spawn_agent: hostedSpawn } : {}),
       } : tools,
-      system: instructions + (final ? " Finish now with the evidence available. No tools remain." : ""),
+      system: instructions + (final ? " Finish now with the evidence available. No tools remain."
+        : canSpawn ? " Only for an explicitly authorized nested assignment, use spawn_agent alone for independent file access. Pass on scope, rules and acceptance criteria. spawn_agents can only review supplied evidence."
+        : ""),
     };
     await controls.reserve.acquire(task, controls.generation || terminal ? step + 1 : step, request);
     let response: LLMTextResponse;
@@ -241,7 +244,8 @@ export async function inspectIndependently(
         result = await delegate(assignment, id);
       } else {
         const nested = hostedNestedWorker(controls, child, first.args, steps - 2);
-        result = await delegate(nested.task, id, nested.cloud);
+        result = nested ? await delegate(nested.task, id, nested.cloud)
+          : { error: "Insufficient budget for nested file inspection. No worker started." };
       }
       signal.throwIfAborted();
       messages.push(buildAssistantMessage("", calls), buildToolResultMessage([
