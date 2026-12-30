@@ -9,6 +9,7 @@ import type {
   ToolCallItemContent,
   Turn,
   TurnDiffPayload,
+  UsageCostSnapshot,
   TurnWorkspaceSnapshot,
   ResumeWorkspaceSnapshotRef,
 } from "@repo/platform-protocol";
@@ -67,6 +68,9 @@ export interface ProviderPort {
   /** Fence background child operations before the parent leaves its execution loop. */
   stopAgents?(): Promise<void>;
   generateNext(input: ProviderCallInput): Promise<ProviderStep>;
+  /** Optional, single tool-free response after the workspace has been sealed. */
+  summarizeReviews?(input: Pick<ProviderCallInput, "run" | "runAttemptId" | "turn" | "signal">,
+    reports: readonly string[]): Promise<{ text: string; usage: UsageCostSnapshot }>;
   /** Provider-only inference. Never dispatch this call to a workspace worker. */
   spawnAgents?(
     input: ProviderCallInput,

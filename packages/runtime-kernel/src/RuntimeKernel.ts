@@ -83,6 +83,7 @@ export interface RuntimeKernelDependencies {
     readonly diff: TurnArtifactSettlementResult["turnDiff"];
     readonly signal: AbortSignal;
     readonly observe: (event: ObservedDelegation) => Promise<void>;
+    readonly summarize: (reports: readonly string[]) => Promise<string>;
   }) => Promise<string>;
   readonly producerId: string;
   readonly maxToolCalls?: number;
@@ -458,6 +459,20 @@ export class RuntimeKernel {
             diff: settlement.turnDiff,
             signal: prepared.executionSignal,
             observe: event => lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse(event)),
+            summarize: async reviews => {
+              const provider = this.dependencies.provider;
+              const unavailable = "The lead could not summarize the reviews. Individual results are shown above.";
+              if (!provider?.summarizeReviews) return unavailable;
+              const signal = prepared.executionSignal;
+              signal.throwIfAborted();
+              const summary = await provider.summarizeReviews({
+                run: prepared.run, turn, runAttemptId: prepared.runAttemptId, signal,
+              }, reviews).catch(() => null);
+              signal.throwIfAborted();
+              if (!summary) return unavailable;
+              await lifecycle.updateUsage(summary.usage);
+              return summary.text || unavailable;
+            },
           });
           prepared.executionSignal.throwIfAborted();
           output = [output, reports].filter(Boolean).join("\n\n");

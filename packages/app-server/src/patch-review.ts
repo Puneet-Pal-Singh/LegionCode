@@ -59,7 +59,7 @@ export function orchestratePatchReview(
 ): PatchReview {
   const attempt = admission.runAttemptId;
   let dispatched = false;
-  return async ({ diff, signal: executionSignal, observe }) => {
+  return async ({ diff, signal: executionSignal, observe, summarize }) => {
     if (dispatched || binding.workspace.workspaceId !== admission.run.workspaceId)
       throw new Error("Review does not own this build");
     dispatched = true;
@@ -76,6 +76,7 @@ export function orchestratePatchReview(
       JSON.stringify({ patch: diff.patch.slice(0, patchLimit) }),
     ].join("\n");
 
+    let completed = 0;
     async function review({ target, controller }: typeof tasks[number]) {
       const heading = "**" + reviewerLabel(target) + "**\n\n";
       if (controller.signal.aborted) return heading + "Review cancelled before launch.";
@@ -126,6 +127,7 @@ export function orchestratePatchReview(
         ...child, status: "completed",
         reportedReply: { id: child.childTurnId, text, truncated: clipped },
       });
+      completed++;
       return heading + text + (clipped ? "\n\nReview truncated." : "");
     }
 
@@ -139,6 +141,17 @@ export function orchestratePatchReview(
       return result.value;
     });
     if (truncated) results.unshift("Review limited to the first " + patchLimit + " characters of the saved patch.");
+    // A separate lead inference is billable. Only an explicit request from
+    // this admission can opt in, never a review result or embedded attachment.
+    const user = admission.userMessage;
+    const draft = user.type === "user_message" && typeof user.content.text === "string"
+      ? user.content.text.split(/\n\nBrowser annotation\n/, 1)[0]!.replace(/\x60\x60\x60[\s\S]*?(?:\x60\x60\x60|$)/g, "") : "";
+    if (completed && /(?:^|[.!]\s+)(?:then |please )*(?:summari[sz]e|synthesi[sz]e|compare) (?:the |their |both )?(?:reviews|findings|reports)[.!]?\s*$/iu.test(draft)) {
+      parentSignal.throwIfAborted();
+      const summary = await summarize(results);
+      binding.assertCurrent();
+      results.push("**Lead summary**\n\n" + summary);
+    }
     return results.join("\n\n");
   };
 }
