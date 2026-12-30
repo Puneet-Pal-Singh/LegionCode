@@ -80,7 +80,10 @@ export function estimateAgentBatch(
   };
 }
 
-export async function identify(batch: Batch, name: string, index: number): Promise<ObservedDelegation> {
+export async function identify(
+  batch: Pick<Batch, "attempt" | "callId" | "route"> & { cloud?: Pick<CloudChildControls, "parentDelegationId"> },
+  name: string, index: number,
+): Promise<ObservedDelegation> {
   const providerChildId = batch.cloud?.parentDelegationId
     ? `nested:${batch.cloud.parentDelegationId}:${batch.callId}:${index + 1}`
     : `${batch.callId}:${index + 1}`;
@@ -144,7 +147,7 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
   }, parentDelegationId ? { name: child.title, parent: parentDelegationId } : undefined);
   // Terminal children return directly to their caller, bypassing NativeAgentSession.
   // Account for accepted messages on both paths, even on Stop or failed admission.
-  const undelivered = () => batch.cloud?.inbox.length
+  const undelivered = (): Pick<ObservedDelegation, "undeliveredMessages"> => batch.cloud?.inbox.length
     ? { undeliveredMessages: batch.cloud.inbox.length } : {};
   let reply;
   let fatal = false;
