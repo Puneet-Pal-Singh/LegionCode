@@ -391,7 +391,6 @@ function ThreadComposer({
     JSON.stringify([workspaceId, grantedAt, threadId, providerRevision, selectedRoute?.providerId, selectedRoute?.modelId, input]),
   );
   const unavailable =
-    (reviews.blocked ? "Confirm the reviewers before sending." : undefined) ??
     (devicePair ? undefined : localExecutionNotice) ??
     submissionUnavailableReason ??
     (modelPicker.saving ? "Saving the selected provider and model…" : undefined) ??

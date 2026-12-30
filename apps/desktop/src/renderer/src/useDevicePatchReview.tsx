@@ -32,15 +32,17 @@ function matchTargets(clause: string, agents: readonly ModelPickerHarness[]) {
       return query.every(word => tokens.includes(word));
     });
     const exact = options.find(model => words(model.id.replace(/^opencode\//, "")).join(" ") === query.join(" "));
-    return [{ kind, options, preferred: exact?.id ?? (options.length === 1 ? options[0]?.id : undefined) }];
+    return [{ kind, options, exact: exact?.id, preferred: exact?.id ?? (options.length === 1 ? options[0]?.id : undefined) }];
   });
 }
 
 export function useDevicePatchReview(input: string, agents: readonly ModelPickerHarness[] | undefined, scope: string) {
   const clause = reviewClause(input);
   const matches = useMemo(() => clause ? matchTargets(clause, agents ?? []) : [], [agents, clause]);
-  const [draft, setDraft] = useState<{ scope: string; choices: Record<string, string>; approval?: string; skip?: boolean }>();
-  const current = draft?.scope === scope ? draft : undefined;
+  const [draft, setDraft] = useState<{ scope: { scope: string }; choices: Record<string, string>; approval?: string; skip?: boolean }>();
+  // A new visit to the same text does not revive a previous choice.
+  const visit = useMemo(() => ({ scope }), [scope]);
+  const current = draft?.scope === visit ? draft : undefined;
   const choices = current?.choices ?? {};
   const targets: HarnessNextSelection[] = [];
   for (const { kind, preferred, options } of matches) {
@@ -49,26 +51,32 @@ export function useDevicePatchReview(input: string, agents: readonly ModelPicker
   }
   const ready = matches.length > 0 && matches.length === targets.length;
   const approval = JSON.stringify([input, targets]);
-  const approved = ready && current?.approval === approval;
+  const explicit = /^(?:then |please )?(?:ask|have|use|let) (?:codex|open\s*code)\b/i.test(clause.trim()) &&
+    /\b(?:to |for )?(?:independently )?review\b/i.test(clause) &&
+    !/[?"`]|\b(?:if|example|instead|maybe|unless)\b/i.test(clause) &&
+    matches.every(item => item.exact && item.exact === (choices[item.kind] ?? item.preferred));
+  const approved = ready && !current?.skip && (explicit || current?.approval === approval);
   const skipped = current?.skip;
   return {
     targets: approved ? targets : undefined,
-    blocked: Boolean(matches.length && !approved && !skipped),
-    panel: matches.length ? <section aria-label="Review sharing" className="flex flex-wrap items-center gap-2 py-2 text-xs">
-      <span>Share the saved patch for read-only {matches.length > 1 ? "parallel reviews" : "review"}?</span>
+    panel: approved ? <div role="status" className="flex items-center gap-2 py-1 text-xs">
+      <span>Read-only review of the saved patch · {targets.map(item => item.modelId.replace(/^opencode\//, "")).join(" + ")}</span>
+      <button type="button" className="hover:underline" onClick={() => setDraft({ scope: visit, choices, skip: true })}>Skip</button>
+    </div> : matches.length ? <section aria-label="Review sharing" className="flex flex-wrap items-center gap-2 py-2 text-xs">
+      <span>Send will run the build only. Add a read-only review of the saved patch?</span>
       {matches.map(({ kind, options, preferred }) => <label key={kind}>
         {kind === "codex" ? "Codex" : "OpenCode"}{" "}
         {options.length ? <select className="max-w-64 bg-transparent" value={choices[kind] ?? preferred ?? ""}
-          onChange={e => setDraft({ scope, choices: { ...choices, [kind]: e.target.value } })}>
+          onChange={e => setDraft({ scope: visit, choices: { ...choices, [kind]: e.target.value } })}>
           <option value="">Choose model</option>
           {options.map(model => <option key={model.id} value={model.id}>{model.id}</option>)}
         </select> : "· No matching model available"}
       </label>)}
-      <button type="button" disabled={!ready} aria-pressed={approved}
+      <button type="button" disabled={!ready}
         className="rounded-md border border-white/15 px-2 py-1 disabled:opacity-50"
-        onClick={() => setDraft({ scope, choices, approval })}>{approved ? "Approved" : "Approve reviews"}</button>
+        onClick={() => setDraft({ scope: visit, choices, approval })}>Add reviews</button>
       <button type="button" aria-pressed={!!skipped}
-        onClick={() => setDraft({ scope, choices, skip: true })}>{skipped ? "Reviews skipped" : "Skip reviews"}</button>
+        onClick={() => setDraft({ scope: visit, choices, skip: true })}>{skipped ? "Reviews skipped" : "Skip reviews"}</button>
     </section> : null,
   };
 }
