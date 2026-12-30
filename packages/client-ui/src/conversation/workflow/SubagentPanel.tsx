@@ -1,6 +1,6 @@
 import { SectionHeading, summaryActionClass, summaryRowClass } from "../../workspace/SummaryRows.js";
 import { cn } from "../../classnames.js";
-import { ParentUpdates, SubagentReply } from "./SubagentReply.js";
+import { WorkerUpdates, SubagentReply } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight } from "lucide-react";
@@ -67,7 +67,8 @@ function Elapsed({ agent, visible }: {
   return <span className="tabular-nums"><span className="sr-only">Elapsed </span>{duration}</span>;
 }
 
-function Report({ report, replies, nested, current = false }: {
+function Report({ report, replies, nested, current = false, turn }: {
+  turn?: string;
   report: Subagent["report"];
   replies: Subagent["report"]["replies"];
   nested?: readonly Subagent[];
@@ -77,17 +78,17 @@ function Report({ report, replies, nested, current = false }: {
   const inspections = current ? report.inspections ?? latest?.inspections : latest?.inspections;
   const start = latest?.startedAt ?? (current ? report.firstObservedAt : undefined);
   const end = latest?.settledAt ?? (current ? report.lastObservedAt : latest?.createdAt);
-  const updates = report.provider === "native" && replies.length > 0;
+  const updates = report.sentMessages?.filter(item => item.childTurnId === (current ? report.childTurnId : turn));
   const activity = <>
     {nested?.length ? <SubagentActivity agents={nested} /> : null}
-    {updates && <ParentUpdates reports={replies} />}
+    <WorkerUpdates reports={updates} />
     <WorkspaceActivity inspections={inspections} />
   </>;
   const done = !current || report.status === "completed";
   const duration = done && start && end && formatTurnDuration(start, end, Date.now());
   return (
     <>
-      {duration && (updates || inspections?.length || nested?.length) ? (
+      {duration && (updates?.length || inspections?.length || nested?.length) ? (
         <details className="group/work mb-3 text-zinc-400">
           <summary className="flex w-fit cursor-pointer list-none items-center gap-1 py-2 hover:text-zinc-200">
             Worked for {duration}
@@ -112,7 +113,7 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
   useLayoutEffect(() => {
     const node = container.current;
     if (node && follow.current) node.scrollTop = node.scrollHeight;
-  }, [report.replies, report.inspections, report.cloudPreview, report.childTurnId]);
+  }, [report.replies, report.sentMessages, report.inspections, report.cloudPreview, report.childTurnId]);
   return (
     <div ref={container} tabIndex={0} role="region" aria-label="Subagent replies"
       className="min-h-0 flex-1 overflow-y-auto px-[16px] pb-4 pt-[26px] text-[length:var(--lc-text-body)] leading-relaxed [overflow-wrap:anywhere]"
@@ -131,7 +132,7 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
             <summary className="cursor-pointer">{task.status === "failed" ? "Failed" : "Interrupted"}</summary>
             <WorkspaceActivity inspections={task.inspections} />
           </details>}
-          <Report report={report} replies={replies} />
+          <Report report={report} replies={replies} turn={turn} />
         </div>;
       })}
       <Report report={report} replies={current} nested={nested} current />

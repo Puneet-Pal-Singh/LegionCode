@@ -24,22 +24,23 @@ export const SubagentReply = memo(function SubagentReply({ text, truncated }: {
   );
 });
 
-// Only show evidence that crossed the child boundary. A preview, a command
-// or a message in the opposite direction is never a report to the parent.
-export function ParentUpdates({ reports }: { reports: readonly { id: string; createdAt?: string }[] }) {
-  if (!reports.length) return null;
+export function WorkerUpdates({ reports }: {
+  reports?: readonly { id: string; createdAt: string; target: string; name: string }[];
+}) {
+  if (!reports?.length) return null;
+  const recipients = new Map(reports.map(report => [report.target, report.name]));
   return (
     <details className="group/updates my-3 text-zinc-400">
       <summary className={cn(WORKFLOW_CADENCE, "flex w-fit cursor-pointer list-none items-center gap-2.5 rounded hover:text-zinc-100 focus-visible:outline-2")}>
-        <SubagentMark name="parent" size={16} />
-        1 agent updated
+        {Array.from(recipients, ([id, name]) => <SubagentMark key={id} name={name} size={16} />)}
+        {recipients.size === 1 ? "1 agent updated" : `${recipients.size} agents updated`}
         <ChevronRight aria-hidden size={14} className="group-open/updates:rotate-90" />
       </summary>
-      <ol aria-label="Updates to parent" className={cn(WORKFLOW_RAIL, "mt-1 space-y-1")}>
+      <ol aria-label="Sent messages" className={cn(WORKFLOW_RAIL, "mt-1 space-y-1")}>
         {reports.map(report => (
           <li key={report.id} className={cn(WORKFLOW_CADENCE, "flex items-center gap-2.5")}
             title={report.createdAt ? new Date(report.createdAt).toLocaleString() : undefined}>
-            <MessageCircle size={16} className="shrink-0" aria-hidden /> Sent message to parent
+            <MessageCircle size={16} className="shrink-0" aria-hidden /> Sent message to {report.name}
           </li>
         ))}
       </ol>
