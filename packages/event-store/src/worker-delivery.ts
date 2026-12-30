@@ -52,6 +52,7 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
     return result;
   }
   if (command.type === "claim") {
+    if (entries.some(e => e.claim === command.claim)) throw new Error("Worker claim already used");
     if (entries.some(e => ["uncertain", "dispatched", "cancelled"].includes(e.state)))
       throw new Error("Worker delivery requires reconciliation");
     for (const entry of entries) {
@@ -67,6 +68,7 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
   const batch = entries.filter(e => e.claim === command.claim);
   if (!batch.length || batch.some(e => e.state !== expected)) throw new Error("Stale worker delivery claim");
   for (const entry of batch) {
+    if (command.type === "release") delete entry.claim;
     entry.state = command.type === "dispatch" ? "dispatched" : command.type === "release" ? "retryable" :
       command.type === "accept" ? "accepted" : "uncertain";
   }

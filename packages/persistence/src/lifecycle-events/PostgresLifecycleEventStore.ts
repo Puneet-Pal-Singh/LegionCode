@@ -65,6 +65,11 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
   readonly workerDelivery: WorkerDeliveryStore = (value, command) => this.client.transaction(async tx => {
     const parent = WorkerParentSchema.parse(value);
     await lockCanonicalLifecycleTurn(tx, parent.turnId);
+    if (command.type === "claim") {
+      const existing = await tx.query("SELECT 1 FROM private_worker_deliveries WHERE turn_id=$1 AND run_attempt_id=$2",
+        [parent.turnId, parent.runAttemptId]);
+      if (!existing.rows.length) return [];
+    }
     const owner = await tx.query(`SELECT s.user_id, a.workspace_id FROM canonical_turn_admissions a
       JOIN sessions s ON s.id=a.session_id AND s.current_turn_id=a.turn_id AND s.active_run_id=a.run_id
       WHERE a.turn_id=$1 AND a.run_attempt_id=$2 AND a.run_id=$3 AND a.thread_id=$4

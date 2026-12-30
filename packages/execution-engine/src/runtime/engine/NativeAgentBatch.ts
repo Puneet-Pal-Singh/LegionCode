@@ -131,7 +131,7 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     ...(parentDelegationId ? ancestry(parentDelegationId, identity) : {}),
   };
   const controller = worker?.controller ?? new AbortController();
-  const generation = batch.cloud?.generation ?? (parentDelegationId ? 1 : undefined);
+  const generation = batch.cloud?.generation ?? (parentDelegationId || batch.resultMailbox ? 1 : undefined);
   const receipt = generation ? child.delegationId + "_" + generation : child.delegationId;
   const handle = { name: task.name, agent_id: child.delegationId };
   const signal = batch.cloud ? AbortSignal.any([parent, controller.signal]) : parent;
