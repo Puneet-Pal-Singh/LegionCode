@@ -385,7 +385,7 @@ export class KernelAgenticProvider implements ProviderPort {
           this.execution.hasToolCapacity(1) ? {
             spawn_agents: nestedReviewTool,
             ...(child.nested && child.budget.canDelegateWorkspace &&
-              this.execution.canRequestModel(this.spent + 3) && this.execution.hasToolCapacity(3)
+              this.execution.canRequestModel(this.spent + 3) && this.execution.hasToolCapacity(2)
               ? { spawn_agent: nestedWorkspaceTool } : {}),
           } : {}),
       };
@@ -637,7 +637,7 @@ export class KernelAgenticProvider implements ProviderPort {
       let output: ToolResult["output"];
       if (localTask && nested && channel?.nested && input.signal) {
         const available = Math.min(steps, nested.remaining.steps - 1);
-        if (available < 2 || !this.execution.hasToolCapacity(2) || nested.remaining.output_tokens < 768 || !nested.remaining.delegations || !nested.remaining.tools) {
+        if (available < 2 || !this.execution.hasToolCapacity(1) || nested.remaining.output_tokens < 768 || !nested.remaining.delegations || !nested.remaining.tools) {
           output = { error: "Too little budget for a nested checkout. Finish directly." };
         } else {
           nested.takeDelegation();
@@ -647,8 +647,10 @@ export class KernelAgenticProvider implements ProviderPort {
               local: true, parentDelegationId: channel.nested.parentDelegationId, inbox: [],
               workspace: lease, budget: nested, steps: available, editor: nestedEditor, generation: 1,
               reserve: childReservations(estimate.synthesis, new Map(), allowed),
-              canInspect: count => this.execution.hasToolCapacity(count + 1),
-              admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
+              // Local nested results return through the spawn itself. Only
+              // hosted top-level collection uses a separate wait carrier.
+              canInspect: count => this.execution.hasToolCapacity(count),
+              admit: ids => this.execution.admitBatch(ids) === "admitted",
               countStep: () => {
                 if (!this.execution.canRequestModel(this.spent + 1)) throw new Error("Nested step limit reached");
                 this.childSteps++;
