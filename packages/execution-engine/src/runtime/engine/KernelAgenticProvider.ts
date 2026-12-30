@@ -1,7 +1,7 @@
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { childReservations } from "./CloudChildLoop.js";
-import { workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
+import { WorkerMailbox, workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
 import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
@@ -194,6 +194,10 @@ export class KernelAgenticProvider implements ProviderPort {
   private readonly localAssignments: unknown[] = [];
   private localFollowups = 0;
   private receivedLocalResult = false;
+  private batchMailbox?: WorkerMailbox;
+  private get parentMailbox() {
+    return this.options.childResultInference?.mailbox ?? this.options.cloudChildren?.mailbox ?? this.batchMailbox;
+  }
   private childSteps = 0;
   private collectingLastReports = false;
   private get spent() { return this.stepsExecuted + this.childSteps; }
@@ -675,11 +679,15 @@ export class KernelAgenticProvider implements ProviderPort {
         if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
       } else {
         this.childSteps += tasks.length;
+        if (!nested && !this.options.localChildren) {
+          this.batchMailbox ??= new WorkerMailbox();
+          this.batchMailbox.bind(input.workerDelivery);
+        }
         output = { reports: await runNativeAgentBatch(nested ? {
           ...batch, observe: event => observe({ ...event, parentDelegationId: channel?.nested?.parentDelegationId }),
           gateway: { generateText: request => nested.generate(request,
             bounded => llmGateway.generateText(bounded), true, response => batch.account(response.usage)) },
-        } : batch) };
+        } : { ...batch, resultMailbox: this.batchMailbox }) };
       }
       if (!output.error && !output.cancelled) this.delegated = true;
       this.recordToolCompleted(call, {
@@ -717,7 +725,7 @@ export class KernelAgenticProvider implements ProviderPort {
     let delegationCorrection = "";
     // A recovery request retains the same input messages. Carry their
     // receipts until an answer or tool batch passes admission.
-    const mailbox = this.options.childResultInference?.mailbox ?? this.options.cloudChildren?.mailbox;
+    const mailbox = this.parentMailbox;
     const acknowledgeUpdates = async () => {
       const inbox = this.options.childChannel?.inbox;
       if (!inbox || !this.inFlightUpdates) return;
@@ -735,9 +743,7 @@ export class KernelAgenticProvider implements ProviderPort {
       await this.recordModelStepStarted(input);
       const finalRecovery = this.recoveryAttempt > 0;
       const channel = this.options.childChannel;
-      for (const content of mailbox?.take() ?? []) {
-        this.messages.push({ role: "user", content });
-      }
+      mailbox?.bind(input.workerDelivery);
       const updates = channel?.inbox.slice(this.inFlightUpdates) ?? [];
       this.inFlightUpdates += updates.length;
       if (channel) {
@@ -881,7 +887,7 @@ export class KernelAgenticProvider implements ProviderPort {
         await acknowledgeUpdates();
         await this.checkCost();
         assertSignalNotAborted(input.signal);
-        const result = await channel.contact.handle(call.toolName, call.args);
+        const result = await channel.contact.handle(call.toolName, call.args, input.turn.id, call.id);
         this.messages.push(buildAssistantMessage("", toolCalls),
           buildToolResultMessage([{ toolId: call.id, toolName: call.toolName, result: JSON.stringify(result) }]));
         continue;
@@ -1264,6 +1270,14 @@ export class KernelAgenticProvider implements ProviderPort {
     context: NativeProviderCallContext,
     request: LLMTextRequest,
   ): Promise<LLMTextResponse> {
+    const mailbox = this.parentMailbox;
+    const send = (payload: LLMTextRequest) => this.sendGeneratedText(input, context, payload);
+    return mailbox ? mailbox.generate(request, send, message => {
+      if (message.kind === "result") this.agents?.acceptResult(message.workerId, message.childTurnId);
+    }) : send(request);
+  }
+
+  private async sendGeneratedText(input: ProviderCallInput, context: NativeProviderCallContext, request: LLMTextRequest) {
     const binding = this.options.childResultInference;
     if (binding && (!binding.schedule || this.receivedLocalResult)) {
       if (binding.custody.runAttemptId !== input.runAttemptId) {

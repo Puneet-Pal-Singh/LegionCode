@@ -1,6 +1,5 @@
 import { workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
-import { sanitizeChildText } from "./CloudChildWindow.js";
 import { projectVisibleTranscriptText, type ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import { nestedReviewTool, type NativeAssignment } from "../tools/NativeAgentTool.js";
@@ -116,26 +115,6 @@ function readOnlyPrompt(local: boolean) {
 
 export const inspectionPrompt = readOnlyPrompt(false);
 
-// Keep partial tokens out of the event log. Bound both payload and write
-// frequency independently of the provider's chunk size.
-function previewSink(publish: (value: string) => Promise<void>) {
-  let buffer = "";
-  let sent = 0;
-  let next = 0;
-  return async (delta: string) => {
-    if (buffer.length >= 4096) return;
-    buffer += delta.slice(0, 4096 - buffer.length);
-    if (buffer.length - sent < 96 || performance.now() < next) return;
-    const boundary = Math.max(buffer.lastIndexOf(" "), buffer.lastIndexOf("\n"));
-    if (boundary - sent < 64) return;
-    const preview = sanitizeChildText(buffer.slice(0, boundary)).trim();
-    if (!preview) return;
-    sent = boundary;
-    next = performance.now() + 400;
-    await publish(preview.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, ""));
-  };
-}
-
 export async function inspectIndependently(
   controls: CloudChildControls, child: ObservedDelegation, task: NativeAssignment,
   base: Pick<LLMTextRequest, "context" | "signal" | "maxOutputTokens">,
@@ -201,10 +180,6 @@ export async function inspectIndependently(
       if (step || controls.generation || terminal) controls.countStep();
       response = await controls.budget.generate({
         ...request,
-        onVisibleDelta: child.childTurnId ? previewSink(async cloudPreview => {
-          signal.throwIfAborted();
-          await observe({ ...child, cloudPreview });
-        }) : undefined,
         onTransport: original => controls.reserve.track(task, original),
       }, generate, terminal ? "worker" : false);
     } finally {
@@ -240,7 +215,7 @@ export async function inspectIndependently(
       seen.add(first.id);
       await acknowledge();
       signal.throwIfAborted();
-      const result = await controls.contact.handle(first.toolName, first.args);
+      const result = await controls.contact.handle(first.toolName, first.args, child.childTurnId ?? child.delegationId, id);
       messages.push(buildAssistantMessage("", calls), buildToolResultMessage([
         { toolId: first.id, toolName: first.toolName, result: JSON.stringify(result) },
       ]));

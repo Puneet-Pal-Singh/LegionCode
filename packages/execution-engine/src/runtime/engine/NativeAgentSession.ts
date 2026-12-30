@@ -45,6 +45,11 @@ export class NativeAgentSession {
     return [...this.workers.values()].some(worker => !worker.closed && (!worker.result || worker.unread));
   }
 
+  acceptResult(id: string, turn: string) {
+    const worker = this.workers.get(id);
+    if (worker && turn === id + "_" + worker.generation) worker.unread = false;
+  }
+
   check() {
     if (this.failure) throw this.failure.cause;
     this.shutdown.signal.throwIfAborted();
@@ -86,13 +91,19 @@ export class NativeAgentSession {
     const cloud = { ...batch.cloud, budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
     const job = runChild({ ...batch, cloud }, task, 0, signal, current);
     current.acceptsMessage = () => !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
-    current.job = job.then(result => {
+    current.job = job.then(async result => {
       // A failed assignment must never seed a later request with unconfirmed instructions.
       if (result.status === "completed") current.history = cloud.history;
-      current.result = result;
+      const { reply, ...summary } = result;
       current.inbox.length = 0;
       current.unread = true;
-    }, cause => {
+      if (typeof reply === "string") {
+        const workerId = current.identity.delegationId;
+        await this.commands.mailbox.enqueue({ workerId, childTurnId: workerId + "_" + current.generation,
+          kind: "result", messageId: "final", content: reply });
+      }
+      current.result = summary;
+    }).catch(cause => {
       if (!signal.aborted && !this.shutdown.signal.aborted) this.failure ??= { cause };
     }).finally(() => this.wake());
     return describe(current);
@@ -117,7 +128,7 @@ export class NativeAgentSession {
       const valid = [...new Set(selected.filter((worker): worker is Worker => Boolean(worker)))];
       const deadline = performance.now() + (collectAll ? 120000 : timeout_ms ?? 30000);
       let timedOut = false;
-      while ((collectAll || !valid.some(worker => worker.unread)) && valid.some(worker => !worker.result)) {
+      while ((collectAll || !valid.some(worker => worker.result && worker.unread)) && valid.some(worker => !worker.result)) {
         if (!collectAll && this.commands.mailbox.pending) return { results: [], agents: valid.map(describe), progress: true, timed_out: false };
         if (!collectAll && steeringPending()) return { results: [], agents: valid.map(describe), steered: true, timed_out: false };
         const remaining = deadline - performance.now();
@@ -129,8 +140,8 @@ export class NativeAgentSession {
         await this.wait(remaining, signal, cancelled);
         this.check();
       }
-      const ready = valid.filter(worker => worker.unread);
-      for (const worker of ready) worker.unread = false;
+      const ready = valid.filter(worker => worker.result && worker.unread);
+      for (const worker of ready) if (worker.result?.status !== "completed") worker.unread = false;
       return { results: ready.map(worker => worker.result!), agents: valid.map(describe), timed_out: timedOut };
     }
     const target = call.input.target;
@@ -159,7 +170,7 @@ export class NativeAgentSession {
       worker.job = undefined;
       worker.closed = true;
     }
-    worker.unread = false;
+    if (worker.result?.status !== "completed") worker.unread = false;
     return { ...worker.result, ...describe(worker) };
   }
 
