@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { publicZenConnection } from "./LocalAgentZen.js";
 import type { LocalAgentKey, LocalCommand, LocalHost, LocalSettlement } from "./LocalAgentKey.js";
 
 type Environment = Readonly<Record<string, string>>;
@@ -26,6 +27,8 @@ async function isolatedDirectories(directory: string) {
 
 export function localOpenCode(key: LocalAgentKey, serverEnvironment: (isolated: Environment) => Environment) {
   const { scope } = key;
+  const zen = scope.connectionId === publicZenConnection;
+  const model = (id: string) => zen ? { providerID: "opencode", id, variant: "default" } : openAIModel(id);
   let sessionId: string | undefined;
   const openCodeOptions = {
     executable: key.executable(),
@@ -33,10 +36,12 @@ export function localOpenCode(key: LocalAgentKey, serverEnvironment: (isolated: 
     resolveConfiguration: async (command: LocalCommand) => {
       const selection = key.bind(command.selection);
       // Only a fresh native session is supported by this driver.
-      return { model: openAIModel(selection.modelId), priorThreadTokens: 0 };
+      return { model: model(selection.modelId), priorThreadTokens: 0 };
     },
     resolvePolicy: async (command: LocalCommand) => ({ selection: key.bind(command.selection), permissions }),
-    acquireSelectedApiKey: key.acquireSelectedApiKey,
+    acquireSelectedApiKey: zen
+      ? async () => { throw new Error("Public Zen cannot acquire credentials"); }
+      : key.acquireSelectedApiKey,
     assertEffectivePolicy: async (request: {
       command: LocalCommand;
       host: LocalHost;
@@ -49,7 +54,7 @@ export function localOpenCode(key: LocalAgentKey, serverEnvironment: (isolated: 
       const { command, host, nativePid, externalSessionId } = request;
       const selection = key.bind(command.selection, host.processGeneration);
       if (command.filesystemRoot !== host.workspaceRoot || request.agent !== undefined ||
-          !isDeepStrictEqual(request.model, openAIModel(selection.modelId)) ||
+          !isDeepStrictEqual(request.model, model(selection.modelId)) ||
           !isDeepStrictEqual(request.permissions, permissions) ||
           (externalSessionId !== null && (!externalSessionId.trim() || nativePid === null)) ||
           (sessionId !== undefined && sessionId !== externalSessionId))

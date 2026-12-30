@@ -33,9 +33,15 @@ export async function publicZenModels(): Promise<HarnessModelsResponse["models"]
   if (!response.ok || !response.body) throw new Error("Zen prices unavailable");
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for await (const chunk of response.body) {
+  const reader = response.body.getReader();
+  while (true) {
+    const { done, value: chunk } = await reader.read();
+    if (done) break;
     size += chunk.byteLength;
-    if (size > 4_000_000) throw new Error("Unexpected Zen catalog size");
+    if (size > 4_000_000) {
+      await reader.cancel();
+      throw new Error("Unexpected Zen catalog size");
+    }
     chunks.push(chunk);
   }
   const { data } = inventory.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
