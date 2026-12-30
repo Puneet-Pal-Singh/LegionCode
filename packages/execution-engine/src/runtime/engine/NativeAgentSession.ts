@@ -11,6 +11,7 @@ type Worker = {
   editor?: CloudChildControls["editor"];
   controller: AbortController;
   generation: number;
+  acceptedGeneration?: number;
   history: CoreMessage[];
   inbox: CloudChildControls["inbox"];
   acceptsMessage?: () => boolean;
@@ -47,7 +48,10 @@ export class NativeAgentSession {
 
   acceptResult(id: string, turn: string) {
     const worker = this.workers.get(id);
-    if (worker && turn === id + "_" + worker.generation) worker.unread = false;
+    if (worker && turn === id + "_" + worker.generation) {
+      worker.acceptedGeneration = worker.generation;
+      worker.unread = false;
+    }
   }
 
   check() {
@@ -91,18 +95,12 @@ export class NativeAgentSession {
     const cloud = { ...batch.cloud, budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
     const job = runChild({ ...batch, cloud }, task, 0, signal, current);
     current.acceptsMessage = () => !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
-    current.job = job.then(async result => {
+    current.job = job.then(result => {
       // A failed assignment must never seed a later request with unconfirmed instructions.
       if (result.status === "completed") current.history = cloud.history;
-      const { reply, ...summary } = result;
       current.inbox.length = 0;
-      current.unread = true;
-      if (typeof reply === "string") {
-        const workerId = current.identity.delegationId;
-        await this.commands.mailbox.enqueue({ workerId, childTurnId: workerId + "_" + current.generation,
-          kind: "result", messageId: "final", content: reply });
-      }
-      current.result = summary;
+      current.unread = current.acceptedGeneration !== current.generation;
+      current.result = result;
     }).catch(cause => {
       if (!signal.aborted && !this.shutdown.signal.aborted) this.failure ??= { cause };
     }).finally(() => this.wake());
