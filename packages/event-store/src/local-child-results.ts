@@ -462,6 +462,8 @@ export class LocalChildResults {
             userMessage.type === "user_message" ? userMessage.content.configuration : undefined,
           );
           const member = readMember(row, binding.child, childWorkerId);
+          // Eviction ends supervision without appending a turn terminal.
+          const latest = isTerminalEvidence(member.executionEvidence) ? this.latest(binding.child) : null;
           // Only use the verified final answer for this exact child, never a
           // provider preview, task input or an unscoped thread message.
           const answer = member.executionEvidence === "completed" && result
@@ -472,7 +474,7 @@ export class LocalChildResults {
             binding, name: thread.title, modelId: run.modelId,
             reasoningEffort: configuration.data?.reasoningEffort,
             startedAt: thread.createdAt,
-            settledAt: isTerminalEvidence(member.executionEvidence) ? this.latest(binding.child)?.createdAt : undefined,
+            settledAt: isTerminal(latest) ? latest.createdAt : undefined,
             ...member, result, replyPreview,
           };
         }),
