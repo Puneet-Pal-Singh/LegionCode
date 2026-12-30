@@ -61,7 +61,7 @@ import {
   type AppServerMethod,
   type AppServerRequest,
   type AppServerFailureResponse,
-  type WorkerRepliesRequest, type WorkerRepliesResponse,
+  type WorkerRepliesRequest, type WorkerRepliesResponse, type LocalWorkerRepliesRequest, type LocalWorkerRepliesResponse,
 } from "@legioncode/app-server/protocol";
 import {
   type TurnAdmission,
@@ -298,6 +298,7 @@ export type AppServerClient = {
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+  readLocalWorkerReplies(params: LocalWorkerRepliesRequest, signal?: AbortSignal): Promise<LocalWorkerRepliesResponse>;
   readWorkerReplies(params: WorkerRepliesRequest, signal?: AbortSignal): Promise<WorkerRepliesResponse>;
   messageSubagent(params: MessageSubagentParams): Promise<MessageSubagentResult>;
   interruptSubagent(params: InterruptSubagentParams): Promise<InterruptSubagentResult>;
@@ -686,6 +687,22 @@ export function createAppServerClient(
     submitLifecycleApproval: async (params) => request(options, {
       method: "turn/approval", params,
     }, AppServerResultSchemas["turn/approval"]),
+    async readLocalWorkerReplies(params, signal) {
+      const method = "turn/localWorkerReplies";
+      const { transcript, turnId, runAttemptId, delegationId, childTurnIds } = params;
+      const result = await request(options, { method, params }, AppServerResultSchemas[method], signal);
+      const actual = result.transcript;
+      if (actual.workspaceId !== transcript.workspaceId || actual.threadId !== transcript.threadId ||
+          actual.runId !== transcript.runId || actual.turnId !== transcript.turnId ||
+          actual.runAttemptId !== transcript.runAttemptId || actual.child.threadId !== transcript.child.threadId ||
+          actual.child.runId !== transcript.child.runId || actual.child.turnId !== turnId ||
+          actual.child.runAttemptId !== runAttemptId || actual.child.delegationId !== transcript.child.delegationId ||
+          result.turnId !== turnId || result.runAttemptId !== runAttemptId || result.delegationId !== delegationId ||
+          result.replies.length > 1 || result.replies.some(reply => reply.childTurnId !== childTurnIds[0])) {
+        throw invalidResponse(method, "Local reply does not match the requested transcript and generation");
+      }
+      return result;
+    },
     async readWorkerReplies(params, signal) {
       const method = "turn/workerReplies";
       const { turnId, runAttemptId, delegationId } = params;

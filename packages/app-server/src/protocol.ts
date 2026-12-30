@@ -770,6 +770,23 @@ const WorkerRepliesResult = WorkerRepliesQuery.omit({ childTurnIds: true }).exte
 });
 export type WorkerRepliesResponse = z.infer<typeof WorkerRepliesResult>;
 
+const LocalTranscript = LocalSubagentLifecycleEventsParamsSchema.pick({
+  workspaceId: true, threadId: true, runId: true, turnId: true, runAttemptId: true, child: true,
+}).strict();
+const LocalWorkerRepliesQuery = WorkerRepliesQuery.extend({
+  transcript: LocalTranscript,
+}).strict().refine(({ transcript, turnId, runAttemptId, childTurnIds, delegationId }) =>
+  transcript.child.turnId === turnId && transcript.child.runAttemptId === runAttemptId &&
+  childTurnIds.length === 1 && childTurnIds[0] === delegationId + "_1");
+export type LocalWorkerRepliesRequest = z.infer<typeof LocalWorkerRepliesQuery>;
+const LocalWorkerRepliesResult = WorkerRepliesResult.extend({
+  transcript: LocalTranscript,
+  replies: z.array(WorkerRepliesResult.shape.replies.element.extend({
+    truncated: z.boolean().nullable(),
+  })).max(1),
+}).strict();
+export type LocalWorkerRepliesResponse = z.infer<typeof LocalWorkerRepliesResult>;
+
 export const AppServerMethodSchema = z.enum([
   "harness/connections/list",
   "harness/opencode-go/quota",
@@ -818,6 +835,7 @@ export const AppServerMethodSchema = z.enum([
   "turn/subagentLifecycleEventChunk",
   "turn/lifecycleEventChunk",
   "turn/diff",
+  "turn/localWorkerReplies",
   "turn/workerReplies",
   "turn/approval",
   "turn/userInput",
@@ -959,6 +977,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("turn/subagentLifecycleEventChunk"), params: LocalSubagentLifecycleEventChunkParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/lifecycleEventChunk"), params: ReadLifecycleEventChunkRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/diff"), params: GetTurnDiffRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("turn/localWorkerReplies"), params: LocalWorkerRepliesQuery }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/workerReplies"), params: WorkerRepliesQuery }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/approval"), params: SubmitLifecycleApprovalRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/userInput"), params: SubmitUserInputResponseRequestSchema }).strict(),
@@ -1073,6 +1092,7 @@ const turnResults = {
   "turn/lifecycleEvents": ReplayLifecycleEventsResponseSchema,
   "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/diff": GetTurnDiffResponseSchema,
+  "turn/localWorkerReplies": LocalWorkerRepliesResult,
   "turn/workerReplies": WorkerRepliesResult,
   "turn/approval": ApprovalReceiptSchema,
   "turn/userInput": UserInputReceiptSchema,
@@ -1244,6 +1264,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("turn/subagentLifecycleEventChunk", AppServerResultSchemas["turn/subagentLifecycleEventChunk"]),
   success("turn/lifecycleEventChunk", AppServerResultSchemas["turn/lifecycleEventChunk"]),
   success("turn/diff", AppServerResultSchemas["turn/diff"]),
+  success("turn/localWorkerReplies", AppServerResultSchemas["turn/localWorkerReplies"]),
   success("turn/workerReplies", AppServerResultSchemas["turn/workerReplies"]),
   success("turn/approval", AppServerResultSchemas["turn/approval"]),
   success("turn/userInput", AppServerResultSchemas["turn/userInput"]),

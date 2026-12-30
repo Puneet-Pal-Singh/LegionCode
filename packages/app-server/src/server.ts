@@ -192,7 +192,7 @@ export type AppServerComposition = {
   hostedThreadInputOperationsService?: {
     execute(command: ThreadInputCommand): Promise<AppServerMethodOutcome>;
   };
-  localSubagentGraphReadsService?: Pick<LocalSubagentGraphReads, "readGraph" | "readRequests" | "replayLifecycleEvents" | "readLifecycleEventChunk">;
+  localSubagentGraphReadsService?: Pick<LocalSubagentGraphReads, "readWorkerReplies" | "readGraph" | "readRequests" | "replayLifecycleEvents" | "readLifecycleEventChunk">;
   localLifecycleReplayService?: {
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     readLifecycleEventChunk?(params: ReadLifecycleEventChunkRequest): Promise<ReadLifecycleEventChunkResponse>;
@@ -365,7 +365,9 @@ export async function handleAppServerHttpRequest(
         request.method === "thread/history" ? "History page exceeds the supported response size" : "Lifecycle response exceeds the supported response size",
         request.method === "thread/history" ? "history_page_too_large" : "lifecycle_response_too_large", false);
     }
-    return { statusCode, headers: JSON_HEADERS, payload: response };
+    const headers = request.method === "turn/localWorkerReplies"
+      ? { ...JSON_HEADERS, "cache-control": "private, no-store" } : JSON_HEADERS;
+    return { statusCode, headers, payload: response };
   } catch (error) {
     if (error instanceof AppServerProviderOperationError) {
       return {
@@ -589,6 +591,10 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Lifecycle event byte reads are unavailable", undefined, false);
       }
       return composition.localLifecycleReplayService.readLifecycleEventChunk(request.params);
+    }
+    case "turn/localWorkerReplies": {
+      if (composition.environment !== "local" || !composition.localSubagentGraphReadsService) throw new Error("unsupported");
+      return composition.localSubagentGraphReadsService.readWorkerReplies(request.params);
     }
     case "turn/workerReplies": {
       const service = composition.hostedLifecycleOperationsService;

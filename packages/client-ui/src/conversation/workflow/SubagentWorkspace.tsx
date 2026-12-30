@@ -19,6 +19,9 @@ export interface Subagent {
   delegationId?: string;
   workerId?: string;
   localTurns?: readonly string[];
+  localReplyReader?: {
+    readWorkerReplies(...args: Parameters<AppServerClient["readWorkerReplies"]>): ReturnType<AppServerClient["readLocalWorkerReplies"]>;
+  };
   replyPreview?: string;
   reportUnconfirmed?: boolean;
   detail?: ReactNode;

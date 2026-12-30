@@ -185,7 +185,8 @@ async function nestedResultMailbox(channel: LocalChildChannel, batch: Batch) {
       throw new Error("Unexpected nested report identity");
     batch.signal?.throwIfAborted();
     channel.inbox.report(batch.callId, message.workerId, JSON.stringify({
-      agent_id: message.workerId, name: task.name, reply: message.content,
+      agent_id: message.workerId, childTurnId: message.childTurnId, name: task.name,
+      reply: message.content, truncated: message.truncated === true,
     }));
     return [message];
   });

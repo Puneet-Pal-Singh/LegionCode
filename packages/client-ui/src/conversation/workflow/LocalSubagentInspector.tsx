@@ -15,7 +15,7 @@ import { WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
 import { LocalSubagentRequests } from "./LocalSubagentRequests.js";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
 
-type Client = Pick<AppServerClient, "steerTurn" | "interruptLocalTurn" | "readLocalSubagentGraph" | "readLocalSubagentRequests" | "replayLocalSubagentLifecycleEvents">;
+type Client = Pick<AppServerClient, "steerTurn" | "interruptLocalTurn" | "readLocalSubagentGraph" | "readLocalSubagentRequests" | "replayLocalSubagentLifecycleEvents" | "readLocalWorkerReplies">;
 type GraphParams = Parameters<Client["readLocalSubagentGraph"]>[0];
 type RequestPage = Extract<Awaited<ReturnType<Client["readLocalSubagentRequests"]>>, { status: "available" }>;
 type Graph = Awaited<ReturnType<Client["readLocalSubagentGraph"]>>;
@@ -239,7 +239,8 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     // selectable for replay without attributing the owner's outcome to it.
     return reports.map((agent): Subagent => {
       const { report } = agent;
-      if (report.status !== "working") return agent;
+      if (report.status !== "working") return member.settledAt || member.executionEvidence === "evicted"
+        ? { ...agent, report: { ...report, attemptEnded: true } } : agent;
       return { ...agent, report: {
         ...report, status: "unknown", parentEnded: true, cloudPreview: undefined,
         inspections: report.inspections?.filter(item => item.state !== "running"),
@@ -282,14 +283,14 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       },
       stop: live && active ? () => void stop(member) : undefined,
       stopping: isStopping,
-      detail: <NestedReports.Provider value={capture}>
+      detail: <>
         {previous.map(prior => (
           <div key={prior.delegationId}>
-            <EarlierTranscript drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
+            <EarlierTranscript capture={capture} drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
             <EarlierDraft drafts={drafts} turn={prior.scope.turnId} />
           </div>
         ))}
-        <ChildTranscript drafts={drafts} updates={updates(member)} inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
+        <ChildTranscript capture={capture} drafts={drafts} updates={updates(member)} inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
           drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
           interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
             scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
@@ -299,7 +300,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
         <ChildComposer key={member.scope.turnId} name={member.name} active={interactive} stopping={isStopping}
           drafts={drafts} turn={member.scope.turnId}
           send={draft => void message(member, draft)} />
-      </NestedReports.Provider>,
+      </>,
     };
   }), [capture, members, requests, graph?.revision, settle, drafts, messages, actions, parentEnded, message, live, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
   usePublishSubagents(agents);
@@ -389,7 +390,8 @@ function EarlierTranscript(props: Parameters<typeof ChildTranscript>[0]) {
   );
 }
 
-function ChildTranscript({ drafts, client, root, child, updates, inspections, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
+function ChildTranscript({ capture, drafts, client, root, child, updates, inspections, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
+  capture: (turn: string, agents: readonly Subagent[]) => void;
   drafts: WorkerDrafts;
   interactive?: boolean;
   onSettled?: (turn: string, terminal: NonNullable<LifecycleProjection["terminal"]>) => void;
@@ -402,6 +404,18 @@ function ChildTranscript({ drafts, client, root, child, updates, inspections, dr
   sequenceHint: number | undefined;
   renderApproval?: (projection: LifecycleProjection) => ReactNode;
 }) {
+  const { threadId, turnId, runId, runAttemptId } = child.scope;
+  const delegationId = child.delegationId;
+  const transcript = useMemo(() => ({ ...root, child: { threadId, turnId, runId, runAttemptId, delegationId } }),
+    [root, threadId, turnId, runId, runAttemptId, delegationId]);
+  const publishNested = useMemo(() => {
+    const localReplyReader: NonNullable<Subagent["localReplyReader"]> = {
+      readWorkerReplies: (params, signal) => client.readLocalWorkerReplies({ ...params, transcript }, signal),
+    };
+    return (turn: string, agents: readonly Subagent[]) => {
+      if (turn === turnId) capture(turn, agents.map(agent => ({ ...agent, localReplyReader })));
+    };
+  }, [capture, client, transcript, turnId]);
   const [projection, setProjection] = useState(() => createLifecycleProjection(child.scope.turnId));
   const accepted = useRef(projection);
   const attempted = useRef({ hint: 0, afterSequence: 0 });
@@ -421,7 +435,7 @@ function ChildTranscript({ drafts, client, root, child, updates, inspections, dr
     // waits for a previously selected child's outstanding transport to drain.
     const operation = Promise.resolve(drain.current).then(async () => {
       if (request.signal.aborted) return;
-      const { threadId, turnId, runId, runAttemptId } = child.scope;
+      const { threadId, turnId, runAttemptId } = transcript.child;
       let outcome: "ready" | "unavailable" = "unavailable";
       try {
         // A verified page can contain fewer events than the requested limit.
@@ -430,7 +444,7 @@ function ChildTranscript({ drafts, client, root, child, updates, inspections, dr
           if (request.signal.aborted) return;
           const afterSequence = accepted.current.lastSequence;
           const page = await client.replayLocalSubagentLifecycleEvents({
-            ...root, child: { threadId, turnId, runId, runAttemptId, delegationId: child.delegationId },
+            ...transcript,
             afterSequence: afterSequence || null, limit: 40,
           }, { signal: request.signal });
           if (request.signal.aborted) return;
@@ -467,7 +481,7 @@ function ChildTranscript({ drafts, client, root, child, updates, inspections, dr
       if (drain.current === operation) drain.current = null;
     });
     drain.current = operation;
-  }, [client, root, child, drain, drafts]);
+  }, [client, transcript, drain, drafts]);
 
   useLayoutEffect(() => {
     return () => {
@@ -520,13 +534,15 @@ function ChildTranscript({ drafts, client, root, child, updates, inspections, dr
       {projection.recovery && !projection.terminal && <p role="status">Worker recovery pending</p>}
       {current && projection.pendingApproval ? renderApproval?.(projection) : null}
       {projection.lastSequence > 0 ? (
-        <WorkflowRequestsActive.Provider value={current}>
-          <CanonicalWorkflowSurface projection={projection} live={current}
-            workerActivity={inspections?.length || updates?.length ? <>
-              <WorkspaceActivity inspections={inspections} />
-              <WorkerUpdates reports={updates} />
-            </> : undefined} />
-        </WorkflowRequestsActive.Provider>
+        <NestedReports.Provider value={publishNested}>
+          <WorkflowRequestsActive.Provider value={current}>
+            <CanonicalWorkflowSurface projection={projection} live={current}
+              workerActivity={inspections?.length || updates?.length ? <>
+                <WorkspaceActivity inspections={inspections} />
+                <WorkerUpdates reports={updates} />
+              </> : undefined} />
+          </WorkflowRequestsActive.Provider>
+        </NestedReports.Provider>
       ) : null}
       {assistantText ? (
         <SubagentReply text={assistantText} />
