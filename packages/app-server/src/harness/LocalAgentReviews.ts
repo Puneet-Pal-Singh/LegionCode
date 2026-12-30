@@ -2,11 +2,14 @@ import type { HarnessNextSelection, TurnAdmission } from "@repo/platform-protoco
 import { orchestratePatchReview, type RunPatchReview } from "../patch-review.js";
 import type { ReviewChildren } from "../review-child.js";
 
+type Assignment = { harness: "opencode" | "claude" | "codex"; modelId: string; focus: string };
+const supportedFocus = new Set(["general", "correctness", "accessibility", "performance", "security"]);
 type Destination = { selection: HarnessNextSelection; run: RunPatchReview };
 
 /** A single submission authorizes at most one read-only turn per destination.
  * Model tool calls can refine the focus, never expand the approved recipient list. */
 export class LocalAgentReviews {
+  private dispatched = false;
   private readonly cancelled = new Set<string>();
   private readonly focus = new Map<string, string>();
 
@@ -17,23 +20,40 @@ export class LocalAgentReviews {
     return { harness, modelId } as const;
   });
 
+  private approved(input: { harness: string; modelId: string }) {
+    return this.targets.some(({ selection }) =>
+      selection.harness === input.harness && selection.modelId === input.modelId);
+  }
+
   readonly status = async (input: { harness: string; modelId: string }) => {
-    if (!this.targets.some(({ selection }) => selection.harness === input.harness && selection.modelId === input.modelId))
-      return { status: "unknown" };
+    if (!this.approved(input) || this.dispatched) return { status: "unknown" };
     return { status: this.cancelled.has(input.harness) ? "cancelled" : "scheduled" };
   };
 
   readonly cancel = async (input: { harness: string; modelId: string }) => {
-    if ((await this.status(input)).status === "unknown") return { status: "unknown" };
+    if (!this.approved(input) || this.dispatched) return { status: "unknown" };
     this.cancelled.add(input.harness);
     return { status: "cancelled" };
   };
 
-  readonly request = async (input: { harness: "opencode" | "claude" | "codex"; modelId: string; focus: string }) => {
-    if (!this.targets.some(({ selection }) => selection.harness === input.harness &&
-        selection.modelId === input.modelId) || this.cancelled.has(input.harness) ||
-        (this.focus.has(input.harness) && this.focus.get(input.harness) !== input.focus))
-      throw new Error("The requested review is outside the approved scope");
+  readonly request = (input: Assignment) => this.createThreads([input]);
+
+  // Reserve the entire batch or none. ReviewChildren materializes each child
+  // only after the immutable patch has been verified by the admission owner.
+  readonly createThreads = async (requests: readonly Assignment[]) => {
+    if (this.dispatched || !requests.length || requests.length > this.targets.length ||
+        new Set(requests.map(request => request.harness)).size !== requests.length ||
+        requests.some(request => !this.approved(request) || this.cancelled.has(request.harness) ||
+          !supportedFocus.has(request.focus) ||
+          (this.focus.has(request.harness) && this.focus.get(request.harness) !== request.focus)))
+      throw new Error("The requested reviews are outside the approved scope");
+    for (const request of requests) this.focus.set(request.harness, request.focus);
+  };
+
+  readonly send = async (input: Assignment & { previousFocus: string }) => {
+    if (this.dispatched || !this.approved(input) || this.cancelled.has(input.harness) ||
+        !supportedFocus.has(input.focus) || (this.focus.get(input.harness) ?? "general") !== input.previousFocus)
+      throw new Error("This pending review changed or is no longer available");
     this.focus.set(input.harness, input.focus);
   };
 
@@ -44,6 +64,7 @@ export class LocalAgentReviews {
     }));
     const review = orchestratePatchReview(tasks, this.focus, binding, lead, children);
     return (input: Parameters<typeof review>[0]) => {
+      this.dispatched = true;
       for (const task of tasks) {
         if (this.cancelled.has(task.target.harness)) task.controller.abort();
       }
