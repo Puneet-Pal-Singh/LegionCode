@@ -1,3 +1,4 @@
+import { delegatedWriterTask } from "../local-delegated-writer.js";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { planHarnessTransition } from "@repo/harness-core/client";
 import {
@@ -109,8 +110,9 @@ export async function localContinuation(
     if (!writer) return;
     if (writer.harness !== selection.harness) continue;
     if (writer.modelId !== selection.modelId && selection.harness !== "codex") return;
-    // Dynamic tools are frozen into the original thread. Never revive a review grant.
-    if (prior.userMessage.content.reviewTargets) return;
+    // Never revive a review grant or promote a read-only worktree receipt to a writer.
+    if (prior.userMessage.content.reviewTargets || typeof prior.userMessage.content.text !== "string" ||
+        delegatedWriterTask(prior.userMessage.content.text)) return;
     const completed = await completedAnswer(store, prior, writer, signal);
     if (completed === null) continue;
     if (completed) return { selection: writer, session: completed.session };

@@ -352,6 +352,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
   private async run(execution: ActiveExecution, binding: Binding,
     selection: HarnessSelection, grant: Awaited<ReturnType<LocalWorkspaceService["requireExecutionGrant"]>>): Promise<void> {
     let prepared: Awaited<ReturnType<LocalHarnessRuntimeBinding["prepare"]>> | undefined;
+    let failure = "Local runtime preparation failed";
     try {
       const frozen = await this.options.persistence.harnessBindings.freezeAndClaim({
         selection: { userId: selection.userId, sessionId: selection.threadId, runId: selection.runId,
@@ -364,7 +365,9 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       const leaseId = this.options.leases.leaseId(execution.admission);
       execution.controller.signal.throwIfAborted();
       const task = delegatedWriterTask(this.prompt(execution.admission));
+      if (task) failure = "The isolated Codex task could not return a verified patch. Check its child turn before retrying.";
       const writer = task ? await this.runWriter(execution, binding, selection, task) : undefined;
+      failure = "Local runtime preparation failed";
       const physical = await this.options.leases.acquireWriter(execution.admission, grant);
       const signal = AbortSignal.any([execution.controller.signal, physical.root.signal, physical.writer.signal]);
       signal.throwIfAborted();
@@ -393,6 +396,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       });
       if (history.events.length > 0) throw new AppServerOperationError(409, "server_unavailable",
         "Local attempt already has lifecycle history; explicit recovery is required", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
+      failure = "Could not verify the saved session or requested context. No prompt was sent to the lead.";
       const prior = writer ? undefined : await localContinuation(this.options.persistence, execution.admission, selection, signal);
       const prompt = writer?.prompt ?? await localHarnessPrompt(this.options.persistence, execution.admission, selection,
         this.prompt(execution.admission), signal, async turnId => {
@@ -402,6 +406,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
         }, !!prior);
       if (binding.reviews && binding.mode === "review" && !verifiedPatch)
         throw new Error("The authorized preceding patch could not be verified");
+      failure = "Local runtime preparation failed";
       // The admission's platform stream sequence is not a lifecycle sequence.
       // Only a newly claimed attempt with an empty lifecycle may start at zero.
       await execution.runtime.startTurn({ run: execution.admission.run,
@@ -429,7 +434,7 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
             sink: this.options.persistence.lifecycleEvents, clock: { now: () => new Date().toISOString() } });
           await lifecycle.start();
           if (execution.controller.signal.aborted) await lifecycle.interrupt("Local turn stopped before external execution");
-          else await lifecycle.fail({ code: "internal_error", message: "Local runtime preparation failed", retryable: false, correlationId: null, details: null });
+          else await lifecycle.fail({ code: "internal_error", message: failure, retryable: false, correlationId: null, details: null });
         }
       }
       throw error;
