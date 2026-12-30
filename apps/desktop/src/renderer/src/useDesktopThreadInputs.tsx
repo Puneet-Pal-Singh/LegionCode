@@ -85,6 +85,7 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
     const captured = createChatThreadInputConfiguration({
       mode: configuration.mode,
       productMode: configuration.productMode,
+      ...(configuration.proactiveDelegation === true ? { proactiveDelegation: true } : {}),
       ...(configuration.reasoningEffort ? { reasoningEffort: configuration.reasoningEffort } : {}),
       providerId: provider.providerId,
       modelId: ModelIdSchema.parse(provider.modelId),
