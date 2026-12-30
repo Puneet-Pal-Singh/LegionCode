@@ -4,7 +4,16 @@ import { join } from "node:path";
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { LocalAgentCatalog, type LocalAgentSource } from "./LocalAgentCatalog.js";
 import { codexRuntimePin } from "@repo/harness-codex/server";
-import { OPENCODE_VERSION, pinOpenCodeExecutable } from "@repo/harness-opencode/server";
+import { selectedClaudeEnvironment } from "@repo/harness-claude/server";
+import { codexApiKeyIdentityFingerprint } from "@repo/harness-codex/server";
+import {
+  createOpenCodeServerPassword, openCodeServerEnvironment, OPENCODE_TRANSPORT, OPENCODE_VERSION, pinOpenCodeExecutable,
+} from "@repo/harness-opencode/server";
+import { localAgentDrivers as createAgentDrivers } from "./LocalAgentDrivers.js";
+import type { LocalAgentInput } from "./LocalAgentKey.js";
+import { localClaude } from "./LocalAgentClaude.js";
+import { localCodex } from "./LocalAgentCodex.js";
+import { localOpenCode } from "./LocalAgentOpenCode.js";
 import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-claude/settings";
 import { resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
 import { CodexDriver, codexRuntime } from "@repo/harness-codex/server";
@@ -580,4 +589,37 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
       },
     };
   };
+}
+
+type LocalDrivers = Pick<DriverBinding, "codexExecutable" | "codexOptions" | "openCodeOptions" | "claudeOptions"> & {
+  environment: (instanceDirectory: string) => Promise<{
+    selectedEnvironment: Readonly<Record<string, string>>;
+    inheritedEnvironment: Readonly<Record<string, string>>;
+  }>;
+};
+
+function localAgentDrivers(input: LocalAgentInput): Promise<LocalDrivers> {
+  return createAgentDrivers(input, async key => {
+    const { scope } = key;
+    switch (scope.harness) {
+      case "codex": {
+        if (scope.transport !== "codex_app_server_stdio" || scope.runtimeVersion !== codexRuntime.version ||
+            scope.protocolVersion !== codexRuntime.schemaSha256)
+          throw new Error("Unsupported local Codex runtime");
+        const driver = await localCodex(key, codexApiKeyIdentityFingerprint);
+        if (!CodexDriver.supportsBinding({ ...scope, billingSource: "api_key" }, driver.codexExecutable, driver.codexOptions))
+          throw new Error("Invalid local Codex binding");
+        return driver;
+      }
+      case "opencode":
+        if (scope.transport !== OPENCODE_TRANSPORT || scope.runtimeVersion !== OPENCODE_VERSION ||
+            scope.protocolVersion !== OPENCODE_VERSION)
+          throw new Error("Unsupported local OpenCode runtime");
+        return localOpenCode(key, isolated => openCodeServerEnvironment(isolated, createOpenCodeServerPassword()));
+      case "claude":
+        return localClaude(key, selectedClaudeEnvironment);
+      default:
+        throw new Error("Unsupported local agent");
+    }
+  });
 }

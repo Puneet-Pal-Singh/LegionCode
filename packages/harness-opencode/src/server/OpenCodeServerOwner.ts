@@ -21,6 +21,28 @@ export class OpenCodeServerOwner {
     readonly nativePid: number,
   ) {}
 
+  /** The pinned --stdio server exits on stdin EOF and tears down HTTP sockets.
+   * Retire the sealed subscription first so an unexpected gap stays fatal. */
+  async shutdownAfterSeal(): Promise<boolean> {
+    await this.transport.close();
+    const process = this.process;
+    if (
+      this.transport.observationIntegrityLost ||
+      !process.stdin.writable ||
+      !process.awaitOutputClosure
+    )
+      return false;
+    process.stdin.end();
+    const exit = await process.exited;
+    if (exit.kind !== "exited" || exit.code !== 0 || exit.signal !== null)
+      return false;
+    const output = await process.awaitOutputClosure({ timeoutMs: 60_000 });
+    return (
+      output.kind === "natural_eof" &&
+      output.processGeneration === process.processGeneration
+    );
+  }
+
   static async start(input: {
     readonly host: HarnessHost;
     readonly executable: string;
