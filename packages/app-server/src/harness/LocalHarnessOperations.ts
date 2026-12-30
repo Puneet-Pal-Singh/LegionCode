@@ -10,6 +10,7 @@ import {
 import type { HarnessOperations } from "@legioncode/app-server/server";
 import { LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "@repo/event-store";
 import { LocalPersistenceError } from "@repo/event-store/errors";
+import { publicZenConnection } from "./LocalAgentZen.js";
 import { AppServerOperationError } from "../server.js";
 import type { LocalWorkspaceService } from "../local-workspace.js";
 import type { LocalThreadService } from "../local-threads.js";
@@ -88,6 +89,8 @@ export class LocalHarnessOperations implements HarnessOperations {
 
   async setup(params: HarnessSetupRequest): Promise<HarnessSetupResponse> {
     await this.authorizeScope(params);
+    if (params.connectionId === publicZenConnection && params.harness !== "opencode")
+      throw new AppServerOperationError(400, "invalid_request", "Public Zen requires OpenCode");
     // The same-writer setup owner issues a persisted identity on initial creation,
     // deduplicates the scoped command, and rejects unknown reconnect IDs. Never
     // manufacture a replacement identity in the service or live registry.
