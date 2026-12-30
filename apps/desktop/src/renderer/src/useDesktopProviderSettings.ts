@@ -360,10 +360,10 @@ export function useDesktopProviderSettings(
         );
         if (!available.length) throw new Error("No available provider model was discovered.");
         const grant = await currentPreferenceScope(scope, assertCurrent);
-        const saved = await client.getLocalModelVisibility(grant);
+        const savedVisibility = await client.getLocalModelVisibility(grant);
         assertCredentialCurrent();
         assertCurrent(scope);
-        const visible = scope.visibilityEdits.has(providerId) ? scope.visibility?.[providerId] : saved[providerId];
+        const visible = scope.visibilityEdits.has(providerId) ? scope.visibility?.[providerId] : savedVisibility[providerId];
         const first = available.find(model => !visible || visible.includes(model.id));
         if (first) {
           const selected = await client.selectProvider(
