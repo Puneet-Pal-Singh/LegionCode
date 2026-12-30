@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
 import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
@@ -37,7 +37,6 @@ export function useCloudChildOwner(client: ChildOwner["client"], scope?: Convers
 }
 
 interface Directory {
-  commands: ReturnType<typeof useCloudChildCommands>;
   agents: readonly Subagent[];
   selected: string | null;
   request: number;
@@ -47,6 +46,12 @@ interface Directory {
 
 type Register = (agents: readonly Subagent[]) => () => void;
 const Registrations = createContext<Register | null>(null);
+const Commands = createContext<ReturnType<typeof useCloudChildCommands>>(undefined);
+export const useWorkerCommands = () => useContext(Commands);
+const TabRequest = createContext(0);
+export const useSubagentTabRequest = () => useContext(TabRequest);
+const OpenWorker = createContext<Directory["open"] | null>(null);
+export const useOpenWorker = () => useContext(OpenWorker);
 const Workspace = createContext<Directory | null>(null);
 export const useSubagentWorkspace = () => useContext(Workspace);
 
@@ -111,23 +116,31 @@ export function SubagentWorkspace({ scope, show, children }: {
       (b.report.lastObservedAt ?? "").localeCompare(a.report.lastObservedAt ?? "") || a.id.localeCompare(b.id));
   }, [scope, groups]);
   const commands = useCloudChildCommands(scope, owner, agents.find(agent => agent.id === selection.id));
-  const value: Directory = {
-    commands,
+  const showPanel = useRef(show);
+  useLayoutEffect(() => { showPanel.current = show; }, [show]);
+  const open = useCallback<Directory["open"]>(id => {
+    setSelection(last => ({ scope, id, request: last.request + 1 }));
+    showPanel.current();
+  }, [scope]);
+  const value = useMemo<Directory>(() => ({
+    open,
     agents, selected: selection.id, request: selection.request,
-    open(id) {
-      setSelection(last => ({ scope, id, request: last.request + 1 }));
-      show();
-    },
     back() { setSelection(last => ({ ...last, id: null })); },
-  };
+  }), [agents, selection, open]);
   return (
     <Registrations.Provider value={register}>
       <ChildCommands.Provider value={registerOwner}>
-        <Workspace.Provider value={value}>
-          <StartedChatDirectory scope={scope}>
-            <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
-          </StartedChatDirectory>
-        </Workspace.Provider>
+        <Commands.Provider value={commands}>
+          <TabRequest.Provider value={selection.request}>
+            <OpenWorker.Provider value={open}>
+              <Workspace.Provider value={value}>
+                <StartedChatDirectory scope={scope}>
+                  <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+                </StartedChatDirectory>
+              </Workspace.Provider>
+            </OpenWorker.Provider>
+          </TabRequest.Provider>
+        </Commands.Provider>
       </ChildCommands.Provider>
     </Registrations.Provider>
   );

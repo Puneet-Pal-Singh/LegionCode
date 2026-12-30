@@ -7,7 +7,7 @@ import {
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
 import { WORKFLOW_CADENCE } from "./workflowPresentation.js";
 import { SubagentActivity } from "./SubagentActivity.js";
-import { usePublishSubagents, useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
+import { usePublishSubagents, useOpenWorker, type Subagent } from "./SubagentWorkspace.js";
 import { WorkflowRequestsActive } from "./WorkflowRequestRow.js";
 import { WorkerUpdates, SubagentReply } from "./SubagentReply.js";
 import { WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
@@ -89,7 +89,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
   const [page, setPage] = useState<Exclude<Graph, { status: "unchanged" }> | null>(null);
   const [requests, setRequests] = useState<RequestPage | null>(null);
   const [loading, setLoading] = useState(true);
-  const workspace = useSubagentWorkspace();
+  const openWorker = useOpenWorker();
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const [drafts, setDrafts] = useState(new Map<string, Draft>());
   const pending = useRef(new Set<string>());
@@ -248,7 +248,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     <div className="min-w-0">
       {live && requests?.revision === graph?.revision ? (
         <LocalSubagentRequests page={requests} members={members} rootTurnId={scope.turnId}
-          loading={loading} open={(member) => workspace?.open(member.worker?.id ?? member.delegationId)}
+          loading={loading} open={(member) => openWorker?.(member.worker?.id ?? member.delegationId)}
           load={(after) => { void following.current?.requests(after); }} />
       ) : null}
       {agents.length ? showActivity && <SubagentActivity agents={agents} /> : (

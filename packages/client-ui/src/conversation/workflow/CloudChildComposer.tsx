@@ -1,10 +1,10 @@
 import { SUBAGENT_MESSAGE_MAX_CHARS as limit } from "@repo/platform-protocol";
 import { ArrowUp, LoaderCircle, RotateCcw } from "lucide-react";
 import { useId, useRef } from "react";
-import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
+import { useWorkerCommands, type Subagent } from "./SubagentWorkspace.js";
 
 export function CloudChildComposer({ agent }: { agent: Subagent }) {
-  const commands = useSubagentWorkspace()?.commands;
+  const commands = useWorkerCommands();
   const hint = useId();
   const input = useRef<HTMLTextAreaElement>(null);
   if (!commands || commands.id !== agent.id) return null;
