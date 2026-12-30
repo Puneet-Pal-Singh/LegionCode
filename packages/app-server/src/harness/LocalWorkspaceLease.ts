@@ -4,7 +4,7 @@ import { ArtifactMetadataSchema, JsonRecordSchema, LeaseIdSchema, TurnWorkspaceS
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
 import { isDeviceChat } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
-import { localAdmissions } from "./LocalHarnessRestart.js";
+import { isUnboundReviewChild, localAdmissions } from "./LocalHarnessRestart.js";
 import { readLocalTurnArtifactPublication } from "../local-turn-artifact-publication.js";
 import { LocalWorkspaceWriterLeaseError, type LocalWorkspaceWriterLease, type LocalWorkspaceWriterLeaseOwner } from "../local-workspace-writer-lease.js";
 import type { LocalWorkspaceExecutionBinding, LocalWorkspaceService } from "../local-workspace.js";
@@ -124,11 +124,11 @@ export class LocalWorkspaceLease {
         throw new Error("Local Native execution still requires resource settlement");
       return;
     }
-    if (isDeviceChat(admission.run.harnessSelection?.selection)) {
-      // Read-only device chats record lifecycle events without checkout artifacts.
+    if (isDeviceChat(admission.run.harnessSelection?.selection) || await isUnboundReviewChild(this.persistence, admission)) {
+      // Device chats and unbound patch reviews record lifecycle events without checkout artifacts.
       const terminal = (await this.history(admission)).at(-1);
       if (!terminal || !["turn.completed", "turn.failed", "turn.interrupted"].includes(terminal.type))
-        throw new Error("Device chat is still active");
+        throw new Error("Read-only local turn is still active");
       return;
     }
     await this.assertArtifactsCommitted(admission);
