@@ -811,7 +811,7 @@ export class RuntimeKernel {
             });
           }
         },
-      };
+      } satisfies ProviderCallInput;
       let step: Awaited<ReturnType<ProviderPort["generateNext"]>>;
       try {
         prepared.executionSignal.throwIfAborted();
