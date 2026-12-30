@@ -32,7 +32,8 @@ export type WorkerDeliveryStore = (parent: z.infer<typeof WorkerParentSchema>, c
 export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand | null) {
   const entries = Journal.parse(saved);
   const messages: DeliveryMessage[] = [];
-  const result = { entries, messages };
+  const result = { entries, messages, canComplete: !input && entries.every(entry =>
+    entry.state === "accepted" || (entry.kind === "inbox" && entry.state === "cancelled")) };
   if (!input) {
     for (const entry of entries) {
       if (entry.state === "accepted") continue;
