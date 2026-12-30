@@ -39,6 +39,8 @@ export interface LocalHarnessRuntimeBinding {
   readonly billingSource: HarnessSelection["billingSource"];
   readonly reviews?: LocalAgentReviews;
   readonly reviewPatch?: RunPatchReview;
+  readonly assertAccountActive: (selection: HarnessSelection) => Promise<void>;
+  readonly summarizeReviews?: (prompt: string, signal: AbortSignal) => Promise<string>;
   readonly configureHost: (command: Parameters<import("@repo/harness-core/server").HarnessInstance["createHost"]>[0]) => Promise<HostConfiguration>;
   /** Uses the already frozen selection/claim and held local lease. Supplies the
    * canonical workspace/custody adapters and enforcing host policy. Local
@@ -310,10 +312,11 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
         workspace: { workspaceId: selection.workspaceId }, signal,
         assertCurrent: () => physical.root.assertCurrent(),
         async assertReadCurrent() {
+          await binding.assertAccountActive(selection);
           await physical.writer.assertCurrent();
           physical.root.assertCurrent();
         },
-      }, this.reviewChildren);
+      }, this.reviewChildren, binding.summarizeReviews);
       const dependencies = { ...prepared.dependencies,
         ...(reviews ? { reviewSettledPatch: reviews } : {}),
         signal: prepared.dependencies.signal ? AbortSignal.any([prepared.dependencies.signal, signal]) : signal };

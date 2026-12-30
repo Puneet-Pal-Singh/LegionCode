@@ -22,7 +22,7 @@ import { publicZenConnection, publicZenGeneration, publicZenProvider } from "./L
 import { localOpenCode } from "./LocalAgentOpenCode.js";
 import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-claude/settings";
 import { resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
-import { CodexDriver, codexRuntime, runCodexReview } from "@repo/harness-codex/server";
+import { CodexDriver, codexRuntime, runCodexReview, runCodexSynthesis } from "@repo/harness-codex/server";
 import { ClaudeDriver, runClaudeReview, type ClaudeDriverOptions } from "@repo/harness-claude/server";
 import { OpenCodeV2Driver, runOpenCodeReview } from "@repo/harness-opencode/server";
 import { RuntimeKernel, type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
@@ -45,7 +45,23 @@ export { PatchReviewError } from "@repo/harness-core/server";
 import { HarnessHostError, ProcessSupervisor, type HarnessLaunchPolicy } from "@repo/harness-core/server";
 import { OPENCODE_SERVER_ARGUMENTS } from "@repo/harness-opencode/server";
 import { bindSingleProcessHost } from "./LocalSingleProcessHost.js";
-import type { LocalScope } from "./LocalSingleProcessPolicy.js";
+import { openProviderEgress } from "./LocalSingleProcessEgress.js";
+import { sandboxArguments, type LocalScope } from "./LocalSingleProcessPolicy.js";
+
+async function protectReadOnlyCodex({ cwd, home, executable }: { cwd: string; home: string; executable: string }) {
+  const egress = await openProviderEgress("codex");
+  try {
+    const args = sandboxArguments({
+      harness: "codex", workspaceRoot: cwd, instanceDirectory: home, journalDirectory: home, writable: false,
+    }, executable, (condition): asserts condition => {
+      if (!condition) throw new HarnessHostError("invalid_launch");
+    }, egress.port);
+    return { args, url: egress.url, close: egress.close };
+  } catch (error) {
+    await egress.close();
+    throw error;
+  }
+}
 
 async function createLocalSingleProcessHost(input: LocalScope) {
   const host = await bindSingleProcessHost(input, new ProcessSupervisor(1), {
@@ -610,11 +626,22 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
           close: async (generation, timeoutMs) => boundary ? boundary.close(generation, timeoutMs) : false,
         });
         const { environment, ...options } = drivers;
+        const identity = options.codexOptions?.accountBinding?.identityFingerprint;
+        const readOnlyCodex = reference && identity && harness === "codex"
+          ? (prompt: string, signal: AbortSignal, onStarted?: (session: string, turn: string) => Promise<void>) =>
+              runCodexSynthesis({
+                executable: binary.path, modelId, prompt, signal, reference, identityFingerprint: identity,
+                acquireKey: active => host.acquire(reference, active), assertCurrent: agent.assertCurrent,
+                protect: protectReadOnlyCodex, purpose: onStarted ? "review" : "synthesis", onStarted,
+              })
+          : undefined;
         return {
           ...options, scope, providerId, permissionProfileId, policyRevision,
           // Capture the selected account at admission. An isolated reviewer
           // never acquires a second checkout lease or changes the lead picker.
-          reviewPatch: writable ? undefined : async (prompt, signal, started) => {
+          assertAccountActive,
+          summarizeReviews: readOnlyCodex,
+          reviewPatch: readOnlyCodex ?? (async (prompt, signal, started) => {
             signal.throwIfAborted();
             await agent.assertCurrent();
             await binary.assertCurrent();
@@ -625,7 +652,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
             await agent.assertCurrent();
             signal.throwIfAborted();
             return runClaudePatchReview(binary.path, key, modelId, prompt, signal, started);
-          },
+          }),
           ...(options.claudeOptions ? { claudeOptions: { ...options.claudeOptions, executable: binary.path } } : {}),
           workerId: WorkerIdSchema.parse("worker_localdesktop"),
           mode: writable ? "ask" : "review", billingSource,
