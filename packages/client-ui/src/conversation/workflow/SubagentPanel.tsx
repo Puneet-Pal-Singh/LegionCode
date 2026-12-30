@@ -124,10 +124,11 @@ function Report({ report, replies, nested, current = false, turn }: {
   );
 }
 
-function PrivateReply({ text, unconfirmed }: { text: string; unconfirmed: boolean }) {
+function PrivateReply({ text, truncated, unconfirmed }: { text: string; truncated: boolean; unconfirmed: boolean }) {
   return <article className="mb-4 last:mb-0">
     {unconfirmed && <p className="text-xs text-amber-200">Report delivery unconfirmed</p>}
     <p className="whitespace-pre-wrap">{text}</p>
+    {truncated && <p className="text-xs text-zinc-400">Reply truncated</p>}
     <MessageActions content={text} isUser={false} />
   </article>;
 }

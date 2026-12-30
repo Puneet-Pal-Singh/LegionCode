@@ -3,7 +3,7 @@ import { DelegationIdSchema, RunAttemptIdSchema, TurnIdSchema } from "@repo/plat
 import { z } from "zod";
 import { useWorkerReplyReader, type Subagent } from "./SubagentWorkspace.js";
 
-type SavedReply = { text: string; unconfirmed: boolean };
+type SavedReply = { text: string; truncated: boolean; unconfirmed: boolean };
 
 // Only the open detail panel owns private text. Never enrich workflow projections.
 export function useWorkerReplies(agent: Subagent) {
@@ -47,7 +47,7 @@ export function useWorkerReplies(agent: Subagent) {
           ...scope, childTurnIds: childTurnIds.slice(start, start + 16),
         }, signal);
         for (const reply of page.replies) texts.set(reply.childTurnId, {
-          text: reply.text, unconfirmed: target.attemptEnded === true && !reply.accepted,
+          text: reply.text, truncated: reply.truncated, unconfirmed: target.attemptEnded === true && reply.unconfirmed,
         });
       }
       if (!signal.aborted) setResult({ query, texts,
