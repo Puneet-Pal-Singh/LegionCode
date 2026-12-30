@@ -6,6 +6,7 @@ import {
   cloudRequest,
   ChatInputBar,
   captureHostedNativeDraft,
+  readDevicePreferences,
   startHostedReplyTiming,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
@@ -120,6 +121,7 @@ export function DesktopHostedComposer({
     // Freeze the human's draft before any provider request can yield to editing or navigation.
     draft.setupLaunch?.cancel();
     const captured = Object.freeze({ ...draft });
+    const { proactiveDelegation } = readDevicePreferences();
     const capturedImages = Object.freeze((attachments?.imageAttachments ?? []).map((image) => Object.freeze({ ...image })));
     const messageId = crypto.randomUUID();
     if (!delivery) startHostedReplyTiming(messageId);
@@ -139,6 +141,7 @@ export function DesktopHostedComposer({
         ...(capturedImages.length > 0 ? { imageAttachments: capturedImages } : {}),
         configuration: Object.freeze({ providerId: selection.providerId, modelId: selection.modelId,
           mode: captured.mode, productMode: captured.productMode,
+          ...(proactiveDelegation === true ? { proactiveDelegation: true } : {}),
           ...(captured.reasoningEffort ? { reasoningEffort: captured.reasoningEffort } : {}) }),
       });
       const ids = annotations.map(({ id }) => id);

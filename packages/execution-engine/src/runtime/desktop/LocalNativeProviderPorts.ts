@@ -127,10 +127,12 @@ export function createLocalNativeProviderPorts(options: {
   if (options.childResultInference?.schedule) {
     tools.subagent_spawn = {
       description: [
-        "Optional. Only when the user or trusted project instructions explicitly request delegation, consider independent assignments.",
+        !options.childInspection && !options.childChannel && input.metadata?.proactiveDelegation === true
+          ? "Proactive delegation is enabled. Assign independent work only when it materially helps. Respect requests to work alone or limit workers."
+          : "Assign independent work only when the user or trusted project instructions explicitly request delegation.",
         "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
         "Workers inherit this model and reasoning effort. Only the same model and supported reasoning_effort values are accepted.",
-        "Default to fresh context. Request history only if this user turn starts with the exact line 'Share prior user messages with local workers.' and needs recent user excerpts.",
+        "Default to fresh context. Delegation does not authorize history sharing. Request history only for a new worker that needs recent user excerpts and only if this user turn starts with the exact line 'Share prior user messages with local workers.'",
         "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
         "Start uniquely named workers within the remaining turn budget. Continue independent work and use wait_agent for reports. Build workers may request approved exact edits to their owned_paths.",
@@ -157,7 +159,7 @@ export function createLocalNativeProviderPorts(options: {
       tools.run_executable && commandReadiness(Boolean(shell)),
       options.workerLimit && "If asked for local workers, explain this before proceeding. " + options.workerLimit +
         " Do not switch providers, accounts or destinations without permission.",
-      tools.subagent_spawn && "Local children can also discover and read eligible sources you have never opened. They receive only their assignment and their own tool results.",
+      tools.subagent_spawn && "Local children can also discover and read eligible sources you have never opened. They start with fresh context unless authorized prior user excerpts are requested.",
     ].filter(Boolean).join("\n") || undefined,
     llmGateway: options.gateway,
     skillContext: skills,

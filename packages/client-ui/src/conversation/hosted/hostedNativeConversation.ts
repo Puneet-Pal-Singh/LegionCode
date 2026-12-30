@@ -17,6 +17,7 @@ export interface HostedNativeDraft extends HostedTextDraft {
 export function captureHostedNativeDraft(draft: HostedNativeDraft): HostedNativeDraft {
   const configuration = ChatRequestBodySchema.pick({
     providerId: true, modelId: true, mode: true, productMode: true, reasoningEffort: true,
+    proactiveDelegation: true,
   }).parse(draft.configuration);
   const images = (draft.imageAttachments ?? []).map((image) => Object.freeze({
     id: image.id, name: image.name, mediaType: image.mediaType, dataUrl: image.dataUrl,

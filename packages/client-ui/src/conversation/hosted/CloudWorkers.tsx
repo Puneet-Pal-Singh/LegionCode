@@ -1,9 +1,9 @@
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { Cloud, GitBranch, LoaderCircle, Plus, X } from "lucide-react";
 import { ICON_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
 import { HandoffHistory } from "../../harness/handoffHistory.js";
 import { safeChatText } from "./chatExchange.js";
-import { cloudDestination, prepareAgentHandoff } from "@legioncode/sdk";
+import { cloudDestination, cloudReviewReceipt, prepareAgentHandoff } from "@legioncode/sdk";
 import type { HostedWorkspaceConfiguration } from "@repo/platform-protocol";
 import { cloudRequest } from "./cloudIntent.js";
 import { rememberCloudBatch } from "./cloudSupervision.js";
@@ -149,8 +149,9 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
   };
 }
 
-export function DispatchReview({ host, review, close, accepted, canSend }: {
-  host: CloudHost; review: Review; close: (accepted: string[], uncertain: string[]) => void; accepted: (ids: string[]) => void; canSend?: () => boolean;
+export function DispatchReview({ host, review, close, accepted, canSend, onDispatch }: {
+  onDispatch?: () => void;
+  host: CloudHost; review: Review; close: (receipt?: string) => void; accepted: (receipt: string) => void; canSend?: () => boolean;
 }) {
   const [open, setOpen] = useState(!review.proposal);
   const [followUp, setFollowUp] = useState(!review.proposal);
@@ -168,21 +169,29 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
     review.original.replace(/^\/cloud\s*/iu, "").trim(),
     ...(review.count === 2 ? [""] : []),
   ]);
+  const [routes, setRoutes] = useState<NonNullable<Proposal["routes"]>>(() => tasks.map(() => "skip"));
+  const selected = tasks.filter((_, index) => !review.proposal || routes[index] !== "skip");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const [pending, setPending] = useState<CloudJob[]>();
+  // Retain the original slots across retries of only the unconfirmed jobs.
+  const batch = useRef<CloudJob[]>([]);
   const launched = useRef(new Set<string>());
+  const receipt = () => cloudReviewReceipt(review.assignments ?? tasks, batch.current,
+    { tasks, admitted: launched.current });
   const locked = useRef(false);
   const mounted = useRef(false);
   const { client, workspaceId } = host;
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     let stale = false;
-    if (workspaceId) void client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true })
+    setProject(undefined);
+    setError("");
+    if (workspaceId && open) void client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true })
       .then(result => {
         if (stale) return;
         if (result.workspaceId !== workspaceId) throw new Error("Cloud project changed.");
-        if (result.checkoutAuthority === null) {
+        if (!result.checkoutAuthority) {
           setError("Cloud authorization is unavailable. Reopen this review after reconnecting.");
           return;
         }
@@ -190,7 +199,7 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
         setProject(result);
       }).catch(() => { if (!stale) setError("Check GitHub access and publish a Cloud environment or select a fresh checkout."); });
     return () => { stale = true; mounted.current = false; };
-  }, [client, workspaceId]);
+  }, [client, workspaceId, open]);
   const target = project && cloudDestination(project);
   const environment = project?.catalog?.environments.find(entry => entry.id === target?.environmentId);
   const send = async () => {
@@ -199,12 +208,17 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
     setSending(true);
     setError("");
     try {
-      const jobs = pending ?? planWorkers({ ...host, cloudRole: review.cloudRole }, project, tasks, review.proposal);
+      if (!pending && selected.some(task => safeChatText(task, task.length) !== task))
+        throw new Error("Remove credentials from the selected Cloud assignments.");
+      const proposal = review.proposal && { ...review.proposal, routes };
+      const jobs = pending ?? planWorkers({ ...host, cloudRole: review.cloudRole }, project, tasks, proposal);
+      if (!pending) batch.current = jobs;
+      onDispatch?.();
       if (!pending && followUp) rememberCloudBatch(host, jobs);
       setPending(jobs);
       const { failed, message } = await deliver(host, jobs, () => mounted.current && (!canSend || canSend()), launched.current);
       if (!mounted.current) return;
-      if (!failed.length) return accepted([...launched.current]);
+      if (!failed.length) return accepted(receipt());
       setPending(failed);
       setError(message);
     } catch (cause) {
@@ -217,12 +231,12 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
   const dismiss = () => {
     if (locked.current) return;
     if (review.proposal && !pending) return setOpen(false);
-    close([...launched.current], pending?.map(job => job.sessionId) ?? []);
+    close(pending && review.proposal ? receipt() : undefined);
   };
   if (!open) return <div className="mb-2 flex flex-wrap items-center gap-2 px-2 text-sm text-zinc-200">
     <Cloud size={16} aria-hidden="true" />
     <span className="mr-auto">Delegate to {tasks.length === 1 ? "a Cloud worker" : "two Cloud workers"}?</span>
-    <button type="button" className={SECONDARY_BUTTON} onClick={() => close([], [])}>Decline</button>
+    <button type="button" className={SECONDARY_BUTTON} onClick={() => close()}>Decline</button>
     <button type="button" className={PRIMARY_BUTTON} onClick={() => setOpen(true)}>Review</button>
   </div>;
   return <dialog ref={dialog} aria-labelledby={title}
@@ -252,14 +266,27 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
             onChange={event => setFollowUp(event.target.checked)} />
           Send results back to this chat when the work finishes
         </label>}
-        {workspaceId && tasks.map((task, index) => <label key={index} className="block font-medium">
-          {tasks.length === 1 ? "Assignment" : "Worker " + (index + 1)}
-          <textarea className="mt-1.5 block max-h-[26dvh] min-h-20 w-full resize-none overflow-auto rounded-xl border border-white/10 bg-black/25 px-3 py-2.5 text-sm leading-relaxed font-normal outline-none [field-sizing:content] placeholder:text-zinc-500 focus:border-white/35 disabled:opacity-70"
-            rows={3} value={task} disabled={!!pending || sending}
-            placeholder="Describe the task and how to verify it"
-            onChange={event => setTasks(tasks.map((text, i) => i === index ? event.target.value : text))} />
-        </label>)}
-        {!pending && workspaceId && <button type="button" className="flex items-center gap-1.5 text-zinc-300 hover:text-white"
+        {workspaceId && tasks.map((task, index) => <div key={index} className="space-y-2">
+          {review.proposal && <select aria-label={"Route assignment " + (index + 1)}
+            className="rounded-lg bg-zinc-800 px-2 py-1.5" disabled={!!pending || sending}
+            value={routes[index]} onChange={event => {
+              const route = event.target.value;
+              if (route === "skip" || route === "explore" || route === "build")
+                setRoutes(routes.map((current, i) => i === index ? route : current));
+            }}>
+            <option value="skip">Skip this assignment</option>
+            <option value="explore">Cloud Explore · Read-only</option>
+            <option value="build">Cloud Build · Edits allowed</option>
+          </select>}
+          <label className="block font-medium">
+            {tasks.length === 1 ? "Assignment" : "Worker " + (index + 1)}
+            <textarea className="mt-1.5 block max-h-[26dvh] min-h-20 w-full resize-none overflow-auto rounded-xl border border-white/10 bg-black/25 px-3 py-2.5 text-sm leading-relaxed font-normal outline-none [field-sizing:content] placeholder:text-zinc-500 focus:border-white/35 disabled:opacity-70"
+              rows={3} maxLength={review.proposal ? 4096 : undefined} value={task} disabled={!!pending || sending}
+              placeholder="Describe the task and how to verify it"
+              onChange={event => setTasks(tasks.map((text, i) => i === index ? event.target.value : text))} />
+          </label>
+        </div>)}
+        {!review.proposal && !pending && workspaceId && <button type="button" className="flex items-center gap-1.5 text-zinc-300 hover:text-white"
           onClick={() => setTasks(tasks.length === 1 ? [...tasks, ""] : tasks.slice(0, 1))}>
           {tasks.length === 1 ? <><Plus size={14} />Add worker</> : <><X size={14} />Remove second worker</>}</button>}
         {workspaceId && <p className="text-xs leading-relaxed text-zinc-400">Each worker gets only its assignment in a separate checkout. Local files and chat history stay here. Remove any secrets before sending.</p>}
@@ -270,7 +297,7 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
           <button type="button" disabled={sending} className={SECONDARY_BUTTON} onClick={dismiss}>{pending ? "Dismiss" : "Cancel"}</button>
           {!workspaceId && host.chooseProject ? <button type="button" className={PRIMARY_BUTTON}
             onClick={() => { dismiss(); host.chooseProject?.(); }}>Choose project</button> :
-            <button type="button" className={PRIMARY_BUTTON} disabled={!project || tasks.some(t => !t.trim()) || sending}
+            <button type="button" className={PRIMARY_BUTTON} disabled={!project || !selected.length || selected.some(t => !t.trim()) || sending}
               onClick={() => void send()}>{sending ? <><LoaderCircle className="motion-safe:animate-spin" size={14} />Confirming…</> : pending ? "Recheck original request" : "Start in Cloud"}</button>}
         </div>
       </footer>

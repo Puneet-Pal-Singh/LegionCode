@@ -14,21 +14,37 @@ type CloudParent = {
   cloudRole?: "explore";
 };
 
-export type CloudProposal = Pick<Dispatch, "turnId" | "attemptId" | "proposalId">;
+export type CloudProposal = Pick<Dispatch, "turnId" | "attemptId" | "proposalId"> & {
+  /** Indexed by the original assignment so skipping one never renumbers a retry. */
+  routes?: readonly ("skip" | "build" | "explore")[];
+};
 export function planCloudWorkers(host: CloudParent, project: HostedWorkspaceConfiguration, instructions: string[], proposal?: CloudProposal, environmentId?: string) {
-  if (project.workspaceId !== host.workspaceId || !instructions.length || instructions.length > 2 ||
-    instructions.some(text => !text.trim()) || new Set(instructions.map(text => text.trim())).size !== instructions.length) {
-    throw new Error("Confirm the project and give each worker its own assignment.");
-  }
+  if (!host.owner || !host.workspaceId || project.workspaceId !== host.workspaceId || !project.checkoutAuthority)
+    throw new Error("Verify the Cloud account, linked project and checkout authorization.");
+  const routes = proposal?.routes;
+  if (instructions.length < 1 || instructions.length > 2 ||
+      (routes && (!proposal.proposalId || routes.length !== instructions.length)))
+    throw new Error("Review one or two Cloud assignments.");
+  const selected = instructions.flatMap((instruction, index) => {
+    const route = routes ? routes[index] : host.cloudRole ?? "build";
+    if (route === "skip") return [];
+    if ((route !== "build" && route !== "explore") || (host.cloudRole === "explore" && route !== "explore"))
+      throw new Error("Choose an available Cloud role for each assignment.");
+    const text = instruction.trim();
+    if (!text || (routes && text.length > 4096)) throw new Error("Check the Cloud assignment length.");
+    return [{ text, worker: index + 1, role: route === "explore" ? "explore" as const : undefined }];
+  });
+  if (!selected.length || new Set(selected.map(task => task.text)).size !== selected.length)
+    throw new Error("Select at least one assignment and give each worker a distinct task.");
   const destination = cloudDestination(project, environmentId);
   const turnId = proposal?.turnId ?? createTurnId();
   const attemptId = proposal?.attemptId ?? createRunAttemptId();
-  return instructions.map((text, index) => {
+  return selected.map(({ text, worker, role }) => {
     const sessionId: HostedSession["id"] = crypto.randomUUID();
     const dispatch = CloudDispatchSchema.parse({
       owner: host.owner, source: host.source, turnId, attemptId, destination, proposalId: proposal?.proposalId,
-      requestId: crypto.randomUUID(), runId: createCloudWorkerRunId(host.cloudRole),
-      worker: index + 1, permission: "ask_always",
+      requestId: crypto.randomUUID(), runId: createCloudWorkerRunId(role),
+      worker, permission: "ask_always",
     });
     const prompt = cloudWorkerPrompt(text, dispatch);
     return { sessionId, dispatch, prompt, project, ...(host.selection && { selection: host.selection }) };

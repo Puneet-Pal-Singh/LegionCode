@@ -249,7 +249,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
   usePublishSubagents(descendants);
   const agents = useMemo(() => groupAssignments(members).map(({ id, member, previous }): Subagent => {
     const active = member.executionEvidence === "started" || member.executionEvidence === "bound";
-    const status = active && live ? "working" :
+    const status = active && live ? "working" : member.executionEvidence === "evicted" ? "interrupted" :
       member.executionEvidence === "completed" || member.executionEvidence === "failed" || member.executionEvidence === "interrupted"
         ? member.executionEvidence : "unknown";
     const reportUnconfirmed = status === "completed" && member.resultState === "cancelled";
@@ -260,7 +260,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
         : []);
     const history = (task: Member) => actions?.filter(receipt =>
       receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
-    ).map(({ action }) => action.state === "running" && (task.settledAt || parentEnded)
+    ).map(({ action }) => action.state === "running" && (task.settledAt || task.executionEvidence === "evicted" || parentEnded)
       ? { ...action, state: "interrupted" as const } : action);
     const inspections = history(member);
     const isStopping = live && active && stopping.has(member.scope.turnId);

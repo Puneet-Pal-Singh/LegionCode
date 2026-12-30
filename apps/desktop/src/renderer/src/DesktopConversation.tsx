@@ -544,6 +544,9 @@ function SelectedConversation({
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
                 if (device && (!cloud?.workspaceId || thread.parentThreadId || sideMove || delivery ||
                     agent.selection.selection || !localPeer || !childChatRequest(prompt))) return Promise.resolve(false);
+                if (thread.parentThreadId && configuration.proactiveDelegation === true) {
+                  configuration = { ...configuration, proactiveDelegation: undefined };
+                }
                 if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
                 setSendError(null);
                 sideMove?.setMoving(true);

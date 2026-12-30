@@ -1,7 +1,7 @@
-import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
-import { normalizeUserInputResponse, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
+import { cloudReviewReceipt, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
+import { normalizeUserInputResponse, UserInputResponseSchema, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle, MessageCircleQuestion, Pencil, Square } from "lucide-react";
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../../classnames.js";
 import { ICON_BUTTON, PRIMARY_BUTTON, REQUEST_PANEL, SECONDARY_BUTTON } from "./approvalStyles.js";
 
@@ -43,7 +43,7 @@ export function QuestionDock({ projection, client, canRespond, onStop, workerHos
     exchange={request.form.chatExchange} requestId={request.requestId} canRespond={canRespond} />;
   if (request.form.cloudAssignments) return <CloudQuestion
     key={JSON.stringify([projection.turnId, projection.runtimeAttempt, pending.itemId, request.requestId])}
-    client={client} projection={projection} workerHost={workerHost ?? context} itemId={pending.itemId}
+    client={client} projection={projection} workerHost={workerHost === undefined ? context : workerHost} itemId={pending.itemId}
     assignments={request.form.cloudAssignments} requestId={request.requestId} canRespond={canRespond} />;
   return <QuestionForm key={JSON.stringify([projection.turnId, projection.runtimeAttempt, pending.itemId, request.requestId])}
     client={client} projection={projection} itemId={pending.itemId} form={request.form}
@@ -250,9 +250,27 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
   const [reply, setReply] = useState<string>();
   const [error, setError] = useState(false);
   const sending = useRef(false);
-  const [existing] = useState(() => host?.sessions.filter(session => session.dispatch?.owner === host.owner &&
-    session.dispatch.source.id === host.source.id && session.dispatch.turnId === projection.turnId &&
-    session.dispatch.attemptId === attempt?.runAttemptId && session.dispatch.proposalId === requestId));
+  const parent = host?.source.kind === "hosted" ? host.sessions.find(s => s.id === host.source.id) : undefined;
+  const unavailable = !host?.owner ? "Connect a Cloud account to delegate work."
+    : !host.workspaceId ? "Link this project to a Cloud repository before requesting workers."
+    : parent?.dispatch ? "A Cloud worker cannot delegate further."
+    : !attempt || (host.source.kind === "local" ? host.source.id !== attempt.threadId :
+        !parent || parent.archivedAt || parent.userId !== host.owner || parent.workspaceId !== host.workspaceId ||
+        parent.threadId !== attempt.threadId)
+      ? "This proposal is unavailable outside its original parent turn." : undefined;
+  // Hydration can deliver the account, workspace and parent in separate renders.
+  const identity = host && !unavailable
+    ? JSON.stringify([host.owner, host.workspaceId, host.source.kind, host.source.id]) : undefined;
+  const [original, setOriginal] = useState(identity);
+  useLayoutEffect(() => {
+    if (identity && !original) setOriginal(identity);
+  }, [identity, original]);
+  const existing = host?.sessions.filter(session => session.userId === host.owner &&
+    session.workspaceId === host.workspaceId && session.dispatch?.owner === host.owner &&
+    session.dispatch.source.kind === host.source.kind && session.dispatch.source.id === host.source.id &&
+    session.dispatch.turnId === projection.turnId && session.dispatch.attemptId === attempt?.runAttemptId &&
+    session.dispatch.proposalId === requestId);
+  const [reviewing, setReviewing] = useState(false);
   const answer = async (value: string) => {
     if (sending.current || !canRespond()) return;
     sending.current = true;
@@ -265,6 +283,7 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       });
       if (event.type !== "user_input.responded" || event.turnId !== projection.turnId ||
         event.requestId !== requestId || event.itemId !== itemId ||
+        UserInputResponseSchema.parse(event.payload.response).answers.cloudDispatch?.answers[0] !== value ||
         (attempt && (attempt.threadId !== event.threadId || attempt.runAttemptId !== event.runAttemptId)))
         throw new Error("Dispatch receipt mismatch");
     } catch {
@@ -276,19 +295,24 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
     {error ? <button type="button" onClick={() => void answer(reply)}>Retry sending the result to this chat</button> : "Returning the result to this chat…"}
   </div>;
   const decline = () => void answer("Declined. Do not start this work.");
-  if (!host || !attempt) return <div className={REQUEST_PANEL}>
-    Cloud delegation is unavailable here. <button type="button" onClick={decline}>Continue without workers</button>
+  const issue = unavailable ?? (original !== identity
+    ? "Return to the original Cloud account and project to review this proposal." : undefined);
+  if (!host || !attempt || issue) return <div className={REQUEST_PANEL}>
+    <p role="alert">{issue}</p>
+    <button type="button" onClick={() => void answer("Cloud unavailable. " + issue + " Do not start this work.")}>
+      Continue without workers
+    </button>
   </div>;
-  if (existing?.length) return <div className={REQUEST_PANEL}>
+  if (!reviewing && existing?.length) return <div className={REQUEST_PANEL}>
     <p>This proposal already has a Cloud request. Review its status in Recents.</p>
-    <button type="button" onClick={() => void answer("Existing requests. Check admission separately. " +
-      existing.map(s => s.id).join(", "))}>Return existing requests to this chat</button>
+    <button type="button" onClick={() => void answer(cloudReviewReceipt(assignments,
+      existing.flatMap(s => s.dispatch ? [{ sessionId: s.id, dispatch: s.dispatch }] : [])))}>
+      Return existing requests to this chat
+    </button>
   </div>;
   return <DispatchReview host={host} review={{ key: requestId, original: "", count: assignments.length === 2 ? 2 : 1,
     assignments, proposal: { turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId } }}
-    canSend={canRespond} close={(ids, uncertain) => {
-      if (!uncertain.length) return decline();
-      void answer((ids.length ? "Admitted workers " + ids.join(", ") + ". " : "") +
-        "Unconfirmed requests " + uncertain.join(", ") + ". Check Recents before retrying. Do not start additional work.");
-    }} accepted={ids => void answer("Admitted workers " + ids.join(", "))} />;
+    onDispatch={() => setReviewing(true)} canSend={canRespond}
+    close={receipt => receipt ? void answer(receipt) : decline()}
+    accepted={receipt => void answer(receipt)} />;
 }

@@ -182,7 +182,7 @@ export function followLocalSubagentGraph(options: {
           manualRequests = false;
         }
         const actionable = graph?.status === "available" && graph.root.seal !== "stopped" &&
-          !["attempt_terminal", "completed", "failed", "interrupted"].includes(graph.root.executionEvidence);
+          ["bound", "started"].includes(graph.root.executionEvidence);
         if (!actionable) {
           requests = null;
           requestAfter = null;
@@ -226,7 +226,7 @@ export function followLocalSubagentGraph(options: {
         // Historic turns mount their roster inline. A fully settled page can
         // be replayed on demand without polling once per turn forever.
         const terminal = (member: Pick<GraphPage["root"], "executionEvidence">) =>
-          ["completed", "failed", "interrupted"].includes(member.executionEvidence);
+          ["completed", "failed", "interrupted", "evicted"].includes(member.executionEvidence);
         paused = graph?.status === "available" && terminal(graph.root) && graph.children.every(terminal);
         publishPage(false);
       } catch (error) {

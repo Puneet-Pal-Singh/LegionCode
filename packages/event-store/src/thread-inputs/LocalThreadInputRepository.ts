@@ -437,7 +437,7 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
 
   reserveQueuedStart(input: LocalQueuedInputStart) {
     return this.database.transaction(() => {
-      this.authorize(input, true);
+      const thread = this.authorize(input, true);
       const item = this.get(input, input.itemId); const state = this.state(input);
       if (!item || !state) throw new ThreadInputConflictError("Queue item is missing", "queue_item_changed");
       if (item.receipt?.status === "started") {
@@ -465,6 +465,8 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
       if (!candidateConfiguration.success ||
           candidateConfiguration.data.mode !== captured.configuration.mode ||
           candidateConfiguration.data.productMode !== captured.configuration.productMode ||
+          (candidateConfiguration.data.proactiveDelegation ?? false) !==
+            (!thread.parentThreadId && captured.configuration.proactiveDelegation === true) ||
           candidateConfiguration.data.reasoningEffort !== captured.configuration.reasoningEffort ||
           candidate.run.mode !== (captured.configuration.mode === "build" ? "auto_edit" : "plan") ||
           (captured.expectedSelection !== undefined &&
@@ -593,12 +595,13 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
     const state = this.ensureState(scope); if (!Number.isSafeInteger(state.revision + 1)) throw corrupt("Queue revision is exhausted");
     this.database.prepare("UPDATE local_thread_input_state SET revision=revision+1 WHERE thread_id=?").run(scope.threadId); return state.revision + 1;
   }
-  private authorize(scope: ThreadInputScope, active: boolean): void {
+  private authorize(scope: ThreadInputScope, active: boolean) {
     if (scope.sessionId !== scope.threadId) throw new ThreadInputConflictError("Local input session must be its canonical Thread", "thread_scope_conflict");
-    readLocalOwnedThread(this.database, scope, active);
+    const thread = readLocalOwnedThread(this.database, scope, active);
     const row = this.database.prepare("SELECT value_json FROM workspace_grant WHERE workspace_id=?").get(scope.workspaceId) as { value_json: string } | undefined;
     if (!row || parseStoredGrant(JSON.parse(row.value_json)).grant.workspaceId !== scope.workspaceId)
       throw new ThreadInputConflictError("Workspace is no longer granted", "thread_scope_conflict");
+    return thread;
   }
   private requireTarget(scope: ThreadInputScope, turnId: string | undefined, attemptId: string | undefined): TurnAdmission {
     const admission = turnId ? this.admissions.getByTurn(turnId) : null;

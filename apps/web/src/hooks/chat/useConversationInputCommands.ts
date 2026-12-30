@@ -2,11 +2,12 @@ import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } 
 import {
   createConversationInputCommands,
   createChatThreadInputConfiguration,
+  threadInputRetryConfiguration,
 } from "@legioncode/sdk";
 import type { ProductMode, RunMode, ReasoningEffort } from "@repo/shared-types";
 import type { ThreadInputReceipt } from "@legioncode/sdk";
 import type { PlatformClient } from "@legioncode/sdk";
-import type { ChatImageAttachment } from "@legioncode/client-ui";
+import { readDevicePreferences, type ChatImageAttachment } from "@legioncode/client-ui";
 import { resolveReasoningEffortForRequest } from "../../lib/model-reasoning-preferences";
 import { resolveRuntimeHarnessId } from "../../lib/chat-request";
 import {
@@ -75,7 +76,7 @@ export function useConversationInputCommands(input: {
         runAttemptId: capturedScope.runAttemptId,
         delivery,
         capturedDraftVersion,
-        ...(delivery === "queue" ? { configuration } : {}),
+        ...(delivery === "queue" ? { configuration: threadInputRetryConfiguration(configuration) } : {}),
         text: capturedText,
         images: (attachments?.imageAttachments ?? []).map((image) => ({
           id: image.id,
@@ -169,7 +170,7 @@ export function useConversationInputCommands(input: {
         turnId: capturedScope.turnId,
         runAttemptId: capturedScope.runAttemptId,
         expectedTerminalSequence,
-        configuration,
+        configuration: threadInputRetryConfiguration(configuration),
       });
       try {
         if (!input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
@@ -265,6 +266,7 @@ function buildInputConfiguration(input: {
 }) {
   return createChatThreadInputConfiguration({
     mode: input.mode,
+    ...(readDevicePreferences().proactiveDelegation === true ? { proactiveDelegation: true } : {}),
     ...(input.productMode ? { productMode: input.productMode } : {}),
     harnessId: resolveRuntimeHarnessId(input.sessionId),
     ...(input.selectedProviderId && input.selectedModelId

@@ -55,6 +55,7 @@ export const ThreadInputConfigurationSchema = z
     providerId: ProviderIdSchema.optional(),
     modelId: ModelIdSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
+    proactiveDelegation: z.boolean().optional(),
     productMode: ProductModeSchema.optional(),
     harnessId: z.enum(["cloudflare-sandbox", "local-sandbox"]).optional(),
   })
