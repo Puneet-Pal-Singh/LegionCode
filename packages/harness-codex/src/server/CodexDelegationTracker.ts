@@ -208,8 +208,12 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       // Without a start, only the original assignment is unambiguous.
       if (targets === undefined) rememberWait(id, null);
       for (const event of events) {
-        const generation = targets ? targets.get(event.providerChildId) : 0;
-        if (generation !== undefined) await acceptResult({ event, generation, wait: true });
+        // Codex may report other agents or omit the receiver list. Only
+        // a pinned receiver can settle a follow-up. Other states require
+        // verified lineage and are confined to the initial assignment.
+        const pinned = targets?.get(event.providerChildId);
+        if (targets && pinned === undefined && !children.has(event.providerChildId)) continue;
+        await acceptResult({ event, generation: pinned ?? 0, wait: true });
       }
     },
   };
