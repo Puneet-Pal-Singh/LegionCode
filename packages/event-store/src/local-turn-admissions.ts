@@ -123,8 +123,12 @@ export class LocalTurnAdmissions {
       const child = TurnAdmissionSchema.parse(input);
       const route = child.run.harnessSelection?.selection;
       const targets = parent?.userMessage.type === "user_message" && parent.userMessage.content.reviewTargets;
-      if (!parent || !isDeviceChat(route) || parent.run.mode !== "auto_edit" ||
-          parent.run.harnessSelection?.selection !== null || !Array.isArray(targets) ||
+      const lead = parent?.run.harnessSelection?.selection;
+      const nativeBuild = lead === null && parent?.run.mode === "auto_edit" && isDeviceChat(route);
+      const codexBuild = lead?.harness === "codex" && parent?.run.mode === "ask" &&
+        (route?.harness === "opencode" || route?.harness === "claude") &&
+        route.instanceId !== "desktop-cli" && child.run.permissionProfileId === "perm_localagentreview";
+      if (!parent || !route || !(nativeBuild || codexBuild) || !Array.isArray(targets) ||
           !targets.some(value => isDeepStrictEqual(value, route)) ||
           !isDeepStrictEqual(child.run.harnessSelection, { ...parent.run.harnessSelection, selection: route }) ||
           child.run.userId !== parent.run.userId || child.run.workspaceId !== parent.run.workspaceId ||

@@ -595,6 +595,20 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
         const { environment, ...options } = drivers;
         return {
           ...options, scope, providerId, permissionProfileId, policyRevision,
+          // Capture the selected account at admission. An isolated reviewer
+          // never acquires a second checkout lease or changes the lead picker.
+          reviewPatch: writable ? undefined : async (prompt, signal, started) => {
+            signal.throwIfAborted();
+            await agent.assertCurrent();
+            await binary.assertCurrent();
+            if (harness === "opencode" && connectionId === publicZenConnection && !reference)
+              return runDevicePatchReview(harness, binary.path, {}, modelId, prompt, signal, started);
+            if (harness !== "claude" || !reference) throw new Error("Unsupported review destination");
+            const key = await host.acquire(reference, signal);
+            await agent.assertCurrent();
+            signal.throwIfAborted();
+            return runClaudePatchReview(binary.path, key, modelId, prompt, signal, started);
+          },
           ...(options.claudeOptions ? { claudeOptions: { ...options.claudeOptions, executable: binary.path } } : {}),
           workerId: WorkerIdSchema.parse("worker_localdesktop"),
           mode: writable ? "ask" : "review", billingSource,

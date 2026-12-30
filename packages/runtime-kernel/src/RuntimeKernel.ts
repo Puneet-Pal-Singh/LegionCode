@@ -449,7 +449,7 @@ export class RuntimeKernel {
       }
       // Seal the writer before releasing the patch to reviewers. Keep their
       // lifecycle on this attempt so Stop and replay cover the entire request.
-      const review = !prepared.delegated && prepared.artifacts && this.dependencies.reviewSettledPatch;
+      const review = prepared.artifacts && this.dependencies.reviewSettledPatch;
       const publishBeforeCapture = !review && !prepared.delegated && prepared.artifacts !== null;
       let output = result.output;
       if (!publishBeforeCapture) {
