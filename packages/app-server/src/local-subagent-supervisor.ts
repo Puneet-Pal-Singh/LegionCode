@@ -9,7 +9,7 @@ import {
   type JsonRecord, type ObservedDelegation, type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
-import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
+import type { ProviderCallInput, RuntimeKernelDependencies } from "@repo/runtime-kernel";
 import { MemoryWorkspaceManifestRepository, parseWorkspaceManifest, type WorkspaceManifest } from "@repo/workspace-core";
 import { LocalTurnExecutor } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import { createLocalTurnAdmission } from "@legioncode/execution-engine/runtime/desktop/LocalTurnAdmission";
@@ -80,6 +80,7 @@ export function createSubagentSupervisor(options: Options) {
   const nested = new Map<string, NestedCheckout>();
   const commands = createChildCommands();
   const live = new Map<string, Worker>();
+  const observers = new Map<ToolCallId, NonNullable<ProviderCallInput["onLocalWorkerMessage"]>>();
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
   const continuations = new Map<ToolCallId, string>();
   const lookup = (target: string) => live.has(target) ? target :
@@ -92,7 +93,7 @@ export function createSubagentSupervisor(options: Options) {
   const proposed = new Map<ToolCallId, ToolCallId>();
 
   function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[], resume?: string,
-      assigned?: readonly Worker["channel"]["editor"][]) {
+      assigned?: readonly Worker["channel"]["editor"][], record?: ProviderCallInput["onLocalWorkerMessage"]) {
     assertActive();
     const agentId = resume && lookup(resume);
     if (resume && (!agentId || assignments.length !== 1 || continuations.size >= MAX_DIRECT_WORKERS))
@@ -110,6 +111,7 @@ export function createSubagentSupervisor(options: Options) {
           JSON.stringify(assignment.owned_paths) !== JSON.stringify(editor.paths))) throw new Error("Worker scope changed");
       if (assignment.role === "worker" && !editor) throw new Error("No editor for worker");
       if (editor) editors.set(callId, editor);
+      if (record) observers.set(callId, record);
       calls.set(callId, assignment);
       const waitId = ToolCallIdSchema.parse(`toolcall_${randomUUID()}`);
       waits.add(waitId);
@@ -228,6 +230,20 @@ export function createSubagentSupervisor(options: Options) {
       });
       children.set(child.turn.id, executor);
       const settled = () => executor.awaitResourceRelease(child.turn.id);
+      const record = observers.get(callId);
+      worker.channel.accepting = worker.channel.budget.canContinue;
+      if (record) {
+        const delegationId = DelegationIdSchema.parse(agentId);
+        worker.channel.contact = commands.mailbox.connect(delegationId, {
+          name: title,
+          receive(text) {
+            if (!worker.active || worker.closed || !worker.channel.accepting ||
+                childLifetime.aborted || worker.channel.inbox.length >= 4) return false;
+            worker.channel.inbox.push({ text });
+            return true;
+          },
+        }, messageTarget => record({ delegationId, title, childTurnId: child.turn.id, messageTarget }));
+      }
       live.set(agentId, worker);
       const job = executor.execute(child).then(settled, () => {
         worker.channel.history = undefined;
@@ -238,6 +254,7 @@ export function createSubagentSupervisor(options: Options) {
       void job.then(released => {
         pending.delete(job);
         worker.active = false;
+        worker.channel.contact?.disconnect();
         worker.channel.accepting = false;
         if (worker.closed || !released) worker.channel.history = undefined;
         if (!released) failedRelease = true;
@@ -316,7 +333,7 @@ export function createSubagentSupervisor(options: Options) {
     },
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
-      gateway, custody: bindCustody(results, scope), schedule,
+      gateway, custody: bindCustody(results, scope), schedule, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {
         const waitId = proposed.get(id);
         if (!waitId || waitId !== wait) throw new Error("Cannot withdraw an attached or unknown assignment.");
@@ -349,6 +366,7 @@ export function createSubagentSupervisor(options: Options) {
         observe: (event: ObservedDelegation) => Promise<void>): Promise<JsonRecord> {
         assertActive();
         const agents = [...live].map(([agent_id, worker]) => ({
+          ...(worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
           agent_id, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
         if (name === "list_agents") return { agents: [...agents, ...commands.listNested()] };
