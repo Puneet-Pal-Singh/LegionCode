@@ -29,9 +29,6 @@ export class WorkerBudget {
     return this.canDelegate && this.steps >= 4 && this.tools >= 2 && this.output >= 1024;
   }
 
-  private reservedChild = false;
-  get isolated() { return this.reservedChild; }
-
   // The spawn call has already spent its step and tool. Partition the free
   // balance synchronously, protecting synthesis and, when possible, a reply.
   reserveWorkspace(steps: number, limits?: LocalSubagentAssignment["budget"]) {
@@ -44,7 +41,6 @@ export class WorkerBudget {
       max_tools: Math.min(limits?.max_tools ?? Math.ceil(this.tools / 2), Math.max(1, this.tools - 1)),
     });
     if (!child.canContinue) return;
-    child.reservedChild = true;
     this.takeDelegation();
     this.steps -= child.steps;
     this.tools -= child.tools;
@@ -63,7 +59,7 @@ export class WorkerBudget {
     };
   }
 
-  takeDelegation() {
+  private takeDelegation() {
     // The delegating request has already been charged. Keep a synthesis turn.
     if (this.delegations < 1 || this.steps < 2 || this.output < 512)
       throw new Error("Worker delegation budget exhausted");
@@ -71,15 +67,14 @@ export class WorkerBudget {
   }
 
   async generate(request: LLMTextRequest, send: (request: LLMTextRequest) => Promise<LLMTextResponse>,
-    nested: boolean | "worker" = false, rejected?: (response: LLMTextResponse) => Promise<void>): Promise<LLMTextResponse> {
-    if (!this.available || (nested && (this.steps < 2 || this.output < 512)))
+    review = false, rejected?: (response: LLMTextResponse) => Promise<void>): Promise<LLMTextResponse> {
+    if (!this.available || (review && (this.steps < 2 || this.output < 512)))
       throw new Error("Worker model budget exhausted");
-    if (nested === true) this.takeDelegation();
-    const tools = nested !== true && this.steps > (nested ? 2 : 1) && this.tools &&
-      this.output >= (nested ? 768 : 512) ? request.tools : undefined;
+    if (review) this.takeDelegation();
+    const tools = !review && this.canContinue ? request.tools : undefined;
     // A delegation offer must leave enough for the child and the caller even
     // when the model spends its full allowance on the launch request.
-    const reserve = nested ? 256 : tools?.spawn_agent ? 768 : tools?.spawn_agents ? 512 : tools ? 256 : 0;
+    const reserve = review ? 256 : tools?.spawn_agent ? 768 : tools?.spawn_agents ? 512 : tools ? 256 : 0;
     const cap = Math.min(request.maxOutputTokens ?? 2048, this.output - reserve);
     if (cap <= 0) throw new Error("Worker model budget exhausted");
     this.steps--;

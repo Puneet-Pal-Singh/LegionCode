@@ -178,18 +178,15 @@ async function runInspection(workers: HostedNestedWorkers,
     : readOnlyPrompt(Boolean(controls.local));
   const terminal = controls.parentDelegationId !== undefined;
   const start = controls.budget.remaining;
-  // The local serial caller still lends its own budget. A reserved child
-  // already excludes the owner's synthesis and must not reserve it again.
-  const borrowed = terminal && !controls.budget.isolated;
   let resume: (() => void) | undefined;
   let waiting = false;
   for (let step = 0; step < controls.steps; step++) {
     resume?.();
     signal.throwIfAborted();
     const remaining = controls.budget.remaining;
-    const steps = Math.min(remaining.steps - (borrowed ? 1 : 0), controls.steps - (start.steps - remaining.steps));
+    const steps = Math.min(remaining.steps, controls.steps - (start.steps - remaining.steps));
     const toolsLeft = remaining.tools;
-    const outputLeft = remaining.output_tokens - (borrowed ? 256 : 0);
+    const outputLeft = remaining.output_tokens;
     if (steps <= 0 || outputLeft <= 0) throw new Error("Worker budget exhausted");
     const final = steps === 1 || toolsLeft <= 0 || !controls.canInspect(1) || outputLeft < 512;
     controls.sealed = final;
@@ -240,7 +237,7 @@ async function runInspection(workers: HostedNestedWorkers,
           await observe({ ...child, cloudPreview });
         }) : undefined,
         onTransport: original => controls.reserve.track(task, original),
-      }, generate, borrowed ? "worker" : false);
+      }, generate);
     } finally {
       controls.reserve.release(task);
     }
