@@ -2,38 +2,50 @@ type Reviewer = "codex" | "opencode" | "claude";
 export type ReviewRequest = { kind: Reviewer; query: string[] };
 export const reviewWords = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 
-// Read only an explicit instruction in the user's draft. In particular, never
-// route from browser annotations, attachments, a quoted example or a reply.
+// Only take recipients from the reviewer list, never the implementation
+// clause or the object of "review".
+function reviewerList(clause: string) {
+  const command = clause.replace(/^(?:(?:then|please|also)\s+)+/, "")
+    .replace(/^(?:ask|have)\s+(?:it|them|the agent)\s+(?:to\s+)?(?:do\s+(?:a\s+)?)?review\s+/, "review ")
+    .replace(/\s+(?:in parallel|independently)$/, "")
+    .replace(/\breview(?: (?:it|this|these|the|my|our))?(?: (?:code|diff|patch|pr|changes?))?(?= (?:with|using|by|from) |$)/, "review");
+  return command.match(/^review (?:with|using|by|from) (.+)$/)?.[1]
+    ?? command.match(/^(?:ask|have|use|let) (.+?) (?:(?:to|for) )?(?:a )?(?:read-only )?review$/)?.[1];
+}
+
+function reviewer(text: string): ReviewRequest | undefined {
+  const target = text.trim().replace(/\bopen\s+code\b/g, "opencode")
+    .replace(/^claude code\b/, "claude")
+    .replace(/^(deepseek\b.*)\s+(?:from|via|on)\s+opencode$/, "opencode $1");
+  const match = /^(codex|opencode|claude)(?:\s+(?:(?:using|with)\s+)?(?:the\s+)?(.+))?$/.exec(target);
+  const kind = match?.[1];
+  if (kind !== "codex" && kind !== "opencode" && kind !== "claude") return;
+  const model = (match?.[2] ?? "").replace(/\s+model$/, "");
+  if (model && !/^[a-z0-9][a-z0-9._/ -]*$/.test(model)) return;
+  return { kind, query: reviewWords(model) };
+}
+
+// Check context before separating coordinated commands. A conditional,
+// prohibition or quoted example must never become a standalone instruction.
 export function requestedReviews(input: string): ReviewRequest[] {
-  const draft = input.split(/\n\nBrowser annotation\n/, 1)[0]!
-    .replace(/\x60\x60\x60[\s\S]*?(?:\x60\x60\x60|$)/g, "\n")
-    .replace(/^(?:[ \t]*>|[ \t]{4}).*$/gm, "");
-  // Splitting on "and ask" before checking the surrounding sentence can
-  // turn a conditional request or an explicit prohibition into consent.
-  const sentences = draft.split(/(?<=[.!?;])\s+|\n/).map(line => line.trim().toLowerCase());
-  if (sentences.some(line =>
-    /\b(?:never|not|don['’]t|avoid|without|skip|cancel)\s+(?:delegate|share|send|(?:ask|have|use|start|launch|run)\s+(?:the\s+)?(?:codex|open\s*code|claude|deepseek|reviewers?|subagents?|reviews?)|(?:the\s+)?reviews?|codex|open\s*code|claude)\b/.test(line)))
-    return [];
-  const clauses = sentences.filter(line =>
-    /\breview\b/.test(line) && /\b(?:codex|open\s*code|claude)\b/.test(line) &&
-    !/[?"\x60]|\b(?:if|example|instead|maybe|unless|no|never|not|don['’]t|without|avoid)\b/.test(line))
-    .flatMap(line => line.split(/(?:,\s*|\s+(?:and|then)\s+)(?=(?:then\s+)?(?:ask|have|review with|use)\s+)/))
-    .map(line => line.replace(/^(?:ask|have)\s+(?:it|them|the agent)\s+(?:to\s+)?(?:do\s+(?:a\s+)?)?review\s+/, "review "))
-    .filter(line => /\breview\b/.test(line) &&
-      /^(?:(?:then|please|also)\s+)*(?:(?:ask|have|use|let)\s+(?:codex|open\s*code|claude|deepseek)\b|review\s+(?:with|using|by|from)\s+)/.test(line));
+  const draft = input.split(/\r?\n\r?\nBrowser annotation\r?\n/, 1)[0]!
+    .replace(/```[\s\S]*?(?:```|$)/g, "\n")
+    .replace(/^(?:[ \t]*>|[ \t]{4}).*$/gm, "").toLowerCase();
+  if (/\b(?:never|not|no|don['’]t|cannot|can['’]t|avoid|without|skip|cancel|stop|disable|refrain|instead|unless|if|maybe|when|would|could|might|should|examples?|sample|e\.g|prompt|pretend|hypothetically|suppose|imagine)\b/.test(draft)
+      || /["“”‘`]|(?:^|\s)'|\?/.test(draft)) return [];
+
   const requests: ReviewRequest[] = [];
-  for (const clause of clauses) {
-    const parts = clause.replace(/\bopen\s+code\b/g, "opencode").replace(/\bclaude code\b/g, "claude")
-      .replace(/\bopencode\s+(?:using\s+)?opencode\//g, "opencode ")
-      .replace(/\b(deepseek[\w. -]*?)\s+(?:from|via|on) opencode\b/g, "opencode $1")
-      .split(/\b(codex|opencode|claude)\b(?!-)/);
-    for (let i = 1; i < parts.length; i += 2) {
-      const kind = parts[i];
-      if (kind !== "codex" && kind !== "opencode" && kind !== "claude") continue;
-      const model = (parts[i + 1] ?? "").split(/\breview\b/)[0] ?? "";
-      const query = reviewWords(model).filter(word =>
-        !/^(?:using|with|and|on|to|for|the|a|model|independently|in|parallel|this|change|changes|read|only|as|subagents?|reviewers?|patch|it)$/.test(word));
-      requests.push({ kind, query });
+  for (const sentence of draft.split(/[.!;]+(?=\s|$)|\n/)) {
+    const line = sentence.trim().replace(/\s+/g, " ");
+    if (!/^(?:(?:please|then|also) )*(?:build|implement|fix|update|write|create|ask|have|use|let|review) /.test(line)) continue;
+    for (const clause of line.split(/(?:, ?(?:and )?| (?:and|then) )(?=(?:(?:then|please|also) )*(?:ask|have|review|use|let) )/)) {
+      const list = reviewerList(clause);
+      if (!list) continue;
+      for (const item of list.split(/,\s*(?:and\s+)?|\s+(?:and|&)\s+/)) {
+        const request = reviewer(item);
+        if (!request) return [];
+        requests.push(request);
+      }
     }
   }
   return requests;
