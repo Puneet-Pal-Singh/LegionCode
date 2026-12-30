@@ -67,6 +67,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     private readonly grants?: ApprovalGrantReader,
     private readonly authenticatedOwnerUserId?: string,
     private readonly availableToolIds: ReadonlySet<string> = new Set(),
+    private readonly supervisingRunId?: AuthorizationInput["run"]["id"],
     private readonly allowsReview?: HostedTeamPort["allowsReview"],
     private readonly writerDestination?: HostedTeamPort["writerDestination"],
   ) {}
@@ -78,8 +79,17 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (resolved.status === "rejected") {
       return resolved;
     }
+    // These two operations are scheduled by the bound local supervisor.
+    // Children reuse this authorizer, so membership alone cannot grant them delegation.
+    const supervised = resolved.definition.id === "subagent_spawn" || resolved.definition.id === "subagent_wait";
+    if (supervised && (input.run.id !== this.supervisingRunId ||
+        input.run.executionCapability !== "repository" ||
+        (input.run.mode !== "plan" && input.run.mode !== "auto_edit") ||
+        !this.availableToolIds.has(resolved.definition.id))) {
+      return reject("tool_policy_denied", "This run has no local subagent supervisor.");
+    }
     if (input.run.mode === "plan" && (
-      !isPlanInspectionTool(resolved.definition.id) ||
+      (!supervised && !isPlanInspectionTool(resolved.definition.id)) ||
       isPrivatePlanPath(resolved.toolCall.input.path) ||
       resolved.definition.sandboxClass !== "read" ||
       !this.availableToolIds.has(resolved.definition.id)
@@ -88,7 +98,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     }
     // Registration alone does not mean this turn has the integration.
     // Check before creating any approval or consulting stored grants.
-    const internal = resolved.definition.route.plugin === "internal";
+    const internal = !supervised && resolved.definition.route.plugin === "internal";
     const internalApproval = internal && resolved.definition.id !== "tool_discover" && !isTeamRead(resolved.definition.id);
     // Cloud search requires a fresh gateway receipt. Local search can recheck
     // an exact approved query against its canonical workspace before dispatch.

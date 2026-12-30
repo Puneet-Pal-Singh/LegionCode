@@ -1,3 +1,4 @@
+import { localSkillLimits } from "@repo/platform-protocol/skills";
 import type Database from "better-sqlite3";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
 import { z } from "zod";
@@ -7,7 +8,7 @@ type Change = { install: string; content: string } | { remove: string };
 const records = z.array(z.object({
   id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(64),
   content: z.string().min(1).max(131072),
-})).max(24);
+})).max(localSkillLimits.installed);
 
 // Local data, never conversation events. Keep the grant in the key so a
 // reopened path cannot inherit a previous project's installed instructions.
@@ -34,7 +35,7 @@ export function localSkillPackages(
         current.splice(index, 1);
       }
       const value = JSON.stringify(records.parse(current));
-      if (Buffer.byteLength(value) > 1024 * 1024) throw new Error("Package storage full");
+      if (Buffer.byteLength(value) > localSkillLimits.storageBytes) throw new Error("Package storage full");
       database.prepare("INSERT INTO metadata(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
         .run(key, value);
       return current;

@@ -40,6 +40,8 @@ export type SessionStatus =
  * identifies a readable durable transcript.
  */
 export interface AgentSession {
+  dispatch?: HostedSession["dispatch"];
+  hostedWorker?: HostedSession;
   /** Unique session identifier (UI-level) */
   id: string;
 

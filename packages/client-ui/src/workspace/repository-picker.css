@@ -1,3 +1,9 @@
+/* An outer filter would prevent the panel from blurring the workspace itself. */
+.lc-picker-overlay:has(> .lc-repository-picker) {
+  backdrop-filter: none;
+  background-color: rgb(0 0 0 / 32%);
+}
+
 .lc-repository-picker button:enabled { cursor: pointer; }
 
 .lc-repository-search {

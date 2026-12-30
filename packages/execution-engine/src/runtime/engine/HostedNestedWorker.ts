@@ -1,0 +1,36 @@
+import { agentControls, type NativeAssignment } from "../tools/NativeAgentTool.js";
+import type { CloudChildControls } from "./CloudChildLoop.js";
+import type { ObservedDelegation } from "@repo/platform-protocol";
+
+export const hostedSpawn = {
+  parameters: agentControls.spawn_agent.parameters,
+  description: "Only when explicitly authorized, call alone to get a completed report from an independent checkout. " +
+    "Supply scope, rules and acceptance criteria. A worker may edit only a subset of your owned_paths. " +
+    "No verification commands or further delegation. All work spends your remaining budget.",
+};
+
+/** A serial child borrows the caller's counters, never its history, inbox or editor. */
+export function hostedNestedWorker(
+  parent: CloudChildControls, owner: ObservedDelegation, input: unknown, steps: number,
+): { task: NativeAssignment; cloud: CloudChildControls } {
+  const { name, role, task, evidence, budget, owned_paths, verification } = hostedSpawn.parameters.parse(input);
+  if (parent.local || parent.parentDelegationId !== undefined || verification || budget?.max_delegations ||
+      (role === "worker" ? !parent.editor || !owned_paths : owned_paths !== undefined))
+    throw new Error("Invalid nested worker authority");
+  const remaining = parent.budget.remaining;
+  // Leave one synthesis response for the caller, including on a failed child start.
+  const available = Math.min(steps, remaining.steps - 1, budget?.max_steps ?? steps);
+  const output = Math.min(remaining.output_tokens - 256, budget?.max_output_tokens ?? remaining.output_tokens);
+  if (available < 1 || output < 256) throw new Error("Insufficient nested worker budget");
+  const editor = owned_paths && parent.editor?.fork(owned_paths);
+  parent.budget.takeDelegation();
+  return {
+    task: { name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" },
+    cloud: {
+      parentDelegationId: owner.delegationId, generation: 1, editor,
+      workspace: parent.workspace, budget: parent.budget, reserve: parent.reserve,
+      admit: parent.admit, countStep: parent.countStep, steps: available,
+      limits: { output, tools: Math.min(remaining.tools, budget?.max_tools ?? remaining.tools) },
+    },
+  };
+}

@@ -1,4 +1,4 @@
-import type { TranscriptPart } from "@repo/platform-protocol";
+import { approvalOutcomes, type TranscriptPart } from "@repo/platform-protocol";
 import type { RunTerminalState } from "@repo/shared-types";
 import type { TerminalOutcomeCode } from "./TerminalSettlementProjector.js";
 import { projectExplicitFinalText } from "./FinalPartValidator.js";
@@ -83,16 +83,8 @@ const outcomeCopy: Record<
       "The approved action can continue from the recorded terminal state.",
     nextStep: "Send the next task when you want me to continue.",
   },
-  APPROVAL_DENIED: {
-    title: "I stopped because you denied the requested action.",
-    detail: "The denied action was not run.",
-    nextStep: "Send a revised instruction to continue.",
-  },
-  APPROVAL_TIMED_OUT: {
-    title: "I stopped because the approval request expired.",
-    detail: "No decision was recorded before the approval window closed.",
-    nextStep: "Retry the action and respond before the approval window closes.",
-  },
+  APPROVAL_DENIED: approvalOutcomes.approval_denied,
+  APPROVAL_TIMED_OUT: approvalOutcomes.approval_timed_out,
   TOOL_EXECUTION_FAILED: {
     title: "I could not finish because a required tool step failed.",
     detail: "The terminal failure is recorded in the run evidence.",

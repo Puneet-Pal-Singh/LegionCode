@@ -31,11 +31,14 @@ export class SecureRuntimeGitSnapshotPort implements RuntimeGitSnapshotPort {
     private readonly client: SecureGitArtifactClient,
     private readonly resumeCapture?: ResumeWorkspaceSnapshotCaptureScope,
     private readonly onStart?: (treeId: string) => void,
+    private readonly clonedBase?: () => Pick<RuntimeGitWorkspaceSnapshot, "headSha" | "treeId"> | undefined,
   ) {}
 
   async captureStartSnapshot(input: SnapshotInput): Promise<RuntimeGitWorkspaceSnapshot> {
-    // Both review paths must compare against the same post-restore worktree.
-    const snapshot = await this.captureSnapshot(input);
+    // A pristine clone already has an authorized tree. Restored workspaces
+    // and terminal snapshots always need the actual worktree contents.
+    const base = this.clonedBase?.();
+    const snapshot = base ? { ...input.workspace, ...base } : await this.captureSnapshot(input);
     this.onStart?.(snapshot.treeId);
     return snapshot;
   }

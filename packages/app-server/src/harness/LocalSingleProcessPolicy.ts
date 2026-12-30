@@ -230,7 +230,9 @@ export async function launchEnvironment(
   const base = {
     HOME: home,
     TMPDIR: home,
-    PATH: "/usr/bin:/bin",
+    // OpenCode probes Git during catalog lookup. Let it detect that Git is
+    // absent instead of failing on the sandbox's mandatory fork denial.
+    PATH: scope.harness === "opencode" ? "/var/empty" : "/usr/bin:/bin",
     LANG: "en_US.UTF-8",
   };
   const privatePath = async (path?: string) => {

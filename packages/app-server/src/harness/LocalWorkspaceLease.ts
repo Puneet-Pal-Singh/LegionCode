@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ArtifactMetadataSchema, JsonRecordSchema, LeaseIdSchema, TurnWorkspaceSnapshotSchema,
   type EventId, type HarnessSelection, type LeaseId, type LifecycleEvent, type TurnId } from "@repo/platform-protocol";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
+import { isDeviceChat } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { localAdmissions } from "./LocalHarnessRestart.js";
 import { readLocalTurnArtifactPublication } from "../local-turn-artifact-publication.js";
@@ -121,6 +122,13 @@ export class LocalWorkspaceLease {
       if (!saved || !terminal || saved.terminal.eventId !== terminal.eventId ||
           saved.terminal.sequence !== terminal.sequence || saved.terminal.status !== terminal.payload.outcome.status)
         throw new Error("Local Native execution still requires resource settlement");
+      return;
+    }
+    if (isDeviceChat(admission.run.harnessSelection?.selection)) {
+      // Read-only device chats record lifecycle events without checkout artifacts.
+      const terminal = (await this.history(admission)).at(-1);
+      if (!terminal || !["turn.completed", "turn.failed", "turn.interrupted"].includes(terminal.type))
+        throw new Error("Device chat is still active");
       return;
     }
     await this.assertArtifactsCommitted(admission);

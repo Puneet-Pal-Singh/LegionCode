@@ -1,4 +1,5 @@
-import type { AppServerClient, ConversationScope } from "@legioncode/sdk";
+import type { AppServerClient, ConversationScope, LifecycleProjection } from "@legioncode/sdk";
+import { useCloudChildOwner } from "./workflow/SubagentWorkspace.js";
 import {
   TurnPermissionsParamsSchema, workspaceIdFromExternalId,
   type TurnPermissionsResult, type ProductMode,
@@ -10,19 +11,21 @@ import { ChatComposerPermissionControl } from "./ChatComposerStatusControls.js";
 type Scope = Pick<ConversationScope, "workspaceId" | "threadId" | "runId" | "turnId" | "runAttemptId">
   & { sessionId?: string };
 type Owner = { client: Pick<AppServerClient, "turnPermissions">; scope: Scope };
-const Controls = createContext<{
-  owner: Owner | null;
-  dock: HTMLDivElement | null;
-  setDock: (node: HTMLDivElement | null) => void;
-} | null>(null);
+const Controls = createContext<Owner | null>(null);
 
-export function TurnControls({ client, scope, children }: {
-  client: Owner["client"];
+export function TurnControls({ client, scope, projection, cloudScope, children }: {
+  client: Owner["client"] & Pick<AppServerClient, "interruptSubagent" | "messageSubagent">;
+  cloudScope?: ConversationScope | null;
   scope?: Scope | null;
+  projection?: LifecycleProjection | null;
   children: ReactNode;
 }) {
-  const [dock, setDock] = useState<HTMLDivElement | null>(null);
-  return <Controls.Provider value={{ owner: scope ? { client, scope } : null, dock, setDock }}>
+  useCloudChildOwner(client, cloudScope);
+  // Cloud replay can expose the reservation before the kernel accepts live
+  // permission reads. Keep the locked composer mode until execution begins.
+  const ready = projection === undefined || (projection && projection.turnId === scope?.turnId &&
+    !projection.terminal && (projection.items.length > 0 || projection.pendingApproval));
+  return <Controls.Provider value={scope && ready ? { client, scope } : null}>
     {children}
   </Controls.Provider>;
 }
@@ -81,6 +84,6 @@ export function LivePermissionControl({ owner, availableModes }: {
     <ChatComposerPermissionControl value={state.mode} availableModes={availableModes}
       environmentKind={owner.scope.sessionId ? "hosted" : "local"} disabled={saving}
       onChange={mode => { if (mode !== state.mode) void sync({ mode, expectedRevision: state.revision }); }} />
-    {saving ? pendingIcon : <span className="text-xs text-zinc-400">This turn</span>}
+    {saving && pendingIcon}
   </div>;
 }

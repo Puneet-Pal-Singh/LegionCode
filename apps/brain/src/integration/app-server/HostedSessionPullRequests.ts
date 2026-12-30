@@ -2,7 +2,7 @@ import { AppServerOperationError, type AppServerComposition } from "@legioncode/
 import { GitHubAPIError, type GitHubAPIClient, type PullRequest } from "@legioncode/github-bridge";
 import { readConversationHistory } from "@legioncode/sdk";
 import {
-  HostedSessionPullRequestsResponseSchema,
+  HostedSessionPullRequestsResponseSchema, TurnIdSchema,
   type ConversationHistoryMessage,
   type HostedSessionPullRequest,
   type HostedSessionPullRequestsResponse,
@@ -27,7 +27,7 @@ interface PullRequestCandidate {
 
 interface PullRequestSummaryCandidate extends PullRequestCandidate {
   readonly linkedInChat: boolean;
-  readonly savedRepositoryIds: Set<number>;
+  readonly savedTurns: Map<number, string>;
 }
 
 /** Verifies links and retained publication receipts for an owned conversation. */
@@ -37,9 +37,9 @@ export function composeHostedSessionPullRequests(
   userId: string,
 ): NonNullable<AppServerComposition["hostedSessionPullRequestService"]> {
   return {
-    read: async (sessionId) => {
+    read: async (sessionId, includePublishedTurn) => {
       try {
-        return await readHostedSessionPullRequests(request, env, userId, sessionId);
+        return await readHostedSessionPullRequests(request, env, userId, sessionId, includePublishedTurn);
       } catch (error) {
         if (error instanceof AppServerOperationError) throw error;
         if (error instanceof ConversationHistoryNotFoundError) {
@@ -56,6 +56,7 @@ async function readHostedSessionPullRequests(
   env: Env,
   userId: string,
   sessionId: string,
+  includePublishedTurn = false,
 ): Promise<HostedSessionPullRequestsResponse> {
   const signal = request.signal;
   const firstPage = await readHostedConversationHistory(env, userId, {
@@ -77,12 +78,12 @@ async function readHostedSessionPullRequests(
   const savedCandidates = await readHostedReviewedPublicationSummaryCandidates(request, env, userId, sessionId)
     .catch(() => []);
   signal.throwIfAborted();
-  for (const { repositoryId, ...candidate } of savedCandidates) {
+  for (const { repositoryId, turnId, ...candidate } of savedCandidates) {
     if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) continue;
     const key = pullRequestCandidateKey(candidate);
     const existing = candidates.get(key);
-    if (existing) existing.savedRepositoryIds.add(repositoryId);
-    else candidates.set(key, { ...candidate, linkedInChat: false, savedRepositoryIds: new Set([repositoryId]) });
+    if (existing) existing.savedTurns.set(repositoryId, turnId);
+    else candidates.set(key, { ...candidate, linkedInChat: false, savedTurns: new Map([[repositoryId, turnId]]) });
   }
   if (candidates.size === 0) {
     return available(sessionId, []);
@@ -96,7 +97,7 @@ async function readHostedSessionPullRequests(
   const pullRequests = await mapWithConcurrency(
     Array.from(candidates.values()),
     GITHUB_READ_CONCURRENCY,
-    (candidate) => verifyPullRequest(auth.client, candidate, signal),
+    (candidate) => verifyPullRequest(auth.client, candidate, signal, includePublishedTurn),
   );
   return available(sessionId, pullRequests.filter((pullRequest): pullRequest is HostedSessionPullRequest => pullRequest !== null));
 }
@@ -110,7 +111,7 @@ function findPullRequestLinks(messages: readonly ConversationHistoryMessage[]): 
       for (const match of text.matchAll(PULL_REQUEST_URL)) {
         const candidate = normalizePullRequestLink(match[0]);
         if (candidate) candidates.set(pullRequestCandidateKey(candidate), {
-          ...candidate, linkedInChat: true, savedRepositoryIds: new Set(),
+          ...candidate, linkedInChat: true, savedTurns: new Map(),
         });
       }
     }
@@ -135,6 +136,7 @@ async function verifyPullRequest(
   client: Pick<GitHubAPIClient, "getPullRequest">,
   candidate: PullRequestSummaryCandidate,
   signal: AbortSignal,
+  includePublishedTurn: boolean,
 ): Promise<HostedSessionPullRequest | null> {
   if (signal.aborted) throw new Error("Pull request query was cancelled");
   try {
@@ -160,9 +162,12 @@ async function verifyPullRequest(
       throw new Error("GitHub returned mismatched pull request metadata");
     }
     const repositoryId = pullRequest.base?.repo?.id;
-    const matchesSavedRepository = typeof repositoryId === "number" && candidate.savedRepositoryIds.has(repositoryId);
-    if (!matchesSavedRepository && !candidate.linkedInChat) return null;
+    // A PR mentioned in chat cannot mark a different turn as published.
+    const savedTurn = typeof repositoryId === "number" && candidate.savedTurns.get(repositoryId);
+    if (!savedTurn && !candidate.linkedInChat) return null;
+    const turn = TurnIdSchema.safeParse(savedTurn);
     return {
+      ...(includePublishedTurn && turn.success ? { publishedTurnId: turn.data } : {}),
       number: pullRequest.number,
       title: pullRequest.title,
       url: pullRequest.html_url,

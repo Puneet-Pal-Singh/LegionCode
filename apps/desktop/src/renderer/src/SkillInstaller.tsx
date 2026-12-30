@@ -2,6 +2,7 @@ import { connectionAction as button } from "@legioncode/client-ui";
 import { useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { LocalWorkspaceGrant } from "@repo/platform-protocol";
+import { localSkillLimits } from "@repo/platform-protocol/skills";
 import { WorkspacePluginDirectory } from "./WorkspacePluginDirectory";
 import { PluginServers } from "./PluginServers";
 
@@ -14,6 +15,7 @@ type Props = Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt"> & {
   change: (operation: { action: "install"; bundle: Bundle } | { action: "remove"; id: string }) => Promise<boolean>;
 };
 
+const importSize = localSkillLimits.importBytes / 1024 + " KiB";
 const field = "ui-input w-full px-3 py-2";
 
 function unpack(text: string) {
@@ -53,9 +55,9 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
     wait(true);
     fail("");
     try {
-      if (file.size > 98304) throw new Error();
+      if (file.size > localSkillLimits.importBytes) throw new Error();
       write(await file.text());
-    } catch { fail("Choose a readable Markdown or JSON file up to 96 KiB."); }
+    } catch { fail("Choose a readable Markdown or JSON file up to " + importSize + "."); }
     finally { wait(false); }
   }
 
@@ -65,7 +67,7 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
     try {
       write(await window.desktop.publicInstructions(url.trim()));
     } catch {
-      fail("Use a public GitHub link to a Markdown or JSON file up to 96 KiB. You can also choose a local file.");
+      fail("Use a public GitHub link to a Markdown or JSON file up to " + importSize + ". You can also choose a local file.");
     } finally { wait(false); }
   }
 
@@ -133,7 +135,7 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
           <p>JSON needs a name and skills or commands arrays. Each entry needs name, description and body.
             Optional agent is plan or build. Skills default to explicit use unless implicit is true.
             Optional mcpServers are reviewed separately. Keep linked files in a discovered skill folder.
-            Limits are 96 KiB per import, 24 plugins and 64 installed entries per workspace.</p>
+            Each import can use up to {importSize}. Each workspace supports up to {localSkillLimits.installed} installed entries within {localSkillLimits.storageBytes / 1024} KiB.</p>
         </details>
       </> : <>
         <label className="block">{mode === "command" ? "Command name (without /)" : "Skill name (without $)"}
@@ -146,7 +148,7 @@ export function SkillInstaller({ client, installed, workspaceId, grantedAt, busy
           </select></label>
       </>}
       <label className="block">{mode === "import" ? "File contents or pasted definition" : "Instructions"}
-        <textarea className={field + " font-mono text-xs"} rows={6} maxLength={98304} spellCheck={false}
+        <textarea className={field + " font-mono text-xs"} rows={6} maxLength={localSkillLimits.importBytes} spellCheck={false}
           value={body} onChange={e => write(e.target.value)} /></label>
       {error && <p role="alert" className="text-amber-300">{error}</p>}
       <button type="button" className={button} disabled={!body.trim() || (mode !== "import" && (!name || !description))}

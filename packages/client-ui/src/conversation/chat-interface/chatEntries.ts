@@ -16,6 +16,7 @@ export type ChatInterfaceEntry =
       projection?: LifecycleProjection;
       precedingActivity?: LifecycleProjection["items"];
       firstActivitySlice?: boolean;
+      showSubagents?: boolean;
       editTargetTurnId?: string;
       editTargetTerminal?: boolean;
       editUnavailable?: boolean;
@@ -29,6 +30,7 @@ export type ChatInterfaceEntry =
       assistantMessage?: Message;
       processedAttachmentInput?: Message;
       activityStart?: number;
+      showSubagents?: boolean;
       workflowHistory?: Extract<ChatInterfaceEntry, { kind: "workflow" }>[];
       historyStatus?: "revised" | "edited";
     };
@@ -109,6 +111,7 @@ export function buildChatEntries(
   // Split only the displayed activity. The entire projection remains available
   // to the single live indicator, final answer, approval and review owners.
   const offsets = new Map<string, number>();
+  const anchored = new Set<string>();
   const entriesByTurn = hasBranches ? new Map<Transcript[number], ChatInterfaceEntry[]>() : null;
   for (const conversationTurn of conversationTurns) {
     const turnId = conversationTurn.turnId;
@@ -133,6 +136,7 @@ export function buildChatEntries(
     if (conversationTurn.userMessage) {
       const boundary = conversationTurn.steer;
       const firstActivitySlice = turnId && !offsets.has(turnId);
+      let showSubagents = false;
       let precedingActivity: LifecycleProjection["items"] | undefined;
       if (turnId && hasWorkflow && projection && boundary &&
           projection.runtimeAttempt?.threadId === boundary.threadId &&
@@ -143,11 +147,18 @@ export function buildChatEntries(
         // Even a steer accepted before the first operation anchors the full-turn timer.
         precedingActivity = projection.items.slice(from, to);
         offsets.set(turnId, to);
+        const start = projection.delegations?.[0]?.firstSequence ??
+          (projection.nativeSubagentSpawnWorkerId
+            ? projection.items.find(item => item.toolName === "subagent_spawn")?.sequence : undefined);
+        if (!anchored.has(turnId) && start !== undefined && start < boundary.acceptedSequence) {
+          anchored.add(turnId);
+          showSubagents = true;
+        }
       }
       turnEntries.push({
         kind: "message",
         message: conversationTurn.userMessage,
-        ...(precedingActivity ? { precedingActivity, firstActivitySlice: Boolean(firstActivitySlice) } : {}),
+        ...(precedingActivity ? { precedingActivity, showSubagents, firstActivitySlice: Boolean(firstActivitySlice) } : {}),
         ...(projection ? { projection } : {}),
         ...(projection?.revisionOfTurnId ? { historyStatus: "edited" } : {}),
         ...(turnId && rootPromptByTurnId.get(turnId) !== conversationTurn.userMessage.id
@@ -180,6 +191,7 @@ export function buildChatEntries(
         turnId,
         projection,
         activityStart: offsets.get(turnId),
+        showSubagents: !anchored.has(turnId),
         ...(assistantMessage ? { assistantMessage } : {}),
       });
       emittedWorkflowTurnIds.add(turnId);
@@ -525,7 +537,7 @@ function shouldIncludeAssistantMessage(
   return !isRepresentedByWorkflow(message, projection);
 }
 
-function isRepresentedByWorkflow(
+export function isRepresentedByWorkflow(
   message: Message,
   projection?: LifecycleProjection,
 ): boolean {

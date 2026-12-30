@@ -12,6 +12,7 @@
     "./server": "./src/server.ts",
     "./handshake": "./src/handshake.ts",
     "./thread-titles": "./src/thread-titles/index.ts",
+    "./local-verified-codex": "./src/local-verified-codex.ts",
     "./local-harness": "./src/harness/LocalHarnessComposition.ts",
     "./local-process": "./src/local-process.ts",
     "./local-workspace-files": "./src/local-workspace-files.ts",
@@ -50,7 +51,6 @@
     "@repo/runtime-kernel": "workspace:*",
     "@repo/shared-types": "workspace:*",
     "@repo/workspace-core": "workspace:*",
-    "yaml": "2.9.0",
     "zod": "^3.25.0"
   },
   "devDependencies": {

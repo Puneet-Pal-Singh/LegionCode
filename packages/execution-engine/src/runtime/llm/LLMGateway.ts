@@ -151,6 +151,7 @@ export class LLMGateway implements ILLMGateway {
         ? req.onVisibleDelta : undefined;
     try {
       result = await observeProviderRequest({
+        onTransport: req.onTransport,
         owner: this.deps.requestOwner,
         signal: req.signal,
         timeoutMs,
@@ -172,6 +173,7 @@ export class LLMGateway implements ILLMGateway {
               temperature: req.temperature,
               maxOutputTokens: req.maxOutputTokens,
               reasoningEffort: req.reasoningEffort,
+              requestReasoningSummary: req.requestReasoningSummary,
               system: req.system,
               tools: req.tools,
               signal,

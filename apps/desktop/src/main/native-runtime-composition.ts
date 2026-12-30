@@ -1,3 +1,4 @@
+import { deviceChatRunner } from "./device-chat-runner";
 import { type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import { HarnessConnectionsListResponseSchema } from "@repo/platform-protocol";
 import type { LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
@@ -159,6 +160,7 @@ export async function createDesktopNativeComposition(
         }, readSignal),
       }) : undefined;
       return createLocalNativeRuntime({
+        runDeviceChat: deviceChatRunner(config.storageDirectory),
         connectBuildHooks: connectEntireHooks,
         connectCommandHooks: commandHookConnection(observers),
         loadBuildObservers: workspace => observers.load(workspace),

@@ -104,7 +104,7 @@ function createRouter(): Router {
 
   // Account and browser handoff routes remain reachable without a cloud grant.
   router.add(/^\/auth\/(github|google)\/(login|link)$/, AuthController.handleLogin);
-  router.add(/^\/auth\/github\/reauthorize$/, AuthController.startRepositoryAccess, "POST");
+  router.add(/^\/auth\/github\/(?:reauthorize|restore)$/, AuthController.startRepositoryAccess, "POST");
   router.add(/^\/auth\/(github|google)\/callback$/, AuthController.handleCallback);
   router.add(/^\/auth\/confirm-link$/, AuthController.confirmLink, "POST");
   router.add(/^\/auth\/delete-account$/, AuthController.deleteAccount, "POST");

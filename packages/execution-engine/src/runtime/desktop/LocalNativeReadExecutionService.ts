@@ -1,3 +1,4 @@
+import { isLocalChildTool } from "./LocalChildTools.js";
 import { createLocalWorkspaceSearch } from "./LocalWorkspaceSearch.js";
 import type { RuntimeExecutionService } from "../types.js";
 import {
@@ -32,9 +33,11 @@ export function createNativeReadExecutionService(options: {
     content: string;
     bytes: number;
   }>;
-  readonly readWindow: NativeFilesystemBridge["readWindow"];
   readonly listDirectory: NativeFilesystemBridge["listDirectory"];
-}): RuntimeExecutionService {
+} & (
+  | { readonly childInspection: true }
+  | { readonly childInspection?: false; readonly readWindow: NativeFilesystemBridge["readWindow"] }
+)): RuntimeExecutionService {
   const searchLocalWorkspace = createLocalWorkspaceSearch();
   const attempt = { ...options.attempt };
   const binding = options.binding;
@@ -49,6 +52,7 @@ export function createNativeReadExecutionService(options: {
       );
       if (
         !route ||
+        (options.childInspection && !isLocalChildTool(route.id)) ||
         route.sandboxClass !== "read" ||
         route.route.plugin !== plugin ||
         route.route.action !== action
@@ -132,6 +136,12 @@ export function createNativeReadExecutionService(options: {
             await list(LIST_FILES_TOOL_INPUT_SCHEMA.parse(payload).path || "."),
           );
         const input = READ_FILE_TOOL_INPUT_SCHEMA.parse(payload);
+        if (options.childInspection) {
+          // The child reader screens the entire bounded file before any offset
+          // or column is applied. Format those exact bytes without reopening.
+          const content = await read(input.path);
+          return formatLocalReadFile({ ...input, content }, "child");
+        }
         await check(input.path);
         const window = await options.readWindow({
           path: input.path,

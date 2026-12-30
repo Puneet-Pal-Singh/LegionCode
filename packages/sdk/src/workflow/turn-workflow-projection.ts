@@ -1,3 +1,4 @@
+import { endDelegations, observeDelegation, type WorkflowDelegation } from "./delegations.js";
 import { githubMcpTarget, pullRequestTitle } from "./integration-output.js";
 import { executablePresentation, gitCommandLabel } from "./command-presentation.js";
 import { editExcerpt } from "./edit-excerpt.js";
@@ -15,6 +16,7 @@ import type {
   ContextBudgetSnapshot,
   ItemId,
   LifecycleEvent,
+  ObservedDelegation,
   Run,
   TurnDiffPayload,
   TurnId,
@@ -164,6 +166,21 @@ export interface WorkflowTerminal {
 }
 
 export interface TurnWorkflowProjection {
+  readonly nativeSubagentSpawnWorkerId?: string;
+  readonly localWorkerActions?: readonly {
+    readonly attempt: string;
+    readonly worker: string;
+    readonly turn: string;
+    readonly action: NonNullable<ObservedDelegation["workerAction"]>;
+  }[];
+  readonly localAgentMessages?: readonly {
+    readonly attempt: string;
+    readonly worker: string;
+    readonly count: number;
+    readonly turn: string;
+    readonly at: string;
+  }[];
+  readonly delegations?: readonly WorkflowDelegation[];
   readonly turnId: TurnId;
   readonly revisionOfTurnId?: TurnId | null;
   readonly continuationOfTurnId?: TurnId | null;
@@ -299,6 +316,11 @@ export function replayTurnWorkflowProjection(
   );
 }
 
+function closeWorkerActions(actions: TurnWorkflowProjection["localWorkerActions"], attempt?: string) {
+  return actions?.map(receipt => receipt.action.state === "running" && (!attempt || receipt.attempt === attempt)
+    ? { ...receipt, action: { ...receipt.action, state: "interrupted" as const } } : receipt);
+}
+
 function applyKnownEvent(
   projection: TurnWorkflowProjection,
   event: LifecycleEvent,
@@ -348,6 +370,38 @@ function applyKnownEvent(
         resumeUnavailableReason: reason ?? "snapshot_unavailable",
       };
     }
+    case "delegation.observed":
+      if (projection.terminal) return projection;
+      // A delivery receipt cannot create a second directory entry. Only the
+      // authorized local graph may attach it to an admitted generation.
+      if (event.payload.workerAction && !event.payload.cloudTask) {
+        if (event.producer.kind !== "runtime_kernel" || event.producer.id !== projection.nativeSubagentSpawnWorkerId ||
+            !event.payload.childTurnId || event.sequence <= projection.lastSequence) return projection;
+        const action = event.payload.workerAction;
+        const receipt = { attempt: event.runAttemptId, worker: event.payload.delegationId,
+          turn: event.payload.childTurnId, action };
+        const history = projection.localWorkerActions ?? [];
+        const previous = history.find(item => item.action.id === action.id && item.attempt === receipt.attempt);
+        if (previous && (previous.turn !== receipt.turn || previous.worker !== receipt.worker ||
+            previous.action.tool !== action.tool || previous.action.state !== "running")) return projection;
+        return { ...projection, localWorkerActions: previous
+          ? history.map(item => item === previous ? receipt : item) : [...history, receipt].slice(-64) };
+      }
+      if (event.payload.messagesApplied && !event.payload.cloudTask) {
+        if (event.producer.kind !== "runtime_kernel" || event.producer.id !== projection.nativeSubagentSpawnWorkerId ||
+            !event.payload.childTurnId || event.sequence <= projection.lastSequence) return projection;
+        const receipt = { attempt: event.runAttemptId, worker: event.payload.delegationId,
+          turn: event.payload.childTurnId, count: event.payload.messagesApplied, at: event.createdAt };
+        return { ...projection, localAgentMessages: [...(projection.localAgentMessages ?? []), receipt].slice(-64) };
+      }
+      return {
+        ...projection, delegations: observeDelegation(projection.delegations, event),
+      };
+    case "run_attempt.succeeded":
+    case "run_attempt.interrupted":
+    case "run_attempt.failed":
+      return { ...projection, delegations: endDelegations(projection.delegations, event, true),
+        localWorkerActions: closeWorkerActions(projection.localWorkerActions, event.runAttemptId) };
     case "run_attempt.started":
       return {
         ...projection,
@@ -389,6 +443,8 @@ function applyKnownEvent(
     case "tool_call.interrupted":
       return {
         ...handleToolCallEvent(projection, event, type),
+        ...(event.producer.kind === "runtime_kernel" && event.payload.toolName === "subagent_spawn"
+          ? { nativeSubagentSpawnWorkerId: event.producer.id } : {}),
         phase: "working",
       };
     case "approval.requested":
@@ -602,6 +658,8 @@ function handleToolCallEvent(
         inputSummary: readDisplayInput(payload),
         outputSummary: readDisplayOutput(payload),
         ...readToolDetails(payload),
+        ...(payload.toolName === "subagent_spawn" || payload.toolName === "subagent_wait"
+          ? { toolName: payload.toolName } : {}),
         planSteps: [],
         compactionPhase: null,
         startedAt: event.createdAt,
@@ -690,6 +748,8 @@ function settleTurn(
   return {
     ...projection,
     items: settledItems,
+    delegations: endDelegations(projection.delegations, event),
+    localWorkerActions: closeWorkerActions(projection.localWorkerActions),
     pendingApproval: null,
     terminal: {
       state,
@@ -1027,7 +1087,10 @@ function earlierTimestamp(current: string | null, candidate: string): string {
   return Date.parse(candidate) < Date.parse(current) ? candidate : current;
 }
 
-export function workflowPhaseLabel(phase: WorkflowPhase): string {
+export function workflowPhaseLabel(
+  phase: WorkflowPhase,
+  items: readonly WorkflowItem[] = [],
+): string {
   switch (phase) {
     case "starting":
       return "Starting";
@@ -1035,8 +1098,12 @@ export function workflowPhaseLabel(phase: WorkflowPhase): string {
       return "Working";
     case "waiting_for_approval":
       return "Waiting for approval";
-    case "waiting_for_user_input":
-      return "Waiting for your input";
+    case "waiting_for_user_input": {
+      const pending = items.filter(item => item.request?.state === "pending");
+      return pending.length && pending.every(item => item.request?.form?.chatExchange)
+        ? "Waiting for chat"
+        : "Waiting for your input";
+    }
     case "completed":
       return "Completed";
     case "failed":

@@ -45,6 +45,7 @@ export function buildRuntimeDependencies(
   options: {
     strict?: boolean;
     issuedTaskCheckout: IssuedTaskCheckout | null;
+    openWorker?: ExecutionService["openWorker"];
     pullRequestRepository?: string;
     nativeProviderCredentials?: NativeProviderCredentialContext;
   },
@@ -111,6 +112,7 @@ export function buildRuntimeDependencies(
     payload.userId,
     workspaceScope,
     options.issuedTaskCheckout.executionSession,
+    options.openWorker,
   );
 
   const agent = resolveAgent(

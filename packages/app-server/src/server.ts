@@ -1,3 +1,6 @@
+import type { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
+import type { LocalSubagentGraphReads } from "./local-subagent-graph-reads.js";
+import { LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES, LOCAL_SUBAGENT_REQUESTS_MAX_RESPONSE_BYTES } from "./local-subagent-graph-schema.js";
 import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
 import type {
   HarnessTeamRead, HarnessTeamRequest, HarnessTeamResponse,
@@ -10,7 +13,7 @@ import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
 export { UserInputResponses } from "./user-input-responses.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
-import type { HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationRequest, HostedSavedPublicationResult } from "./protocol.js";
+import type { HostedWorkspaceDraftRequest, HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationRequest, HostedSavedPublicationResult } from "./protocol.js";
 import type { HostedRecoveredSavedPublicationRequest, HostedSavedCommitRecoveryRequest, HostedSavedCommitRecoveryResult } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
@@ -40,6 +43,10 @@ import type {
   TurnAdmission,
   ChatRequestBody,
   HostedChatSubmissionResult,
+  InterruptSubagentParams,
+  MessageSubagentParams,
+  InterruptSubagentResult,
+  MessageSubagentResult,
   TurnPermissionsParams,
   CompactTurnRequest,
   TurnPermissionsResult,
@@ -113,6 +120,7 @@ export type AppServerComposition = {
     readImage(params: Extract<ChatImageReadParams, { sessionId: string }>): Promise<ChatImageReadResult>;
   };
   hostedWorkspaceService?: {
+    personalSkills(params: PersonalSkillRequest): Promise<PersonalSkillResult>;
     readConfiguration(params: HostedWorkspaceConfigurationReadRequest): Promise<HostedWorkspaceConfiguration>;
     updateConfiguration(params: HostedWorkspaceConfigurationUpdateRequest): Promise<HostedWorkspaceConfiguration>;
     list(): Promise<HostedWorkspaceListResponse>;
@@ -181,7 +189,7 @@ export type AppServerComposition = {
     readPage(params: ConversationHistoryRequest): Promise<ConversationHistoryResponse>;
   };
   hostedSessionPullRequestService?: {
-    read(sessionId: string): Promise<HostedSessionPullRequestsResponse>;
+    read(sessionId: string, includePublishedTurn?: boolean): Promise<HostedSessionPullRequestsResponse>;
   };
   hostedTurnScopeService?: {
     reserve(params: Extract<AppServerRequest, { method: "turn/reserve" }>['params']): Promise<TurnScopeBootstrap>;
@@ -196,6 +204,7 @@ export type AppServerComposition = {
   hostedThreadInputOperationsService?: {
     execute(command: ThreadInputCommand): Promise<AppServerMethodOutcome>;
   };
+  localSubagentGraphReadsService?: Pick<LocalSubagentGraphReads, "readGraph" | "readRequests" | "replayLifecycleEvents" | "readLifecycleEventChunk">;
   localLifecycleReplayService?: {
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     readLifecycleEventChunk?(params: ReadLifecycleEventChunkRequest): Promise<ReadLifecycleEventChunkResponse>;
@@ -206,6 +215,8 @@ export type AppServerComposition = {
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
     turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
+    interruptSubagent(params: InterruptSubagentParams): Promise<InterruptSubagentResult>;
+    messageSubagent(params: MessageSubagentParams): Promise<MessageSubagentResult>;
     compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
   };
   hostedEditArtifactReadsService?: {
@@ -239,6 +250,7 @@ export type AppServerComposition = {
     target(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
     commit(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
     lookup(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    publishWorkspaceDraft?(params: HostedWorkspaceDraftRequest): Promise<HostedSavedPublicationResult>;
     publish(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
     recover?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
     publishRecovered?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
@@ -352,7 +364,13 @@ export async function handleAppServerHttpRequest(
       ok: true,
       result,
     });
-    if ((request.method === "thread/history" || request.method === "turn/lifecycleEvents" || request.method === "turn/lifecycleEventChunk") &&
+    const subagentBudget = request.method === "thread/subagentGraph" ? LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES
+      : request.method === "thread/subagentRequests" ? LOCAL_SUBAGENT_REQUESTS_MAX_RESPONSE_BYTES : null;
+    if (subagentBudget !== null && appServerJsonByteLength(response) > subagentBudget) {
+      throw new AppServerOperationError(503, "server_unavailable", "Local subagent page exceeds the supported response size");
+    }
+    if ((request.method === "thread/history" || request.method === "turn/lifecycleEvents" || request.method === "turn/lifecycleEventChunk" ||
+        request.method === "turn/subagentLifecycleEvents" || request.method === "turn/subagentLifecycleEventChunk") &&
         appServerJsonByteLength(response) > APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES) {
       throw new AppServerOperationError(503, "server_unavailable",
         request.method === "thread/history" ? "History page exceeds the supported response size" : "Lifecycle response exceeds the supported response size",
@@ -521,11 +539,13 @@ async function dispatch(
     }
     case "session/list": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
-      return composition.sessionMetadataService.list(request.params);
+      const result = await composition.sessionMetadataService.list(request.params);
+      return request.params.includeDispatch ? result : { ...result, sessions: result.sessions.map(withoutDispatch) };
     }
     case "session/archived": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
-      return composition.sessionMetadataService.listArchived();
+      const result = await composition.sessionMetadataService.listArchived();
+      return request.params.includeDispatch ? result : { ...result, sessions: result.sessions.map(withoutDispatch) };
     }
     case "session/readReceipt": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -541,7 +561,7 @@ async function dispatch(
     }
     case "session/pullRequests": {
       if (!composition.hostedSessionPullRequestService) throw new Error("unsupported");
-      return composition.hostedSessionPullRequestService.read(request.params.sessionId);
+      return composition.hostedSessionPullRequestService.read(request.params.sessionId, request.params.includePublishedTurn);
     }
     case "turn/start": {
       if (composition.environment !== "local" || !composition.localTurnService) throw new Error("unsupported");
@@ -590,6 +610,14 @@ async function dispatch(
       if (!composition.hostedThreadInputOperationsService) throw new Error("unsupported");
       return composition.hostedThreadInputOperationsService.execute(request.params);
     }
+    case "thread/subagentGraph": {
+      if (composition.environment !== "local" || !composition.localSubagentGraphReadsService) throw new Error("unsupported");
+      return composition.localSubagentGraphReadsService.readGraph(request.params);
+    }
+    case "thread/subagentRequests": {
+      if (composition.environment !== "local" || !composition.localSubagentGraphReadsService) throw new Error("unsupported");
+      return composition.localSubagentGraphReadsService.readRequests(request.params);
+    }
     case "turn/lifecycleEvents": {
       if (composition.environment === "local") {
         if (!composition.localLifecycleReplayService) throw new Error("unsupported");
@@ -597,6 +625,14 @@ async function dispatch(
       }
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
       return composition.hostedLifecycleOperationsService.replayLifecycleEvents(request.params);
+    }
+    case "turn/subagentLifecycleEvents": {
+      if (composition.environment !== "local" || !composition.localSubagentGraphReadsService) throw new Error("unsupported");
+      return composition.localSubagentGraphReadsService.replayLifecycleEvents(request.params);
+    }
+    case "turn/subagentLifecycleEventChunk": {
+      if (composition.environment !== "local" || !composition.localSubagentGraphReadsService) throw new Error("unsupported");
+      return composition.localSubagentGraphReadsService.readLifecycleEventChunk(request.params);
     }
     case "turn/lifecycleEventChunk": {
       if (composition.environment !== "local") {
@@ -636,6 +672,14 @@ async function dispatch(
       const service = local ? composition.localTurnService : composition.hostedLifecycleOperationsService;
       if (!service || local !== (request.params.sessionId === undefined)) throw new Error("unsupported");
       return service.turnPermissions(request.params);
+    }
+    case "turn/messageSubagent":
+    case "turn/interruptSubagent": {
+      const service = composition.hostedLifecycleOperationsService;
+      if (composition.environment === "local" || !service) throw new Error("unsupported");
+      return request.method === "turn/messageSubagent"
+        ? service.messageSubagent(request.params)
+        : service.interruptSubagent(request.params);
     }
     case "turn/compact": {
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
@@ -716,11 +760,16 @@ async function dispatch(
     case "git/hostedSavedCommitTarget":
     case "git/commitHostedSavedArtifact":
     case "git/lookupHostedSavedCommit":
+    case "git/publishHostedWorkspaceDraft":
     case "git/publishHostedSavedArtifact": {
       const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
       if (!service) throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit is unavailable.", undefined, false);
       if (request.method === "git/hostedSavedCommitTarget") return service.target(request.params);
       if (request.method === "git/commitHostedSavedArtifact") return service.commit(request.params);
+      if (request.method === "git/publishHostedWorkspaceDraft") {
+        if (!service.publishWorkspaceDraft) throw new Error("unsupported");
+        return service.publishWorkspaceDraft(request.params);
+      }
       if (request.method === "git/publishHostedSavedArtifact") return service.publish(request.params);
       return service.lookup(request.params);
     }
@@ -846,6 +895,10 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Grant-scoped workspace reads are unavailable");
       }
       return composition.localWorkspaceFilesService.listFiles(request.params);
+    }
+    case "account/skills": {
+      if (!composition.hostedWorkspaceService) throw new Error("unsupported");
+      return composition.hostedWorkspaceService.personalSkills(request.params);
     }
     case "workspace/skills": {
       if (composition.environment !== "local" || !composition.localSkills) {
@@ -1157,4 +1210,11 @@ function isLoopbackOrigin(value: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+// Installed Desktop builds validate each session strictly. Only clients that
+// understand worker links can accept dispatch metadata in a session list.
+function withoutDispatch(session: HostedSession): HostedSession {
+  const { dispatch: _dispatch, ...compatible } = session;
+  return compatible;
 }

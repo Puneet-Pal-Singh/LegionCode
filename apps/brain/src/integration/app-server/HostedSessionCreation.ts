@@ -1,4 +1,5 @@
-import { HostedWriterSchema, type HostedSessionCreateRequest } from "@repo/platform-protocol";
+import { pinCloudDestination } from "../../services/workspaces/CloudDestination";
+import { CloudDispatchSchema, HostedWriterSchema, type HostedSessionCreateRequest } from "@repo/platform-protocol";
 import type { SessionRecord } from "@repo/persistence";
 import type { Env } from "../../types/ai";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
@@ -9,6 +10,7 @@ export async function createPersistedSession(
   userId: string,
   env: Env,
 ): Promise<SessionRecord> {
+  if (body.destination || body.dispatch) await pinCloudDestination(env, userId, body);
   const session = await ensureTranscriptSession(body, userId, env, null);
   if (!body.runId) {
     return session;
@@ -26,6 +28,7 @@ async function ensureTranscriptSession(
 ): Promise<SessionRecord> {
   return await withTranscriptRepository(env, (repository) =>
     repository.ensureSession({
+      ...(body.dispatch ? { dispatch: CloudDispatchSchema.parse(body.dispatch) } : {}),
       sessionId: body.sessionId,
       ...(body.writer ? { writer: HostedWriterSchema.parse(body.writer) } : {}),
       userId,

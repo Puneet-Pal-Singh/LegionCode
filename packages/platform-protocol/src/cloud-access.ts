@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+// Shared wire and storage bounds for a single account. The caller cannot
+// change a quota, visibility or network permission through a skill.
+export const cloudEnvironmentLimits = Object.freeze({
+  environments: 16, repositories: 8, name: 80, description: 600, installScript: 8192, startInstructions: 4096,
+});
+
 // Exact DNS names only. No URLs, wildcard suffix matches, IP literals or alternate ports.
 export const CloudHostSchema = z.string().trim().toLowerCase().max(253)
   .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/)

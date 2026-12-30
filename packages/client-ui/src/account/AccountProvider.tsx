@@ -11,6 +11,7 @@ export interface AccountActions {
   refresh(): Promise<unknown>;
   link(provider: SignInProvider): Promise<unknown> | void;
   remove(method: SignInProvider | "repositories"): Promise<unknown>;
+  restoreGit(): Promise<unknown> | void;
   connectGit(): Promise<unknown> | void;
   deleteAccount?(confirmation: "DELETE"): Promise<AccountDeletionResult>;
   logout(): Promise<unknown>;

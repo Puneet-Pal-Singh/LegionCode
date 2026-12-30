@@ -1,3 +1,5 @@
+import { cloudEnvironmentLimits, CloudEnvironmentDefinitionSchema } from "@repo/platform-protocol";
+import { reviewPrompt, setupPrompt, setupOutput } from "@legioncode/sdk/cloud-skills";
 import type { AppServerClient, HostedWorkspaceConfiguration, HostedWorkspaceSelection } from "@legioncode/sdk";
 import type { CloudEnvironmentCatalog, CloudEnvironmentDefinition, CloudInspectionResult } from "@repo/platform-protocol";
 
@@ -7,7 +9,7 @@ export function nextEnvironmentName(primary: string, catalog: CloudEnvironmentCa
   const names = new Set(catalog.environments.flatMap(item => [item.draft.name.toLowerCase(), item.published?.name.toLowerCase()]));
   for (let n = 1; ; n++) {
     const suffix = n === 1 ? "" : "-" + n;
-    const name = primary.slice(0, 80 - suffix.length) + suffix;
+    const name = primary.slice(0, cloudEnvironmentLimits.name - suffix.length) + suffix;
     if (!names.has(name.toLowerCase())) return name;
   }
 }
@@ -22,9 +24,15 @@ export async function resolveSetupTarget(client: SetupClient, config: HostedWork
   const { owner, name } = primary;
   const { workspaces } = await client.listHostedWorkspaces();
   const existing = workspaces.find(item => item.workspace.status === "active" && item.repository.providerRepoId === primary.id);
-  const branch = existing?.workspace.lastSelectedBranch ??
-    (await client.listRepositories?.({ type: "all", sort: "updated", perPage: 100 }))?.repositories
-      .find(repo => String(repo.id) === primary.id)?.default_branch;
+  let branch = existing?.workspace.lastSelectedBranch;
+  const seen = new Set<number>();
+  for (let page = 1; !branch && client.listRepositories; page++) {
+    const { repositories } = await client.listRepositories({ type: "all", sort: "updated", perPage: 100, page });
+    branch = repositories.find(repo => String(repo.id) === primary.id)?.default_branch;
+    const previous = seen.size;
+    for (const repo of repositories) seen.add(repo.id);
+    if (repositories.length < 100 || previous === seen.size) break;
+  }
   if (!branch) throw new Error("Primary branch unavailable");
   const selection = await client.selectHostedWorkspace({ repository: { owner, name }, selectedBranch: branch });
   if (selection.repository.providerRepoId !== primary.id) throw new Error("Repository changed");
@@ -77,19 +85,9 @@ export function matchSetupChat(config: HostedWorkspaceConfiguration, pin: Extrac
 
 export const setupHeading = (name: string) => "Cloud environment setup · " + name;
 
-export function setupRequest(draft: CloudEnvironmentDefinition) {
+function setupHeader(draft: CloudEnvironmentDefinition) {
   const roots = draft.repositories.map(({ owner, name }, i) => i ? "cloud-repos/" + owner + "/" + name : owner + "/" + name + " (workspace root)");
-  return [
-    setupHeading(draft.name),
-    "Inspect these checked-out repositories: " + roots.join(", ") + ". Confirm each revision, branch, status, diffs and repository instructions. Preserve existing work.",
-    "Check OS, architecture, available disk, CPU and memory limits, including cgroup limits where readable. Use a bounded job count and check space before large downloads. Don't enumerate credentials.",
-    "Compare project version pins and lockfiles with installed tools. Use approved command tools to prepare dependencies and verify the build, then repeat with a clean cache where safe. Report commands, failures, retries and gaps.",
-    "Identify required services, package registries and missing configuration. Ask for missing non-secret information. Never ask for secrets in the chat. Stop rather than bypassing network or access controls.",
-    "Keep the setup private. No repository edits, tests or fixtures added or changed, Git mutations, delegation, publication, permission changes or secrets. Keep planning and architecture documents out of Git. Respect the project’s commit rules for any later work.",
-    "Propose a repeatable Bash installer using relative paths. It runs at the root without Git metadata or credentials. Only new workspace files persist. Pin versions, verify downloads, avoid global writes and use workspace-relative caches. Explain how to start services and confirm readiness. State what you actually tested and what remains unverified.",
-    "Fill in a short description, the install script and startup instructions. End with one fenced json block using these fields for review.",
-    JSON.stringify({ cloudEnvironment: draft.name, description: "", installScript: "", startInstructions: "" }),
-  ].join("\n");
+  return setupHeading(draft.name) + "\nInspect these checked-out repositories: " + roots.join(", ") + ".";
 }
 
 // A reply can propose text for review. It cannot set repository access, save,
@@ -97,27 +95,20 @@ export function setupRequest(draft: CloudEnvironmentDefinition) {
 export function setupSuggestion(messages: readonly SetupMessage[] | undefined, draft: CloudEnvironmentDefinition) {
   const first = messages?.find(message => message.role === "user")?.content;
   // A proposal belongs to the original setup request and its ordered repository list.
-  const header = setupRequest(draft).split("\n", 2).join("\n");
-  if (!first?.startsWith(header + "\n")) return;
+  const header = setupHeader(draft) + " Follow repository instructions and preserve existing work. Reuse current checkout evidence. Check Git only if required or the evidence is missing or stale.";
+  const legacy = setupHeader(draft) + " Confirm each revision, branch, status, diffs and repository instructions. Preserve existing work.";
+  if (first !== setupPrompt && first !== reviewPrompt && !first?.startsWith(header + "\n") && !first?.startsWith(legacy + "\n")) return;
   const last = messages?.at(-1);
   if (last?.role !== "assistant" || typeof last.content !== "string") return;
-  const tail = last.content.slice(-24000).trimEnd();
-  const fence = "```";
-  const start = tail.lastIndexOf(fence + "json");
-  if (start < 0 || !tail.endsWith(fence)) return;
-  const json = tail.slice(start + fence.length + 4, -fence.length);
-  try {
-    const value: unknown = JSON.parse(json);
-    if (!value || typeof value !== "object" ||
-        !("cloudEnvironment" in value) || value.cloudEnvironment !== draft.name ||
-        !("installScript" in value) || typeof value.installScript !== "string" || value.installScript.length > 8192 ||
-        !("startInstructions" in value) || typeof value.startInstructions !== "string" || value.startInstructions.length > 4096 ||
-        (!value.installScript.trim() && !value.startInstructions.trim())) return;
-    const description = "description" in value && typeof value.description === "string" ? value.description.trim() : "";
-    if (description.length > 600 || [description, value.installScript, value.startInstructions].some(field => field.includes("\0"))) return;
-    return { installScript: value.installScript, startInstructions: value.startInstructions,
-      ...(description && !draft.description?.trim() ? { description } : {}) };
-  } catch {
-    return;
-  }
+  const value = setupOutput(last.content)?.value;
+  if (!value || typeof value !== "object" || !("cloudEnvironment" in value) || value.cloudEnvironment !== draft.name ||
+      "installers" in value || !("installScript" in value) || typeof value.installScript !== "string" ||
+      !("startInstructions" in value) || typeof value.startInstructions !== "string" ||
+      (!value.installScript.trim() && !value.startInstructions.trim())) return;
+  const description = "description" in value && typeof value.description === "string" ? value.description.trim() : "";
+  const fields = { installScript: value.installScript, startInstructions: value.startInstructions,
+    ...(description && !draft.description?.trim() ? { description } : {}) };
+  if (Object.values(fields).some(field => field.includes("\0")) ||
+      !CloudEnvironmentDefinitionSchema.safeParse({ ...draft, ...fields }).success) return;
+  return fields;
 }

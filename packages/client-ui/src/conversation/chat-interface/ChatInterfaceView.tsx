@@ -15,7 +15,7 @@ import type { ChatMessageProps } from "../ChatMessage.js";
 import type { ChatMessageMetadata } from "../chat-message/types.js";
 
 import { conversationDateMarkers } from "./conversationDateMarkers.js";
-import { Fragment, forwardRef, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, forwardRef, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { warmMarkdown } from "../../DeferredMarkdown.js";
 import {
   ConversationNoticeMarker,
@@ -42,6 +42,13 @@ import {
 import { ChatImageGallery } from "../ChatImageGallery.js";
 import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
+import { getVisibleMessageContent } from "../AssistantMessageParts.js";
+import type { LocalPeer } from "../hosted/cloudDispatch.js";
+import { SetupIntroduction, useSetupReply } from "../../workspace/SetupVerification.js";
+import { ConversationChats, StartedChats } from "../chat-message/StartedChats.js";
+import { ChatSources } from "../chat-message/ChatLink.js";
+import { AgentReport, reportSource } from "../chat-message/AgentReport.js";
+import { CloudWorkerHost } from "../hosted/CloudWorkers.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
 import { WorkflowImageRow } from "../workflow/WorkflowImageRow.js";
@@ -52,12 +59,14 @@ import {
   resolveChangedFilesSummary,
   resolveTerminalChangedFilesSummary,
 } from "./changedFiles.js";
-import type { ChatInterfaceEntry } from "./chatEntries.js";
+import { isRepresentedByWorkflow, type ChatInterfaceEntry } from "./chatEntries.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { ChevronDown, Cloud, Folder } from "lucide-react";
 
 export interface ChatInterfaceViewProps {
   summaryActive?: boolean;
+  localReportIds?: ReadonlyMap<string, string>;
+  localReportPeer?: LocalPeer;
   sidebarChatId?: string;
   workspaceId: string | null;
   threadId: string | null;
@@ -135,6 +144,7 @@ export interface ChatInterfaceViewProps {
   loadCompletedTurnFileDiff: (file: FileStatus) => Promise<DiffContent>;
   completedTurnReview: CompletedTurnReview;
   lifecycleProjection: LifecycleProjection | null;
+  renderSubagents?: (projection: LifecycleProjection, showActivity: boolean) => ReactNode;
   onUserMessageEdit?: (turnId: string, content: string) => Promise<boolean>;
   onCompact?: () => void;
   pendingWorkflow: boolean;
@@ -156,6 +166,9 @@ export const ChatInterfaceView = forwardRef<
     !props.pendingWorkflow && !props.canStopPendingTurn && !props.outgoingMessage &&
       (!props.lifecycleProjection || !!props.lifecycleProjection.terminal) &&
       (hydrationStatus === "readable" || hydrationStatus === "empty"), props.retryHydration, chatEntries);
+  const directoryRevision = useMemo(() => chatEntries.reduce((count, entry) =>
+    count + (entry.projection?.items.filter(item => item.request?.form?.chatExchange?.action === "start_child_chats" &&
+      item.request.state === "answered").length ?? 0), props.localReportIds?.size ?? 0), [chatEntries, props.localReportIds]);
   useEffect(() => {
     if (!navigation || !sidebarChatId || hydrationStatus === "loading") return;
     const replies = navigation.replies;
@@ -179,11 +192,17 @@ export const ChatInterfaceView = forwardRef<
     >
       {props.lifecycleProjection ? (
         <span data-testid="lifecycle-terminal-settled" className="sr-only">
-          {props.lifecycleProjection.recovery ? "Recovery required" : lifecyclePhaseLabel(props.lifecycleProjection.phase)}
+          {props.lifecycleProjection.recovery ? "Recovery required" : lifecyclePhaseLabel(props.lifecycleProjection.phase, props.lifecycleProjection.items)}
         </span>
       ) : null}
       <div
         ref={scrollRef}
+        data-transcript={!props.showHeroComposer || undefined}
+        onScroll={({ currentTarget }) => {
+          // An inactive scroll timeline can retain the previous thread's fade.
+          const top = Math.max(0, Math.min(64, currentTarget.scrollTop));
+          currentTarget.style.setProperty("--lc-transcript-edge", top + "px");
+        }}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4"
       >
         {props.showHeroComposer ? (
@@ -252,7 +271,12 @@ export const ChatInterfaceView = forwardRef<
             ) : null}
             {props.debugPanel}
             {!props.showSessionPlaceholder || props.chatEntries.length > 0 ? (
-              <Transcript {...props} />
+              <ChatSources revision={directoryRevision} peer={props.localReportPeer && (
+                Array.from(props.localReportIds?.values() ?? []).some(id => id.startsWith("agent-report-thr_")) ||
+                props.chatEntries.some(entry => entry.projection?.items.some(item => item.request?.form?.chatExchange))
+              ) ? props.localReportPeer : undefined}>
+                <Transcript {...props} />
+              </ChatSources>
             ) : null}
             <TeamActivity />
           </div>
@@ -270,6 +294,7 @@ export const ChatInterfaceView = forwardRef<
 });
 
 function Transcript(props: ChatInterfaceViewProps) {
+  const workerHost = useContext(CloudWorkerHost);
   const showTimeMarkers = useDevicePreference("showTimeMarkers");
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -294,19 +319,30 @@ function Transcript(props: ChatInterfaceViewProps) {
     () => showTimeMarkers ? conversationDateMarkers(props.chatEntries) : null,
     [showTimeMarkers, props.chatEntries],
   );
+  const setup = useSetupReply();
+  const first = props.chatEntries[0];
+  const setupReply = setup && first?.kind === "message" && first.message.role === "user" &&
+    setup.matches(first.message.content) ? setup.format : undefined;
   return (
     <>
-      {props.chatEntries.map((entry) => {
+      {setupReply && <SetupIntroduction />}
+      {props.chatEntries.map((entry, index) => {
+        const format = index === 1 ? setupReply : undefined;
         if (entry.kind === "workflow") {
           return (
             <TurnWorkflowEntry
               key={entry.key}
+              formatSetup={format}
               turnDisclosure={entry.activityStart === undefined ? undefined : disclosure(entry.projection, false)}
               entry={entry}
               props={props}
             />
           );
         }
+        // Hosted history exposes clientMessageId as the message ID. Local
+        // history uses the persisted item ID paired with its admission.
+        const sender = entry.message.role === "user" &&
+          reportSource((props.localReportIds ?? workerHost?.reportIds)?.get(entry.message.id) ?? entry.message.id);
         const hasArtifacts = Boolean(entry.message.toolInvocations?.length);
         const changes = resolveMessageChangedFilesSummary(props, entry.message.id);
         return (
@@ -316,6 +352,7 @@ function Transcript(props: ChatInterfaceViewProps) {
                 projection={entry.projection}
                 turnDisclosure={disclosure(entry.projection, Boolean(entry.firstActivitySlice))}
                 precedingActivity={entry.precedingActivity}
+                showSubagents={entry.showSubagents}
                 live={false}
                 onArtifactOpen={props.onArtifactOpen}
               />
@@ -323,10 +360,11 @@ function Transcript(props: ChatInterfaceViewProps) {
             {dateMarkers?.has(entry.message.id) ? (
               <ConversationTimeMarker at={entry.message.createdAt} />
             ) : null}
-            <ChatMessage
+            {sender ? <AgentReport sender={sender} text={getVisibleMessageContent(entry.message)} /> : <ChatMessage
               resolveHydratedImageSource={props.resolveHydratedImageSource}
               loadArtifactContent={hasArtifacts ? props.loadArtifactContent : undefined}
-              message={entry.message}
+              message={format && entry.message.role === "assistant"
+                ? { ...entry.message, content: format(entry.message.content) } : entry.message}
               metadata={props.messageMetadataById[entry.message.id]}
               onArtifactOpen={entry.message.role === "assistant" ? props.onArtifactOpen : undefined}
               onReviewOpen={changes ? props.onReviewOpen : undefined}
@@ -334,10 +372,11 @@ function Transcript(props: ChatInterfaceViewProps) {
               hookAudits={entry.projection?.hookAudits}
               onEdit={resolveUserMessageEdit(props, entry)}
               historyStatus={entry.historyStatus}
-            />
+            />}
           </Fragment>
         );
       })}
+      <ConversationChats entries={props.chatEntries} />
       {props.outgoingMessage ? (
         <OutgoingMessage key={props.outgoingMessage.clientRequestId} message={props.outgoingMessage} host={props} />
       ) : props.pendingWorkflow && !props.lifecycleProjection?.recovery &&
@@ -354,13 +393,14 @@ function OutgoingMessage({ message, host }: {
   host: ChatInterfaceViewProps;
 }) {
   const { prompt, images, stream } = message;
+  const sender = reportSource(message.clientRequestId);
   return <>
-    <div className="ml-auto flex w-fit max-w-[92%] flex-col items-end gap-2 sm:max-w-[62%]">
+    {sender ? <AgentReport sender={sender} text={prompt} /> : <div className="ml-auto flex w-fit max-w-[92%] flex-col items-end gap-2 sm:max-w-[62%]">
       {images?.length ? <ChatImageGallery className="justify-end" images={images.map((image, index) => ({
         id: String(index), name: image.name, mediaType: image.mediaType, src: image.dataUrl,
       }))} /> : null}
       <MessageContent content={prompt} isUser />
-    </div>
+    </div>}
     {stream ? (
       <TurnWorkflowEntry props={host} entry={{ kind: "workflow", key: stream.turnId, turnId: stream.turnId, projection: stream }} />
     ) : host.pendingWorkflow && !host.lifecycleProjection?.recovery ? <PendingWorkflowSurface /> : null}
@@ -395,7 +435,9 @@ function TurnWorkflowEntry({
   entry,
   props,
   turnDisclosure,
+  formatSetup,
 }: {
+  formatSetup?: (content: string) => string;
   turnDisclosure?: TurnDisclosure;
   entry: Extract<ChatInterfaceEntry, { kind: "workflow" }>;
   props: ChatInterfaceViewProps;
@@ -406,6 +448,9 @@ function TurnWorkflowEntry({
     : null;
   const isCurrentTurn = props.lifecycleProjection?.turnId === turnId;
   const terminal = entry.projection.terminal;
+  const subagents = entry.projection.nativeSubagentSpawnWorkerId
+    ? props.renderSubagents?.(entry.projection, entry.showSubagents !== false)
+    : null;
   // Web can already expose the current interruption next to its resume control.
   const snapshotNotice = isCurrentTurn && props.composerShowsResumeNotice && terminal?.state === "interrupted"
     ? null : workspaceSnapshotNotice(entry.projection);
@@ -469,6 +514,7 @@ function TurnWorkflowEntry({
         live={(isCurrentTurn || props.outgoingMessage?.stream === entry.projection) &&
           !props.lifecycleProjection?.recovery && props.continuation?.status !== "stopped"}
         activityStart={entry.activityStart}
+        showSubagents={entry.showSubagents}
         turnDisclosure={turnDisclosure}
         imageActivity={entry.processedAttachmentInput && (
           <WorkflowImageRow
@@ -478,6 +524,7 @@ function TurnWorkflowEntry({
         )}
         projection={entry.projection}
         onArtifactOpen={props.onArtifactOpen}
+        subagents={subagents}
       />
       {terminal?.state !== "completed" &&
       entry.projection.assistantText.trim() ? (
@@ -510,6 +557,8 @@ function TurnWorkflowEntry({
           <TerminalMessage
             {...props}
             terminalViewModel={terminalViewModel}
+            formatSetup={formatSetup}
+            savedAnswer={entry.assistantMessage}
             includeCurrentTurnReview={isCurrentTurn}
             projection={entry.projection}
             hookAudits={entry.projection.hookAudits}
@@ -559,6 +608,8 @@ function resolveMessageChangedFilesSummary(
 function TerminalMessage(
   props: ChatInterfaceViewProps & {
     terminalViewModel: LifecycleTerminalViewModel;
+    formatSetup?: (content: string) => string;
+    savedAnswer?: ChatMessageProps["message"];
     includeCurrentTurnReview: boolean;
     projection: LifecycleProjection;
     hookAudits: LifecycleProjection["hookAudits"];
@@ -567,9 +618,13 @@ function TerminalMessage(
 ) {
   const terminal = props.terminalViewModel;
   const completedTurnReview = useCompletedTurnReview(props.projection, null);
+  const saved = props.savedAnswer;
+  const invocations = saved?.toolInvocations?.length && saved.content.trim() === terminal.content.trim() &&
+    isRepresentedByWorkflow(saved, props.projection)
+    ? saved.toolInvocations : undefined;
   const message = useMemo(
-    () => ({ id: terminal.id, role: "assistant" as const, content: terminal.content }),
-    [terminal.id, terminal.content],
+    () => ({ id: terminal.id, role: "assistant" as const, content: terminal.content, toolInvocations: invocations }),
+    [terminal.id, terminal.content, invocations],
   );
 
   const openCanonicalTurnReview = () => {
@@ -594,6 +649,7 @@ function TerminalMessage(
         {terminal.state !== "interrupted" && !redundant ? (
           <ConversationTerminalMarker interrupted={false} content={terminal.content} />
         ) : null}
+        <StartedChats projection={props.projection} />
         {!props.projection.assistantText.trim() && props.hookAudits.length > 0 ? (
           <div className="flex"><HookAuditAction audits={props.hookAudits} /></div>
         ) : null}
@@ -610,7 +666,9 @@ function TerminalMessage(
 
   return (
     <ChatMessage
-      message={message}
+      message={props.formatSetup ? { ...message, content: props.formatSetup(message.content) } : message}
+      chatLinks={<StartedChats projection={props.projection} />}
+      loadArtifactContent={props.loadArtifactContent}
       onArtifactOpen={props.onArtifactOpen}
       changedFilesSummary={
         props.projection.workspaceSnapshotState === "unavailable"
@@ -698,7 +756,7 @@ export function HeroComposer({
         {cloudSetup ? <div className="mb-6 text-center">
           <Cloud className="mx-auto mb-4 rounded-2xl bg-sky-500/15 p-3 text-sky-400" size={64} strokeWidth={1.4} />
           <h1 className="text-2xl font-medium tracking-tight">Cloud environment setup</h1>
-          <p className="mx-auto mt-2 max-w-md text-sm text-zinc-400">The agent checks the selected repositories and available resources, then drafts an install script and startup instructions for your review.</p>
+          <p className="mx-auto mt-2 max-w-md text-sm text-zinc-400">The agent checks each repository and chooses how to install its dependencies. Automatic setup publishes privately after a fresh sandbox passes verification.</p>
         </div> : <h1 className="lc-composer-hero-heading text-center">
           What should we build{projectName ? " in " : "?"}
           {renderProjectTrigger && projectTrigger ? renderProjectTrigger(projectTrigger) : projectTrigger}

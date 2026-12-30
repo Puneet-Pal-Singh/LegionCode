@@ -22,6 +22,8 @@
  * LCFM/2 is private T only: FD7 is the held common Git directory and FD8
  * its original fence. Both fences remain open until this process exits.
  * OPEN: "LCFM", byte 1, byte 'R' (read), 'M' (mutate), or 'D' (directory), u32be path length, path.
+ * B reads up to 32 sources with the same I response as R. After each
+ * response, send the next path length and path, or zero to finish.
  * W suffix: u32be line offset, line limit and byte column on the first line.
  * W response: 'W', byte exists, u32be total lines, byte partial line, u32be length, bytes.
  * INSPECTED: 'I', byte exists, u32be source length, source bytes. R then exits.
@@ -371,7 +373,7 @@ static int run(void) {
   unsigned char header[6]; uint32_t path_length; char name[MAX_PATH_BYTES + 1];
   if (read_exact(0, header, 6) || memcmp(header, "LCFM", 4) ||
       (header[4] != 1 && (header[4] != 2 || header[5] != 'T')) ||
-      (header[5] != 'R' && header[5] != 'W' && header[5] != 'M' && header[5] != 'D' && header[5] != 'T' && header[5] != 'I' && header[5] != 'G' && header[5] != 'K') ||
+      (header[5] != 'B' && header[5] != 'R' && header[5] != 'W' && header[5] != 'M' && header[5] != 'D' && header[5] != 'T' && header[5] != 'I' && header[5] != 'G' && header[5] != 'K') ||
       read_u32(&path_length) || !path_length || path_length > MAX_PATH_BYTES ||
       read_exact(0, requested_path, path_length)) return stopped ? cancelled() : fail(1, "Invalid native filesystem protocol");
   if (memchr(requested_path, 0, path_length)) return fail(1, "NUL is not allowed in a workspace path");
@@ -387,6 +389,8 @@ static int run(void) {
     return run_private_transaction(requested_path, with_common_fence ? COMMON_GIT_DIRECTORY_FD : -1);
   }
   if (header[5] == 'D') return list_directory();
+  uint32_t batch = 0;
+next_source:
   parent_fd = open_parent(requested_path, name);
   if (parent_fd < 0) return fail(5, "Workspace parent must exist without symlinks or protected components");
   unsigned char *original = NULL; uint32_t original_length = 0; struct stat original_stat; int existed = 0;
@@ -407,9 +411,23 @@ static int run(void) {
     free(original);
     return result;
   }
+  if (header[5] == 'B' && existed && (original_stat.st_nlink != 1 || original_length > 512U * 1024U)) {
+    free(original); original = NULL; original_length = 0; existed = 0;
+  }
   unsigned char inspected[2] = {'I', (unsigned char)existed};
   if (write_exact(1, inspected, 2) || write_u32(original_length) || write_exact(1, original, original_length)) { free(original); return 1; }
   if (header[5] == 'R') { free(original); return 0; }
+  if (header[5] == 'B') {
+    free(original);
+    int closed = close(parent_fd);
+    parent_fd = -1;
+    if (closed || read_u32(&path_length)) return stopped ? cancelled() : fail(1, "Incomplete source batch");
+    if (!path_length) return 0;
+    if (++batch >= 32 || path_length > MAX_PATH_BYTES || read_exact(0, requested_path, path_length) ||
+        memchr(requested_path, 0, path_length)) return fail(1, "Invalid source batch");
+    requested_path[path_length] = 0;
+    goto next_source;
+  }
   unsigned char command;
   if (read_exact(0, &command, 1) || command != 'S' || read_u32(&staged_length) || staged_length > MAX_CONTENT) {
     free(original); return stopped ? cancelled() : fail(1, "Invalid staged file frame");

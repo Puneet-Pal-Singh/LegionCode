@@ -338,6 +338,17 @@ export function useDesktopProviderSettings(
         const discovered = await loadModels(providerId);
         assertCredentialCurrent();
         assertCurrent(scope);
+        // Reconnecting a key must not replace a saved route with the first
+        // discovery result, even if the saved model is temporarily unavailable.
+        const savedSelection = await client.getProviderSelection();
+        assertCredentialCurrent();
+        assertCurrent(scope);
+        if (savedSelection) {
+          setSelection(savedSelection);
+          setError(null);
+          setModelError(null);
+          return;
+        }
         const first = discovered.find(
           (model) => model.availability === undefined || model.availability === "available",
         );

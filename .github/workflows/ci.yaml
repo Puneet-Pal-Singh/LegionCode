@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, dev, develop]
+    branches: [main, dev, dev1, develop]
   pull_request:
-    branches: [main, dev, develop, "codex/**"]
+    branches: [main, dev, dev1, develop, "codex/**"]
     types: [opened, synchronize, reopened, edited]
 
 permissions:

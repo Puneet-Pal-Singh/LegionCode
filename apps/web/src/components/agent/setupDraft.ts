@@ -3,7 +3,7 @@ import type { EnvironmentProject, SetupLaunch } from "@legioncode/client-ui";
 import type { ProductMode } from "@repo/shared-types";
 import type { ChatImageAttachment } from "@legioncode/client-ui";
 
-export const SetupLauncher = createContext<EnvironmentProject["openSetup"]>(undefined);
+export const SetupLauncher = createContext<Pick<EnvironmentProject, "scopeKey" | "openSetup"> | undefined>(undefined);
 
 /** An unsent UI draft transferred only after an explicit project choice. */
 export interface AgentSetupDraft {

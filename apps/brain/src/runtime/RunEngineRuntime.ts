@@ -169,6 +169,12 @@ export class RunEngineRuntime extends DurableObject {
       return requestHandler.handleInterruptRequest(request);
     }
 
+    if (url.pathname === "/interrupt-subagent" && request.method === "POST") {
+      return requestHandler.handleSubagentRequest(request, "interrupt-subagent");
+    }
+    if (url.pathname === "/message-subagent" && request.method === "POST") {
+      return requestHandler.handleSubagentRequest(request, "message-subagent");
+    }
     if (url.pathname === "/permissions" && request.method === "POST") {
       return requestHandler.handleTurnPermissionsRequest(request);
     }

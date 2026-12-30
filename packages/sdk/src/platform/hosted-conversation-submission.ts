@@ -42,6 +42,31 @@ export interface HostedConversationSubmissionBindings {
 }
 
 /**
+ * Some hosts cannot abort an in-flight IPC call. Stop must still release the
+ * local wait. The caller reconciles any already dispatched request separately,
+ * and a late result cannot advance an abandoned preparation into dispatch.
+ */
+export async function awaitSubmissionStep<T>(
+  attempt: SubmissionAttempt,
+  start: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const { signal } = controller;
+  attempt.transportAbortController = controller;
+  let rejectWait: (reason: unknown) => void;
+  const stopped = new Promise<never>((_, reject) => { rejectWait = reject; });
+  const cancel = () => rejectWait(signal.reason);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    if (attempt.stopRequested) throw new Error("Submission stopped before sending.");
+    return await Promise.race([start(signal), stopped]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    if (attempt.transportAbortController === controller) attempt.transportAbortController = null;
+  }
+}
+
+/**
  * Dispatch through the existing hosted transport and submission registry. The
  * surrounding submitConversationMessage owner still decides admission from the
  * matching ACK or canonical replay, including after ambiguous HTTP delivery.
@@ -50,15 +75,13 @@ export async function dispatchHostedConversationSubmission(
   input: HostedConversationSubmissionBindings,
 ): Promise<HostedChatSubmissionResult> {
   const { attempt } = input;
-  const controller = new AbortController();
-  attempt.transportAbortController = controller;
-  try {
+  return awaitSubmissionStep(attempt, async (signal) => {
     if (input.request.reviewAfterBuild && !attempt.wireBody)
       throw new Error("Only a confirmed review can schedule a new reviewed build.");
     const preparation = prepareReviewedSubmission(attempt, input.request);
     const scheduled = preparation && await preparation;
     if (preparation) {
-      controller.signal.throwIfAborted();
+      signal.throwIfAborted();
       if (!attempt.active || attempt.stopRequested) throw new Error("Reviewed submission cancelled.");
     }
     // Only a newly journaled review can reserve review scheduling. A retry
@@ -67,8 +90,11 @@ export async function dispatchHostedConversationSubmission(
       input.request.expectedCredentialId && !input.request.handoffContext && !input.request.harnessSelection?.selection
       ? { ...input.request, reviewAfterBuild: true as const } : input.request;
     return await input.client.submitHostedChat(request, {
-      signal: controller.signal,
+      signal,
       beforeSendHostedChatEnvelope: (serializedEnvelope) => {
+        if (attempt.stopRequested || signal.aborted) {
+          throw new Error("Submission stopped before sending.");
+        }
         // Never retain a stripped or mismatched approval as the next retry.
         assertReservedSubmissionEnvelope(attempt, attempt.wireBody ?? serializedEnvelope, request);
         const frozenEnvelope = freezeSubmissionWireBody(attempt, serializedEnvelope);
@@ -76,15 +102,12 @@ export async function dispatchHostedConversationSubmission(
         return frozenEnvelope;
       },
       onChatSubmissionResponse: (response) => {
+        if (!attempt.active) return;
         observeSubmissionAcknowledgement(attempt, response);
         input.onAcknowledgement?.(response);
       },
     });
-  } finally {
-    if (attempt.transportAbortController === controller) {
-      attempt.transportAbortController = null;
-    }
-  }
+  });
 }
 
 function assertReservedSubmissionEnvelope(

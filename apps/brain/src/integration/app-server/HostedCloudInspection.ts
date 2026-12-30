@@ -42,6 +42,7 @@ export function composeCloudInspection(request: Request, env: Env, owner: string
       const metadata = pinned?.customMetadata;
       const name = metadata?.name ? decodeURIComponent(metadata.name) : setup?.draft.name ?? publication?.published?.name;
       return { kind: "describe", name, setupEnvironmentId: setup?.id,
+        ...(operation.details && runId && metadata?.authority === "signed" && { changesOnly: true }),
         ...(operation.details && snapshot && {
           environmentId: metadata?.environmentId ?? publication?.id,
           snapshotId: snapshot.id, ports: snapshot.access?.ports,
@@ -62,8 +63,8 @@ export function composeCloudInspection(request: Request, env: Env, owner: string
     if (runId) {
       // The original attached checkout is the only valid target for an existing run.
       const execution = await resolveOwnedCheckoutExecution(request, env, owner, { sessionId, runId });
-      if (execution.nativeGitIdentity || execution.session.lease.executionDomainDigest)
-        throw new AppServerOperationError(409, "conflict", "Live inspection is unavailable for this execution policy.");
+      if ((execution.nativeGitIdentity || execution.session.lease.executionDomainDigest) && operation.kind !== "changes")
+        throw new AppServerOperationError(409, "conflict", "This isolated checkout only supports Changes. Desktop, SSH and port access are unavailable.");
       const { lease, token } = execution.session;
       if (operation.kind === "ssh") {
         if (!env.CLOUD_SSH_GATEWAY || execution.session.expiresAt <= Date.now())

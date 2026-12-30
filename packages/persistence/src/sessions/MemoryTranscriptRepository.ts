@@ -56,6 +56,9 @@ export class MemoryTranscriptRepository implements TranscriptRepository {
         (priorTask && priorTask.userId !== input.userId)) {
       throw new SessionWriterConflictError();
     }
+    if (input.dispatch && (existing && JSON.stringify(existing.dispatch) !== JSON.stringify(input.dispatch) ||
+      [...this.sessions.values()].some(item => item.userId === input.userId && item.id !== input.sessionId &&
+        item.dispatch?.requestId === input.dispatch?.requestId))) throw new Error("Cloud dispatch conflict.");
     const writer = input.writer === undefined ? existing?.writer : validateWriter(input);
     if (writer && input.writer !== undefined) {
       const parent = this.readUserSession(input.userId, writer.parentSessionId);
@@ -91,6 +94,7 @@ export class MemoryTranscriptRepository implements TranscriptRepository {
       existing?.titleSource ?? input.titleSource ?? "preview";
     const session = {
       ...(writer ? { writer } : {}),
+      dispatch: existing?.dispatch ?? input.dispatch,
       id: input.sessionId,
       userId: input.userId,
       workspaceId: readNullableInput(

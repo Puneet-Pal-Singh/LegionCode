@@ -1,3 +1,5 @@
+import { deviceChatExecutor, type DeviceChatRunner } from "./device-chat.js";
+import { deviceReportResponse } from "./device-reports.js";
 import { contextAdmissions } from "./local-context-history.js";
 import type { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
 import { LocalHarnessControlPlaneError } from "@repo/event-store";
@@ -9,7 +11,7 @@ import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.j
 import type { InputCommand } from "./thread-inputs/ports.js";
 import { resolveImageInputSupport, type BYOKDiscoveredProviderModel, type RuntimeCredentialReference } from "@repo/shared-types";
 import {
-  TurnAdmissionSchema,
+  TurnAdmissionSchema, isDeviceChat, usesHarnessBinding, childChatRequest, ProviderIdSchema,
   parseLocalQueuedInputConfiguration,
   ModelIdSchema,
   ContentDigestSchema,
@@ -68,6 +70,7 @@ import {
 export type LocalTurnExecutor = {
   turnPermissions?(change: TurnPermissionsParams["change"]): Promise<TurnPermissionsResult | null>;
   execute(admission: TurnAdmission): Promise<unknown>;
+  child?(turnId: TurnId): Pick<LocalTurnExecutor, "interrupt" | "resolveApproval" | "acceptThreadInputAttempt" | "supportsImageInput"> | undefined;
   /** Frozen admitted model capability; never rediscovered during Steer. */
   readonly supportsImageInput?: boolean;
   /** True only after physical quiescence and canonical terminal/capture settlement. */
@@ -93,6 +96,7 @@ export type LocalTurnServiceOptions = {
   queuedInputs?: Pick<LocalPersistence["threadInputs"], "reserveQueuedStart" | "listAcceptedForTurn" | "admitSideChat">;
   onResourcesReleased?(admission: TurnAdmission): Promise<void>;
   runtime?: {
+    readonly runDeviceChat?: DeviceChatRunner;
     readonly configurationOptions: LocalTurnConfigurationOptions;
     readonly folderPlanAvailable?: true;
     /** Private metadata captured once and persisted by the sole admission owner. */
@@ -142,7 +146,7 @@ export class LocalTurnService {
       lifecycleEvents: options.persistence.lifecycleEvents,
       threads: options.threads,
       resolveApproval: (turnId, approvalId, resolution) =>
-        this.requireExecutor(turnId).resolveApproval(
+        this.requireControl(turnId).resolveApproval(
           turnId,
           approvalId,
           resolution,
@@ -153,7 +157,7 @@ export class LocalTurnService {
       lifecycleEvents: options.persistence.lifecycleEvents,
       executor: {
         interrupt: (turnId, reason) =>
-          this.requireExecutor(turnId).interrupt(turnId, reason),
+          this.requireControl(turnId).interrupt(turnId, reason),
       },
     });
     this.resources = new LocalTurnResources({
@@ -263,7 +267,10 @@ export class LocalTurnService {
     if (admission.run.userId !== input.scope.userId || admission.run.workspaceId !== input.scope.workspaceId ||
         admission.run.threadId !== input.scope.threadId || admission.runAttemptId !== input.item.targetRunAttemptId)
       throw new AppServerOperationError(409, "conflict", "Steer target has changed");
-    const executor = this.requireExecutor(admission.turn.id);
+    // The durable inbox has already admitted this exact turn and attempt.
+    // A supervised child is owned by the parent resource lease.
+    const executor = this.resources.getExecutor(admission.turn.id) ?? this.resources.getChildExecutor(admission.turn.id);
+    if (!executor) throw new LocalInterruptionAttemptNotActiveError();
     if (input.item.mediaRefs.length && executor.supportsImageInput !== true)
       throw new AppServerOperationError(409, "conflict", "The admitted model does not support image input", "local_image_model_unsupported", false);
     if (!executor.acceptThreadInputAttempt) throw new AppServerOperationError(503, "server_unavailable", "The Native runtime does not accept input");
@@ -302,7 +309,7 @@ export class LocalTurnService {
         "The local thread is not active in this workspace",
       );
     }
-    if (params.harnessSelection?.selection) {
+    if (usesHarnessBinding(params.harnessSelection?.selection)) {
       if (queued || !this.options.harnessTurns) throw localHarnessExecutionUnavailable();
       // The harness service owns the same selection lock through publication.
       return this.options.harnessTurns.startTurn(params);
@@ -317,6 +324,11 @@ export class LocalTurnService {
         return this.startPreparedTurn(params, preparation, queued);
       }
       const intent = params.harnessSelection;
+      if (intent && isDeviceChat(intent.selection)) {
+        if (queued || saved.selection || intent.environmentId !== saved.environmentId ||
+            intent.selectionRevision !== saved.revision) throw localHarnessSelectionChanged();
+        return this.startDeviceChat(params, preparation, thread, published);
+      }
       if (intent && (intent.environmentId !== saved.environmentId ||
           intent.selectionRevision !== saved.revision || !isDeepStrictEqual(intent.selection, saved.selection))) {
         throw localHarnessSelectionChanged();
@@ -326,6 +338,47 @@ export class LocalTurnService {
     });
     if (params.harnessSelection) throw localHarnessExecutionUnavailable();
     return this.startNativePreparedTurn(params, preparation, thread, () => {}, queued);
+  }
+
+  private async startDeviceChat(params: LocalTurnStartParams, preparation: LocalTurnPreparation,
+    thread: Thread, published: () => void): Promise<TurnAdmission> {
+    const runtime = this.options.runtime;
+    const route = params.harnessSelection?.selection;
+    const report = params.clientRequestId.startsWith("agent-report-");
+    const assignment = !report && childChatRequest(params.prompt);
+    if (!runtime?.runDeviceChat || !isDeviceChat(route) ||
+        params.expectedSelection?.providerId !== route.harness || params.expectedSelection.modelId !== route.modelId ||
+        params.mode !== "plan" || params.productMode !== "ask_always" || params.contextAction || params.images?.length ||
+        params.reviewTargets || params.queuedSource || params.personalSkills || params.mcpTools || params.reasoningEffort ||
+        (!report && (thread.parentThreadId ? assignment : !assignment))) throw localHarnessExecutionUnavailable();
+
+    const binding = await this.options.workspaces.bindForExecution(params.workspaceId);
+    preparation.binding = binding;
+    try {
+      const response = report ? await deviceReportResponse(this.options, thread, params) : undefined;
+      const base = await runtime.createAdmission({
+        workspace: binding.workspace, thread, clientRequestId: params.clientRequestId, prompt: params.prompt,
+        configuration: { mode: "plan", productMode: "ask_always" },
+        providerId: ProviderIdSchema.parse(route.harness), modelId: route.modelId,
+      });
+      const candidate = TurnAdmissionSchema.parse({
+        ...base, run: { ...base.run, harnessSelection: params.harnessSelection },
+      });
+      const executor = deviceChatExecutor(candidate, binding, this.options.persistence.lifecycleEvents,
+        runtime.runDeviceChat, route, params.prompt, !!assignment, response);
+      binding.assertCurrent();
+      this.resources.assertAcceptingAdmission();
+      const { admission, newlyAdmitted } = await this.options.persistence.turnAdmissions.admit(candidate).catch(async error => {
+        const saved = await this.options.persistence.turnAdmissions.findByRequest(thread.id, params.clientRequestId);
+        if (!saved || !isDeepStrictEqual(saved, candidate)) throw error;
+        return { admission: saved, newlyAdmitted: true };
+      });
+      published();
+      if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
+      return await this.confirmAdmission(validateSavedAdmission(admission, params, thread));
+    } finally {
+      await this.resources.closePreparation(preparation);
+    }
   }
 
   private async startNativePreparedTurn(params: LocalTurnStartParams, preparation: LocalTurnPreparation,
@@ -343,6 +396,7 @@ export class LocalTurnService {
       mode: params.mode,
       productMode: params.productMode,
       ...(params.contextAction ? { contextAction: params.contextAction } : {}),
+      ...(params.personalSkills ? { personalSkills: params.personalSkills } : {}),
       ...(params.mcpTools !== undefined ? { mcpTools: params.mcpTools } : {}),
       ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
     });
@@ -646,7 +700,7 @@ export class LocalTurnService {
 
   async interruptTurn(params: LocalTurnInterruptParams) {
     const admission = await this.getTurn(params.turnId);
-    if (admission.run.harnessSelection?.selection) {
+    if (usesHarnessBinding(admission.run.harnessSelection?.selection)) {
       if (!this.options.harnessTurns) throw localHarnessExecutionUnavailable();
       return this.options.harnessTurns.interruptTurn(params);
     }
@@ -664,7 +718,7 @@ export class LocalTurnService {
     params: SubmitLifecycleApprovalRequest,
   ): Promise<LifecycleEvent> {
     const admission = await this.getTurn(params.turnId);
-    if (admission.run.harnessSelection?.selection) {
+    if (usesHarnessBinding(admission.run.harnessSelection?.selection)) {
       if (!this.options.harnessTurns) throw localHarnessExecutionUnavailable();
       return this.options.harnessTurns.submitLifecycleApproval(params);
     }
@@ -680,7 +734,7 @@ export class LocalTurnService {
       { ...params, respondedBy: run.userId },
       { threadId: run.threadId, runAttemptId, producerId: run.workerId },
       this.options.persistence.lifecycleEvents,
-      () => run.harnessSelection?.selection
+      () => usesHarnessBinding(run.harnessSelection?.selection)
         ? this.options.harnessTurns?.questionOwner(params.turnId, runAttemptId)
         : this.resources.getExecutor(params.turnId)?.respondUserInput,
     );
@@ -697,6 +751,12 @@ export class LocalTurnService {
     if (!executor) throw new LocalInterruptionAttemptNotActiveError();
     return executor;
   }
+
+  private requireControl(turnId: TurnId): Pick<LocalTurnExecutor, "interrupt" | "resolveApproval"> {
+    const executor = this.resources.getExecutor(turnId) ?? this.resources.getChildExecutor(turnId);
+    if (!executor) throw new LocalInterruptionAttemptNotActiveError();
+    return executor;
+  }
 }
 
 function validateSavedAdmission(
@@ -707,7 +767,7 @@ function validateSavedAdmission(
 ): TurnAdmission {
   const configuration = LocalTurnConfigurationSchema.parse({
     mode: params.mode, productMode: params.productMode, reasoningEffort: params.reasoningEffort,
-    mcpTools: params.mcpTools, contextAction: params.contextAction,
+    personalSkills: params.personalSkills, mcpTools: params.mcpTools, contextAction: params.contextAction,
   });
   const saved = admission.userMessage.type === "user_message"
     ? admission.userMessage.content.configuration
@@ -721,6 +781,7 @@ function validateSavedAdmission(
     !isDeepStrictEqual(admission.userMessage.content.reviewTargets, params.reviewTargets) ||
     admission.userMessage.content.imageFingerprint !== imageFingerprint ||
     savedConfiguration?.contextAction !== configuration.contextAction ||
+    !isDeepStrictEqual(savedConfiguration?.personalSkills, configuration.personalSkills) ||
     !isDeepStrictEqual(savedConfiguration?.mcpTools, configuration.mcpTools) ||
     (params.harnessSelection !== undefined &&
       !isDeepStrictEqual(admission.run.harnessSelection, params.harnessSelection)) ||

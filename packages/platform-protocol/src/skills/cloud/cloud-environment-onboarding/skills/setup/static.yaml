@@ -1,0 +1,6 @@
+kind: install
+match: a dependency-free checkout with no dependency manifest
+start: Use the repository instructions for serving static files.
+script: |-
+  test ! -e package.json && test ! -e pyproject.toml && test ! -e requirements.txt && test ! -e go.mod && test ! -e Cargo.toml || exit 1
+  test -n "$(ls -A)"

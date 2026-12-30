@@ -13,6 +13,7 @@ export interface DesktopSidebarProps extends Pick<ThreadSidebarProps,
   "onOpenSettings" | "onRemoveWorkspace" | "canManageWorkspace" |
   "threadMutationUnavailableReason" | "onActivityReview"
 > {
+  onOpenWorktrees: (id: string, grant: string) => void;
   onOpenDeviceAgent: (request: DeviceAgentRequest) => void;
   workspace: LocalWorkspaceGrant | null;
   projects?: readonly LocalWorkspaceProject[];
@@ -36,10 +37,9 @@ export function DesktopSidebar({
   ...actions
 }: DesktopSidebarProps): React.JSX.Element {
   const { setLocal, location } = useProjectNavigation();
-  const [seen, setSeen] = useState(loadSeenFailures);
-  const activity = location === "local" && loadState === "ready"
-    ? threads.find(thread => thread.id === selectedThreadId)?.activity : undefined;
-  const failure = activity && "outcome" in activity && activity.outcome === "failed" ? activity.turnId : null;
+  const [seen, setSeen] = useState(loadSeenTurns);
+  const notification = location === "local" && loadState === "ready" && !reconnecting
+    ? notificationTurn(threads.find(thread => thread.id === selectedThreadId)) : null;
   function markSeen(turn: string) {
     setSeen(previous => {
       const next = new Set([...previous, turn].slice(-1024));
@@ -49,15 +49,15 @@ export function DesktopSidebar({
     });
   }
   useLayoutEffect(() => {
-    if (!failure || seen.has(failure)) return;
+    if (!notification || seen.has(notification)) return;
     const acknowledge = () => {
       if (document.hidden) return;
-      markSeen(failure);
+      markSeen(notification);
     };
     acknowledge();
     document.addEventListener("visibilitychange", acknowledge);
     return () => document.removeEventListener("visibilitychange", acknowledge);
-  }, [failure, seen]);
+  }, [notification, seen]);
   const local = useMemo<LocalProjects>(() => {
     const repositories = new Map<string, string>();
     for (const project of projects) {
@@ -92,8 +92,8 @@ export function DesktopSidebar({
         pinnedAt: thread.pinnedAt,
         archivedAt: thread.archivedAt,
         displayStatus: threadPresentation?.get(thread.id)?.displayStatus ?? activityStatus(thread.activity),
-        isUnread: threadPresentation?.get(thread.id)?.isUnread ?? Boolean(thread.activity && "outcome" in thread.activity &&
-          thread.activity.outcome === "failed" && !seen.has(thread.activity.turnId)),
+        isUnread: threadPresentation?.get(thread.id)?.isUnread ?? Boolean(
+          thread.activity && notificationTurn(thread) && !seen.has(thread.activity.turnId)),
         activityContext: thread.activityContext,
         activityReview: thread.activityReview,
         activityRun: thread.activity && (
@@ -115,8 +115,8 @@ export function DesktopSidebar({
   return (
     <DesktopProjectSidebar location="local" {...actions}
       onMarkRead={id => {
-        const activity = threads.find(thread => thread.id === id)?.activity;
-        if (activity && "outcome" in activity && activity.outcome === "failed") markSeen(activity.turnId);
+        const turn = notificationTurn(threads.find(thread => thread.id === id));
+        if (turn) markSeen(turn);
       }}
       pullRequestUnavailableReason="Pull request status is unavailable."
     />
@@ -129,8 +129,14 @@ function activityStatus(activity: Thread["activity"]): ThreadSidebarThreadInput[
   return activity.blocking === "waiting_for_approval" ? "waiting_for_approval" : "running";
 }
 
+function notificationTurn(thread?: Thread) {
+  if (!thread?.activity || !("outcome" in thread.activity)) return null;
+  return thread.activity.outcome === "failed"
+    ? thread.activity.turnId : null;
+}
+
 const seenKey = "legioncode.desktop.seenFailureTurns";
-function loadSeenFailures(): Set<string> {
+function loadSeenTurns(): Set<string> {
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(seenKey) ?? "[]");
     if (Array.isArray(stored)) return new Set(stored.slice(-1024).filter(id => typeof id === "string"));

@@ -7,6 +7,8 @@ import {
   dispatchHostedConversationSubmission,
   submitConversationMessage,
   watchPendingSubmission,
+  hasSubmissionReceipt,
+  retireSubmissionIntent,
   interruptAndAwaitTerminal,
   sameConversationScope,
   type SubmissionAttempt,
@@ -34,6 +36,7 @@ import {
 import { logClientEvent, logClientWarning } from "../lib/client-logger.js";
 import { dispatchRunSummaryRefresh } from "../lib/run-summary-events.js";
 import { useProviderStore } from "./useProviderStore.js";
+import { useAuth } from "../contexts/AuthContext";
 import { SessionSubmissionContext } from "./chat/SessionSubmissionContext";
 import type { ChatDebugEvent } from "../types/chat-debug.js";
 import {
@@ -53,6 +56,7 @@ import { resolveReasoningEffortForRequest } from "../lib/model-reasoning-prefere
 import { loadSessionBranchPreference } from "../lib/session-branch-preference";
 import {
   beginReplyTiming,
+  useHostedSubmissionReceipt,
   buildChatAppendMessage,
   toRedactedImageMetadata,
   type ChatImageAttachment,
@@ -134,10 +138,13 @@ interface UseChatCoreResult {
   error: string | null;
   scopeRecoveryError: ConversationScopeHttpError | null;
   retryScopeRead: () => Promise<void>;
+  pendingReceiptId: string | null;
   clearNonCanonicalError: () => void;
   debugEvents: ChatDebugEvent[];
   reviseTurn: (turnId: string, content: string) => Promise<boolean>;
 }
+
+const STOPPED_UNCONFIRMED = "The stopped chat request may have been admitted. Retry only after checking the saved conversation.";
 
 /** Own the visible draft and bind submissions to the saved session and run. */
 export function useChatCore(
@@ -149,7 +156,12 @@ export function useChatCore(
   onRunIdChange?: (runId: string) => void,
   workspaceContext?: HostedSessionWorkspaceContext | null,
   turnSignal?: string,
+  verifiedMessages: readonly Message[] = [],
 ): UseChatCoreResult {
+  const { user } = useAuth();
+  const { slot: receiptSlot, notice: receiptNotice } = useHostedSubmissionReceipt(
+    user ? String(user.id) : null, sessionId, verifiedMessages,
+  );
   const isWorkspaceExecutionAllowed = Boolean(
     workspaceContext?.sessionId === sessionId &&
     workspaceContext.workspaceStatus !== "archived",
@@ -189,6 +201,11 @@ export function useChatCore(
   const activeComposerSubmissionRef = useRef<string | null>(null);
   const latestComposerInputRef = useRef("");
   const composerInputVersionRef = useRef(0);
+  const clearedDraftVersionRef = useRef<number | null>(null);
+  const restoredDraftVersionRef = useRef<number | null>(null);
+  const [uncertainDelivery, setUncertainDelivery] = useState<{
+    scope: ConversationScope; id: string; message: string;
+  } | null>(null);
   const runId = externalRunId || internalRunId;
   const [conversationScope, setConversationScope] =
     useState<ConversationScope | null>(null);
@@ -300,7 +317,7 @@ export function useChatCore(
           );
           return;
         }
-        if (!manual && sameConversationScope(activeConversationScopeRef.current, scope)) return;
+        if (!manual && !originatingScopeError && sameConversationScope(activeConversationScopeRef.current, scope)) return;
         activeScopeKeyRef.current = conversationScopeKey(scope);
         activeConversationScopeRef.current = scope;
         setConversationScope(scope);
@@ -364,10 +381,15 @@ export function useChatCore(
     const resume = () => {
       if (!controller.signal.aborted) void refreshConversationScope(false, controller.signal);
     };
+    const onReconnect = () => {
+      if (!activeSubmissionAttemptRef.current?.active) resume();
+    };
+    window.addEventListener("online", onReconnect);
     const unsubscribe = watchPendingSubmission(sessionId, resume);
     if (!unsubscribe) resume();
     return () => {
       controller.abort();
+      window.removeEventListener("online", onReconnect);
       unsubscribe?.();
     };
   }, [externalRunId, refreshConversationScope, runScopeKey, sessionId, turnSignal]);
@@ -766,6 +788,7 @@ export function useChatCore(
           intentKey,
           intentFingerprint,
           lifecycleClient,
+          readAdmission: resumeConversationScope,
           resolveProviderConfig: async () => {
             // Retry the frozen SDK envelope without consulting a later account or model.
             const wire = submissionBinding.attempt?.wireBody;
@@ -808,6 +831,9 @@ export function useChatCore(
           onAttemptAcquired: (attempt) => {
             canDetach.current = mayDetach;
             submissionBinding.attempt = attempt;
+            receiptSlot.remember(attempt, attempt.scope);
+            restoredDraftVersionRef.current = null;
+            setUncertainDelivery(null);
             submittedMessage = ensureClientMessageId({
               ...message,
               id: attempt.clientMessageId,
@@ -928,6 +954,7 @@ export function useChatCore(
             });
             pushChatRequestDebugEvent(dispatchedMessage, requestBody, config);
             dispatchRunSummaryRefresh(runId);
+            receiptSlot.remember(attempt, scope);
             await submitResolvedMessage(dispatchedMessage, requestBody, attempt, canDispatch);
           },
           interruptAcceptedTurn: async (attempt, scope) => {
@@ -964,6 +991,7 @@ export function useChatCore(
                       : String(interruptError),
                 },
               );
+              throw interruptError;
             }
           },
           interruptUnconfirmedTurn: async (attempt, scope) => {
@@ -1008,6 +1036,7 @@ export function useChatCore(
         });
 
         const settledAttempt = submissionBinding.attempt;
+        receiptSlot.settle(settledAttempt, outcome);
         const ownsSettledAttempt =
           settledAttempt !== null &&
           activeSubmissionAttemptRef.current?.token === settledAttempt.token &&
@@ -1023,6 +1052,12 @@ export function useChatCore(
         ) {
           if (ownsSettledAttempt) {
             settlePresentedReservation(settledAttempt.scope);
+            if (settledAttempt.scope && (settledAttempt.dispatched || settledAttempt.hadPriorDispatch)) {
+              setUncertainDelivery({
+                scope: settledAttempt.scope, id: settledAttempt.clientMessageId,
+                message: outcome.status === "unconfirmed" ? outcome.message : STOPPED_UNCONFIRMED,
+              });
+            }
             if (outcome.status === "unconfirmed") setError(outcome.message);
           }
         }
@@ -1038,6 +1073,8 @@ export function useChatCore(
         }
         if (ownsSettlement && settledAttempt !== null && ownsInvocationScope()) {
           setIsSubmitting(false);
+          setIsStopping(false);
+          stopRequestedRef.current = false;
           logClientEvent("chat/submit", "settled", {
             runId,
             sessionId,
@@ -1052,6 +1089,7 @@ export function useChatCore(
       credentials,
       delegated,
       lead,
+      receiptSlot,
       canFinishSubmission,
       isWorkspaceExecutionAllowed,
       isMutationAllowed,
@@ -1086,6 +1124,20 @@ export function useChatCore(
     latestComposerInputRef.current = "";
     updateChatInput("", handleInputChange);
   }, [handleInputChange]);
+  useEffect(() => {
+    if (uncertainDelivery?.scope.sessionId === sessionId) void refreshConversationScope(false);
+  }, [uncertainDelivery, sessionId, refreshConversationScope]);
+  useEffect(() => {
+    if (!uncertainDelivery || uncertainDelivery.scope.sessionId !== sessionId ||
+        !hasSubmissionReceipt(verifiedMessages, uncertainDelivery.id, uncertainDelivery.scope)) return;
+    // Only the version restored by this failed send can be cleared. A newer
+    // edit, even one with identical text, remains a separate user intent.
+    if (composerInputVersionRef.current === restoredDraftVersionRef.current) clearChatInput();
+    receiptSlot.remove(uncertainDelivery.id);
+    retireSubmissionIntent(sessionId, uncertainDelivery.id);
+    setUncertainDelivery(null);
+    setError(current => current === uncertainDelivery.message ? null : current);
+  }, [verifiedMessages, sessionId, uncertainDelivery, clearChatInput, receiptSlot]);
   const commitConversationScope = useCallback((scope: ConversationScope) => {
     activeScopeKeyRef.current = conversationScopeKey(scope);
     activeConversationScopeRef.current = scope;
@@ -1152,8 +1204,9 @@ export function useChatCore(
       ) {
         return;
       }
-      if (latestComposerInputRef.current === "") {
+      if (composerInputVersionRef.current === clearedDraftVersionRef.current) {
         restoreChatInput(originalInput);
+        restoredDraftVersionRef.current = composerInputVersionRef.current;
       }
       // A successful bootstrap replaces the pre-admission scope key with the
       // canonical turn scope. If the subsequent transport request is rejected,
@@ -1229,16 +1282,14 @@ export function useChatCore(
         outcome.admission === "unconfirmed"
       ) {
         handleSubmitFailure(
-          new Error(
-            "The stopped chat request may have been admitted. Retry only after checking the saved conversation.",
-          ),
+          new Error(STOPPED_UNCONFIRMED),
           requestScopeKey,
           originalInput,
           composerToken,
           scopeGeneration,
         );
       } else {
-        if (latestComposerInputRef.current === "")
+        if (composerInputVersionRef.current === clearedDraftVersionRef.current)
           restoreChatInput(originalInput);
       }
       return false;
@@ -1287,6 +1338,8 @@ export function useChatCore(
       const composerToken = crypto.randomUUID();
       activeComposerSubmissionRef.current = composerToken;
       clearChatInput();
+      restoredDraftVersionRef.current = null;
+      clearedDraftVersionRef.current = composerInputVersionRef.current;
       return submitPreparedInput(
         buildChatAppendMessage(trimmedInput, imageAttachments),
         requestScopeKey,
@@ -1313,6 +1366,7 @@ export function useChatCore(
     ],
   );
 
+  const { retryContinuation } = activeTurnProjection;
   const stop = useCallback(() => {
     if (!isInterruptAllowed(activeConversationScopeRef.current)) {
       setError(CONVERSATION_RECOVERY_REASON);
@@ -1357,7 +1411,7 @@ export function useChatCore(
           await interruptAndAwaitTerminal(lifecycleClient, requestScope, () => {
             if (stopOwnsInvocation()) abortSubmissionTransport();
           });
-          if (stopOwnsInvocation()) activeTurnProjection.retryContinuation();
+          if (stopOwnsInvocation()) retryContinuation();
         } else {
           preAdmissionStopKeyRef.current = runScopeKey;
           if (stopOwnsInvocation()) abortSubmissionTransport();
@@ -1376,8 +1430,9 @@ export function useChatCore(
           });
         }
       } finally {
-        if (stopOwnsInvocation()) {
+        if (stopOwnsInvocation() && !submissionAttempt?.active) {
           setIsStopping(false);
+          stopRequestedRef.current = false;
         }
       }
     };
@@ -1385,7 +1440,7 @@ export function useChatCore(
     void cancelRun();
   }, [
     isInterruptAllowed,
-    activeTurnProjection.retryContinuation,
+    retryContinuation,
     isActiveRunInvocation,
     lifecycleClient,
     runId,
@@ -1426,7 +1481,8 @@ export function useChatCore(
     activeTurnProjection,
     resetRun,
     isModelConfigReady,
-    error,
+    pendingReceiptId: uncertainDelivery?.scope.sessionId === sessionId ? uncertainDelivery.id : null,
+    error: error ?? (!isSubmitting && !isStopping ? receiptNotice : null),
     scopeRecoveryError,
     retryScopeRead,
     clearNonCanonicalError,

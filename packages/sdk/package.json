@@ -6,6 +6,7 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
+    "./cloud-skills": "./src/platform/cloud-skills.ts",
     ".": "./src/index.ts",
     "./platform/client": "./src/platform/client.ts",
     "./platform/app-server-client": "./src/platform/app-server-client.ts",
