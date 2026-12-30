@@ -112,7 +112,7 @@ export function childChatRequest(prompt: string) {
   const lines = prompt.trim().split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
   const [intent, localLine, cloudLine, parent] = lines;
   if ((lines.length !== 3 && lines.length !== 4) || !intent || !localLine || !cloudLine ||
-      !/^(?:please )?(?:start|launch|spawn) (?:one|1) local (?:child )?(?:chat|agent) and (?:one|1) cloud (?:child )?(?:chat|agent)[.!]?$/iu.test(intent) ||
+      !/^(?:please )?(?:start|launch|spawn|create) (?:one|1) local (?:child )?(?:chat|thread|agent) and (?:one|1) cloud (?:child )?(?:chat|thread|agent)[.!]?$/iu.test(intent) ||
       (parent && !/^parent:\s+\S/iu.test(parent))) return;
   const assignment = /^local( \[explore\])?:\s+(.{1,4096})$/iu.exec(localLine);
   const local = assignment?.[2];
