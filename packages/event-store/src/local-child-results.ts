@@ -520,6 +520,33 @@ export class LocalChildResults {
     })());
   }
 
+  readNestedReply(input: RootInput, child: LocalTurnArtifactScope,
+    owner: LocalChildResultBinding["delegationId"], nested: LocalChildResultBinding["delegationId"], generation: string) {
+    return this.guard(() => this.database.transaction(() => {
+      const admitted = this.resolveGraphTranscript(input, child, owner);
+      const binding = this.readBinding(bindingKey(child.turnId));
+      if (!admitted || !binding?.worker || binding.bindingId !== admitted.bindingId ||
+          nested === binding.worker.id || generation !== nested + "_1") return null;
+      // A report is enqueued before completion is published. Never expose it
+      // on the strength of delivery state alone.
+      const row = this.database.prepare(`SELECT event_json FROM events WHERE family='lifecycle'
+        AND stream_type='turn' AND stream_id=? AND json_extract(event_json,'$.type')='delegation.observed'
+        AND json_extract(event_json,'$.payload.delegationId')=?
+        AND json_extract(event_json,'$.payload.childTurnId')=?
+        AND json_extract(event_json,'$.payload.status')='completed' LIMIT 1`)
+        .get(child.turnId, nested, generation) as { event_json: string } | undefined;
+      if (!row) return null;
+      const event = LifecycleEventSchema.parse(JSON.parse(row.event_json));
+      if (event.type !== "delegation.observed" || event.producer.kind !== "runtime_kernel" ||
+          event.producer.id !== admitted.workerId || event.threadId !== child.threadId ||
+          event.turnId !== child.turnId || event.runAttemptId !== child.runAttemptId ||
+          event.payload.provider !== "native" || event.payload.parentDelegationId !== binding.worker.id ||
+          event.payload.delegationId !== nested || event.payload.childTurnId !== generation ||
+          event.payload.status !== "completed") return null;
+      return this.inbox.readReport(binding, nested);
+    })());
+  }
+
   /** Bounded private custody view. Pre-projection roots require a separate recovery path. */
   async readGraph(
     value: RootInput,
