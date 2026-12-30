@@ -204,7 +204,7 @@ export class LocalHarnessComposition {
     if (binding.scope.harness === "codex") {
       if (!binding.codexExecutable) throw new Error("Selected Codex installation is unavailable");
       this.registerCodexInstance({ ...binding.scope, harness: "codex" }, binding.codexExecutable, binding.configureHost, {
-        ...binding.codexOptions, policy: { id: binding.permissionProfileId, revision: binding.policyRevision },
+        ...binding.codexOptions, reviews: binding.reviews, policy: { id: binding.permissionProfileId, revision: binding.policyRevision },
       });
     } else if (binding.scope.harness === "claude") {
       if (!binding.claudeOptions) throw new Error("Missing Claude Code launch authority");

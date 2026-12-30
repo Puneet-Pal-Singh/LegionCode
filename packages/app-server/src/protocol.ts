@@ -26,7 +26,7 @@ import {
   APP_SERVER_PROTOCOL_VERSION,
   ChatRequestBodySchema,
   ChatImageAttachmentRefSchema,
-  HarnessAdmissionSelectionSchema,
+  HarnessAdmissionSelectionSchema, HarnessNextSelectionSchema,
   LocalTurnConfigurationSchema,
   HostedChatSubmissionResultSchema,
   ConversationHistoryRequestSchema,
@@ -384,6 +384,7 @@ export const LocalTurnStartParamsSchema = z.object({
   mode: LocalTurnConfigurationSchema.shape.mode.optional(),
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
   harnessSelection: HarnessAdmissionSelectionSchema.optional(),
+  reviewTargets: z.array(HarnessNextSelectionSchema).min(1).max(2).optional(),
   reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
   contextAction: LocalTurnConfigurationSchema.shape.contextAction,
   mcpTools: LocalTurnConfigurationSchema.shape.mcpTools,
@@ -392,6 +393,12 @@ export const LocalTurnStartParamsSchema = z.object({
     modelId: ModelIdSchema,
   }).strict().optional(),
 }).strict().superRefine((value, context) => {
+  if (value.reviewTargets && (value.harnessSelection?.selection?.harness !== "codex" ||
+      value.reviewTargets.some(target => target.harness !== "opencode" && target.harness !== "claude") ||
+      new Set(value.reviewTargets.map(target => target.harness)).size !== value.reviewTargets.length)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["reviewTargets"],
+      message: "Choose one model per reviewer for a Codex turn." });
+  }
   if (value.mcpTools !== undefined && value.mode !== "build") {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["mcpTools"],
       message: "MCP tools are available only in local Build mode." });
