@@ -37,8 +37,11 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   // Only the leading destination determines access. A message to a named
   // worker may itself discuss creating a Cloud worker.
   const target = text.slice(command?.[0].length ?? 0).trimStart();
+  const destination = intent === "send"
+    ? /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(.+)/iu.exec(target)?.[1] : undefined;
   if (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|[12])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
-      (intent === "send" && /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(?:the\s+|(?:a|one|two|[12])\s+)?(?:new\s+)?cloud\b/iu.test(target)))
+      (destination && /^(?:the\s+|(?:a|one|two|[12])\s+)?(?:new\s+)?cloud\b/iu.test(destination) &&
+        !/^(?:the\s+)?cloud (?:worker|agent) [12]\b/iu.test(destination)))
     return { tools, text };
   if (!intent || /^Work only in this Cloud checkout\./mu.test(text) ||
       !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return { tools, text };
