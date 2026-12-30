@@ -254,7 +254,8 @@ async function runInspection(workers: HostedNestedWorkers,
       await acknowledge();
       signal.throwIfAborted();
       const reply = first.toolName === "send_message" ? await workers.reply(first.args, child.delegationId,
-        messageTarget => observe({ ...child, messageTarget })) : undefined;
+        messageTarget => observe({ ...child, messageTarget }),
+        { childTurnId: child.childTurnId ?? child.delegationId, callId: id }) : undefined;
       const result = reply ?? await controls.contact.handle(
         first.toolName, first.args, child.childTurnId ?? child.delegationId, id,
       );
