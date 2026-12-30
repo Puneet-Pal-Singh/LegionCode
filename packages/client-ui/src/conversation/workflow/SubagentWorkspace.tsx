@@ -2,12 +2,13 @@ import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRe
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
 import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
-import type { ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
+import type { AppServerClient, ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
 
 export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
+    "attemptEnded" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
     firstObservedAt?: string;
     lastObservedAt?: string;
@@ -25,10 +26,18 @@ export interface Subagent {
   stopping?: boolean;
 }
 
+type Reader = Pick<AppServerClient, "readWorkerReplies">;
+const ReplyReader = createContext<Reader | undefined>(undefined);
+export const useWorkerReplyReader = () => useContext(ReplyReader);
+const ReplyReaders = createContext<((reader: Reader) => () => void) | null>(null);
 const ChildCommands = createContext<((owner: ChildOwner) => () => void) | null>(null);
 
-export function useCloudChildOwner(client: ChildOwner["client"], scope?: ConversationScope | null) {
+export function useCloudChildOwner(client: ChildOwner["client"] & Reader, scope?: ConversationScope | null) {
   const register = useContext(ChildCommands);
+  const registerReader = useContext(ReplyReaders);
+  // Hosted controls pass null after settlement. Local controls omit cloudScope.
+  const hosted = scope !== undefined;
+  useLayoutEffect(() => hosted ? registerReader?.(client) : undefined, [hosted, registerReader, client]);
   const { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } = scope ?? {};
   useLayoutEffect(() => {
     if (workspaceId && sessionId && threadId && turnId && runId && runAttemptId) {
@@ -97,6 +106,11 @@ export function SubagentWorkspace({ scope, show, children }: {
   show: () => void;
   children: ReactNode;
 }) {
+  const [reader, setReader] = useState<Reader>();
+  const registerReader = useCallback((next: Reader) => {
+    setReader(next);
+    return () => setReader(last => last === next ? undefined : last);
+  }, []);
   const [owner, setOwner] = useState<ChildOwner>();
   const registerOwner = useCallback((next: ChildOwner) => {
     setOwner(next);
@@ -138,17 +152,21 @@ export function SubagentWorkspace({ scope, show, children }: {
   return (
     <Registrations.Provider value={register}>
       <ChildCommands.Provider value={registerOwner}>
-        <Commands.Provider value={commands}>
-          <TabRequest.Provider value={selection.request}>
-            <OpenWorker.Provider value={open}>
-              <Workspace.Provider value={value}>
-                <StartedChatDirectory scope={scope}>
-                  <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
-                </StartedChatDirectory>
-              </Workspace.Provider>
-            </OpenWorker.Provider>
-          </TabRequest.Provider>
-        </Commands.Provider>
+        <ReplyReaders.Provider value={registerReader}>
+          <ReplyReader.Provider value={reader}>
+            <Commands.Provider value={commands}>
+              <TabRequest.Provider value={selection.request}>
+                <OpenWorker.Provider value={open}>
+                  <Workspace.Provider value={value}>
+                    <StartedChatDirectory scope={scope}>
+                      <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+                    </StartedChatDirectory>
+                  </Workspace.Provider>
+                </OpenWorker.Provider>
+              </TabRequest.Provider>
+            </Commands.Provider>
+          </ReplyReader.Provider>
+        </ReplyReaders.Provider>
       </ChildCommands.Provider>
     </Registrations.Provider>
   );
