@@ -18,10 +18,10 @@ import { localAgentDrivers as createAgentDrivers } from "./LocalAgentDrivers.js"
 import type { LocalAgentInput } from "./LocalAgentKey.js";
 import { localClaude } from "./LocalAgentClaude.js";
 import { localCodex } from "./LocalAgentCodex.js";
-import { publicZenConnection, publicZenGeneration, publicZenProvider } from "./LocalAgentZen.js";
+import { publicZenConnection, publicZenGeneration, publicZenModels, publicZenProvider } from "./LocalAgentZen.js";
 import { localOpenCode } from "./LocalAgentOpenCode.js";
 import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-claude/settings";
-import { resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
+import { PatchReviewError, resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
 import { CodexDriver, codexRuntime, runCodexReview, runCodexSynthesis } from "@repo/harness-codex/server";
 import { ClaudeDriver, runClaudeReview, type ClaudeDriverOptions } from "@repo/harness-claude/server";
 import { OpenCodeV2Driver, runOpenCodeReview, openCodeReviewPermissions } from "@repo/harness-opencode/server";
@@ -41,7 +41,7 @@ import { settleLocalHarnessAttachment } from "./LocalHarnessSettlement.js";
 import type { LocalThreadService } from "../local-threads.js";
 import { LocalWorkspaceService } from "../local-workspace.js";
 
-export { PatchReviewError } from "@repo/harness-core/server";
+export { PatchReviewError };
 import { HarnessHostError, ProcessSupervisor, type HarnessLaunchPolicy } from "@repo/harness-core/server";
 import { OPENCODE_SERVER_ARGUMENTS } from "@repo/harness-opencode/server";
 import { bindSingleProcessHost } from "./LocalSingleProcessHost.js";
@@ -755,11 +755,28 @@ export async function codexPatchReview(
   }
 }
 
+/** BYOK reviews use this same verified public inventory, independent of CLI setup. */
+export async function bundledFreeReviewModels(executable: string, signal?: AbortSignal) {
+  try {
+    const binary = await verifyBinary("opencode", executable);
+    const models = await publicZenModels(binary, path => discoverOpenCodeFreeModels(path, signal), signal);
+    await binary.assertCurrent();
+    return models.map(model => ({ id: "opencode/" + model.id, name: model.label }));
+  } catch {
+    signal?.throwIfAborted();
+    throw new PatchReviewError("free_catalog");
+  }
+}
+
 export async function runOpenCodePatchReview(
   executable: string, env: NodeJS.ProcessEnv,
   modelId: string, prompt: string, signal: AbortSignal,
   onStarted?: (sessionId: string, turnId: string) => Promise<void>,
 ): Promise<string> {
+  signal.throwIfAborted();
+  const models = await bundledFreeReviewModels(executable, signal);
+  signal.throwIfAborted();
+  if (!models.some(model => model.id === modelId)) throw new PatchReviewError("model");
   const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
   try {
     return await runOpenCodeReview(executable, scratch, env, modelId, prompt, signal, onStarted);
