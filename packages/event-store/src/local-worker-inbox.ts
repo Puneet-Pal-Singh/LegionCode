@@ -6,6 +6,18 @@ import type { LocalChildResultBinding } from "./local-child-result-types.js";
 
 const key = z.string().trim().min(1).max(512);
 const text = z.string().min(1).max(16384);
+const Report = z.object({
+  agent_id: DelegationIdSchema, childTurnId: key, name: key,
+  reply: z.string().min(1).max(4096), truncated: z.boolean(),
+}).strict();
+
+function reportBody(body: string, sender: string) {
+  const report = Report.parse(JSON.parse(body));
+  if (report.agent_id !== sender || report.childTurnId !== sender + "_1")
+    throw new Error("Invalid nested report");
+  return report;
+}
+
 const Message = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("parent"), id: ToolCallIdSchema, text: z.string().trim().min(1).max(2048) }).strict(),
   z.object({ kind: z.literal("peer"), id: key, sender: DelegationIdSchema, text }).strict(),
@@ -22,7 +34,7 @@ const Batch = z.array(z.object({
 })).max(6);
 
 // Only LocalChildResults calls these operations, inside its exclusive writer.
-// Keep terminal receipts for deduplication without retaining the payload.
+// Only bounded final reports survive delivery. Steering retains receipts alone.
 export class LocalWorkerInbox {
   constructor(private readonly db: Database.Database) {}
 
@@ -40,6 +52,7 @@ export class LocalWorkerInbox {
   enqueue(target: Target, value: Message, source: string) {
     const message = Message.parse(value);
     const { kind, id, text } = message;
+    if (message.kind === "report") reportBody(text, message.sender);
     const root = target.root.turnId;
     const child = target.child.turnId;
     const digest = fingerprint(target, kind, id, text);
@@ -55,6 +68,21 @@ export class LocalWorkerInbox {
     this.db.prepare(`INSERT INTO local_worker_inbox(root,child,binding,sender,id,kind,digest,text,state)
       VALUES (?,?,?,?,?,?,?,?,'pending')`).run(root, child, target.bindingId, source, id, kind, digest, text);
     return "queued";
+  }
+
+  readReport(target: Target, sender: string) {
+    const rows = this.db.prepare(`SELECT id,text,digest,state FROM local_worker_inbox
+      WHERE root=? AND child=? AND binding=? AND sender=? AND kind='report' AND text IS NOT NULL LIMIT 2`)
+      .all(target.root.turnId, target.child.turnId, target.bindingId, JSON.stringify([target.bindingId, sender, "report"]));
+    if (!rows.length) return null;
+    const [entry] = z.tuple([z.object({
+      id: ToolCallIdSchema, text, digest: z.string(),
+      state: z.enum(["pending", "dispatched", "accepted", "uncertain", "cancelled"]),
+    })]).parse(rows);
+    if (entry.digest !== fingerprint(target, "report", entry.id, entry.text))
+      throw new Error("Nested report changed");
+    const { childTurnId, reply, truncated } = reportBody(entry.text, sender);
+    return { childTurnId, text: reply, truncated, unconfirmed: entry.state !== "accepted" };
   }
 
   pending(target: Target) {
@@ -79,13 +107,13 @@ export class LocalWorkerInbox {
   }
 
   accept(target: Target, claim: string, count: number) {
-    if (this.db.prepare(`UPDATE local_worker_inbox SET state='accepted',text=NULL
+    if (this.db.prepare(`UPDATE local_worker_inbox SET state='accepted',text=CASE WHEN kind='report' THEN text END
       WHERE binding=? AND claim=? AND state='dispatched'`).run(target.bindingId, claim).changes !== count)
       throw new Error("Stale worker acknowledgement");
   }
 
   cancel(turnId?: string) {
-    this.db.prepare(`UPDATE local_worker_inbox SET text=NULL,
+    this.db.prepare(`UPDATE local_worker_inbox SET text=CASE WHEN kind='report' THEN text END,
       state=CASE state WHEN 'dispatched' THEN 'uncertain' ELSE 'cancelled' END
       WHERE state IN ('pending','dispatched') AND (? IS NULL OR root=? OR child=?)`)
       .run(turnId ?? null, turnId ?? null, turnId ?? null);
