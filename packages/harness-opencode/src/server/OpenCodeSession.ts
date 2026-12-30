@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { exportSession } from "./OpenCodeContinuation.js";
 import { sameNativePermissions } from "./OpenCodePermissionPolicy.js";
 import { OpenCodePendingRequests, type OpenCodeNativeRequestWithdrawal } from "./OpenCodePendingRequests.js";
 import { OpenCodeWorkTracker } from "./OpenCodeWorkTracker.js";
@@ -18,6 +20,7 @@ import type {
   FormCreated,
   SessionCreateInput,
   SessionInfo,
+  SessionTransferData,
   SessionFormReplyInput,
   SessionInboxUser,
   TokenUsageInfo,
@@ -26,7 +29,7 @@ import { OpenCodeClient, OpenCodeTransportError } from "./OpenCodeClient.js";
 
 /**
  * One native session subtree on one process generation. This is not a product Thread or Turn.
- * A lost transport cannot attach this object to another process. Resume is deliberately unavailable.
+ * A new process can import a settled native transcript, never an in-flight execution.
  */
 export class OpenCodeSession {
   private readonly sessions = new Set<string>();
@@ -62,6 +65,7 @@ export class OpenCodeSession {
       readonly observe: (event: OpenCodeEvent) => void;
       readonly beforeCreate: () => Promise<() => void>;
     },
+    transfer?: SessionTransferData,
   ): Promise<OpenCodeSession> {
     if (
       !input.model?.id ||
@@ -79,7 +83,7 @@ export class OpenCodeSession {
     const rootModel = Object.freeze(captured.model);
     const session = new OpenCodeSession(transport, rootModel);
     // Know the native identity before dispatch: session.created can precede its HTTP receipt.
-    const rootID = Session.ID.create();
+    const rootID = transfer?.info.id ?? Session.ID.create();
     session.sessions.add(rootID);
     await transport.subscribe(async (event) => {
       account.observe(event);
@@ -144,11 +148,25 @@ export class OpenCodeSession {
       recordPosition();
     });
     const authorizeCreate = await account.beforeCreate();
-    session.root = await transport.mutate(
-      "session.create",
-      (api, signal) => api.session.create({ ...captured, id: rootID }, { signal }),
-      { authorize: authorizeCreate },
-    );
+    if (transfer) {
+      session.root = await transport.mutate(
+        "session.import",
+        (api, signal) => api.experimental.session.import(
+          { ...transfer, location: captured.location }, { signal }),
+        { authorize: authorizeCreate },
+      );
+      const restored = await exportSession(transport, rootID);
+      if (restored.info.id !== rootID || restored.info.projectID !== transfer.info.projectID ||
+          !isDeepStrictEqual(restored.messages, transfer.messages) ||
+          !isDeepStrictEqual(restored.info.tokens, transfer.info.tokens) || restored.info.cost !== transfer.info.cost)
+        return transport.invalidate("session import receipt");
+    } else {
+      session.root = await transport.mutate(
+        "session.create",
+        (api, signal) => api.session.create({ ...captured, id: rootID }, { signal }),
+        { authorize: authorizeCreate },
+      );
+    }
     if (
       !validSession(session.root) ||
       session.root.id !== rootID ||

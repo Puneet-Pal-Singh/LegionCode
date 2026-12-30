@@ -7,6 +7,7 @@ import type {
   ModelRef,
   OpenCodeEvent,
   SessionCreateInput,
+  SessionInfo,
 } from "@opencode/client";
 import {
   ApprovalIdSchema,
@@ -71,12 +72,14 @@ export class OpenCodeEventMapper {
       readonly model: ModelRef;
       readonly permissions: NonNullable<SessionCreateInput["permissions"]>;
       readonly priorThreadTokens: number;
+      readonly importedUsage?: Pick<SessionInfo, "id" | "tokens">;
     },
   ) {
     this.usage = new OpenCodeUsageReader(
       options.model,
       options.selection.modelId,
       options.priorThreadTokens,
+      options.importedUsage,
     );
   }
 
@@ -174,6 +177,10 @@ export class OpenCodeEventMapper {
     if (!duplicate && this.terminalIds.size >= 1000)
       throw new OpenCodeTransportError("native terminal receipt bound", true);
     return { position, fingerprint, duplicate };
+  }
+
+  get foregroundSucceeded(): boolean {
+    return this.pendingTerminal?.status === "completed";
   }
 
   get foregroundEnded(): boolean {

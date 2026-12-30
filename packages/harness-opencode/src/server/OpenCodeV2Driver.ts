@@ -1,3 +1,4 @@
+import { exportSession, verifiedTransfer, type OpenCodeContinuation } from "./OpenCodeContinuation.js";
 import { captureNativePermissions } from "./OpenCodePermissionPolicy.js";
 import { HarnessSelectionSchema } from "@repo/platform-protocol";
 import { setTimeout as delay } from "node:timers/promises";
@@ -40,6 +41,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
   constructor(
     private readonly options: {
       readonly executable: string;
+      readonly continuation?: OpenCodeContinuation;
       /** Exact canonical compatibility tag from the pinned runtime manifest. */
       readonly protocolVersion: HarnessStartCommand["selection"]["protocolVersion"];
       /** Resolve only the admitted connection/model/policy through existing authorities. */
@@ -98,7 +100,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
     const { host, signal: attemptSignal, observe } = input;
     const publicFree =
       command.selection.connectionId === "opencode-public-free";
-    if (command.resumeSession !== null || command.mode !== "start")
+    if ((command.resumeSession && !this.options.continuation) || command.mode !== "start")
       throw new OpenCodeTransportError("resume capability unavailable", false);
     if (
       command.selection.harness !== this.kind ||
@@ -159,6 +161,14 @@ export class OpenCodeV2Driver implements HarnessDriver {
         nativePid,
         externalSessionId,
       });
+    const continuation = this.options.continuation;
+    const binding = (session: HarnessSession) => ({
+      session, instanceDirectory: host.instanceDirectory, selection: command.selection,
+    });
+    const restored = command.resumeSession && continuation
+      ? verifiedTransfer(await continuation.load(binding(command.resumeSession)),
+          command.resumeSession.externalSessionId, host.workspaceRoot, model, nativePermissions)
+      : undefined;
     let payer: OpenCodeSelectedApiKey | OpenCodePublicFree;
     try {
       await assertNativeProfile(null, null);
@@ -337,6 +347,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
             };
           },
         },
+        restored,
       );
       const session = HarnessSessionSchema.parse({
         runAttemptId: command.selection.runAttemptId,
@@ -350,6 +361,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
         model,
         permissions: nativePermissions,
         priorThreadTokens: configuration.priorThreadTokens,
+        importedUsage: restored?.info,
       });
       const capturedNative = native;
       const assertDispatchOpen = () => {
@@ -412,6 +424,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
       };
       if (signal.aborted) abort();
       else signal.addEventListener("abort", abort, { once: true });
+      let checkpoint: ReturnType<typeof verifiedTransfer> | undefined;
       const checkQuiescence: HarnessLiveSession["awaitQuiescence"] = async ({
         timeoutMs,
       }) => {
@@ -436,7 +449,13 @@ export class OpenCodeV2Driver implements HarnessDriver {
             revision === undefined ||
             (!interrupted && !capturedMapper.foregroundEnded) ||
             pendingObservations > 0 ||
-            !(await capturedNative.drained()) ||
+            !(await capturedNative.drained())
+          )
+            return { status: "unknown", session, reason: "work_still_running" };
+          const transfer = continuation && !interrupted && capturedMapper.foregroundSucceeded
+            ? await exportSession(owner.transport, session.externalSessionId)
+            : undefined;
+          if (
             stopping !== interrupted ||
             pendingObservations > 0 ||
             capturedNative.pendingNativeWork > 0 ||
@@ -450,6 +469,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
           observationIntegritySealed = true;
           host.fence();
           capturedNative.fence();
+          checkpoint = transfer;
           shutdown = owner.shutdownAfterSeal();
         }
         const timer = new AbortController();
@@ -512,6 +532,11 @@ export class OpenCodeV2Driver implements HarnessDriver {
           return { status: "unknown", session, reason: "work_still_running" };
         if (evidence.status === "quiescent") {
           try {
+            if (continuation && checkpoint && !interrupted) {
+              await continuation.save(binding(session), verifiedTransfer(checkpoint,
+                session.externalSessionId, host.workspaceRoot, model, nativePermissions, capturedNative.externalTurnId));
+              checkpoint = undefined;
+            }
             if (capturedMapper.foregroundEnded) {
               await deliver({
                 session,
