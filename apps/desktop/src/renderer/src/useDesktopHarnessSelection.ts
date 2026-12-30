@@ -1,6 +1,6 @@
+import type { ModelPickerPopoverProps } from "@legioncode/client-ui";
 import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
 import type {
-  HarnessNextSelection,
   HarnessSelectionReadRequest,
   HarnessSelectionResponse,
   Thread,
@@ -108,12 +108,14 @@ export function useDesktopHarnessSelection(
 
   const view = presented && presented.scope === scope ? presented.view : scope ? loading : inactive;
   const catalog = useDesktopAgentModels(client, view.selection, providerRevision);
-  const select = useCallback(async (next: HarnessNextSelection | null) => {
+  const select = useCallback(async (choice: ModelPickerPopoverProps["harnessChoice"]) => {
     const owner = currentOwner.current;
     if (!owner || owner.scope !== scope || owner.view.state !== "ready" || owner.view.changing) return;
+    // Only a successful Native provider selection clears the saved harness.
+    const next = choice ? catalog.resolveChoice(choice.harnessId, choice.modelId) : null;
+    if (next === undefined) return;
     const saved = owner.view.selection;
     if (saved !== view.selection || selectionKey(saved.selection) === selectionKey(next)) return;
-    if (next && !catalog.choices.some(choice => choice.selection === next)) return;
 
     publish(owner, { ...owner.view, changing: true, changeError: null });
     try {
@@ -134,7 +136,7 @@ export function useDesktopHarnessSelection(
     } catch {
       await read(owner, "Could not confirm the agent change. Check the saved selection before sending.");
     }
-  }, [publish, read, scope, view.selection, catalog.choices]);
+  }, [publish, read, scope, view.selection, catalog.resolveChoice]);
 
   return { ...view, ...catalog, refresh, select };
 }
