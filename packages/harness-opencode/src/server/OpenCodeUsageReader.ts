@@ -52,7 +52,10 @@ export class OpenCodeUsageReader {
     }
     try {
       return UsageCostSnapshotSchema.parse({
-        providerId: this.model.providerID,
+        providerId:
+          this.model.providerID === "opencode"
+            ? "opencode-zen"
+            : this.model.providerID,
         modelId: this.canonicalModelId,
         inputTokens,
         outputTokens,
