@@ -16,6 +16,7 @@ const task = z.object({
   failure: z.string().max(512).optional(), retryable: z.boolean().default(false),
   delivery: z.enum(["waiting", "pending", "parent", "chat"]).default("waiting"),
   previous: digest.optional(),
+  parentItem: z.string().optional(),
 }).strict();
 type Task = z.infer<typeof task>;
 const prefix = "patch-review-v1:";
@@ -77,11 +78,16 @@ export class LocalReviewTasks {
         event.type !== "turn.failed" && event.type !== "turn.interrupted") return;
     const value = this.get(event.turnId);
     if (!value) {
-      if (event.type === "turn.completed") {
+      if (event.type === "item.completed" && typeof event.payload.result.output === "string") {
         for (const child of this.list(event.threadId)) {
-          if (child.parent === event.turnId && child.attempt === event.runAttemptId &&
-              !child.previous && child.delivery === "pending")
-            this.update(child, { delivery: "parent" });
+          if (child.parent !== event.turnId || child.attempt !== event.runAttemptId ||
+              child.previous || child.delivery !== "pending") continue;
+          // A successful lead can still omit a child after a storage failure.
+          // Require the exact saved result in the committed parent item.
+          const result = child.state === "completed" ? child.answer : child.failure;
+          const label = "**" + child.target.harness + " · " + child.target.modelId + "**\n\n";
+          if (result && event.payload.result.output.includes(label + result))
+            this.update(child, { parentItem: event.itemId, delivery: "parent" });
         }
       }
       return;

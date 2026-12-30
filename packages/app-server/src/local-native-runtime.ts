@@ -866,7 +866,8 @@ async function readConversation(
         });
       }
     }
-    if (admission.userMessage.type === "user_message" && admission.userMessage.content.reviewTargets &&
+    if (admission.turn.id === current.turn.parentTurnId && admission.userMessage.type === "user_message" &&
+        admission.userMessage.content.reviewTargets &&
         current.userMessage.type === "user_message" && typeof current.userMessage.content.text === "string" &&
         requestsReviewContinuation(current.userMessage.content.text)) {
       const findings = continuationFindings(persistence, admission);
