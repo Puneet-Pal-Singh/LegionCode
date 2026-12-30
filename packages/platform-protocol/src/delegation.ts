@@ -6,7 +6,7 @@ export const ObservedDelegationSchema = z
   .object({
     delegationId: DelegationIdSchema,
     parentDelegationId: DelegationIdSchema.optional(),
-    provider: z.enum(["native", "codex", "opencode"]),
+    provider: z.enum(["native", "codex", "opencode", "claude"]),
     providerChildId: z.string().min(1).max(256),
     // A turn belongs to the same worker. Only a start can advance its lifecycle.
     childTurnId: z.string().min(1).max(256).regex(/^\S+$/u).optional(),

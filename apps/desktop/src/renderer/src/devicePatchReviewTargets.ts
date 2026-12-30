@@ -32,11 +32,9 @@ export function devicePatchReviewTargets(
 ): HarnessNextSelection[] | undefined {
   const requests = requestedReviews(input);
   if (!requests.length) return;
-  if (requests.some(({ kind }) => kind === "claude"))
-    throw new Error("Local BYOK builds support Codex and free OpenCode reviewers.");
   const choices = (agents ?? []).flatMap(agent => {
     const kind = agent.id;
-    if (!agent.openTerminal || (kind !== "codex" && kind !== "opencode")) return [];
+    if (!agent.openTerminal || (kind !== "codex" && kind !== "opencode" && kind !== "claude")) return [];
     return (agent.models ?? []).flatMap(model => {
       if (!ModelIdSchema.safeParse(model.id).success ||
           (kind === "opencode" && !/^opencode\/[a-z0-9][a-z0-9._-]*-free$/.test(model.id))) return [];

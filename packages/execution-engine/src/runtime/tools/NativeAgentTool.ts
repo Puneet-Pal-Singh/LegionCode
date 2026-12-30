@@ -29,7 +29,7 @@ export const reviewTools = {
   delegate_task: {
     description: "Schedule one listed reviewer on the final saved patch. Each target runs once, in parallel after edits finish. A scheduled task is not a result.",
     parameters: z.object({
-      harness: z.enum(["codex", "opencode"]),
+      harness: z.enum(["codex", "opencode", "claude"]),
       modelId: z.string().min(1).max(192),
       focus: z.enum(["general", "correctness", "accessibility", "performance", "security"]),
     }).strict(),

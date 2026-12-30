@@ -14,8 +14,8 @@ const failureMessages: Record<PatchReviewError["reason"], string> = {
   disabled: "This reviewer is disabled in Coding agents.",
   hidden: "The requested reviewer model is hidden.",
   runtime: "The reviewer runtime is unavailable on this computer.",
-  account: "Codex could not confirm a ChatGPT sign-in.",
-  model: "Codex did not select the requested model.",
+  account: "The requested reviewer account is unavailable.",
+  model: "The reviewer did not confirm the requested model.",
   free_catalog: "OpenCode could not verify the requested model is free.",
   timeout: "The reviewer timed out.",
 };
@@ -37,7 +37,7 @@ function digest(value: string) {
 // and turn identifiers private, even when a chat is replayed or exported.
 function reviewerIdentity(attempt: string, target: HarnessNextSelection, session: string, turn: string) {
   const provider = target.harness;
-  if ((provider !== "codex" && provider !== "opencode") || !session || !turn)
+  if ((provider !== "codex" && provider !== "opencode" && provider !== "claude") || !session || !turn)
     throw new Error("Invalid review receipt");
   const providerChildId = digest(JSON.stringify([attempt, provider, session]));
   const identity = observedDelegationIdentityInput(provider, attempt, providerChildId);
@@ -45,7 +45,7 @@ function reviewerIdentity(attempt: string, target: HarnessNextSelection, session
     provider, providerChildId,
     delegationId: DelegationIdSchema.parse("dlg_" + digest(identity)),
     childTurnId: digest(JSON.stringify([identity, turn])),
-    title: provider === "codex" ? "Codex review" : "OpenCode review",
+    title: provider === "codex" ? "Codex review" : provider === "claude" ? "Claude review" : "OpenCode review",
     reportedAgentRole: "reviewer", reportedModel: target.modelId,
   } satisfies Omit<ObservedDelegation, "status">;
 }

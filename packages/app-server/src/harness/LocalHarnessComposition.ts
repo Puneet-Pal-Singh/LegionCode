@@ -19,7 +19,7 @@ import { localOpenCode } from "./LocalAgentOpenCode.js";
 import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-claude/settings";
 import { resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
 import { CodexDriver, codexRuntime, runCodexReview } from "@repo/harness-codex/server";
-import { ClaudeDriver, type ClaudeDriverOptions } from "@repo/harness-claude/server";
+import { ClaudeDriver, runClaudeReview, type ClaudeDriverOptions } from "@repo/harness-claude/server";
 import { OpenCodeV2Driver, runOpenCodeReview } from "@repo/harness-opencode/server";
 import { RuntimeKernel, type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { LocalPersistence } from "@repo/event-store/local";
@@ -654,6 +654,18 @@ function localAgentDrivers(input: LocalAgentInput): Promise<LocalDrivers> {
         throw new Error("Unsupported local agent");
     }
   });
+}
+
+export async function runClaudePatchReview(
+  executable: string, apiKey: string, modelId: string, prompt: string, signal: AbortSignal,
+  onStarted?: (sessionId: string, turnId: string) => Promise<void>,
+): Promise<string> {
+  const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
+  try {
+    return await runClaudeReview(executable, scratch, apiKey, modelId, prompt, signal, onStarted);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 export async function runDevicePatchReview(

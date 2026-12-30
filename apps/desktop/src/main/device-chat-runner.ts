@@ -3,7 +3,9 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import type { LocalNativeRuntimeOptions } from "@legioncode/app-server/local-native-runtime";
 import type { HarnessNextSelection } from "@repo/platform-protocol";
-import { PatchReviewError, runDevicePatchReview } from "@legioncode/app-server/local-harness";
+import { ProviderIdSchema } from "@repo/shared-types";
+import type { RuntimeCredentialClient } from "./runtime-credentials";
+import { PatchReviewError, runClaudePatchReview, runDevicePatchReview } from "@legioncode/app-server/local-harness";
 import { bundledAgentPath } from "./local-harness-turns";
 import { agentBinary, readDeviceProfile } from "./device-profile";
 import { resolveLocalAgent } from "./local-agent-executable";
@@ -42,7 +44,7 @@ function finalAnswer(harness: HarnessNextSelection["harness"], stdout: string) {
 
 // Prompt text travels on stdin only. Neither provider keys nor the parent's
 // environment, transcript, or Cloud assignment are handed to a CLI.
-export function deviceChatRunner(root: string): NonNullable<LocalNativeRuntimeOptions["runDeviceChat"]> {
+export function deviceChatRunner(root: string, credentials: RuntimeCredentialClient): NonNullable<LocalNativeRuntimeOptions["runDeviceChat"]> {
   return async (route, prompt, binding, signal, purpose, onStarted) => {
     const { harness } = route;
     const { homedir, username } = userInfo();
@@ -53,6 +55,17 @@ export function deviceChatRunner(root: string): NonNullable<LocalNativeRuntimeOp
       signal.throwIfAborted();
       if (!prefs.enabled) throw new PatchReviewError("disabled");
       if (prefs.hidden.includes(route.modelId)) throw new PatchReviewError("hidden");
+      if (harness === "claude") {
+        // Only a directly configured Anthropic account can fund the SDK call.
+        const provider = ProviderIdSchema.parse("anthropic");
+        const reference = await credentials.captureRuntimeCredentialReference(provider, signal);
+        if (!reference || reference.providerId !== provider) throw new PatchReviewError("account");
+        const credential = await credentials.acquireRuntimeCredential(reference, signal);
+        if (!credential?.apiKey || credential.connectionConfig !== undefined) throw new PatchReviewError("account");
+        await binding.assertReadCurrent();
+        signal.throwIfAborted();
+        return runClaudePatchReview(bundledAgentPath("claude"), credential.apiKey, route.modelId, prompt, signal, onStarted);
+      }
       if (harness === "opencode") {
         // Free reviews use the pinned server, never the interactive CLI or its environment.
         let executable: string;

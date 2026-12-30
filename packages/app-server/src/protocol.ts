@@ -412,13 +412,13 @@ export function assertLocalAppServerRequestBudget(request: AppServerRequest, ser
 }
 
 
-const ReviewTargetsSchema = z.array(HarnessNextSelectionSchema).min(1).max(2)
+const ReviewTargetsSchema = z.array(HarnessNextSelectionSchema).min(1).max(3)
   .refine(targets => new Set(targets.map(target => target.harness)).size === targets.length,
     "Choose one model per reviewer.");
 export const NativeReviewTargetsSchema = ReviewTargetsSchema.refine(targets =>
-  targets.every(target => isDeviceChat(target) && (target.harness === "codex" ||
+  targets.every(target => isDeviceChat(target) && (target.harness === "codex" || target.harness === "claude" ||
     (target.harness === "opencode" && /^opencode\/[a-z0-9][a-z0-9._-]*-free$/.test(target.modelId)))),
-  "Native builds support only Codex and free OpenCode device reviewers.");
+  "Choose a Codex, Claude or free OpenCode reviewer.");
 
 // Verify each route against the same explicit request used to populate the composer.
 function matchesReviewPrompt(prompt: string, targets: z.infer<typeof ReviewTargetsSchema>) {
