@@ -3,7 +3,7 @@ import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { ProcessSupervisor, type HarnessHost } from "@repo/harness-core/server";
+import { PatchReviewError, ProcessSupervisor, type HarnessHost } from "@repo/harness-core/server";
 import { createOpenCodeServerPassword, openCodeServerEnvironment } from "./OpenCodeAuthentication.js";
 import { OpenCodeServerOwner } from "./OpenCodeServerOwner.js";
 import { OpenCodeSession } from "./OpenCodeSession.js";
@@ -64,7 +64,12 @@ async function review(owner: OpenCodeServerOwner, directory: string, id: string,
     modelId: ModelIdSchema.parse(id),
   }, directory, model, undefined, permissions);
   const verify = async () => {
-    await catalog.verify(client, signal);
+    try {
+      await catalog.verify(client, signal);
+    } catch {
+      signal.throwIfAborted();
+      throw new PatchReviewError("free_catalog");
+    }
     authorize();
     return authorize;
   };
@@ -180,9 +185,10 @@ export async function runOpenCodeReview(
     active.throwIfAborted();
     if (!quiesced) throw new Error("Review cleanup failed");
     return result;
-  } catch {
+  } catch (error) {
     if (signal.aborted) throw new DOMException("OpenCode review cancelled", "AbortError");
-    if (deadline.aborted) throw new Error("OpenCode review timed out");
+    if (deadline.aborted) throw new PatchReviewError("timeout");
+    if (error instanceof PatchReviewError) throw error;
     throw new Error("Free OpenCode review unavailable or incomplete");
   }
 }
