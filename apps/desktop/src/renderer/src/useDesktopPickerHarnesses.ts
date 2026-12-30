@@ -3,23 +3,20 @@ import { TerminalModelSchema } from "../../shared/desktop-terminal";
 import { preferredModels } from "../../shared/local-provider-profile";
 import { changeProfile, refreshProfile, useLocalProfiles } from "./localProviderProfiles";
 import { useDevicePreferences, harnessCatalog, type ModelPickerHarness } from "@legioncode/client-ui";
-import type { AppServerClient } from "@legioncode/sdk";
-import { HarnessKindSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
+import { HarnessKindSchema } from "@repo/platform-protocol";
 import { useEffect, useMemo, useState } from "react";
-import type { InstalledDesktopHarness } from "../../shared/desktop-api";
 
 const emptyHarnesses: readonly ModelPickerHarness[] = [];
 
-/** Installed CLI names are local to this computer. Saved connections are scoped to one grant. */
+/** Only installed CLIs can be explicit terminal handoff targets. */
 export function useDesktopPickerHarnesses(
-  scope: (HarnessStatusRequest & { client: AppServerClient; grantedAt: string }) | null,
   active: boolean,
   revision: number,
   launch: OpenLocalAgent,
 ): readonly ModelPickerHarness[] {
   const profiles = useLocalProfiles();
   const preferences = useDevicePreferences();
-  const request = useMemo(() => active ? { scope, revision } : null, [active, revision, scope]);
+  const request = useMemo(() => active ? { revision } : null, [active, revision]);
   const [read, setRead] = useState<{
     request: NonNullable<typeof request>;
     items: readonly ModelPickerHarness[];
@@ -28,30 +25,15 @@ export function useDesktopPickerHarnesses(
   useEffect(() => {
     if (!request) return;
     let current = true;
-    const owner = request.scope;
-    const loadSaved = async () => {
-      if (!owner) return [];
-      const { workspaceId, environmentId } = owner;
-      const { instances } = await owner.client.getHarnessStatus({ workspaceId, environmentId });
-      if (instances.some((item) => item.workspaceId !== workspaceId || item.environmentId !== environmentId)) {
-        throw new Error("Harness status belongs to a different workspace.");
-      }
-      return instances.filter((item) => item.connectionId !== null).map((item) => item.harness);
-    };
-    void Promise.allSettled([
-      window.desktop.listInstalledHarnesses(),
-      loadSaved(),
-    ]).then(([installed, saved]) => {
+    void window.desktop.listInstalledHarnesses().then(installed => {
       if (!current) return;
-      const installedKinds = new Set(installed.status === "fulfilled" ? installed.value : []);
-      const savedKinds = new Set<InstalledDesktopHarness>(saved.status === "fulfilled" ? saved.value : []);
+      const installedKinds = new Set(installed);
       const items = harnessCatalog.flatMap(({ kind, label, icon }): ModelPickerHarness[] => {
-        const configured = savedKinds.has(kind);
-        if (!configured && !installedKinds.has(kind)) return [];
+        if (!installedKinds.has(kind)) return [];
         const terminal = HarnessKindSchema.safeParse(kind);
         return [{
           id: kind,
-          openTerminal: terminal.success && installedKinds.has(kind) ? (choice, draft, append) => {
+          openTerminal: terminal.success ? (choice, draft, append) => {
             if (!choice) return launch(terminal.data, undefined, draft, append);
             if (choice.harnessId !== kind || (kind !== "codex" && choice.effort)) return false;
             const model = TerminalModelSchema.safeParse({ modelId: choice.modelId, effort: choice.effort });
@@ -60,13 +42,13 @@ export function useDesktopPickerHarnesses(
           } : undefined,
           label,
           icon,
-          unavailableReason: configured
-            ? "Connection saved. Open the CLI to run a local session."
-            : "CLI installed. Open Coding agents to check account and runtime setup.",
+          unavailableReason: "CLI installed. Open Coding agents to check account and runtime setup.",
         }];
       });
       setRead({ request, items });
       for (const { id } of items) if (id === "codex" || id === "opencode") void refreshProfile(id);
+    }, () => {
+      if (current) setRead({ request, items: [] });
     });
     return () => { current = false; };
   }, [request, launch]);
