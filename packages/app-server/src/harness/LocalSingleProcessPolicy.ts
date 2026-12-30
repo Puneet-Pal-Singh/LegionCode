@@ -11,6 +11,7 @@ export interface LocalScope {
   readonly journalDirectory: string;
   readonly executable?: string;
   readonly writable: boolean;
+  readonly publicZen?: boolean;
 }
 
 type Environment = Readonly<Record<string, string>>;
