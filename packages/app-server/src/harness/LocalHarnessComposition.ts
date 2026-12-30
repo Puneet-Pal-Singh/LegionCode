@@ -400,3 +400,5 @@ export class LocalHarnessComposition {
     }
   }
 }
+
+export { localAgentRuntime } from "./LocalAgentRuntime.js";

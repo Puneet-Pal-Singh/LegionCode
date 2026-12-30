@@ -1,69 +1,52 @@
-import { LocalHarnessComposition } from "@legioncode/app-server/local-harness";
+import { createRequire } from "node:module";
+import { LocalHarnessComposition, localAgentRuntime } from "@legioncode/app-server/local-harness";
 import type { LocalAppServerCompositionOptions } from "@legioncode/app-server/local-process";
-import type { HarnessInstanceStatus } from "@repo/platform-protocol";
+import { codexRuntime } from "@repo/harness-codex/runtime";
 import { ProviderIdSchema } from "@repo/shared-types";
-import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID } from "../shared/desktop-api";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
 
 type HostSupport = {
   writerOwner?: import("@legioncode/app-server/local-workspace-writer-lease").LocalWorkspaceWriterLeaseOwner;
-  codexProbe: boolean;
+  git: Parameters<typeof localAgentRuntime>[0]["git"];
 };
 
-/** A qualified initialize/EOF probe cannot carry an interactive app-server
- * session. Keep recovery, saved review and discovery independent of launch.
- */
+const binaries = {
+  codex: "@openai/codex/" + codexRuntime.platforms["darwin-arm64"].relativeExecutablePath,
+  opencode: "@opencode/cli-darwin-arm64/bin/opencode",
+  claude: "@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
+} as const;
+
+/** Utility process only. Agent selection never accepts an executable, provider URL,
+ * environment or key from the renderer. The native writer gate also applies to reviews. */
 export function createDesktopHarnessTurns(
   credentials: RuntimeCredentialClient,
   support?: HostSupport,
 ): NonNullable<LocalAppServerCompositionOptions["createHarnessTurns"]> {
   return (persistence, owners) => {
     const composition = new LocalHarnessComposition(persistence, { ...owners, writerOwner: support?.writerOwner });
-    owners.harnessOperations.bindServices({
-      async status(_params, configured) {
-        // Query each required reference once, without acquiring secret material.
-        const capture = (provider: "anthropic" | "openai") =>
-          configured.some(instance => keyProvider(instance) === provider)
-            ? credentials.captureRuntimeCredentialReference(ProviderIdSchema.parse(provider)).catch(() => undefined)
-            : undefined;
-        const [anthropic, openai] = await Promise.all([capture("anthropic"), capture("openai")]);
-        const observedAt = new Date().toISOString();
-        const instances = configured.map((instance): HarnessInstanceStatus => {
-          const unavailable = (reason: string): HarnessInstanceStatus =>
-            ({ ...instance, state: "unavailable", reason, observedAt });
-          if (!instance.connectionId) return unavailable("A saved account is required.");
-          const provider = keyProvider(instance);
-          if (provider) {
-            const reference = provider === "anthropic" ? anthropic : openai;
-            if (reference === undefined || (reference && reference.providerId !== provider))
-              return unavailable("The saved connection could not be verified.");
-            if (reference?.connectionId !== instance.connectionId)
-              return { ...instance, state: "reauthentication_required", observedAt,
-                reason: "The selected connection is no longer saved." };
-          }
-          if (instance.harness === "claude")
-            return unavailable("Protected Claude Agent SDK execution is unavailable on this host.");
-          if (instance.harness === "opencode")
-            return unavailable("Protected OpenCode v2 server execution is unavailable on this host.");
-          if (instance.harness !== "codex")
-            return unavailable("Protected local execution is unavailable for this agent.");
-          if (provider) return unavailable("Codex cannot verify this API key against a protected app-server session.");
-          if (!support?.writerOwner) return unavailable("Protected workspace writes are unavailable on this host.");
-          if (!support.codexProbe) return unavailable("The protected Codex runtime has not been qualified.");
-          return unavailable("This host supports only a Codex startup probe. Protected account binding and interactive execution are unavailable.");
-        });
-        return { instances };
+    if (!support?.writerOwner) {
+      owners.harnessOperations.bindServices({
+        async status(_params, configured) {
+          return { instances: configured.map(instance => ({ ...instance,
+            state: "unavailable" as const, reason: "Protected workspace access is unavailable on this host.",
+            observedAt: new Date().toISOString() })) };
+        },
+      });
+      return composition.turnService;
+    }
+    const loader = createRequire(import.meta.url);
+    composition.bootstrap(localAgentRuntime({
+      storageDirectory: owners.storageDirectory,
+      git: support.git,
+      executable: harness => loader.resolve(binaries[harness]).replace("/app.asar/", "/app.asar.unpacked/"),
+      capture: provider => credentials.captureRuntimeCredentialReference(ProviderIdSchema.parse(provider)),
+      async acquire(reference, signal) {
+        const credential = await credentials.acquireRuntimeCredential(reference, signal);
+        if (!credential?.apiKey || credential.connectionConfig !== undefined)
+          throw new Error("A direct provider API key is required.");
+        return credential.apiKey;
       },
-    });
+    }));
     return composition.turnService;
   };
-}
-
-function keyProvider(instance: HarnessInstanceStatus) {
-  if (!instance.connectionId) return undefined;
-  if (instance.harness === "claude") return "anthropic";
-  if (instance.harness === "opencode" ||
-      (instance.harness === "codex" && instance.connectionId !== LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID))
-    return "openai";
-  return undefined;
 }

@@ -24,7 +24,7 @@ export interface LocalAgentSource {
 }
 
 async function verifyBinary(harness: Agent, executable: string) {
-  const signal = AbortSignal.timeout(30_000);
+  const signal = new AbortController().signal;
   const path = await realpath(executable);
   if (harness === "codex") {
     const pin = codexRuntimePin(process.platform, process.arch);
