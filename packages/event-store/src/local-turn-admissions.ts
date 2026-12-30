@@ -4,7 +4,7 @@ import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
+import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, isDeviceChat, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
 import type Database from "better-sqlite3";
 import { EVENT_SCHEMA_VERSION, EventCursorSchema, type EventCursor, PlatformEventSchema, ThreadIdSchema, TurnIdSchema, UserIdSchema, WorkspaceIdSchema, type PlatformEvent } from "@repo/platform-protocol";
 import { ThreadSchema, type Thread, TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
@@ -115,18 +115,72 @@ export class LocalTurnAdmissions {
     }
   }
 
+  /** External reviewers have their own provider identity. Never copy a native
+   * credential into their admission or relax the native child graph checks. */
+  admitReviewChild(parentTurnId: TurnAdmission["turn"]["id"], input: TurnAdmission) {
+    return this.database.transaction(() => {
+      const parent = this.getByTurn(parentTurnId);
+      const child = TurnAdmissionSchema.parse(input);
+      const route = child.run.harnessSelection?.selection;
+      const targets = parent?.userMessage.type === "user_message" && parent.userMessage.content.reviewTargets;
+      if (!parent || !isDeviceChat(route) || parent.run.mode !== "auto_edit" ||
+          parent.run.harnessSelection?.selection !== null || !Array.isArray(targets) ||
+          !targets.some(value => isDeepStrictEqual(value, route)) ||
+          !isDeepStrictEqual(child.run.harnessSelection, { ...parent.run.harnessSelection, selection: route }) ||
+          child.run.userId !== parent.run.userId || child.run.workspaceId !== parent.run.workspaceId ||
+          child.run.workerId !== parent.run.workerId || child.run.mode !== "plan" ||
+          child.run.providerId !== route.harness || child.run.modelId !== route.modelId ||
+          child.userMessage.type !== "user_message" || child.userMessage.content.reviewTargets !== undefined ||
+          child.userMessage.content.reviewSource !== parentTurnId)
+        throw new EventStoreError("idempotency_conflict", "Review is outside its parent admission");
+      const key = createHash("sha256").update(JSON.stringify([parent.runAttemptId, route.harness])).digest("hex");
+      if (child.run.threadId !== "thr_" + key || child.clientRequestId !== "review-" + key)
+        throw new EventStoreError("idempotency_conflict", "Review identity changed");
+      const previous = this.findRow(child.run.threadId, child.clientRequestId);
+      if (previous) {
+        const admission = this.reconstruct(previous);
+        if (previous.fingerprint !== requestFingerprint(child) ||
+            !isDeepStrictEqual(admission.run.harnessSelection, child.run.harnessSelection))
+          throw new EventStoreError("idempotency_conflict", "Review assignment changed");
+        return { admission, newlyAdmitted: false };
+      }
+      this.assertActiveOwnedThread(parent);
+      const row = this.database.prepare(READ_LAST_TURN_EVENT).get(parentTurnId) as { event_json: string } | undefined;
+      const event = row && LifecycleEventSchema.parse(JSON.parse(row.event_json));
+      if (!event || event.runAttemptId !== parent.runAttemptId || event.threadId !== parent.run.threadId ||
+          event.producer.id !== parent.run.workerId || event.type === "turn.completed" ||
+          event.type === "turn.interrupted" || event.type === "turn.failed" ||
+          !this.database.prepare(`SELECT 1 FROM events WHERE family='lifecycle' AND stream_type='turn'
+            AND stream_id=? AND turn_id=stream_id AND json_extract(event_json,'$.type')='turn.diff_updated' LIMIT 1`).get(parentTurnId))
+        throw new EventStoreError("idempotency_conflict", "Review requires an active build with a saved diff");
+      const thread = ThreadSchema.parse({
+        id: child.run.threadId, parentThreadId: parent.run.threadId,
+        userId: parent.run.userId, workspaceId: parent.run.workspaceId,
+        title: route.harness + " review · " + route.modelId, titleSource: "user",
+        status: "active", pinnedAt: null, archivedAt: null, activeRunId: null, activeLeafItemId: null,
+        createdAt: child.run.createdAt, updatedAt: child.run.createdAt, lastEventSequence: 1,
+      });
+      this.appendChildThread(thread);
+      return this.admitWithin(child);
+    }).immediate();
+  }
+
   createChildWithin(thread: Thread, admission: TurnAdmission, parent: LocalTurnArtifactScope) {
     if (!this.database.inTransaction) throw new LocalPersistenceError("unavailable", "Child creation requires the admission transaction");
     const credential = this.readCredentialAcquisition(parent);
     if (!credential || admission.run.threadId !== thread.id || admission.run.mode !== "plan" ||
         thread.userId !== parent.userId || thread.workspaceId !== parent.workspaceId)
       throw new EventStoreError("idempotency_conflict", "Child admission must inherit its Native parent");
+    this.appendChildThread(thread);
+    return this.admitWithin(admission, credential);
+  }
+
+  private appendChildThread(thread: Thread) {
     this.append({
       threadId: thread.id, workspaceId: thread.workspaceId, runId: null, scopeType: "thread", scopeId: thread.id,
       type: "thread.created", payload: { thread: ThreadSchema.parse(thread) }, idempotencyKey: `thread-created:${thread.id}`,
       producer: { kind: "runtime_kernel", id: "local-subagent" }, schemaVersion: EVENT_SCHEMA_VERSION,
     });
-    return this.admitWithin(admission, credential);
   }
 
   admit(input: TurnAdmission, credentialAcquisition?: RuntimeCredentialReference | null, folderAnchor?: LocalFolderAnchor): { admission: TurnAdmission; newlyAdmitted: boolean } {
