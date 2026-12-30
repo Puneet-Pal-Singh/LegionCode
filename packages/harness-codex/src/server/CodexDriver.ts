@@ -76,6 +76,11 @@ export type CodexDriverOptions = {
   }>;
 };
 
+const nativeMessageDelta = nativeIdentity.extend({
+  itemId: z.string().min(1),
+  delta: z.string().max(1_048_576),
+});
+
 const nativeTerminalEvent = z.object({
   threadId: z.string(),
   turn: z.object({
@@ -240,6 +245,8 @@ export class CodexDriver implements HarnessDriver {
     let initialSubscriptionRead = false;
     let subscriptionReadInvalidated = false;
     let finalOutput = "";
+    let streaming: { id: string; text: string } | undefined;
+    let previewId: ReturnType<typeof codexItemId> | undefined;
     const completedAssistantItems = new Map<string, string>();
     let executing = false;
     let pendingBytes = 0;
@@ -450,6 +457,7 @@ export class CodexDriver implements HarnessDriver {
       }
       if (
         ![
+          "item/agentMessage/delta",
           "item/started",
           "item/completed",
           "thread/tokenUsage/updated",
@@ -491,6 +499,19 @@ export class CodexDriver implements HarnessDriver {
           identity.turnId !== externalTurnId
         )
           throw new Error("Codex event identity mismatch");
+        if (method === "item/agentMessage/delta") {
+          const { itemId, delta } = nativeMessageDelta.parse(raw);
+          if (!delta) return;
+          if (terminal || completedAssistantItems.has(itemId))
+            throw new Error("Late Codex message delta");
+          streaming ??= { id: itemId, text: "" };
+          if (streaming.id !== itemId || streaming.text.length + delta.length > 1_048_576)
+            throw new Error("Invalid Codex message stream");
+          streaming.text += delta;
+          previewId ??= codexItemId(selection.runAttemptId, itemId);
+          await emit({ kind: "assistant_text", itemId: previewId, text: delta, preview: true });
+          return;
+        }
         if (terminalFrame) {
           // The start response and terminal can arrive in the same stdout chunk.
           foregroundRepliesFenced = true;
@@ -588,9 +609,18 @@ export class CodexDriver implements HarnessDriver {
             finalOutput.length + payload.text.length > 1_048_576
           )
             throw new Error("Codex final output overflow");
-          await emit(payload);
+          if (streaming && (streaming.id !== item.id || !payload.text.startsWith(streaming.text)))
+            throw new Error("Codex message differs from its streamed prefix");
+          if (contributesToFinal) {
+            // Leave the preview open. Terminal settlement atomically replaces
+            // it with the full answer, including any unstreamed suffix.
+            finalOutput += payload.text;
+          } else {
+            await emit(payload);
+            previewId = undefined;
+          }
+          streaming = undefined;
           completedAssistantItems.set(item.id, itemFingerprint);
-          if (contributesToFinal) finalOutput += payload.text;
           return;
         }
         if (payload?.kind === "delegation_observed") {
