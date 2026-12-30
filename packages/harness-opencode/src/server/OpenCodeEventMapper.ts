@@ -7,6 +7,7 @@ import type {
   ModelRef,
   OpenCodeEvent,
   SessionCreateInput,
+  SessionInfo,
 } from "@opencode/client";
 import {
   ApprovalIdSchema,
@@ -53,6 +54,7 @@ export class OpenCodeEventMapper {
   >();
   private readonly childStarts = new Map<string, number>();
   private readonly rootText = new Map<string, string>();
+  private previewLength = 0;
   private readonly usage: OpenCodeUsageReader;
   private pendingTerminal: Terminal | undefined;
   private terminalDelivered = false;
@@ -70,12 +72,14 @@ export class OpenCodeEventMapper {
       readonly model: ModelRef;
       readonly permissions: NonNullable<SessionCreateInput["permissions"]>;
       readonly priorThreadTokens: number;
+      readonly importedUsage?: Pick<SessionInfo, "id" | "tokens">;
     },
   ) {
     this.usage = new OpenCodeUsageReader(
       options.model,
       options.selection.modelId,
       options.priorThreadTokens,
+      options.importedUsage,
     );
   }
 
@@ -173,6 +177,10 @@ export class OpenCodeEventMapper {
     if (!duplicate && this.terminalIds.size >= 1000)
       throw new OpenCodeTransportError("native terminal receipt bound", true);
     return { position, fingerprint, duplicate };
+  }
+
+  get foregroundSucceeded(): boolean {
+    return this.pendingTerminal?.status === "completed";
   }
 
   get foregroundEnded(): boolean {
@@ -307,15 +315,7 @@ export class OpenCodeEventMapper {
         if (this.pendingTerminal)
           throw new OpenCodeTransportError("root text after terminal", true);
         const key = `${event.data.assistantMessageID}:${event.data.ordinal}`;
-        const text = (this.rootText.get(key) ?? "") + event.data.delta;
-        this.rememberText(key, text);
-        return [
-          {
-            kind: "assistant_text",
-            itemId: this.item("text", key),
-            text: event.data.delta,
-          },
-        ];
+        return this.previewText(key, event.data.delta);
       }
       case "session.text.ended": {
         if (event.data.sessionID !== this.options.session.externalSessionId) {
@@ -334,17 +334,7 @@ export class OpenCodeEventMapper {
         const previous = this.rootText.get(key) ?? "";
         if (!event.data.text.startsWith(previous))
           throw new OpenCodeTransportError("text continuity", true);
-        this.rememberText(key, event.data.text);
-        const remaining = event.data.text.slice(previous.length);
-        return remaining
-          ? [
-              {
-                kind: "assistant_text",
-                itemId: this.item("text", key),
-                text: remaining,
-              },
-            ]
-          : [];
+        return this.previewText(key, event.data.text.slice(previous.length));
       }
       case "session.tool.input.started": {
         const key = this.toolKey(event.data);
@@ -698,17 +688,23 @@ export class OpenCodeEventMapper {
     return `${requestType}:${nativeRequestID}`;
   }
 
-  private rememberText(key: string, text: string): void {
-    this.rootText.set(key, text);
-    if (
-      this.rootText.size > 1000 ||
-      [...this.rootText.values()].reduce(
-        (size, value) => size + value.length,
-        0,
-      ) > 1_048_576
-    ) {
+  // The terminal answer joins the native text parts into one message. Stream
+  // the same separators under a single provisional identity until settlement.
+  private previewText(key: string, delta: string): HarnessObservationPayload[] {
+    if (!delta) return [];
+    const previous = this.rootText.get(key);
+    const text = previous === undefined && this.rootText.size ? "\n" + delta : delta;
+    this.previewLength += text.length;
+    if ((previous === undefined && this.rootText.size >= 1000) || this.previewLength > 1_048_576) {
       throw new OpenCodeTransportError("assistant output bound", true);
     }
+    this.rootText.set(key, (previous ?? "") + delta);
+    return [{
+      kind: "assistant_text",
+      preview: true,
+      itemId: this.item("preview", this.options.session.externalSessionId),
+      text,
+    }];
   }
 
   private toolKey(data: {

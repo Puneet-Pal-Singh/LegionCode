@@ -239,7 +239,7 @@ function isStartMessage(message: unknown): message is LocalAppServerStartMessage
       roots.every((path: unknown) => typeof path === "string" && path.startsWith("/") && !path.includes("\0"))
     )) &&
     (value.nativeHostBroker === undefined || NativeHostBrokerConfigurationSchema.safeParse(value.nativeHostBroker).success) &&
-    [value.nativeFilesystemHelperPath, value.nativeProcessHelperPath, value.nativeWriterFenceDirectory].every((path) =>
+    [value.nativeFilesystemHelperPath, value.nativeProcessHelperPath, value.nativeWriterFenceDirectory, value.managedWorktreeRoot].every((path) =>
       path === undefined || (typeof path === "string" && path.startsWith("/") && !path.includes("\0")),
     )
   );

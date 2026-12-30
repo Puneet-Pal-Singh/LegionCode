@@ -26,6 +26,7 @@ import type {
   HookCallback,
   SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { ClaudeReviewTools } from "./ClaudeReviewTools.js";
 import { ClaudeQuestionRequests } from "./ClaudeQuestionMapper.js";
 import { ClaudeEventMapper } from "./ClaudeEventMapper.js";
 import { claudePermissionObservation } from "./ClaudePermissionMapper.js";
@@ -33,7 +34,7 @@ import { claudeProcessAdapter } from "./sdk/ClaudeProcessAdapter.js";
 import { ClaudeQueryRunner } from "./sdk/ClaudeQueryRunner.js";
 
 type Opening = Parameters<HarnessDriver["open"]>[0] &
-  Pick<ClaudeDriverOptions, "proveQuiescence" | "executable">;
+  Pick<ClaudeDriverOptions, "proveQuiescence" | "executable" | "assertProcess" | "reviews">;
 interface NativePermission {
   readonly reply: ScopedRequestReply<boolean>;
   readonly committed: Promise<void>;
@@ -44,6 +45,7 @@ interface NativePermission {
 export class ClaudeSession implements HarnessLiveSession {
   readonly session: HarnessSession;
   private readonly mapper: ClaudeEventMapper;
+  private readonly reviewTools?: ClaudeReviewTools;
   private readonly questions: ClaudeQuestionRequests;
   private interactionTail: Promise<unknown> = Promise.resolve();
   private pendingInteractions = 0;
@@ -52,6 +54,7 @@ export class ClaudeSession implements HarnessLiveSession {
   private readonly permissions = new Map<string, NativePermission>();
   private readonly fingerprint: string;
   private readonly promptId = randomUUID();
+  private nativePid: number | undefined;
   private runner: ClaudeQueryRunner | undefined;
   private execution: Promise<void> | undefined;
   private stopped = false;
@@ -66,13 +69,20 @@ export class ClaudeSession implements HarnessLiveSession {
     this.session = HarnessSessionSchema.parse({
       runAttemptId: opening.command.selection.runAttemptId,
       instanceId: opening.command.selection.instanceId,
-      externalSessionId: randomUUID(),
+      externalSessionId: opening.command.resumeSession?.externalSessionId ?? randomUUID(),
       processGeneration: opening.host.processGeneration,
     });
     this.mapper = new ClaudeEventMapper(
       this.session,
       opening.command.selection,
     );
+    if (opening.reviews) {
+      this.reviewTools = new ClaudeReviewTools(opening.reviews, async () => {
+        await this.assertCurrent(this.stoppedSignal.signal);
+        if (this.foregroundTerminalStarted)
+          throw new HarnessHostError("stale_session");
+      });
+    }
     this.questions = new ClaudeQuestionRequests({
       session: this.session,
       authOwnerGeneration: opening.command.selection.authOwnerGeneration,
@@ -117,6 +127,15 @@ export class ClaudeSession implements HarnessLiveSession {
     }
   }
 
+  private async assertCurrent(signal: AbortSignal): Promise<void> {
+    if (this.opening.assertProcess) {
+      if (!this.nativePid) throw new HarnessHostError("invalid_launch");
+      await this.opening.assertProcess(this.opening.host, this.nativePid, signal);
+    }
+    if (!this.active || signal.aborted)
+      throw new HarnessHostError("stale_session");
+  }
+
   private async run(signal: AbortSignal): Promise<void> {
     let result: SDKResultMessage | undefined;
     let backgroundFailure = false;
@@ -135,8 +154,10 @@ export class ClaudeSession implements HarnessLiveSession {
           env: this.opening.host.environment,
           model: this.opening.command.selection.modelId,
           sessionId: this.session.externalSessionId,
+          resume: this.opening.command.resumeSession !== null,
           // Mandatory policy lives in PreToolUse, including calls the SDK would auto-allow.
           beforeTool: this.beforeTool,
+          reviewTools: this.reviewTools,
           canUseTool: async (name, input, origin) => {
             if (
               name === "AskUserQuestion" &&
@@ -171,6 +192,7 @@ export class ClaudeSession implements HarnessLiveSession {
             if (!this.active || options.signal.aborted)
               throw new HarnessHostError("stale_session");
             if (!supervised.child) throw new HarnessHostError("invalid_launch");
+            this.nativePid = supervised.nativePid;
             return supervised.child;
           }, this.opening.host.environment),
         });
@@ -207,8 +229,7 @@ export class ClaudeSession implements HarnessLiveSession {
       // Rejection can precede startup completion; attach immediately, never replay input.
       void foreground.catch(() => undefined);
       await this.runner!.initialize();
-      if (!this.active || signal.aborted)
-        throw new HarnessHostError("stale_session");
+      await this.assertCurrent(signal);
       this.runner!.submit({
         type: "user",
         message: { role: "user", content: this.opening.command.prompt },
@@ -325,6 +346,18 @@ export class ClaudeSession implements HarnessLiveSession {
       await this.emit(payload);
     if (!this.active || context.signal.aborted)
       return { continue: false, decision: "block" };
+    if (input.mcp_server || input.tool_name.startsWith("mcp__")) {
+      // No external MCP server or child inherits the lead's review grant.
+      const authorized = !this.foregroundTerminalStarted &&
+        input.cwd === this.opening.host.workspaceRoot && this.reviewTools?.authorize(input);
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: authorized ? "allow" : "deny",
+          permissionDecisionReason: "Scoped local review tools only",
+        },
+      };
+    }
     if (input.tool_name === "AskUserQuestion") {
       this.questionInputs.set(
         input.tool_use_id,
@@ -348,6 +381,7 @@ export class ClaudeSession implements HarnessLiveSession {
     const approved = await this.interact(context.signal, () =>
       this.ask(replyTo, input.tool_name, context.signal),
     );
+    if (approved) await this.assertCurrent(context.signal);
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",

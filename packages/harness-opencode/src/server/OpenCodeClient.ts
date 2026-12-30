@@ -1,3 +1,4 @@
+import { connectClientMcp, type ClientMcpConnection, type ClientMcpTool } from "@opencode/client/mcp";
 import {
   readOpenCodeEvents,
   OpenCodeStreamEnded,
@@ -37,6 +38,8 @@ type MutationDispatch = {
 /** Native transport only. Canonical observation persistence and acknowledgements belong to the host. */
 export class OpenCodeClient {
   private readonly native: NativeClient;
+  private readonly origin: string;
+  private tools?: ClientMcpConnection;
   private readonly nativeWithDispatchFence: (
     dispatch?: MutationDispatch,
   ) => NativeClient;
@@ -66,6 +69,7 @@ export class OpenCodeClient {
     mutationsFenced: () => boolean,
   ) {
     const origin = requirePrivateOpenCodeUrl(baseUrl);
+    this.origin = origin;
     if (!/^[A-Za-z0-9_-]{43}$/.test(password))
       throw new Error("Invalid OpenCode transport credential.");
     const authorization = `Basic ${Buffer.from(`opencode:${password}`, "utf8").toString("base64")}`;
@@ -192,6 +196,61 @@ export class OpenCodeClient {
     await ready;
   }
 
+  /** Client-hosted MCP uses the verified server itself. No extra listener,
+   * config file, shell or general-purpose network permission is needed. */
+  async attachTools(name: string, directory: string, tools: ClientMcpTool[], signal: AbortSignal): Promise<void> {
+    if (this.tools || this.state !== "ready" || typeof WebSocket === "undefined")
+      throw new OpenCodeTransportError("client MCP unavailable", false);
+    const receipt = await this.mutate("mcp.client.token", (api, timeout) =>
+      api.experimental.mcp.client.token(
+        { name, location: { directory }, "x-opencode-ticket": "1" },
+        { signal: AbortSignal.any([signal, timeout]) },
+      ));
+    if (receipt.location.directory !== directory || !receipt.data.ticket)
+      return this.invalidate("client MCP binding");
+    const url = new URL(this.origin);
+    url.searchParams.set("ticket", receipt.data.ticket);
+    const deadline = AbortSignal.any([signal, this.stream.signal, AbortSignal.timeout(10_000)]);
+    const lost = () => {
+      if (this.state !== "closed" && this.state !== "gap") this.fail();
+    };
+    // Attached clients are intentionally absent from mcp.list. Wait for the
+    // SDK's tool catalog response before allowing the admitted prompt.
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => {
+        reject(new OpenCodeTransportError("client MCP handshake", true));
+        lost();
+      };
+      if (deadline.aborted) return abort();
+      deadline.addEventListener("abort", abort, { once: true });
+      const catalog = Schema.is(Schema.Struct({
+        result: Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.String })) }),
+      }));
+      let announced = false;
+      class SessionSocket extends WebSocket {
+        constructor(endpoint: string | URL, protocols?: string | string[]) {
+          super(endpoint, protocols);
+          // A one-use ticket cannot be reconnected. Fence the attempt on loss.
+          this.addEventListener("close", lost, { once: true });
+          this.addEventListener("error", lost, { once: true });
+        }
+
+        override send(data: Parameters<WebSocket["send"]>[0]) {
+          super.send(data);
+          if (announced || typeof data !== "string") return;
+          const reply: unknown = JSON.parse(data);
+          if (!catalog(reply)) return;
+          if (reply.result.tools.length !== tools.length ||
+              reply.result.tools.some((tool, index) => tool.name !== tools[index]?.name)) return abort();
+          announced = true;
+          deadline.removeEventListener("abort", abort);
+          resolve();
+        }
+      }
+      this.tools = connectClientMcp({ url: url.href, directory, name, tools, WebSocket: SessionSocket });
+    });
+  }
+
   /** Any uncertain mutation fences this transport. Callers must never retry prompt/steer/reply. */
   async mutate<T>(
     operation: string,
@@ -291,6 +350,7 @@ export class OpenCodeClient {
     this.disconnectedResolve("closed");
     this.stream.abort();
     if (this.watchdog) clearInterval(this.watchdog);
+    await this.tools?.close();
     await this.reader;
   }
 
@@ -299,6 +359,7 @@ export class OpenCodeClient {
     if (this.state !== "closed") {
       this.state = "gap";
       this.disconnectedResolve("gap");
+      void this.tools?.close();
     }
     this.stream.abort();
   }

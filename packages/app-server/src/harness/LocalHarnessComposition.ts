@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+import { localContinuation } from "./LocalHarnessContext.js";
+import { restoreClaudeTranscript } from "./LocalClaudeContinuation.js";
+import { attemptDirectory, restoreCodexRollout } from "./LocalCodexContinuation.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,19 +12,19 @@ import { codexRuntimePin } from "@repo/harness-codex/server";
 import { selectedClaudeEnvironment } from "@repo/harness-claude/server";
 import { codexApiKeyIdentityFingerprint } from "@repo/harness-codex/server";
 import {
-  createOpenCodeServerPassword, openCodeServerEnvironment, OPENCODE_TRANSPORT, OPENCODE_VERSION, pinOpenCodeExecutable,
+  discoverOpenCodeFreeModels, createOpenCodeServerPassword, openCodeServerEnvironment, OPENCODE_TRANSPORT, OPENCODE_VERSION, pinOpenCodeExecutable,
 } from "@repo/harness-opencode/server";
 import { localAgentDrivers as createAgentDrivers } from "./LocalAgentDrivers.js";
 import type { LocalAgentInput } from "./LocalAgentKey.js";
 import { localClaude } from "./LocalAgentClaude.js";
 import { localCodex } from "./LocalAgentCodex.js";
-import { publicZenConnection, publicZenGeneration, publicZenProvider } from "./LocalAgentZen.js";
+import { publicZenConnection, publicZenGeneration, publicZenModels, publicZenProvider } from "./LocalAgentZen.js";
 import { localOpenCode } from "./LocalAgentOpenCode.js";
 import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-claude/settings";
-import { resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
-import { CodexDriver, codexRuntime, runCodexReview } from "@repo/harness-codex/server";
+import { PatchReviewError, resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
+import { CodexDriver, codexRuntime, runCodexReview, runCodexSynthesis } from "@repo/harness-codex/server";
 import { ClaudeDriver, runClaudeReview, type ClaudeDriverOptions } from "@repo/harness-claude/server";
-import { OpenCodeV2Driver, runOpenCodeReview } from "@repo/harness-opencode/server";
+import { OpenCodeV2Driver, runOpenCodeReview, openCodeReviewPermissions } from "@repo/harness-opencode/server";
 import { RuntimeKernel, type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { HarnessSelectionSchema, type HarnessSelection, type ThreadId } from "@repo/platform-protocol";
@@ -37,11 +41,27 @@ import { settleLocalHarnessAttachment } from "./LocalHarnessSettlement.js";
 import type { LocalThreadService } from "../local-threads.js";
 import { LocalWorkspaceService } from "../local-workspace.js";
 
-export { PatchReviewError } from "@repo/harness-core/server";
+export { PatchReviewError };
 import { HarnessHostError, ProcessSupervisor, type HarnessLaunchPolicy } from "@repo/harness-core/server";
 import { OPENCODE_SERVER_ARGUMENTS } from "@repo/harness-opencode/server";
 import { bindSingleProcessHost } from "./LocalSingleProcessHost.js";
-import type { LocalScope } from "./LocalSingleProcessPolicy.js";
+import { openProviderEgress } from "./LocalSingleProcessEgress.js";
+import { sandboxArguments, type LocalScope } from "./LocalSingleProcessPolicy.js";
+
+async function protectReadOnlyCodex({ cwd, home, executable }: { cwd: string; home: string; executable: string }) {
+  const egress = await openProviderEgress("codex");
+  try {
+    const args = sandboxArguments({
+      harness: "codex", workspaceRoot: cwd, instanceDirectory: home, journalDirectory: home, writable: false,
+    }, executable, (condition): asserts condition => {
+      if (!condition) throw new HarnessHostError("invalid_launch");
+    }, egress.port);
+    return { args, url: egress.url, close: egress.close };
+  } catch (error) {
+    await egress.close();
+    throw error;
+  }
+}
 
 async function createLocalSingleProcessHost(input: LocalScope) {
   const host = await bindSingleProcessHost(input, new ProcessSupervisor(1), {
@@ -117,6 +137,8 @@ export class LocalHarnessComposition {
       threadService: LocalThreadService;
       harnessOperations: LocalHarnessOperations;
       storageDirectory: string;
+      worktreeSource?: import("../local-worktree-source-observation.js").LocalWorktreeSourceObservation;
+      managedWorktreeRoot?: string;
       writerOwner?: import("../local-workspace-writer-lease.js").LocalWorkspaceWriterLeaseOwner;
     },
   ) {
@@ -131,6 +153,8 @@ export class LocalHarnessComposition {
     this.turnService = new LocalTurnService<DriverBinding>({
       persistence, threads: this.threadService, workspace: this.workspaceService, leases: this.leases,
       harnessOperations: this.harnessOperations,
+      writerHost: owners.worktreeSource && owners.managedWorktreeRoot
+        ? { worktreeSource: owners.worktreeSource, directory: owners.managedWorktreeRoot } : undefined,
       settleExecution: async (admission, selection) => {
         await settleLocalHarnessAttachment({
           admission, persistence: this.persistence, leases: this.leases,
@@ -242,7 +266,7 @@ export class LocalHarnessComposition {
       });
     } else if (binding.scope.harness === "claude") {
       if (!binding.claudeOptions) throw new Error("Missing Claude Code launch authority");
-      this.registerInstance(binding.scope, new ClaudeDriver(binding.claudeOptions), binding.configureHost);
+      this.registerInstance(binding.scope, new ClaudeDriver({ ...binding.claudeOptions, reviews: binding.reviews }), binding.configureHost);
     } else if (binding.scope.harness === "opencode") {
       if (!binding.openCodeOptions) throw new Error("OpenCode requires configured native policy and quiescence authorities");
       const options = binding.openCodeOptions;
@@ -254,6 +278,8 @@ export class LocalHarnessComposition {
       this.registerInstance(binding.scope, new OpenCodeV2Driver({
         executable: options.executable,
         protocolVersion: options.protocolVersion,
+        continuation: options.continuation,
+        reviews: binding.reviews,
         acquireSelectedApiKey: options.acquireSelectedApiKey.bind(options),
         resolvePolicy: options.resolvePolicy.bind(options),
         assertEffectivePolicy: options.assertEffectivePolicy.bind(options),
@@ -333,11 +359,21 @@ export class LocalHarnessComposition {
       createHost: async (command) => {
         const { thread, grant } = await this.assertLocalExecution(command);
         await this.leases.assertActive(command);
+        await this.authorizeContinuation(command);
         // Resolve the selected instance's protected environment only after local scope checks.
         const { selection, leaseId, filesystemRoot } = command;
         return this.createGrantedHost(thread.id, grant, await configureHost(command), { selection, leaseId, filesystemRoot });
       },
     });
+  }
+
+  private async authorizeContinuation(command: LocalStartCommand) {
+    if (!command.resumeSession) return;
+    const admission = await this.persistence.turnAdmissions.getByTurn(command.selection.turnId);
+    const prior = admission && await localContinuation(this.persistence, admission, command.selection, AbortSignal.timeout(15_000));
+    if (!prior || !isDeepStrictEqual(command.resumeSession, prior.session))
+      throw new Error("Native session does not match the last verified writer");
+    return prior;
   }
 
   private readonly reserveOpening: HarnessOpeningAuthority["reserve"] = async ({ command, host }) => {
@@ -347,6 +383,7 @@ export class LocalHarnessComposition {
       throw new Error("Local harness host is no longer authorized");
 
     const { selection, leaseId } = command;
+    const authorizedResume = await this.authorizeContinuation(command);
     const bindings = this.persistence.harnessBindings;
     const intent = {
       openingRef: `${selection.runAttemptId}:${host.processGeneration}`,
@@ -365,6 +402,7 @@ export class LocalHarnessComposition {
     const reservation = await bindings.reserveOpening({ ...opening, command });
     if (reservation.status !== "reserved") throw new Error("Local harness opening cannot be replayed");
     return {
+      ...(authorizedResume ? { authorizedResume } : {}),
       beginDispatch: async () => {
         await this.assertDispatchActive(command);
         if (host.mutationsFenced) throw new Error("Local harness dispatch is fenced");
@@ -544,10 +582,10 @@ type Host = LocalAgentSource & { storageDirectory: string; git: HarnessGitOption
  * key material can be selected by a chat, repository, model, or renderer. */
 export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
   return context => {
-    const catalog = new LocalAgentCatalog(context, host, verifyBinary, versions);
+    const catalog = new LocalAgentCatalog(context, host, verifyBinary, versions, discoverOpenCodeFreeModels);
     return {
       operations: catalog,
-      async resolveBinding({ selection, thread, grant }) {
+      async resolveBinding({ selection, thread, grant, isolatedParent }) {
         const { instanceId, connectionId, modelId } = selection;
         const { environmentId } = context;
         const { workspaceId, userId } = thread;
@@ -564,7 +602,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
         const billingSource = reference ? "api_key" : "external";
         const writable = harness === "codex";
         const permissionProfileId = PermissionProfileIdSchema.parse(writable ? "perm_localagentedit" : "perm_localagentreview");
-        const policyRevision = "local-single-process-v1";
+        const policyRevision = writable ? "local-codex-rollout-v2" : "local-review-session-v2";
         const scope: HarnessInstanceScope = {
           userId, workspaceId, environmentId, instanceId, connectionId, harness, transport,
           runtimeVersion, protocolVersion, authOwnerGeneration: reference ? reference.ownerGeneration : publicZenGeneration,
@@ -593,11 +631,23 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
           close: async (generation, timeoutMs) => boundary ? boundary.close(generation, timeoutMs) : false,
         });
         const { environment, ...options } = drivers;
+        const identity = options.codexOptions?.accountBinding?.identityFingerprint;
+        const readOnlyCodex = reference && identity && harness === "codex"
+          ? (prompt: string, signal: AbortSignal, onStarted?: (session: string, turn: string) => Promise<void>) =>
+              runCodexSynthesis({
+                executable: binary.path, modelId, prompt, signal, reference, identityFingerprint: identity,
+                acquireKey: active => host.acquire(reference, active), assertCurrent: agent.assertCurrent,
+                protect: protectReadOnlyCodex, purpose: onStarted ? "review" : "synthesis", onStarted,
+              })
+          : undefined;
         return {
           ...options, scope, providerId, permissionProfileId, policyRevision,
           // Capture the selected account at admission. An isolated reviewer
           // never acquires a second checkout lease or changes the lead picker.
-          reviewPatch: writable ? undefined : async (prompt, signal, started) => {
+          assertAccountActive,
+          assertReviewerCurrent: agent.assertCurrent,
+          summarizeReviews: readOnlyCodex,
+          reviewPatch: readOnlyCodex ?? (async (prompt, signal, started) => {
             signal.throwIfAborted();
             await agent.assertCurrent();
             await binary.assertCurrent();
@@ -608,7 +658,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
             await agent.assertCurrent();
             signal.throwIfAborted();
             return runClaudePatchReview(binary.path, key, modelId, prompt, signal, started);
-          },
+          }),
           ...(options.claudeOptions ? { claudeOptions: { ...options.claudeOptions, executable: binary.path } } : {}),
           workerId: WorkerIdSchema.parse("worker_localdesktop"),
           mode: writable ? "ask" : "review", billingSource,
@@ -618,16 +668,26 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
             await assertAccountActive(command.selection);
             await binary.assertCurrent();
             const storage = await resolveInstanceDirectory(grant.path, await realpath(host.storageDirectory));
-            const directory = await mkdtemp(join(storage, "agent-"));
+            const directory = attemptDirectory(storage, command.selection.runAttemptId);
+            await mkdir(directory, { mode: 0o700 });
             const instanceDirectory = join(directory, "profile");
             const journalDirectory = join(directory, "journal");
             await mkdir(instanceDirectory, { mode: 0o700 });
             await mkdir(journalDirectory, { mode: 0o700 });
             const env = await environment(instanceDirectory);
+            if (command.resumeSession) {
+              if (harness === "codex")
+                await restoreCodexRollout(storage, instanceDirectory, command.resumeSession, grant.path, command.selection.runtimeVersion);
+              else if (harness === "claude")
+                await restoreClaudeTranscript(storage, instanceDirectory, command.resumeSession, grant.path);
+              else if (harness !== "opencode" || !options.openCodeOptions?.continuation)
+                throw new Error("Unsupported native continuation");
+            }
             await agent.assertCurrent();
             boundary = await createLocalSingleProcessHost({
               harness, workspaceRoot: grant.path, instanceDirectory, journalDirectory,
-              writable, executable: binary.path, publicZen: connectionId === publicZenConnection,
+              ...(harness === "claude" && command.resumeSession ? { claudeResumeId: command.resumeSession.externalSessionId } : {}),
+              writable: writable && !isolatedParent, executable: binary.path, publicZen: connectionId === publicZenConnection,
             });
             return { ...env, instanceDirectory, journalDirectory, launchPolicy: boundary.launchPolicy };
           },
@@ -661,7 +721,7 @@ function localAgentDrivers(input: LocalAgentInput): Promise<LocalDrivers> {
         if (scope.transport !== OPENCODE_TRANSPORT || scope.runtimeVersion !== OPENCODE_VERSION ||
             scope.protocolVersion !== OPENCODE_VERSION)
           throw new Error("Unsupported local OpenCode runtime");
-        return localOpenCode(key, isolated => openCodeServerEnvironment(isolated, createOpenCodeServerPassword()));
+        return localOpenCode(key, isolated => openCodeServerEnvironment(isolated, createOpenCodeServerPassword()), openCodeReviewPermissions);
       case "claude":
         return localClaude(key, selectedClaudeEnvironment);
       default:
@@ -695,11 +755,28 @@ export async function codexPatchReview(
   }
 }
 
+/** BYOK reviews use this same verified public inventory, independent of CLI setup. */
+export async function bundledFreeReviewModels(executable: string, signal?: AbortSignal) {
+  try {
+    const binary = await verifyBinary("opencode", executable);
+    const models = await publicZenModels(binary, path => discoverOpenCodeFreeModels(path, signal), signal);
+    await binary.assertCurrent();
+    return models.map(model => ({ id: "opencode/" + model.id, name: model.label }));
+  } catch {
+    signal?.throwIfAborted();
+    throw new PatchReviewError("free_catalog");
+  }
+}
+
 export async function runOpenCodePatchReview(
   executable: string, env: NodeJS.ProcessEnv,
   modelId: string, prompt: string, signal: AbortSignal,
   onStarted?: (sessionId: string, turnId: string) => Promise<void>,
 ): Promise<string> {
+  signal.throwIfAborted();
+  const models = await bundledFreeReviewModels(executable, signal);
+  signal.throwIfAborted();
+  if (!models.some(model => model.id === modelId)) throw new PatchReviewError("model");
   const scratch = await mkdtemp(join(tmpdir(), "legion-review-"));
   try {
     return await runOpenCodeReview(executable, scratch, env, modelId, prompt, signal, onStarted);

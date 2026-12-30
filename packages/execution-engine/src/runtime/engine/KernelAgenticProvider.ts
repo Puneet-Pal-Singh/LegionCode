@@ -548,7 +548,9 @@ export class KernelAgenticProvider implements ProviderPort {
     if (call.toolName === "orchestrator_capabilities" || call.toolName === "delegate_task" ||
         (this.options.patchReview && (call.toolName === "task_status" || call.toolName === "task_cancel"))) {
       const reviews = this.options.patchReview;
-      if (!reviews || reviews.attempt !== input.runAttemptId)
+      if (!reviews || reviews.attempt !== input.runAttemptId || input.run.id !== this.options.runId ||
+          input.run.threadId !== this.options.conversationId || input.turn.runId !== input.run.id ||
+          input.turn.threadId !== input.run.threadId)
         throw new RuntimeKernelError("tool_policy_denied", "No review targets for this attempt.");
       input.signal?.throwIfAborted();
       if (call.toolName === "orchestrator_capabilities") return reviews.list();

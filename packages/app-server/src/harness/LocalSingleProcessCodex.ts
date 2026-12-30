@@ -125,12 +125,14 @@ export function observeCodex(process: { stdin: Writable; stdout: Readable }) {
         openItems.size === 0 &&
         idle &&
         !pending.length;
-      // Stop after a terminal must not silently disconnect outstanding work.
+      // The interrupt request already latched Stop. Its terminal and idle
+      // notifications may arrive in different stdout reads. Drain both before
+      // closing stdin, while still honoring cancellation of the process owner.
       if (
         !matches() &&
         !invalid &&
         !signal.aborted &&
-        !stopSignal.aborted &&
+        (interrupted || !stopSignal.aborted) &&
         !stdout.destroyed
       ) {
         await new Promise<void>((resolve) => {
@@ -144,7 +146,7 @@ export function observeCodex(process: { stdin: Writable; stdout: Readable }) {
           };
           const timer = setTimeout(finish, 30000);
           signal.addEventListener("abort", finish, { once: true });
-          stopSignal.addEventListener("abort", finish, { once: true });
+          if (!interrupted) stopSignal.addEventListener("abort", finish, { once: true });
           stdout.once("end", finish);
           wake = () => {
             if (matches() || invalid) finish();

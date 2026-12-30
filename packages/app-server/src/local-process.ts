@@ -50,6 +50,7 @@ export type LocalAppServerStartConfig = {
   storageDirectory: string;
   protectedHostRoots?: readonly string[];
   reservedStorageRoots?: readonly string[];
+  managedWorktreeRoot?: string;
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
 };
@@ -162,6 +163,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     const runtime = options?.createTurnRuntime?.(persistence, media, skills);
     const harnessTurns = options?.createHarnessTurns?.(persistence, {
       workspaceService, threadService, harnessOperations, storageDirectory: config.storageDirectory,
+      worktreeSource, managedWorktreeRoot: config.managedWorktreeRoot,
     });
     await harnessTurns?.initialize();
     if (runtime) await reconcileLostLocalTurns(persistence, runtime);

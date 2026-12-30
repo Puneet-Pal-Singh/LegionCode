@@ -312,7 +312,12 @@ export class HarnessObservationIngestor {
             await draft.applyThreadInput(payload.input);
             break;
           case "assistant_text":
-            await draft.appendAssistantCommentary(payload.itemId, payload.text);
+            if (payload.preview) {
+              if (payload.background) this.reject("Background text cannot replace the foreground preview");
+              await draft.appendPreview(payload.itemId, payload.text);
+            } else {
+              await draft.appendAssistantCommentary(payload.itemId, payload.text);
+            }
             break;
           case "tool_started":
             await draft.startToolCall(

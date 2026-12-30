@@ -15,6 +15,7 @@ const failureMessages: Record<PatchReviewError["reason"], string> = {
   account: "The requested reviewer account is unavailable.",
   model: "The reviewer did not confirm the requested model.",
   free_catalog: "OpenCode could not verify the requested model is free.",
+  rate_limited: "The reviewer reached its usage limit. Try again later.",
   timeout: "The reviewer timed out.",
 };
 
@@ -65,7 +66,8 @@ export function orchestratePatchReview(
     if (dispatched || binding.workspace.workspaceId !== admission.run.workspaceId)
       throw new Error("Review does not own this build");
     dispatched = true;
-    if (!diff || diff.turnId !== admission.turn.id || !diff.patch.trim())
+    const source = admission.run.mode === "review" ? admission.turn.parentTurnId : admission.turn.id;
+    if (!diff || diff.turnId !== source || !diff.patch.trim())
       return "No saved patch was available. No reviewers were started.";
     const parentSignal = AbortSignal.any([executionSignal, binding.signal]);
     const truncated = diff.patch.length > patchLimit;
@@ -108,7 +110,7 @@ export function orchestratePatchReview(
           const assignment = "Review focus: " + topic + "\n" + prompt;
           return (await run(assignment, signal, started)).trim();
         });
-        binding.assertCurrent();
+        await binding.assertReadCurrent();
         signal.throwIfAborted();
         if (!answer || !child) throw new Error("Missing reviewer result");
       } catch (error) {
@@ -137,7 +139,7 @@ export function orchestratePatchReview(
     // still owns a process. Ordinary provider failures are reported separately.
     const settled = await Promise.allSettled(tasks.map(review));
     parentSignal.throwIfAborted();
-    binding.assertCurrent();
+    await binding.assertReadCurrent();
     const results = settled.map(result => {
       if (result.status === "rejected") throw new Error("Review history could not be recorded");
       return result.value;
@@ -151,7 +153,7 @@ export function orchestratePatchReview(
     if (completed && /(?:^|[.!]\s+)(?:then |please )*(?:summari[sz]e|synthesi[sz]e|compare) (?:the |their |both )?(?:reviews|findings|reports)[.!]?\s*$/iu.test(draft)) {
       parentSignal.throwIfAborted();
       const summary = await summarize(results);
-      binding.assertCurrent();
+      await binding.assertReadCurrent();
       results.push("**Lead summary**\n\n" + summary);
     }
     return results.join("\n\n");

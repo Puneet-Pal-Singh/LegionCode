@@ -13,6 +13,13 @@ const message = target.extend({ message: z.string().trim().min(1).max(2048) });
 
 // Kept separate from generic agent controls: these require an admitted review plan.
 const reviewTask = z.object({ taskId: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+const reviewFocus = z.enum(["general", "correctness", "accessibility", "performance", "security"]);
+const reviewAssignment = z.object({
+  harness: z.enum(["codex", "opencode", "claude"]),
+  modelId: z.string().min(1).max(192),
+  focus: reviewFocus,
+}).strict();
+
 export const reviewTools = {
   task_status: {
     description: "Check an authorized review task by taskId. Scheduled tasks start only after your edits finish.",
@@ -27,12 +34,15 @@ export const reviewTools = {
     parameters: z.object({}).strict(),
   },
   delegate_task: {
-    description: "Schedule one listed reviewer on the final saved patch. Each target runs once, in parallel after edits finish. A scheduled task is not a result.",
-    parameters: z.object({
-      harness: z.enum(["codex", "opencode", "claude"]),
-      modelId: z.string().min(1).max(192),
-      focus: z.enum(["general", "correctness", "accessibility", "performance", "security"]),
-    }).strict(),
+    description: [
+      "Assign a listed reviewer to the saved patch. Include additional reviewers in the same atomic batch.",
+      "To change one pending focus, supply followUp with that taskId and its previousFocus instead of additional.",
+      "Each reviewer runs once after edits finish. A scheduled task is not a result.",
+    ].join(" "),
+    parameters: reviewAssignment.extend({
+      additional: z.array(reviewAssignment).min(1).max(2).optional(),
+      followUp: reviewTask.extend({ previousFocus: reviewFocus }).optional(),
+    }),
   },
 };
 

@@ -108,6 +108,8 @@ export const HarnessObservationPayloadSchema = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("assistant_text"),
+      // Incremental text stays provisional until commentary or a terminal answer settles it.
+      preview: z.literal(true).optional(),
       background: z.literal(true).optional(),
       itemId: ItemIdSchema,
       text: z.string().max(1_048_576),

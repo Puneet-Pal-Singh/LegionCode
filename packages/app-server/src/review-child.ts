@@ -1,9 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { createLocalTurnAdmission } from "@legioncode/execution-engine/runtime/desktop/LocalTurnAdmission";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
   ItemIdSchema, ProviderIdSchema, ThreadSchema, TurnAdmissionSchema,
-  type HarnessNextSelection, type TurnAdmission, type TurnId,
+  type HarnessNextSelection, type LifecycleEvent, type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 
@@ -11,6 +12,23 @@ type Store = Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents">;
 
 export function reviewTaskId(parent: TurnAdmission, target: HarnessNextSelection) {
   return createHash("sha256").update(JSON.stringify([parent.runAttemptId, target.harness])).digest("hex");
+}
+
+// A review is bounded and has no intermediate tool activity. Commit its answer
+// and terminal pair together so recovery cannot see a partial successful reply.
+async function commitReview(store: Store["lifecycleEvents"], events: readonly LifecycleEvent[]) {
+  const first = events[0];
+  if (!first) throw new Error("Missing review lifecycle events");
+  try {
+    const saved = await store.appendBatch(events);
+    if (!isDeepStrictEqual(saved, events)) throw new Error("Review settlement receipt changed");
+  } catch (error) {
+    // An ambiguous receipt must not trigger another provider request or delivery.
+    const page = await store.replay({
+      turnId: first.turnId, afterSequence: first.sequence - 1, limit: events.length + 1, endAtTail: true,
+    });
+    if (page.nextSequence !== null || !isDeepStrictEqual(page.events, events)) throw error;
+  }
 }
 
 /** Runtime-local controls. The admission and result live in the canonical store.
@@ -54,15 +72,19 @@ export class ReviewChildren {
     const { admission, newlyAdmitted } = await this.persistence.turnAdmissions.admitReviewChild(parent.turn.id, candidate);
     if (!newlyAdmitted) throw new Error("Review already admitted. Refusing to repeat provider delivery.");
     const { run, turn, runAttemptId } = admission;
+    const store = this.persistence.lifecycleEvents;
+    const pending: LifecycleEvent[] = [];
     const owner = new RuntimeLifecycleCoordinator({
-      sink: this.persistence.lifecycleEvents, clock: { now: () => new Date().toISOString() },
+      sink: { appendBatch: async events => { pending.push(...events); return events; } },
+      clock: { now: () => new Date().toISOString() },
       producerId: run.workerId, threadId: run.threadId, workspaceId: run.workspaceId,
       turnId: turn.id, runAttemptId, executionCapability: run.executionCapability,
     });
     this.active.set(turn.id, controller);
-    const release = () => { this.active.delete(turn.id); };
+    const release = () => this.active.delete(turn.id);
     try {
       await owner.start();
+      await commitReview(store, pending.splice(0));
     } catch (error) {
       release();
       throw error;
@@ -70,15 +92,20 @@ export class ReviewChildren {
     return {
       scope: { threadId: run.threadId, turnId: turn.id, runId: run.id, runAttemptId },
       async finish(outcome: { answer: string } | { failure: string; interrupted: boolean }) {
-        release();
-        if ("answer" in outcome) {
-          await owner.complete(outcome.answer, ItemIdSchema.parse("itm_" + randomUUID().replaceAll("-", "")), () => true);
-        } else if (outcome.interrupted) {
+        // Claim the terminal decision synchronously. Stop cannot be accepted
+        // after this point, including while the SQLite receipt is in flight.
+        if (!release()) throw new Error("Review settlement already claimed");
+        const cancelled = controller.signal.aborted;
+        if (cancelled || ("interrupted" in outcome && outcome.interrupted)) {
           await owner.interrupt("Review cancelled");
+        } else if ("answer" in outcome) {
+          await owner.complete(outcome.answer, ItemIdSchema.parse("itm_" + randomUUID().replaceAll("-", "")));
         } else {
           await owner.fail({ code: "worker_unavailable", retryable: false, correlationId: null,
             details: {}, message: outcome.failure });
         }
+        await commitReview(store, pending);
+        if (cancelled && "answer" in outcome) controller.signal.throwIfAborted();
       },
     };
   }

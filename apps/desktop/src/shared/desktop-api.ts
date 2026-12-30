@@ -217,7 +217,7 @@ export type DesktopApi = {
   openFileCopy(command: DesktopOpenFileCopy): Promise<DesktopOpenFileCopyResult>;
   pickWorkspace(request?: WorkspacePickRequest): Promise<WorkspaceSelection | null>;
   localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
-  localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;
+  localProviderCatalog(kind: CatalogKind | "public-review"): Promise<z.infer<typeof CatalogResult>>;
   mcpPicker(request: PickerRequest): Promise<PickerReply>;
   mcpContent(request: ContentRequest): Promise<ContentReply>;
   listWebMcp(discover?: boolean): Promise<WebMcpSummary[]>;
@@ -253,6 +253,7 @@ export type LocalAppServerShutdownMessage = { type: "shutdown" };
 export type LocalAppServerHostConfig = {
   protectedHostRoots: readonly string[];
   reservedStorageRoots?: readonly string[];
+  managedWorktreeRoot?: string;
   nativeWriterFenceDirectory?: string;
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
@@ -266,6 +267,7 @@ export type LocalAppServerStartMessage = {
   storageDirectory: string;
   protectedHostRoots?: readonly string[];
   reservedStorageRoots?: readonly string[];
+  managedWorktreeRoot?: string;
   nativeWriterFenceDirectory?: string;
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
