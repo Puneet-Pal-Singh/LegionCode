@@ -202,9 +202,18 @@ export function createProtectedProviderGateway(
       const identity = readIdentity(request);
       const params = generationParams(request);
       request.signal?.throwIfAborted();
-      await request.beforeWorkerDispatch?.();
-      request.signal?.throwIfAborted();
-      const result = await generateWithVisibleDeltas(adapter, params, streaming ? request.onVisibleDelta : undefined);
+      // Resolve credentials and serialize the complete body before crossing
+      // the dispatch fence, including progress-only requests without waits.
+      const dispatch = request.beforeWorkerDispatch;
+      const result = dispatch
+        ? await adapter.generateBoundResponses(params, async ({ endpoint, serializedBody }) => {
+            if (endpoint !== CHILD_RESPONSES_ENDPOINT ||
+                Buffer.byteLength(serializedBody, "utf8") > MAX_CHILD_PROVIDER_REQUEST_BYTES)
+              throw invalidChildProviderRequest();
+            await dispatch();
+            request.signal?.throwIfAborted();
+          })
+        : await generateWithVisibleDeltas(adapter, params, streaming ? request.onVisibleDelta : undefined);
       return normalize(account(request, result), request.context.phase, identity);
     },
     async generateChildResultText(request, custody, readRegisteredProviderCallId, readRegisteredCanonicalCallId) {
