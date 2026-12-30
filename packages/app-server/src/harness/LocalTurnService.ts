@@ -23,6 +23,7 @@ import type { LocalWorkspaceLease } from "./LocalWorkspaceLease.js";
 import type { LocalHarnessOperations } from "./LocalHarnessOperations.js";
 import type { HarnessOperations } from "./HarnessOperations.js";
 import { reconcileLocalHarnessRestart } from "./LocalHarnessRestart.js";
+import { localHarnessPrompt } from "./LocalHarnessContext.js";
 
 type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspaceRoot">;
 /** Private in-process composition over canonical ports. Never a renderer/HTTP/IPC payload. */
@@ -188,7 +189,8 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
 
   /** Adapter for the existing placement-neutral submission envelope; no hosted principal/cookie. */
   async execute(params: ChatRequestBody): Promise<HostedChatSubmissionResult> {
-    if (params.identity || params.runId || params.orchestratorBackend || params.executionBackend || params.tools ||
+    if (params.handoffContext || params.expectedCredentialId ||
+        params.identity || params.runId || params.orchestratorBackend || params.executionBackend || params.tools ||
         params.providerId || params.modelId || params.agentId || params.authMode || params.harnessId ||
         (params.harnessMode !== undefined && params.harnessMode !== "delegated")) {
       throw new AppServerOperationError(400, "invalid_request", "Local submission uses its local Thread and saved harness selection");
@@ -293,13 +295,15 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       });
       if (history.events.length > 0) throw new AppServerOperationError(409, "server_unavailable",
         "Local attempt already has lifecycle history; explicit recovery is required", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
+      const prompt = await localHarnessPrompt(this.options.persistence, execution.admission, selection,
+        this.prompt(execution.admission), signal);
       // The admission's platform stream sequence is not a lifecycle sequence.
       // Only a newly claimed attempt with an empty lifecycle may start at zero.
       await execution.runtime.startTurn({ run: execution.admission.run,
         turn: { ...execution.admission.turn, lastEventSequence: 0 },
         runAttemptId: execution.admission.runAttemptId,
         execution: { kind: "delegated", selection, leaseId: prepared.leaseId,
-          prompt: this.prompt(execution.admission), resumeSession: null } });
+          prompt, resumeSession: null } });
     } catch (error) {
       if (execution.runtime && prepared?.prepareRecovery) {
         const recovery = await prepared.prepareRecovery();
