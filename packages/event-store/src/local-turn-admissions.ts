@@ -128,7 +128,7 @@ export class LocalTurnAdmissions {
       const savedReview = parent?.run.mode === "review" && (lead?.harness === "claude" || lead?.harness === "opencode") &&
         parent.userMessage.type === "user_message" && typeof parent.userMessage.content.text === "string" &&
         requestsPreviousPatchReview(parent.userMessage.content.text);
-      const integrated = lead && !isDeviceChat(lead) && ((lead.harness === "codex" && parent?.run.mode === "ask") || savedReview) &&
+      const integrated = lead && lead.instanceId !== "desktop-cli" && ((lead.harness === "codex" && parent?.run.mode === "ask") || savedReview) &&
         (route?.harness === "opencode" || route?.harness === "claude" || route?.harness === "codex") &&
         route.harness !== lead.harness &&
         route.instanceId !== "desktop-cli" && child.run.permissionProfileId === "perm_localagentreview";

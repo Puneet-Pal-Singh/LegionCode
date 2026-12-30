@@ -65,7 +65,8 @@ export function orchestratePatchReview(
     if (dispatched || binding.workspace.workspaceId !== admission.run.workspaceId)
       throw new Error("Review does not own this build");
     dispatched = true;
-    if (!diff || diff.turnId !== admission.turn.id || !diff.patch.trim())
+    const source = admission.run.mode === "review" ? admission.turn.parentTurnId : admission.turn.id;
+    if (!diff || diff.turnId !== source || !diff.patch.trim())
       return "No saved patch was available. No reviewers were started.";
     const parentSignal = AbortSignal.any([executionSignal, binding.signal]);
     const truncated = diff.patch.length > patchLimit;

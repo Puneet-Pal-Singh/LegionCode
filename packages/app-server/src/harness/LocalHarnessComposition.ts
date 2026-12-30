@@ -24,7 +24,7 @@ import { CLAUDE_AGENT_SDK_VERSION, CLAUDE_CODE_VERSION } from "@repo/harness-cla
 import { resolveInstanceDirectory, pinHarnessExecutable, createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
 import { CodexDriver, codexRuntime, runCodexReview, runCodexSynthesis } from "@repo/harness-codex/server";
 import { ClaudeDriver, runClaudeReview, type ClaudeDriverOptions } from "@repo/harness-claude/server";
-import { OpenCodeV2Driver, runOpenCodeReview } from "@repo/harness-opencode/server";
+import { OpenCodeV2Driver, runOpenCodeReview, openCodeReviewPermissions } from "@repo/harness-opencode/server";
 import { RuntimeKernel, type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { HarnessSelectionSchema, type HarnessSelection, type ThreadId } from "@repo/platform-protocol";
@@ -262,7 +262,7 @@ export class LocalHarnessComposition {
       });
     } else if (binding.scope.harness === "claude") {
       if (!binding.claudeOptions) throw new Error("Missing Claude Code launch authority");
-      this.registerInstance(binding.scope, new ClaudeDriver(binding.claudeOptions), binding.configureHost);
+      this.registerInstance(binding.scope, new ClaudeDriver({ ...binding.claudeOptions, reviews: binding.reviews }), binding.configureHost);
     } else if (binding.scope.harness === "opencode") {
       if (!binding.openCodeOptions) throw new Error("OpenCode requires configured native policy and quiescence authorities");
       const options = binding.openCodeOptions;
@@ -275,6 +275,7 @@ export class LocalHarnessComposition {
         executable: options.executable,
         protocolVersion: options.protocolVersion,
         continuation: options.continuation,
+        reviews: binding.reviews,
         acquireSelectedApiKey: options.acquireSelectedApiKey.bind(options),
         resolvePolicy: options.resolvePolicy.bind(options),
         assertEffectivePolicy: options.assertEffectivePolicy.bind(options),
@@ -640,6 +641,7 @@ export function localAgentRuntime(host: Host): LocalHarnessBootstrap {
           // Capture the selected account at admission. An isolated reviewer
           // never acquires a second checkout lease or changes the lead picker.
           assertAccountActive,
+          assertReviewerCurrent: agent.assertCurrent,
           summarizeReviews: readOnlyCodex,
           reviewPatch: readOnlyCodex ?? (async (prompt, signal, started) => {
             signal.throwIfAborted();
@@ -715,7 +717,7 @@ function localAgentDrivers(input: LocalAgentInput): Promise<LocalDrivers> {
         if (scope.transport !== OPENCODE_TRANSPORT || scope.runtimeVersion !== OPENCODE_VERSION ||
             scope.protocolVersion !== OPENCODE_VERSION)
           throw new Error("Unsupported local OpenCode runtime");
-        return localOpenCode(key, isolated => openCodeServerEnvironment(isolated, createOpenCodeServerPassword()));
+        return localOpenCode(key, isolated => openCodeServerEnvironment(isolated, createOpenCodeServerPassword()), openCodeReviewPermissions);
       case "claude":
         return localClaude(key, selectedClaudeEnvironment);
       default:

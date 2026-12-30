@@ -454,9 +454,9 @@ export const LocalTurnStartParamsSchema = z.object({
 }).strict().superRefine((value, context) => {
   if (value.reviewTargets) {
     const lead = value.harnessSelection?.selection;
-    const integrated = lead && !isDeviceChat(lead) && (lead.harness === "codex" ||
+    const integrated = lead && lead.instanceId !== "desktop-cli" && (lead.harness === "codex" ||
       ((lead.harness === "claude" || lead.harness === "opencode") && requestsPreviousPatchReview(value.prompt))) &&
-      value.reviewTargets.every(target => !isDeviceChat(target) && target.harness !== lead.harness &&
+      value.reviewTargets.every(target => target.instanceId !== "desktop-cli" && target.harness !== lead.harness &&
         (target.harness === "codex" || target.harness === "opencode" || target.harness === "claude"));
     const native = lead === null && value.expectedSelection && value.mode === "build" && !value.queuedSource &&
       NativeReviewTargetsSchema.safeParse(value.reviewTargets).success;

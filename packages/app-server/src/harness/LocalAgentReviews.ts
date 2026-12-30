@@ -13,7 +13,7 @@ export class LocalAgentReviews {
   constructor(private readonly targets: readonly Destination[]) {}
 
   readonly list = async () => this.targets.map(({ selection: { harness, modelId } }) => {
-    if (harness !== "opencode" && harness !== "claude") throw new Error("Unsupported reviewer");
+    if (harness !== "opencode" && harness !== "claude" && harness !== "codex") throw new Error("Unsupported reviewer");
     return { harness, modelId } as const;
   });
 
@@ -29,7 +29,7 @@ export class LocalAgentReviews {
     return { status: "cancelled" };
   };
 
-  readonly request = async (input: { harness: "opencode" | "claude"; modelId: string; focus: string }) => {
+  readonly request = async (input: { harness: "opencode" | "claude" | "codex"; modelId: string; focus: string }) => {
     if (!this.targets.some(({ selection }) => selection.harness === input.harness &&
         selection.modelId === input.modelId) || this.cancelled.has(input.harness) ||
         (this.focus.has(input.harness) && this.focus.get(input.harness) !== input.focus))

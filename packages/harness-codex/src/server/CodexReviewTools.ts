@@ -3,7 +3,7 @@ import type { DynamicToolSpec } from "./protocol/generated/v2/DynamicToolSpec.js
 import type { DynamicToolCallParams } from "./protocol/generated/v2/DynamicToolCallParams.js";
 import type { DynamicToolCallResponse } from "./protocol/generated/v2/DynamicToolCallResponse.js";
 
-const harness = z.enum(["claude", "opencode"]);
+const harness = z.enum(["claude", "opencode", "codex"]);
 const target = z
   .object({
     harness,

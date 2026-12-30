@@ -40,6 +40,7 @@ export interface LocalHarnessRuntimeBinding {
   readonly reviews?: LocalAgentReviews;
   readonly reviewPatch?: RunPatchReview;
   readonly assertAccountActive: (selection: HarnessSelection) => Promise<void>;
+  readonly assertReviewerCurrent: () => Promise<void>;
   readonly summarizeReviews?: (prompt: string, signal: AbortSignal) => Promise<string>;
   readonly configureHost: (command: Parameters<import("@repo/harness-core/server").HarnessInstance["createHost"]>[0]) => Promise<HostConfiguration>;
   /** Uses the already frozen selection/claim and held local lease. Supplies the
@@ -160,13 +161,20 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       const scope = binding.scope;
       const reviews = params.reviewTargets && new LocalAgentReviews(await Promise.all(params.reviewTargets.map(async target => {
         const destination = await this.options.resolveBinding({ selection: target, thread, grant });
-        if (scope.harness !== "codex" || !destination.reviewPatch || destination.mode !== "review" ||
+        if (scope.harness === target.harness || !destination.reviewPatch ||
+            (target.harness === "codex" ? !destination.summarizeReviews : destination.mode !== "review") ||
             destination.scope.environmentId !== scope.environmentId || destination.scope.userId !== scope.userId ||
             destination.scope.workspaceId !== scope.workspaceId ||
             destination.scope.harness !== target.harness || destination.scope.instanceId !== target.instanceId ||
             destination.scope.connectionId !== target.connectionId || destination.scope.workspaceGrantId !== scope.workspaceGrantId)
           throw new AppServerOperationError(409, "conflict", "Review destination changed");
-        return { selection: target, run: destination.reviewPatch };
+        const run = destination.reviewPatch;
+        return { selection: target, run: async (...args: Parameters<RunPatchReview>) => {
+          await destination.assertReviewerCurrent();
+          const result = await run(...args);
+          await destination.assertReviewerCurrent();
+          return result;
+        } };
       })));
       if (scope.userId !== thread.userId || scope.workspaceId !== thread.workspaceId ||
           scope.environmentId !== this.options.persistence.environmentId || scope.harness !== saved.selection.harness ||
@@ -308,6 +316,8 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
       prepared = await binding.prepare({ admission: execution.admission, selection, grant, leaseId, physical, signal });
       if (prepared.leaseId !== leaseId) throw new Error("Prepared runtime returned a different local checkout lease");
       signal.throwIfAborted();
+      const source = binding.reviews && binding.mode === "review" ? execution.admission.turn.parentTurnId : null;
+      let verifiedPatch: TurnDiffPayload | null = null;
       const reviews = binding.reviews?.dispatch(execution.admission, {
         workspace: { workspaceId: selection.workspaceId }, signal,
         assertCurrent: () => physical.root.assertCurrent(),
@@ -318,7 +328,8 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
         },
       }, this.reviewChildren, binding.summarizeReviews);
       const dependencies = { ...prepared.dependencies,
-        ...(reviews ? { reviewSettledPatch: reviews } : {}),
+        ...(reviews ? { reviewSettledPatch: (input: Parameters<typeof reviews>[0]) =>
+          reviews(source ? { ...input, diff: verifiedPatch ?? undefined } : input) } : {}),
         signal: prepared.dependencies.signal ? AbortSignal.any([prepared.dependencies.signal, signal]) : signal };
       execution.runtime = this.options.composeRuntime(binding, { ...prepared, dependencies }, selection);
       const history = await this.options.persistence.lifecycleEvents.replay({
@@ -328,7 +339,13 @@ export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = Local
         "Local attempt already has lifecycle history; explicit recovery is required", "LOCAL_RUNTIME_RECOVERY_REQUIRED", false);
       const prior = await localContinuation(this.options.persistence, execution.admission, selection, signal);
       const prompt = await localHarnessPrompt(this.options.persistence, execution.admission, selection,
-        this.prompt(execution.admission), signal, this.options.readDiff, !!prior);
+        this.prompt(execution.admission), signal, async turnId => {
+          const diff = await this.options.readDiff(turnId);
+          if (turnId === source) verifiedPatch = diff;
+          return diff;
+        }, !!prior);
+      if (binding.reviews && binding.mode === "review" && !verifiedPatch)
+        throw new Error("The authorized preceding patch could not be verified");
       // The admission's platform stream sequence is not a lifecycle sequence.
       // Only a newly claimed attempt with an empty lifecycle may start at zero.
       await execution.runtime.startTurn({ run: execution.admission.run,
