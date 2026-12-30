@@ -30,7 +30,7 @@ export async function readWriterStatus(env: Env, claim: NativeProviderBindingSco
     if (!child || child.archivedAt || child.writer?.parentSessionId !== sessionId || child.taskId !== childSessionId ||
         child.userId !== userId || child.workspaceId !== workspaceId || child.repository !== repository ||
         !child.threadId || child.threadId === claim.threadId || !ThreadIdSchema.safeParse(child.threadId).success) return;
-    return { threadId: child.threadId, target: child.writer.target };
+    return { ...child, threadId: child.threadId, target: child.writer.target };
   });
   const child = await linkedChild();
   if (!child) return unavailable;
