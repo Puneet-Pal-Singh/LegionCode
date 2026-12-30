@@ -211,7 +211,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     } catch (error) {
       // A bound or explicitly borrowed original cannot be recreated after an
       // observer failure. Its original rejected operation remains retained.
-      if (!this.executionDomain && !this.originalPromise) this.sessionPromise = null;
+      if (!this.executionDomain && !this.originalPromise && !this.requireRetirement) this.sessionPromise = null;
       throw error;
     }
   }
@@ -293,7 +293,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
   }
 
   async recoverAfterSandboxLoss(): Promise<SecureExecutionSessionHandle> {
-    if (this.executionDomain || this.originalPromise) {
+    if (this.executionDomain || this.originalPromise || this.requireRetirement) {
       throw new Error("SECURE_ORIGINAL_SESSION_RECOVERY_REQUIRED");
     }
     const reference = this.reference;
@@ -839,7 +839,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         : await this.resume(this.reference);
     }
     const internalSecret = this.requireInternalSecret();
-    const maximumAttempts = this.executionDomain
+    const maximumAttempts = this.executionDomain || this.requireRetirement
       ? 1
       : LOCAL_DEV_SESSION_RETRY_ATTEMPTS;
     for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
@@ -994,20 +994,22 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
         redirect: "error",
         headers: {
           Authorization: `Bearer ${session.token}`,
-          ...(this.requireRetirement ? { "X-Confirm-Native-Retirement": "1" } : {}),
+          ...(this.requireRetirement ? {
+            [this.executionDomain ? "X-Confirm-Native-Retirement" : "X-Confirm-Workspace-Retirement"]: "1",
+          } : {}),
         },
       },
       DEFAULT_EXECUTION_TIMEOUT_MS,
     );
     if (this.requireRetirement) {
       const digest = session.lease.executionDomainDigest;
-      if (!digest || response.status !== 200 || response.redirected ||
+      if (Boolean(this.executionDomain) !== Boolean(digest) || response.status !== 200 || response.redirected ||
           !z.object({
             sessionId: z.literal(session.sessionId),
             leaseId: z.literal(session.lease.leaseId),
             generation: z.literal(session.lease.generation),
             sandboxId: z.literal(session.lease.sandboxId),
-            executionDomainDigest: z.literal(digest),
+            ...(digest ? { executionDomainDigest: z.literal(digest) } : {}),
             retired: z.literal(true),
           }).strict().safeParse(await response.json()).success)
         throw new Error("WORKER_RETIREMENT_UNCONFIRMED");

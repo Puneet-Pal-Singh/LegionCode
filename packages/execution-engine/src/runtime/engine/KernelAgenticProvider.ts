@@ -624,7 +624,7 @@ export class KernelAgenticProvider implements ProviderPort {
           const lease = channel.nested.workspace(this.options.tools, nestedEditor);
           try {
             output = await runChild({ ...batch, cloud: {
-              local: true, parentDelegationId: channel.nested.parentDelegationId,
+              local: true, parentDelegationId: channel.nested.parentDelegationId, inbox: [],
               workspace: lease, budget: nested, steps: available, editor: nestedEditor, generation: 1,
               reserve: childReservations(estimate.synthesis, new Map(), allowed),
               admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
@@ -638,7 +638,7 @@ export class KernelAgenticProvider implements ProviderPort {
           }
         }
       } else if (workspace) {
-        this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
+        this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed), workspace);
         const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
         output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
           workspace, steps, editor, budget: new WorkerBudget(agentControls.spawn_agent.parameters.shape.budget.parse(workerArgs?.budget)),

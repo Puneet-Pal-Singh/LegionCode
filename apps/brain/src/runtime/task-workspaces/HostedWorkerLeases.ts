@@ -4,6 +4,8 @@ import { ExecutionService } from "../../services/ExecutionService";
 import { resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
 import type { ExecuteRunPayload } from "../parsing/ExecuteRunPayloadSchema";
+import type { NativePreparationCleanupReceipt } from "../RetainedNativeAttempt";
+import { WorkspaceBootstrapService } from "../services/WorkspaceBootstrapService";
 import type { CloudCheckoutPin } from "./CloudCheckout";
 import { hostedWorkerExecutor } from "./HostedWorkerExecutor";
 import { nativeCheckoutBootstrapIntent } from "./NativeCheckoutBootstrap";
@@ -25,11 +27,15 @@ export async function workerCheckoutAttempt(parent: TaskCheckout, delegationId: 
     Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join(""));
 }
 
-function matches(current: TaskCheckout, issued: TaskCheckout) {
+function sameCheckout(current: TaskCheckout, issued: TaskCheckout) {
   return current.status === "active" && current.checkoutId === issued.checkoutId &&
     current.runAttemptId === issued.runAttemptId && current.snapshotId === issued.snapshotId &&
     current.startTreeId === issued.startTreeId && current.filesystemRoot === issued.filesystemRoot &&
-    current.secureSessionId === issued.secureSessionId && current.leaseId === issued.leaseId &&
+    current.secureSessionId === issued.secureSessionId && current.workingBranch === issued.workingBranch;
+}
+
+function matches(current: TaskCheckout, issued: TaskCheckout) {
+  return sameCheckout(current, issued) && current.leaseId === issued.leaseId &&
     current.generation === issued.generation && current.sandboxId === issued.sandboxId;
 }
 
@@ -51,6 +57,7 @@ export class HostedWorkerLeases {
     private readonly orchestrator: TaskCheckoutExecutionOrchestrator,
     private readonly attemptSignal: AbortSignal,
     private readonly selection: CloudCheckoutPin,
+    private readonly authority: "signed" | "workspace",
   ) {}
 
   readonly openWorker = async (id: string, signal: AbortSignal): Promise<HostedWorkerLease> => {
@@ -90,7 +97,15 @@ export class HostedWorkerLeases {
   private async provision(delegation: string, lifetime: AbortSignal, ownership: { uncertain: boolean }): Promise<HostedWorkerLease> {
     const { payload, parent, orchestrator } = this;
     const { userId, sessionId, runId, correlationId } = payload;
-    const source = parent.checkout;
+    const signed = this.authority === "signed";
+    // Workspace recovery can rotate the lease once without changing the
+    // authorized checkout. A signed parent must retain its original lease.
+    const source = signed ? parent.checkout :
+      await orchestrator.resolveActiveCheckout(parent.workspaceScope, correlationId);
+    if (!signed && !matches(source, parent.checkout) &&
+        !(sameCheckout(source, parent.checkout) && source.generation === parent.checkout.generation + 1 &&
+          source.leaseId !== parent.checkout.leaseId && source.sandboxId !== parent.checkout.sandboxId))
+      throw new Error("WORKER_PARENT_MISMATCH");
     const check = () => lifetime.throwIfAborted();
     if (!userId || source.status !== "active" || parent.workspaceScope.runId !== runId)
       throw new Error("WORKER_PARENT_UNAVAILABLE");
@@ -98,39 +113,45 @@ export class HostedWorkerLeases {
     check();
     const original = await parent.executionSession.acquire();
     const leaseExpiry = "expiresAt" in original.lease ? original.lease.expiresAt : undefined;
-    if (!original.nativeSandboxBinding || !original.lease.executionDomainDigest ||
+    if (signed !== Boolean(original.nativeSandboxBinding) || signed !== Boolean(original.lease.executionDomainDigest) ||
         original.sessionId !== source.secureSessionId || original.lease.leaseId !== source.leaseId ||
         original.lease.sandboxId !== source.sandboxId || original.lease.generation !== source.generation ||
         typeof leaseExpiry !== "number" || leaseExpiry <= Date.now() || original.expiresAt <= Date.now()) throw new Error("WORKER_PARENT_UNAVAILABLE");
-    const parentObject = original.nativeSandboxBinding.sandboxObjectId;
+    const parentObject = original.nativeSandboxBinding?.sandboxObjectId;
     let intent: ReturnType<typeof nativeCheckoutBootstrapIntent> | undefined;
     ownership.uncertain = true;
-    const issued = await this.issuer.issueWorker(payload, source, runAttemptId, {
+    const admission = {
       selection: this.selection,
-      failureCleanup: receipt => {
+      failureCleanup: (receipt: NativePreparationCleanupReceipt) => {
         if (receipt.kind === "no_exposure") ownership.uncertain = false;
       },
       beforeNewCheckout: async () => {
         check();
-        if (await resolveSecureCloudAuthority(this.env) !== "signed")
-          throw new Error("WORKER_SIGNED_CHECKOUT_REQUIRED");
+        if (await resolveSecureCloudAuthority(this.env) !== this.authority)
+          throw new Error("WORKER_CHECKOUT_AUTHORITY_CHANGED");
         check();
         return check;
       },
-      beforeSessionAcquire: async ({ snapshot, checkoutId, workspaceScope }) => {
-        check();
-        if (snapshot.authorizedCommitId !== parent.authorizedCommitId || snapshot.snapshotId !== source.snapshotId ||
-            workspaceScope.runAttemptId !== runAttemptId || workspaceScope.root === source.filesystemRoot)
-          throw new Error("WORKER_BASE_MISMATCH");
-        intent = nativeCheckoutBootstrapIntent(snapshot, checkoutId, workspaceScope.root, this.selection.snapshot);
-        // TaskCheckoutIssuer validates and freezes the binding before acquisition.
-        return { version: 1, domain: "legioncode_native", scope: {
-          userId, brainSessionId: sessionId, runId, workspaceId: source.workspaceId,
-          threadId: source.threadId, turnId: source.turnId, runAttemptId,
-        } };
-      },
-    });
+    };
+    const issued = await this.issuer.issueWorker(payload, source, runAttemptId, !signed
+      ? { ...admission, authority: "workspace" }
+      : {
+          ...admission, authority: "signed",
+          beforeSessionAcquire: async ({ snapshot, checkoutId, workspaceScope }) => {
+            check();
+            if (snapshot.authorizedCommitId !== parent.authorizedCommitId || snapshot.snapshotId !== source.snapshotId ||
+                workspaceScope.runAttemptId !== runAttemptId || workspaceScope.root === source.filesystemRoot)
+              throw new Error("WORKER_BASE_MISMATCH");
+            intent = nativeCheckoutBootstrapIntent(snapshot, checkoutId, workspaceScope.root, this.selection.snapshot);
+            // TaskCheckoutIssuer validates and freezes the binding before acquisition.
+            return { version: 1, domain: "legioncode_native", scope: {
+              userId, brainSessionId: sessionId, runId, workspaceId: source.workspaceId,
+              threadId: source.threadId, turnId: source.turnId, runAttemptId,
+            } };
+          },
+        });
     const { checkout, executionSession, workspaceScope } = issued;
+    let ready = false;
     let active = false;
     let service: ExecutionService | undefined;
     const stop = new AbortController();
@@ -157,9 +178,9 @@ export class HostedWorkerLeases {
         if (!matches(recovered, checkout)) throw new Error("WORKER_CLAIM_UNCONFIRMED");
       }
       const failureCode = retirement.status === "rejected" ? "WORKER_CLEANUP_UNKNOWN" :
-        !active ? "WORKER_CLAIM_UNCONFIRMED" : "WORKER_INTERRUPTED";
+        !active ? "WORKER_CLAIM_UNCONFIRMED" : lifetime.aborted ? "WORKER_INTERRUPTED" : "WORKER_BOOTSTRAP_FAILED";
       await orchestrator.settleExecution(checkout.checkoutId,
-        retirement.status === "fulfilled" && service && !lifetime.aborted
+        retirement.status === "fulfilled" && ready && !lifetime.aborted
           ? { status: "settled" } : { status: "failed", failureCode });
       if (retirement.status === "rejected") throw retirement.reason;
     };
@@ -171,11 +192,18 @@ export class HostedWorkerLeases {
       if (!matches(claimed, checkout)) throw new Error("WORKER_CLAIM_MISMATCH");
       active = true;
       check();
-      if (!intent || !executionSession.verifyNativeCheckoutBuildBase)
-        throw new Error("WORKER_ORIGINAL_REQUIRED");
-      const handle = await executionSession.verifyNativeCheckoutBuildBase(intent);
-      if (!handle.nativeSandboxBinding || handle.nativeSandboxBinding.sandboxObjectId === parentObject ||
-          !handle.lease.executionDomainDigest || handle.lease.executionDomainDigest === original.lease.executionDomainDigest ||
+      if (issued.authorizedCommitId !== parent.authorizedCommitId || checkout.snapshotId !== source.snapshotId ||
+          checkout.startTreeId !== source.startTreeId || checkout.runAttemptId !== runAttemptId ||
+          workspaceScope.root === source.filesystemRoot || checkout.workingBranch === source.workingBranch)
+        throw new Error("WORKER_BASE_MISMATCH");
+      const handle = signed
+        ? intent && await executionSession.verifyNativeCheckoutBuildBase?.(intent)
+        : await executionSession.acquire();
+      if (!handle || !("expiresAt" in handle.lease) || typeof handle.lease.expiresAt !== "number" ||
+          handle.lease.expiresAt <= Date.now() || (signed
+          ? !handle.nativeSandboxBinding || handle.nativeSandboxBinding.sandboxObjectId === parentObject ||
+            !handle.lease.executionDomainDigest || handle.lease.executionDomainDigest === original.lease.executionDomainDigest
+          : handle.nativeSandboxBinding || handle.lease.executionDomainDigest) ||
           handle.sessionId !== checkout.secureSessionId || handle.sessionId === source.secureSessionId ||
           handle.lease.leaseId !== checkout.leaseId || handle.lease.leaseId === source.leaseId ||
           handle.lease.sandboxId !== checkout.sandboxId || handle.lease.sandboxId === source.sandboxId ||
@@ -183,7 +211,22 @@ export class HostedWorkerLeases {
           !matches(await orchestrator.resolveActiveCheckout(parent.workspaceScope, correlationId), source))
         throw new Error("WORKER_ORIGINAL_MISMATCH");
       check();
-      service = new ExecutionService(this.env, sessionId, runId, undefined, workspaceScope, executionSession);
+      service = new ExecutionService(this.env, sessionId, runId, signed ? undefined : userId, workspaceScope, executionSession);
+      if (!signed) {
+        // Materialize only the parent's authorized repository revision. Do not
+        // copy the live worktree, login, environment secrets or setup scripts.
+        const repositoryContext = payload.input.repositoryContext;
+        if (!repositoryContext?.owner || !repositoryContext.repo) throw new Error("WORKER_REPOSITORY_REQUIRED");
+        const bootstrapper = WorkspaceBootstrapService.fromEnv(this.env, sessionId, runId, userId,
+          workspaceScope, service, { authorizedCommitId: parent.authorizedCommitId, workingBranch: checkout.workingBranch }, lifetime);
+        const result = await bootstrapper.bootstrap({ runId, repositoryContext, mode: "read_only" });
+        if (result.status !== "ready" || !result.clonedDuringBootstrap ||
+            handle.lease.expiresAt <= Date.now() || handle.expiresAt <= Date.now() ||
+            leaseExpiry <= Date.now() || !matches(await orchestrator.resolveActiveCheckout(parent.workspaceScope, correlationId), source))
+          throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
+        check();
+      }
+      ready = true;
       const executor = hostedWorkerExecutor(service, parent.workspaceScope, workspaceScope,
         AbortSignal.any([lifetime, stop.signal]), payload.input.mode === "build" && payload.input.agentType === "coding");
       lifetime.addEventListener("abort", onAbort, { once: true });

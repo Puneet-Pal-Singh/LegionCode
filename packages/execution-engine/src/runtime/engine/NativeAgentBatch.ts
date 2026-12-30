@@ -80,7 +80,10 @@ export function estimateAgentBatch(
   };
 }
 
-export async function identify(batch: Batch, name: string, index: number): Promise<ObservedDelegation> {
+export async function identify(
+  batch: Pick<Batch, "attempt" | "callId" | "route"> & { cloud?: Pick<CloudChildControls, "parentDelegationId"> },
+  name: string, index: number,
+): Promise<ObservedDelegation> {
   const providerChildId = batch.cloud?.parentDelegationId
     ? `nested:${batch.cloud.parentDelegationId}:${batch.callId}:${index + 1}`
     : `${batch.callId}:${index + 1}`;
@@ -138,10 +141,14 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
   }
   const unregister = batch.cloud?.workspace.register(child.delegationId, receipt, controller, (_, text) => {
     const cloud = batch.cloud;
-    if (!cloud?.inbox || cloud.sealed || cloud.inbox.length >= 4 || signal.aborted) return false;
+    if (!cloud || cloud.sealed || cloud.inbox.length >= 4 || signal.aborted) return false;
     cloud.inbox.push(text);
     return true;
-  });
+  }, parentDelegationId ? { name: child.title, parent: parentDelegationId } : undefined);
+  // Terminal children return directly to their caller, bypassing NativeAgentSession.
+  // Account for accepted messages on both paths, even on Stop or failed admission.
+  const undelivered = (): Pick<ObservedDelegation, "undeliveredMessages"> => batch.cloud?.inbox.length
+    ? { undeliveredMessages: batch.cloud.inbox.length } : {};
   let reply;
   let fatal = false;
   let openingCheckout = false;
@@ -203,20 +210,20 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     reply = visibleReply(response, receipt);
   } catch (error) {
     if (fatal) throw error;
+    if (batch.cloud) batch.cloud.sealed = true;
     const status = signal.aborted || error instanceof NativeRunCancelledError ? "interrupted" : "failed";
-    await batch.observe({ ...child, status });
+    await batch.observe({ ...child, status, ...undelivered() });
     if (error instanceof LLMUnusableResponseError && error.usage) await batch.account(error.usage);
     if (parent.aborted || (status === "interrupted" && !controller.signal.aborted) ||
         error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError) throw error;
-    return openingCheckout && status === "failed"
-      ? { ...handle, status, error: "Private worker checkout unavailable. No model request was sent." }
-      : { ...handle, status };
+    return { ...handle, status, ...undelivered(), ...(openingCheckout && status === "failed"
+      ? { error: "Private worker checkout unavailable. No model request was sent." } : {}) };
   } finally {
     unregister?.();
   }
   if (!reply) {
-    await batch.observe({ ...child, status: "failed" });
-    return { ...handle, status: "failed" };
+    await batch.observe({ ...child, status: "failed", ...undelivered() });
+    return { ...handle, status: "failed", ...undelivered() };
   }
   await batch.observe({ ...child, status: "completed", reportedReply: reply });
   batch.cloud?.history?.push({ role: "assistant", content: reply.text });

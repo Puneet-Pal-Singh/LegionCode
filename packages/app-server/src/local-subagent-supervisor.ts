@@ -1,3 +1,4 @@
+import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
 import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
 import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
@@ -77,6 +78,7 @@ export function createSubagentSupervisor(options: Options) {
   const children = new Map<TurnId, LocalTurnExecutor>();
   const jobs: Promise<boolean>[] = [];
   const nested = new Map<string, NestedCheckout>();
+  const commands = createChildCommands();
   const live = new Map<string, Worker>();
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
   const continuations = new Map<ToolCallId, string>();
@@ -177,7 +179,7 @@ export function createSubagentSupervisor(options: Options) {
       worker.channel.nested = {
         parentDelegationId: DelegationIdSchema.parse(agentId),
         workspace: (tools, editor) => localNestedWorkspace({
-          tools, editor, child, policy, binding, lifetime: childLifetime, checkouts, active: nested,
+          tools, editor, child, policy, binding, lifetime: childLifetime, checkouts, active: nested, commands,
         }),
       };
       const checkout = () => {
@@ -349,7 +351,9 @@ export function createSubagentSupervisor(options: Options) {
         const agents = [...live].map(([agent_id, worker]) => ({
           agent_id, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
-        if (name === "list_agents") return { agents };
+        if (name === "list_agents") return { agents: [...agents, ...commands.listNested()] };
+        const childControl = commands.controlNested(name, target, message);
+        if (childControl) return childControl;
         const id = target && lookup(target);
         const worker = id && live.get(id);
         if (!worker || worker.closed) return { error: "Unknown or closed agent." };

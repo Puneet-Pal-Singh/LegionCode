@@ -23,7 +23,7 @@ export interface CloudChildControls {
   countStep: () => void;
   reserve: ReturnType<typeof childReservations>;
   history?: LLMTextRequest["messages"];
-  inbox?: string[];
+  inbox: string[];
   generation?: number;
   sealed?: boolean;
 }
@@ -164,7 +164,7 @@ export async function inspectIndependently(
   const start = controls.budget.remaining;
   for (let step = 0; step < controls.steps; step++) {
     signal.throwIfAborted();
-    const updates = controls.inbox?.slice() ?? [];
+    const updates = controls.inbox.slice();
     for (const text of updates) messages.push({ role: "user", content: text });
     // Nested calls run serially. Measure their spend on the shared budget too.
     const remaining = controls.budget.remaining;
@@ -211,12 +211,12 @@ export async function inspectIndependently(
       if (!updates.length) return;
       await observe({ ...child, messagesApplied: updates.length });
       // Leave later arrivals queued for the next step.
-      controls.inbox?.splice(0, updates.length);
+      controls.inbox.splice(0, updates.length);
     };
     if (!calls?.length) {
       if (!projectVisibleTranscriptText(response.parts).trim()) throw new Error("Empty cloud worker response");
       await acknowledge();
-      if (controls.inbox?.length && !final) {
+      if (controls.inbox.length && !final) {
         await observe(child);
         continue;
       }

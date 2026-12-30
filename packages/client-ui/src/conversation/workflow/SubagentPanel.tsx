@@ -129,6 +129,11 @@ function Replies({ agent }: { agent: Subagent }) {
       })}
       {!current.length && report.cloudTask && <Assignment key={report.childTurnId} task={report.cloudTask} />}
       {current.length === 0 && <WorkspaceActivity inspections={report.inspections} />}
+      {report.undeliveredMessages && (
+        <p role="status" className="mb-3 text-xs text-zinc-400">
+          {report.undeliveredMessages === 1 ? "One queued message was" : `${report.undeliveredMessages} queued messages were`} not applied before this worker stopped.
+        </p>
+      )}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
       {current.map(reply => <Report key={reply.id} reply={reply} />)}
       {report.provider === "native" && <ParentUpdates reports={current} />}

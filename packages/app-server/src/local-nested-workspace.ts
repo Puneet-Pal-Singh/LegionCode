@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ItemIdSchema, ToolCallItemContentSchema, type TurnAdmission } from "@repo/platform-protocol";
 import { isLocalChildTool } from "@legioncode/execution-engine/runtime/desktop/LocalChildTools";
 import { createNativeReadExecutionService } from "@legioncode/execution-engine/runtime/desktop/LocalNativeReadExecutionService";
-import type { CloudChildWorkspace } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
+import type { CloudChildWorkspace, createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
 import type { WorkerEditor } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
 import { codingToolRegistry } from "@legioncode/execution-engine/runtime/tools/CodingToolRegistry";
 import type { createChildPolicy } from "./local-subagent-policy.js";
@@ -27,6 +27,7 @@ export function localNestedWorkspace(input: {
   lifetime: AbortSignal;
   checkouts: Set<WorkerCheckout>;
   active: Map<string, NestedCheckout>;
+  commands: ReturnType<typeof createChildCommands>;
 }): CloudChildWorkspace {
   const { tools, editor, policy, binding, lifetime, active, checkouts } = input;
   const { run, turn, runAttemptId } = input.child;
@@ -37,19 +38,16 @@ export function localNestedWorkspace(input: {
   let reads: ReturnType<typeof createNativeReadExecutionService> | undefined;
   return {
     tools,
-    register(id, turn, controller) {
+    ...input.commands,
+    register(id, turn, controller, enqueue, nested) {
       if (registration || lease || active.has(id)) throw new Error("Duplicate nested worker");
+      const unregister = input.commands.register(id, turn, controller, enqueue, nested);
       registration = { id, turn, controller };
       return () => {
+        unregister();
         registration = undefined;
         return lease && active.get(id) === lease ? active.delete(id) : false;
       };
-    },
-    message: () => false,
-    interrupt(id, turn) {
-      if (registration?.id !== id || registration.turn !== turn) return false;
-      registration.controller.abort();
-      return true;
     },
     async open(id, signal) {
       if (registration?.id !== id || lease) throw new Error("Unknown nested worker");
