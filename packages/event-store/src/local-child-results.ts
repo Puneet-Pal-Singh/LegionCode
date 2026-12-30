@@ -77,29 +77,14 @@ export class LocalChildResults {
     })());
   }
 
-  readonly workerDelivery = async (
-    value: LocalTurnArtifactScope, command: Parameters<WorkerDeliveryStore>[1],
-    nested?: { owner: LocalChildResultBinding; workerId: LocalChildResultBinding["delegationId"]; childTurnId: string },
-  ) => this.write(() => {
+  readonly workerDelivery: WorkerDeliveryStore = async (value, command) => this.write(() => {
     const root = LocalTurnArtifactScopeSchema.parse(value);
     const registered = this.readRoot(root.turnId);
-    if (!registered && !nested && command.type === "claim" && !command.recipient) return [];
+    if (!registered && command.type === "claim" && !command.recipient) return [];
     const scope = { root, rootEpoch: root.runAttemptId };
     if (this.requireRoot(scope).seal === "stopped") throw conflict("Stopped worker parent");
     this.requireRunningRoot(root);
-    if (nested) {
-      const owner = this.requireBinding(nested.owner);
-      if (!owner.worker || !same(owner.root, root) || !same(owner.parent, root) ||
-          owner.rootEpoch !== root.runAttemptId || nested.workerId === owner.worker.id ||
-          nested.childTurnId !== nested.workerId + "_1" ||
-          (command.type !== "closeInbox" && (registered?.seal || isTerminal(this.latest(owner.child)))))
-        throw conflict("Inactive nested worker owner");
-      const target = command.type === "enqueue" ? command.message :
-        command.type === "claim" || command.type === "closeInbox" ? command.recipient : undefined;
-      if (command.type === "retain" || (command.type === "enqueue" && command.message.kind !== "inbox") ||
-          (command.type === "claim" && !target) || (target && (target.workerId !== nested.workerId ||
-          target.childTurnId !== nested.childTurnId))) throw conflict("Invalid nested worker recipient");
-    } else if (command.type === "closeInbox" || (command.type === "claim" && command.recipient)) {
+    if (command.type === "closeInbox" || (command.type === "claim" && command.recipient)) {
       throw conflict("Missing nested worker registration");
     } else if (command.type === "enqueue") {
       const binding = this.readBinding(BINDING_PREFIX + command.message.childTurnId);
@@ -107,6 +92,30 @@ export class LocalChildResults {
           binding.rootEpoch !== root.runAttemptId || binding.worker?.id !== command.message.workerId ||
           isTerminal(this.latest(binding.child))) throw conflict("Invalid worker progress binding");
     }
+    return this.updateDelivery(root.turnId, command);
+  });
+
+  // Only the local workspace holds the admitted owner and its live registration.
+  // A stopped owner may still close its inbox while the root continues.
+  readonly workerDeliveryForNested = async (
+    nested: { owner: LocalChildResultBinding; workerId: LocalChildResultBinding["delegationId"]; childTurnId: string },
+    command: Parameters<WorkerDeliveryStore>[1],
+  ) => this.write(() => {
+    const owner = this.requireBinding(nested.owner);
+    const { root, rootEpoch } = owner;
+    const { seal } = this.requireRoot({ root, rootEpoch });
+    if (seal === "stopped" && command.type === "closeInbox") return [];
+    this.requireRunningRoot(root);
+    if (!owner.worker || !same(owner.parent, root) ||
+        owner.rootEpoch !== root.runAttemptId || nested.workerId === owner.worker.id ||
+        nested.childTurnId !== nested.workerId + "_1" ||
+        (command.type !== "closeInbox" && (seal || isTerminal(this.latest(owner.child)))))
+      throw conflict("Inactive nested worker owner");
+    const target = command.type === "enqueue" ? command.message :
+      command.type === "claim" || command.type === "closeInbox" ? command.recipient : undefined;
+    if (command.type === "retain" || (command.type === "enqueue" && command.message.kind !== "inbox") ||
+        (command.type === "claim" && !target) || (target && (target.workerId !== nested.workerId ||
+        target.childTurnId !== nested.childTurnId))) throw conflict("Invalid nested worker recipient");
     return this.updateDelivery(root.turnId, command, false, nested);
   });
 
