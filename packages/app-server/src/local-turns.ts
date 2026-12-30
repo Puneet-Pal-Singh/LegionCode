@@ -1,4 +1,4 @@
-import { deviceChatExecutor, type DeviceChatRunner } from "./device-chat.js";
+import { admitDeviceChat, deviceChatExecutor, type DeviceChatRunner } from "./device-chat.js";
 import { deviceReportResponse } from "./device-reports.js";
 import { contextAdmissions } from "./local-context-history.js";
 import type { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
@@ -366,15 +366,8 @@ export class LocalTurnService {
       });
       const executor = deviceChatExecutor(candidate, binding, this.options.persistence.lifecycleEvents,
         runtime.runDeviceChat, route, params.prompt, !!assignment, response);
-      binding.assertCurrent();
-      this.resources.assertAcceptingAdmission();
-      const { admission, newlyAdmitted } = await this.options.persistence.turnAdmissions.admit(candidate).catch(async error => {
-        const saved = await this.options.persistence.turnAdmissions.findByRequest(thread.id, params.clientRequestId);
-        if (!saved || !isDeepStrictEqual(saved, candidate)) throw error;
-        return { admission: saved, newlyAdmitted: true };
-      });
-      published();
-      if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
+      const admission = await admitDeviceChat(this.options.persistence.turnAdmissions,
+        this.resources, preparation, candidate, executor, published);
       return await this.confirmAdmission(validateSavedAdmission(admission, params, thread));
     } finally {
       await this.resources.closePreparation(preparation);
