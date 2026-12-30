@@ -1,44 +1,28 @@
 import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import type { ClaudeDriver } from "@repo/harness-claude/server";
-import type { CodexDriver } from "@repo/harness-codex/server";
-import type { OpenCodeV2Driver } from "@repo/harness-opencode/server";
-import { localClaude } from "./LocalAgentClaude.js";
-import { localCodex } from "./LocalAgentCodex.js";
+import type { localClaude } from "./LocalAgentClaude.js";
+import type { localCodex } from "./LocalAgentCodex.js";
 import { LocalAgentKey, type LocalAgentInput } from "./LocalAgentKey.js";
-import { localOpenCode } from "./LocalAgentOpenCode.js";
+import type { localOpenCode } from "./LocalAgentOpenCode.js";
 
-type Environment = Readonly<Record<string, string>>;
-type LocalDrivers = {
-  codexExecutable?: string;
-  codexOptions?: NonNullable<ConstructorParameters<typeof CodexDriver>[1]>;
-  openCodeOptions?: ConstructorParameters<typeof OpenCodeV2Driver>[0];
-  claudeOptions?: ConstructorParameters<typeof ClaudeDriver>[0];
-  environment: (instanceDirectory: string) => Promise<{
-    selectedEnvironment: Environment;
-    inheritedEnvironment: Environment;
-  }>;
-};
-
-function select(key: LocalAgentKey) {
-  switch (key.scope.harness) {
-    case "codex": return localCodex(key);
-    case "opencode": return localOpenCode(key);
-    case "claude": return localClaude(key);
-    default: throw new Error("Unsupported local agent");
-  }
-}
+type SelectedDriver =
+  | ReturnType<typeof localClaude>
+  | Awaited<ReturnType<typeof localCodex>>
+  | ReturnType<typeof localOpenCode>;
 
 /** Called once per attempt by the trusted Node bootstrap, before registration.
  * The host owns this fresh private directory and the separate delivery journal.
  */
-export async function localAgentDrivers(input: LocalAgentInput): Promise<LocalDrivers> {
+export async function localAgentDrivers(
+  input: LocalAgentInput,
+  select: (key: LocalAgentKey) => Promise<SelectedDriver>,
+) {
   const key = new LocalAgentKey(Object.freeze({ ...input }));
   const { selected, ...options } = await select(key);
   let prepared = false;
   return {
     ...options,
-    environment: async directory => {
+    environment: async (directory: string) => {
       if (prepared) throw new Error("Local environment already claimed");
       prepared = true;
       await key.current();
