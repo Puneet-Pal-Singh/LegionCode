@@ -71,12 +71,24 @@ export function workerHistoryTerminal(
 
 // Screen the whole field before clipping. Omit suspect fields, including
 // credentials spanning lines, rather than returning partial secrets.
-const sensitive = /password|passwd|passphrase|secret|credential|token|cookie|authorization|bearer|(?:api|private|access|signing|ssh)[\s_-]*key|-----BEGIN|:\/\/|(?:AKIA|ASIA)[A-Z0-9]{16}|[\w+/=-]{24,}|[\p{Cc}\p{Cf}\p{Cs}]|\b(?:basic |pwd\b|xox[baprs]-|glpat-|eyJ[\w-]+\.|sk_live_|rk_live_)/iu;
+const sensitive = /password|passwd|passphrase|secret|credential|token|cookie|authorization|bearer|(?:api|private|access|signing|ssh)[\s_-]*key|-----BEGIN|:\/\/|(?:AKIA|ASIA)[A-Z0-9]{16}|[\p{Cc}\p{Cf}\p{Cs}]|\b(?:basic |pwd\b|xox[baprs]-|glpat-|eyJ[\w-]+\.|sk_live_|rk_live_)/iu;
 
 function excerpt(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length > 16_384) return;
-  const text = value.normalize("NFKC").replace(/\s+/gu, " ").trim();
-  if (!text || sensitive.test(text) || sanitizeRuntimeEventText(text) !== text) return;
+  const normalized = value.normalize("NFKC");
+  const text = normalized.replace(/\s+/gu, " ").trim();
+  if (!text) return;
+  // Join wrapped fragments, including indentation, before checking opaque
+  // token length. Preserve ordinary word boundaries in single-line prose.
+  const unwrapped = value.replace(/\s+/gu, gap => gap === " " ? gap : "").normalize("NFKC");
+  if (/[\w+/=-]{24,}/u.test(unwrapped)) return;
+  // Also screen space-separated credentials without treating every sentence
+  // longer than 24 letters as one opaque value.
+  const joined = normalized.replace(/\s+/gu, "");
+  if (joined.match(/[\w+/=-]{24,}/gu)?.some(run => /[\d_+/=-]/u.test(run))) return;
+  for (const candidate of [text, unwrapped, joined]) {
+    if (sensitive.test(candidate) || sanitizeRuntimeEventText(candidate) !== candidate) return;
+  }
   return Array.from(text).slice(0, 320).join("").trimEnd();
 }
 
