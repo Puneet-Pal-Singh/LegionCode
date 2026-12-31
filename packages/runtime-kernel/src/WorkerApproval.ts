@@ -1,5 +1,5 @@
 import {
-  WorkerApprovalReviewSchema, WorkerApprovalScopeSchema,
+  WorkerApprovalActionSchema, WorkerApprovalReviewSchema, WorkerApprovalScopeSchema,
   type ApprovalRequestedPayload, type Run, type RunAttemptId, type ToolCallItemContent,
   type Turn, type WorkerApprovalScope,
 } from "@repo/platform-protocol";
@@ -7,6 +7,14 @@ import {
 export function sameWorkerScope(actual: WorkerApprovalScope, expected: WorkerApprovalScope) {
   const parsed = WorkerApprovalScopeSchema.safeParse(actual);
   return parsed.success && JSON.stringify(parsed.data) === JSON.stringify(expected);
+}
+
+/** Registry normalization can reorder fields and add display information.
+ * Compare only strictly decoded execution fields, preserving exact strings. */
+export function workerActionIdentity(call: ToolCallItemContent) {
+  if ("toolName" in call.input) return;
+  const parsed = WorkerApprovalActionSchema.safeParse({ ...call.input, toolName: call.toolName });
+  if (parsed.success) return JSON.stringify([call.toolCallId, parsed.data]);
 }
 
 /** Build from the authorized call. Only the scope crosses the lifecycle sink. */

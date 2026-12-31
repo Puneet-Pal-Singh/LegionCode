@@ -10,7 +10,7 @@ import type {
   Turn,
 } from "@repo/platform-protocol";
 import type { WorkspaceManifest } from "@repo/workspace-core";
-import { prepareWorkerApproval } from "./WorkerApproval.js";
+import { prepareWorkerApproval, workerActionIdentity } from "./WorkerApproval.js";
 import { ApprovalCoordinator, WorkerApprovalWithdrawn } from "./ApprovalCoordinator.js";
 import { RuntimeKernelError, toProtocolError } from "./errors.js";
 import { isPlanInspectionTool } from "./ports.js";
@@ -151,19 +151,16 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
     child?: { signal: AbortSignal; checkout: ObservedDelegation["delegationId"] },
   ): Promise<ToolResult> {
+    const requested = child && workerActionIdentity(toolCall);
     let authorization = await this.authorization.authorize({
       run,
       itemId,
       toolCall,
     });
     if (child) {
-      if (authorization.status !== "rejected") {
-        const approved = authorization.toolCall;
-        const sameScope = (toolCall.toolName === "edit_file" || toolCall.toolName === "bash") &&
-          Object.keys(approved.input).length === Object.keys(toolCall.input).length &&
-          Object.entries(toolCall.input).every(([key, value]) => approved.input[key] === value);
-        if (!sameScope || approved.toolName !== toolCall.toolName || approved.toolCallId !== toolCall.toolCallId)
-          throw new RuntimeKernelError("tool_policy_denied", "Worker scope changed during authorization");
+      if (authorization.status !== "rejected" &&
+          (!requested || requested !== workerActionIdentity(authorization.toolCall))) {
+        authorization = { status: "rejected", code: "tool_policy_denied", reason: "Worker scope unavailable" };
       }
       if (authorization.status === "approval_required") {
         const prepared = prepareWorkerApproval(run, turn, runAttemptId, authorization.request,
