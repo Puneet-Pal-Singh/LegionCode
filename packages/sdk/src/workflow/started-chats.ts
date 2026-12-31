@@ -1,5 +1,6 @@
 import {
   cloudReviewHeader as reviewHeader, retainedReviewHeader as localHeader, uncertainReview as uncertain,
+  CloudDispatchSchema, PrivateReviewRequestSchema,
   isCloudExploreRun, isReviewedCloudRun, turnIdFromRunId, ThreadIdSchema, TurnScopeBootstrapSchema, type HostedSession,
 } from "@repo/platform-protocol";
 export { reviewedAnswer as cloudReviewReceipt } from "@repo/platform-protocol";
@@ -73,16 +74,60 @@ startedChats.reviewReceipt = (value: string, count: number) => {
   } catch { return; }
 };
 
+// Closing a question releases its private decision. The original runtime
+// request still identifies the proposal, but cannot prove any child started.
+function unansweredWorkers(request: WorkflowRequest, sessions: Iterable<HostedSession>) {
+  const launch = request.launch;
+  const refs = launch?.reviewRefs;
+  if (!launch || !refs || request.answers.length ||
+      !["pending", "cancelled", "timed_out", "resolved"].includes(request.state) ||
+      JSON.stringify(refs) !== JSON.stringify(request.form?.cloudAssignments)) return [];
+  if (!PrivateReviewRequestSchema.safeParse({
+    review: "cloud", requestId: request.requestId, refs,
+    threadId: launch.threadId, turnId: launch.turnId, runAttemptId: launch.runAttemptId,
+  }).success) return [];
+  const workers = new Map<number, string>();
+  const runs = new Set<string>();
+  let manifest: string | undefined;
+  for (const session of sessions) {
+    const d = session.dispatch;
+    if (!d || d.proposalId !== request.requestId || d.turnId !== launch.turnId ||
+        d.attemptId !== launch.runAttemptId || !isReviewedCloudRun(d.runId)) continue;
+    const parsed = CloudDispatchSchema.safeParse(d);
+    if (!parsed.success || parsed.data.review?.length !== refs.length) return [];
+    const slot = parsed.data.review[d.worker - 1];
+    if (!slot || !("sessionId" in slot) || slot.sessionId !== session.id) return [];
+    const batch = JSON.stringify(parsed.data.review);
+    if ((manifest && batch !== manifest) || workers.has(d.worker) || runs.has(d.runId)) return [];
+    manifest = batch;
+    runs.add(d.runId);
+    workers.set(d.worker, session.id);
+  }
+  return [...workers.values()];
+}
+
 // Roster consumers supply the authenticated parent scope. A receipt alone
 // cannot establish ownership, and a saved session alone cannot prove launch.
 type Dispatch = NonNullable<HostedSession["dispatch"]>;
 startedChats.roster = (request: WorkflowRequest, parent: Pick<Dispatch, "owner" | "source" | "turnId" | "attemptId"> &
-  { workspaceId: string; sessions: readonly HostedSession[] }) => {
+  { workspaceId: string; threadId?: string; sessions: readonly HostedSession[] }) => {
   const review = reviewRows(request);
   const paired = request.form?.chatExchange?.action === "start_child_chats";
   const historical = request.launch && "historicalCount" in request.launch &&
     request.launch.historicalCount === request.form?.cloudAssignments?.length;
   const verify: string[] = [];
+  const launch = request.launch;
+  if (request.state !== "answered" && launch?.reviewRefs && launch.threadId === parent.threadId &&
+      launch.turnId === parent.turnId && launch.runAttemptId === parent.attemptId &&
+      (parent.source.kind !== "local" || parent.source.id === launch.threadId)) {
+    const scoped = parent.sessions.filter(session => !session.archivedAt && session.userId === parent.owner &&
+      session.workspaceId === parent.workspaceId && session.dispatch?.owner === parent.owner &&
+      session.dispatch.source.kind === parent.source.kind && session.dispatch.source.id === parent.source.id);
+    for (const id of unansweredWorkers(request, scoped)) {
+      const matches = scoped.filter(session => session.id === id);
+      if (matches.length === 1 && matches[0]?.threadId) verify.push(id);
+    }
+  }
   // Historical IDs were recorded in completion order, including partial
   // success. Only the original dispatch can identify their slot and role.
   const rows = review ?? startedChats(request).flatMap(({ id, local }) => {
@@ -96,7 +141,6 @@ startedChats.roster = (request: WorkflowRequest, parent: Pick<Dispatch, "owner" 
   const remote = rows.flatMap(row => {
     if (row.status !== "admitted" && row.status !== "unconfirmed") return [];
     if (rows.some(other => other !== row && other.assignment === row.assignment)) return [];
-    const launch = request.launch;
     if (!launch || launch.turnId !== parent.turnId || launch.runAttemptId !== parent.attemptId ||
         (parent.source.kind === "local" && launch.threadId !== parent.source.id)) return [];
     const matches = parent.sessions.filter(item => item.id === row.sessionId);
@@ -144,7 +188,9 @@ startedChats.links = (request: WorkflowRequest, verified: ReadonlyMap<string, Ho
   const review = reviewRows(request);
   const candidates = review
     ? review.flatMap(row => "sessionId" in row ? [{ id: row.sessionId, local: false }] : [])
-    : startedChats(request);
+    : launch?.reviewRefs && request.state !== "answered"
+      ? unansweredWorkers(request, verified.values()).map(id => ({ id, local: false }))
+      : startedChats(request);
   const links = candidates.filter(({ id, local }) => {
     if (local) return true;
     const dispatch = verified.get(id)?.dispatch;

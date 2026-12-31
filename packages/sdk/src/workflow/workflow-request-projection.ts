@@ -155,6 +155,8 @@ export function requestUserInput(
   const legacy = cloud && !form.success ? historicalReview.safeParse(event.payload).data : undefined;
   const launch = legacy || (form.success && (form.data.cloudAssignments || form.data.chatExchange?.action === "start_child_chats"))
     ? { threadId: event.threadId, turnId: event.turnId, runAttemptId: event.runAttemptId,
+        ...(event.producer.kind === "runtime_kernel" && form.success && form.data.cloudAssignments
+          ? { reviewRefs: [...form.data.cloudAssignments] } : {}),
         ...(legacy ? { historicalCount: legacy } : {}) } : undefined;
   const questions = form.success ? form.data.questions : cloud
     ? [{ id: "cloudDispatch", question: "Review Cloud assignments" }] : readRequestQuestions(event.payload);

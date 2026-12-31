@@ -154,9 +154,10 @@ export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterf
   const candidates = new Map(sessions.map(session => [session.id, session]));
   const admitted = new Map<string, HostedSession>();
   const checks = new Map<string, HostedSession>();
-  function verify(session: HostedSession) {
+  function verify(session: HostedSession, launch?: WorkflowRequest["launch"]) {
     if (!session.threadId || !session.dispatch) return;
-    const key = JSON.stringify([session.userId, session.workspaceId, session.id, session.threadId, session.dispatch]);
+    const key = JSON.stringify([session.userId, session.workspaceId, session.id, session.threadId, session.dispatch,
+      launch?.threadId, launch?.reviewRefs]);
     checks.set(key, session);
   }
   for (const session of sessions) {
@@ -173,13 +174,13 @@ export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterf
   for (const projection of projections.values()) {
     const attempt = projection.runtimeAttempt;
     if (!attempt || attempt.threadId !== thread) continue;
-    for (const { request } of projection.items) {
+    for (const { kind, request } of projection.items) {
       const launch = request?.launch;
-      if (!request || !launch || launch.turnId !== projection.turnId || launch.threadId !== thread ||
+      if (kind !== "user_input_request" || !request || !launch || launch.turnId !== projection.turnId || launch.threadId !== thread ||
           launch.runAttemptId !== attempt.runAttemptId) continue;
       const roster = startedChats.roster(request, {
         owner: host.owner, workspaceId: host.workspaceId, source: host.source, sessions,
-        turnId: launch.turnId, attemptId: launch.runAttemptId,
+        threadId: launch.threadId, turnId: launch.turnId, attemptId: launch.runAttemptId,
       });
       for (const { id } of roster.remote) {
         const session = candidates.get(id);
@@ -187,7 +188,7 @@ export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterf
       }
       for (const id of roster.verify) {
         const session = candidates.get(id);
-        if (session) verify(session);
+        if (session) verify(session, launch);
       }
     }
   }
