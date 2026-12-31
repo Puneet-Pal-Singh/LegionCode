@@ -16,6 +16,7 @@ export interface Subagent {
     lastObservedAt?: string;
   };
   activeRequest?: "approval" | "user_input";
+  threadId?: string;
   attemptId?: string;
   turnId?: string;
   delegationId?: string;
@@ -80,7 +81,7 @@ export function usePublishSubagents(agents?: readonly Subagent[]) {
 // Transcript replay can display the roster but cannot register a second directory.
 export const NestedReports = createContext<readonly Subagent[] | null>(null);
 
-export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[]) {
+export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[], threadId?: string) {
   const agents = useMemo(() => {
     const counts = new Map<string, number>();
     return reports?.map(report => {
@@ -89,13 +90,13 @@ export function useSubagents(turnId: string, reports?: readonly WorkflowDelegati
       const count = (counts.get(title) ?? 0) + 1;
       counts.set(title, count);
       return {
-        turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
+        threadId, turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
         id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
         name: count === 1 ? title : title + " " + count,
         report,
       };
     });
-  }, [reports, turnId]);
+  }, [reports, threadId, turnId]);
   const nested = useContext(NestedReports);
   usePublishSubagents(nested ? undefined : agents);
   return nested ?? agents;
@@ -108,16 +109,18 @@ export function SubagentWorkspace({ scope, show, children }: {
   show: () => void;
   children: ReactNode;
 }) {
-  const [reader, setReader] = useState<Reader>();
+  const [reader, setReader] = useState<{ scope: string; client: Reader }>();
   const registerReader = useCallback((next: Reader) => {
-    setReader(next);
-    return () => setReader(last => last === next ? undefined : last);
-  }, []);
-  const [owner, setOwner] = useState<ChildOwner>();
+    const registration = { scope, client: next };
+    setReader(registration);
+    return () => setReader(last => last === registration ? undefined : last);
+  }, [scope]);
+  const [owner, setOwner] = useState<{ scope: string; value: ChildOwner }>();
   const registerOwner = useCallback((next: ChildOwner) => {
-    setOwner(next);
-    return () => setOwner(last => last === next ? undefined : last);
-  }, []);
+    const registration = { scope, value: next };
+    setOwner(registration);
+    return () => setOwner(last => last === registration ? undefined : last);
+  }, [scope]);
   const [groups, setGroups] = useState(new Map<readonly Subagent[], string>());
   const register = useCallback<Register>(agents => {
     setGroups(previous => new Map(previous).set(agents, scope));
@@ -138,7 +141,7 @@ export function SubagentWorkspace({ scope, show, children }: {
       (b.report.lastObservedAt ?? "").localeCompare(a.report.lastObservedAt ?? "") || a.id.localeCompare(b.id));
   }, [scope, groups]);
   const { id, request, open } = useWorkerSelection(scope, agents, show);
-  const commands = useCloudChildCommands(scope, owner, agents.find(agent => agent.id === id));
+  const commands = useCloudChildCommands(scope, owner?.scope === scope ? owner.value : undefined, agents.find(agent => agent.id === id));
   const value = useMemo<Directory>(() => ({
     open, agents, selected: id, request, back: () => open(null),
   }), [agents, id, request, open]);
@@ -146,7 +149,7 @@ export function SubagentWorkspace({ scope, show, children }: {
     <Registrations.Provider value={register}>
       <ChildCommands.Provider value={registerOwner}>
         <ReplyReaders.Provider value={registerReader}>
-          <ReplyReader.Provider value={reader}>
+          <ReplyReader.Provider value={reader?.scope === scope ? reader.client : undefined}>
             <Commands.Provider value={commands}>
               <TabRequest.Provider value={request}>
                 <OpenWorker.Provider value={open}>

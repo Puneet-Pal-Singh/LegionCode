@@ -8,7 +8,7 @@ type SavedReply = { text: string; truncated: boolean | null; unconfirmed: boolea
 // Only the open detail panel owns private text. Never enrich workflow projections.
 export function useWorkerReplies(agent: Subagent) {
   const hosted = useWorkerReplyReader();
-  const reader = agent.localReplyReader ?? hosted;
+  const reader = agent.localRoot ? agent.localReplyReader : agent.threadId ? hosted : undefined;
   const { turnId, attemptId, delegationId, report } = agent;
   const { completedTasks, childTurnId, status, attemptEnded, provider, replies } = report;
   // Replay retains up to 16 completed assignments in addition to the current one.

@@ -75,7 +75,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
-  const agents = useSubagents(projection.turnId, showSubagents ? projection.delegations : undefined);
+  const agents = useSubagents(projection.turnId, showSubagents ? projection.delegations : undefined, projection.runtimeAttempt?.threadId);
   const local = precedingActivity && showSubagents && projection.nativeSubagentSpawnWorkerId && projection.runtimeAttempt
     ? <EarlierLocalActivity turnId={projection.turnId} attempt={projection.runtimeAttempt.runAttemptId} /> : subagents;
   const expandWorkflow = useDevicePreference("expandWorkflow");

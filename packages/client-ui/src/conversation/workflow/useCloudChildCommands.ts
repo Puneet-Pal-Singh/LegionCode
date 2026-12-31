@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { AppServerClient, ConversationScope } from "@legioncode/sdk";
 import {
   InterruptSubagentParamsSchema, MessageSubagentParamsSchema, workspaceIdFromExternalId,
@@ -29,11 +29,19 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
   const scope = workspace;
   const sending = useRef(new Map<symbol, Set<string>>());
   const [state, setState] = useState(() => initial(scope));
+  const activeTarget = useRef<symbol | null>(null);
+  const guard = Symbol();
+  useLayoutEffect(() => {
+    activeTarget.current = guard;
+    return () => { activeTarget.current = null; };
+  });
+  const stops = useRef(new Set<string>());
   if (state.scope !== scope) {
     setState(initial(scope));
     return;
   }
-  if (!owner || !agent?.delegationId || agent.report.provider !== "native" ||
+  if (!owner || !agent?.delegationId || agent.localRoot || agent.report.attemptEnded ||
+      owner.scope.threadId !== agent.threadId || agent.report.provider !== "native" ||
       !agent.report.childTurnId || !agent.report.cloudTask || agent.report.status !== "working" || agent.report.parentEnded ||
       owner.scope.turnId !== agent.turnId || owner.scope.runAttemptId !== agent.attemptId) return;
 
@@ -63,10 +71,10 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
   return {
     id, ...entry, delivery, busy, draft: receipt && entry.delivery === "error" ? "" : entry.draft,
     edit(draft: string) {
-      if (!busy) update({ draft, delivery: undefined, messageId: undefined });
+      if (activeTarget.current === guard && !busy) update({ draft, delivery: undefined, messageId: undefined });
     },
     async send() {
-      if (busy || sending.current.get(state.generation)?.has(key) || receipt || !entry.draft.trim()) return;
+      if (activeTarget.current !== guard || stops.current.has(key) || busy || sending.current.get(state.generation)?.has(key) || receipt || !entry.draft.trim()) return;
       const active = sending.current.get(state.generation) ?? new Set<string>();
       active.add(key);
       sending.current.set(state.generation, active);
@@ -85,12 +93,15 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
       }
     },
     async stop() {
-      if (entry.stopping === "pending") return;
+      if (activeTarget.current !== guard || entry.stopping === "pending" || stops.current.has(key)) return;
+      stops.current.add(key);
       update({ stopping: "pending" });
       try {
         await client.interruptSubagent(InterruptSubagentParamsSchema.parse(target));
       } catch {
         update({ stopping: "error" });
+      } finally {
+        stops.current.delete(key);
       }
     },
   };
