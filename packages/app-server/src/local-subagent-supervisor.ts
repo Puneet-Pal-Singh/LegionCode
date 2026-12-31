@@ -558,7 +558,7 @@ export function createSubagentSupervisor(options: Options) {
     },
     // Retain the original failure across repeated release checks. Never
     // retry an exclusive write after an uncertain filesystem outcome.
-    publishCheckpoints: () => publication ??= publish(),
+    publishCheckpoints: () => publication ??= publish().finally(() => options.sessions?.release()),
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
       // Provider tool discovery must also work before a new root spawns
@@ -628,7 +628,7 @@ export function createSubagentSupervisor(options: Options) {
         const worker = id && live.get(id);
         const prior = id && saved.get(id);
         if (prior && name === "close_agent" && options.policyUnchanged() && options.sessions) {
-          options.sessions.claim(prior.id, prior);
+          options.sessions.close(prior);
           saved.delete(prior.id);
           return { name: prior.name, status: "closed" };
         }

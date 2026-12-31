@@ -438,7 +438,7 @@ export function createLocalNativeRuntime(
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             const history = conversation.value.history;
             const sessions = bound.workerCheckout && workerSessions(bound, admission,
-              [credentialReference, configuration.productMode, initialPolicy], history[0]!.turn.id);
+              [credentialReference, configuration.productMode, initialPolicy], history[0]!.turn.id, conversation.value.terminalAttempts);
             supervisor = createSubagentSupervisor({
               sessions, history,
               policyUnchanged: () => revision === 0,
@@ -827,7 +827,9 @@ async function readConversation(
   current: TurnAdmission,
   signal: AbortSignal,
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
-): Promise<{ messages: NativeMessages; settledCallIds: string[]; history: TurnAdmission[] }> {
+): Promise<{ messages: NativeMessages; settledCallIds: string[]; history: TurnAdmission[];
+  terminalAttempts: Map<TurnId, TurnAdmission["runAttemptId"]> }> {
+  const terminalAttempts = new Map<TurnId, TurnAdmission["runAttemptId"]>();
   let settledCallIds: string[] = [];
   let messages: NativeMessages = [];
   const history = await contextAdmissions(persistence.turnAdmissions,
@@ -854,6 +856,9 @@ async function readConversation(
       if (event.type === "item.started" && event.payload.kind === "assistant_message") assistantIds.add(event.itemId);
       if (event.type === "turn.input.applied") hasAppliedInput = true;
     }
+    const tail = events.at(-1);
+    if (tail?.type === "turn.completed" || tail?.type === "turn.failed" || tail?.type === "turn.interrupted")
+      terminalAttempts.set(admission.turn.id, admission.runAttemptId);
     // Carry only identities across consecutive limited turns, never raw tool outputs.
     const limited = events.some(event => event.type === "turn.failed" &&
       isExecutionLimitCode(event.payload.outcome.failure.code));
@@ -888,7 +893,7 @@ async function readConversation(
       }
     }
   }
-  return { messages, settledCallIds, history };
+  return { messages, settledCallIds, history, terminalAttempts };
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,
