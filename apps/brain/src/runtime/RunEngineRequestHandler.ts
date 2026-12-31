@@ -65,6 +65,8 @@ import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/InitialThreadTitleScheduler";
 import { prepareRuntimeExecutionResources } from "./RuntimeExecutionResources";
 import { runAdmissionLeaseForAttempt } from "./RunAdmissionLimiterClient";
+import { settleUnclaimedStartupFailure } from "../services/thread-inputs/AdmittedTurnExecutionService";
+import { RunExecutionLock } from "./RunExecutionLock";
 import { buildAdmissionPolicy } from "./RunAdmissionPolicy";
 import { StartupHandoff } from "./StartupHandoff";
 import { RunAdmissionService, settledAdmissionRejection } from "./RunAdmissionService";
@@ -164,6 +166,14 @@ const LifecycleEventsQuerySchema = z.object({
   afterSequence: EventSequenceSchema.nullable(),
   limit: z.number().int().min(1).max(1_000),
 });
+const ReplaySettlementSchema = z.object({
+  identity: TurnScopeBootstrapSchema,
+  userId: z.string().min(1),
+  sessionId: RunInterruptIdentitySchema.shape.sessionId,
+  runId: RunIdSchema,
+  clientMessageId: z.string().min(1),
+  replay: z.enum(["timeout", "confirm"]),
+}).strict();
 const TurnDiffQuerySchema = z.object({ turnId: TurnIdSchema });
 const RuntimeThreadInputRequestSchema = z.object({
   sessionId: z.string().uuid(),
@@ -257,6 +267,9 @@ function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmi
 export class RunEngineRequestHandler {
   private readonly lifecycleStore: LifecycleEventStore;
   private readonly durableStore: LifecycleEventStore;
+  // Stop must remain deliverable while execution owns the run lock. Order
+  // its publication only against replay settlement for the same turn.
+  private readonly stopAndReplay = new RunExecutionLock();
   private readonly reconcilingRuns = new Set<string>();
   private readonly turnToRunMap = new Map<string, string>();
   private readonly turnRuntimeIdentities = new Map<
@@ -567,6 +580,54 @@ export class RunEngineRequestHandler {
     if (retired) await this.persistTurnToRunMap();
   }
 
+  /** Internal hosted replay only. A page read cannot authorize a later SQL
+   * claim: Stop may have persisted during the read or its long wait. */
+  async handleReplaySettlement(request: Request): Promise<Response> {
+    const parsed = ReplaySettlementSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return runEngineErrorResponse(request, this.env, "Invalid replay scope", 400);
+    const { identity, userId, runId, sessionId, clientMessageId, replay } = parsed.data;
+    const { turnId, workspaceId } = identity;
+    if (runIdFromTurnId(turnId) !== runId ||
+        !this.ctx.id.equals(this.env.RUN_ENGINE_RUNTIME.idFromName(runId)))
+      return runEngineErrorResponse(request, this.env, "Invalid replay scope", 409);
+
+    const reply = (status: "deferred" | "settled" | "unclaimed") =>
+      runEngineJsonResponse(request, this.env, { status });
+    // Never queue replay behind an active executor or interrupt. A later
+    // canonical read can observe the winner without disclosing Stop details.
+    if (this.stopAndReplay.hasQueuedOrActiveRun(turnId)) return reply("deferred");
+    return this.stopAndReplay.run(turnId, async () => {
+      if (this.reconcilingRuns.has(runId) || this.withExecutionLock.hasQueuedOrActiveRun(runId))
+        return reply("deferred");
+      return this.withExecutionLock(runId, async () => {
+        await this.ensureTurnToRunMapLoaded();
+        const admission = await withTurnAdmissionRepository(this.env, store => store.getByTurnId(turnId));
+        const saved = this.turnRuntimeIdentities.get(turnId);
+        if (!sameRuntimeAdmission({ ...identity, runId, sessionId, ownerUserId: userId }, admission) ||
+            admission.workspaceId !== workspaceId || admission.clientMessageId !== clientMessageId ||
+            (saved && (!sameRuntimeAdmission({ ...saved, ownerUserId: saved.ownerUserId ?? userId }, admission) ||
+              saved.pendingInterruptReason)) ||
+            this.interruptRegistry.hasActiveOwner(turnId) || this.approvalResolutionRegistry.has(turnId) ||
+            this.nativeTurnOwners.has(turnId)) return reply("deferred");
+        if (admission.executionState === "settled") return reply("settled");
+        if (replay === "timeout") {
+          if (admission.executionState !== "pending" || !admission.admittedAt) return reply("deferred");
+          const start = Date.parse(admission.admittedAt);
+          const policy = buildAdmissionPolicy({ userId, workspaceId, threadId: identity.threadId,
+            runAttemptId: identity.runAttemptId }, this.env);
+          if (!Number.isFinite(start) || Date.now() < start + policy.leaseTtlSeconds * 1_000)
+            return reply("deferred");
+        } else if (admission.executionState !== "recovery_required") return reply("deferred");
+
+        const settled = await settleUnclaimedStartupFailure({
+          env: this.env, userId, sessionId, workspaceId, run: { id: runId }, identity,
+          correlationId: crypto.randomUUID(), replay,
+        });
+        return reply(settled ? "settled" : "unclaimed");
+      });
+    });
+  }
+
   async handleLifecycleEventsRequest(request: Request): Promise<Response> {
     const input = parseLifecycleEventsQuery(request);
     if (!input.ok) {
@@ -759,6 +820,10 @@ export class RunEngineRequestHandler {
       );
     }
 
+    return this.stopAndReplay.run(payload.turnId, () => this.interruptTurn(request, payload));
+  }
+
+  private async interruptTurn(request: Request, payload: RunInterruptRequest): Promise<Response> {
     const store = this.lifecycleStore;
     const admission = await withTurnAdmissionRepository(
       this.env,

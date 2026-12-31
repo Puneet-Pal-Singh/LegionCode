@@ -113,6 +113,10 @@ export class RunEngineRuntime extends DurableObject {
       return requestHandler.handleLifecycleEventsRequest(request);
     }
 
+    if (url.pathname === "/lifecycle-events/settle-startup" && request.method === "POST") {
+      return requestHandler.handleReplaySettlement(request);
+    }
+
     // Retry an exact reconciliation if an older PG request committed after
     // the initial wake read. Live owners are fenced out by their registry.
     await requestHandler.reconcileRuntimeClaims();

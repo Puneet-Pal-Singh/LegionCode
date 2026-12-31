@@ -38,7 +38,6 @@ import { HOSTED_TURN_DIFF_OWNER_HEADER } from "../../services/edit-artifacts/Hos
 import { isSessionStoreUnavailableError } from "../../services/AuthService";
 import { withTurnAdmissionRepository } from "../../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
-import { settleUnclaimedStartupFailure } from "../../services/thread-inputs/AdmittedTurnExecutionService";
 import { buildAdmissionPolicy } from "../../runtime/RunAdmissionPolicy";
 import { isDomainError, mapDomainErrorToHttp } from "../../domain/errors";
 import { readWorkerReplies } from "./HostedWorkerReplies";
@@ -238,13 +237,20 @@ async function replay(
         replay.events.some(event => event.threadId !== admission.threadId || event.turnId !== admission.turnId || event.runAttemptId !== admission.runAttemptId)) return replay;
     // Only timeout recovery may acquire a pending attempt. For an existing
     // fence require the private settlement receipt, never an executor or Stop.
-    const settled = await settleUnclaimedStartupFailure({
-      env, userId, sessionId: admission.sessionId, workspaceId: admission.workspaceId,
-      run, identity: admissionIdentity(admission.workspaceId, admission),
-      correlationId: crypto.randomUUID(),
-      replay: admission.executionState === "pending" ? "timeout" : "confirm",
-    });
-    if (settled) {
+    const result = await readRuntimeResponse(
+      await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+        method: "POST", path: "/lifecycle-events/settle-startup",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId, runId, sessionId: admission.sessionId, clientMessageId: admission.clientMessageId,
+          identity: admissionIdentity(admission.workspaceId, admission),
+          replay: admission.executionState === "pending" ? "timeout" : "confirm",
+        }),
+      }),
+      z.object({ status: z.enum(["deferred", "settled", "unclaimed"]) }).strict(),
+    );
+    if (result.status === "deferred") return replay;
+    if (result.status === "settled") {
       query.delete("waitForChange");
       return await readPage();
     }
