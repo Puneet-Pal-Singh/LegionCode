@@ -155,9 +155,10 @@ export async function exchangeChat(host: CloudHost | null, peer: LocalPeer | und
     if (action === "wait_for_chat" && client && previous) {
       if ("owner" in previous) {
         const { scope, owner } = previous;
+        // resolve() has rechecked project access. The receipt identifies the
+        // reply even when the destination has since admitted another turn.
         if (host && session && owner === session.userId && scope.workspaceId === session.workspaceId &&
-            scope.sessionId === session.id && scope.threadId === session.threadId &&
-            scope.runId === (session.activeRunId ?? session.latestRunId)) {
+            scope.sessionId === session.id && scope.threadId === session.threadId) {
           return followReply({ client: host.client, scope, owner }, target, row.id, signal);
         }
       } else if (!session) {

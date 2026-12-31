@@ -8,12 +8,13 @@ import {
   isRetryableLifecycleTransportError,
   replayLifecycleEventsWithRetry,
   sameConversationScope,
+  RunIdSchema, TurnScopeBootstrapSchema,
   type AppServerClient,
   linkedChatPresentation, savedCloudState, type LinkedChatState,
   type ConversationScope,
 } from "@legioncode/sdk";
 import { acceptLifecycleReplayPage } from "@legioncode/sdk/platform/lifecycle-ordering";
-import { ProtocolTimestampSchema, type HostedSession } from "@repo/platform-protocol";
+import { ProtocolTimestampSchema, runIdFromTurnId, type HostedSession } from "@repo/platform-protocol";
 import { CloudWorkerActivity } from "./cloudWorkerActivity.js";
 import { readWorkerScope, workerLifecycle, type WorkerBinding, type WorkerScope } from "./cloudWorkerScope.js";
 
@@ -274,16 +275,16 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
   return { dispose, setHistory };
 }
 
-// A run can be reused. Share only an in-flight lookup at this level. The
-// single current feed is retained only for an equal verified turn and attempt.
+// A run may have multiple admitted turns with independent receipt deadlines.
 type Subscriber = {
   listen: Listener;
-  expected?: ConversationScope;
+  expected?: WorkerScope;
   settled: boolean;
   terminalId?: string | null;
-  ready: boolean;
+  feed?: Feed;
 };
 type Feed = {
+  readers: Set<Subscriber>;
   scope: WorkerScope;
   control: ReturnType<typeof monitor>;
   last?: Snapshot;
@@ -293,7 +294,7 @@ type Run = ReturnType<typeof createRun>;
 const runs = new WeakMap<AppServerClient, Map<string, Run>>();
 
 function subscribe(client: AppServerClient, worker: WorkerBinding, settled: boolean, listen: Listener,
-  expected?: ConversationScope, terminalId?: string | null) {
+  expected?: WorkerScope, terminalId?: string | null) {
   const run = worker.activeRunId ?? worker.latestRunId;
   const key = JSON.stringify([worker.userId, worker.workspaceId, worker.id, worker.threadId, run, worker.latestRunId ?? run]);
   const directory = runs.get(client) ?? new Map<string, Run>();
@@ -302,7 +303,7 @@ function subscribe(client: AppServerClient, worker: WorkerBinding, settled: bool
   directory.set(key, entry);
   // Authority belongs to the subscriber, independent of who opened the feed.
   const subscriber: Subscriber = {
-    expected, settled, terminalId, ready: false,
+    expected, settled, terminalId,
     listen: !expected && !settled && worker.activeRunId ? listen :
       (value, scope) => listen({ ...value, stop: null }, scope),
   };
@@ -313,91 +314,85 @@ function subscribe(client: AppServerClient, worker: WorkerBinding, settled: bool
 }
 
 function createRun(client: AppServerClient, worker: WorkerBinding) {
-  const subscribers = new Set<Subscriber>();
-  const entry: { lookup?: AbortController; feed?: Feed } = {};
+  const trays = new Set<Subscriber>();
+  const feeds = new Set<Feed>();
+  let lookup: AbortController | undefined;
 
   function status(connection: Connection, error: string | null = null): Snapshot {
     return { ...new CloudWorkerActivity().snapshot(), phase: connectionLabels[connection],
       connection, error, stop: null, retry: connection === "unavailable" ? refresh : undefined };
   }
 
-  function discard() {
-    entry.feed?.control.dispose();
-    entry.feed = undefined;
-  }
-
-  function updateMode() {
-    const feed = entry.feed;
-    if (!feed) return;
-    const readers = [...subscribers].filter(reader => reader.ready);
-    if (!readers.length) return discard();
-    // A saved terminal for an earlier message cannot close a live receipt.
+  function update(feed: Feed) {
+    if (!feed.readers.size) {
+      feeds.delete(feed);
+      feed.control.dispose();
+      return;
+    }
+    const readers = [...feed.readers];
     feed.terminalKnown ||= readers.some(reader => reader.settled && reader.terminalId === feed.scope.turnId);
-    feed.control.setHistory(feed.terminalKnown || readers.every(reader => reader.settled) ||
-      readers.some(reader => reader.settled && !reader.terminalId));
+    feed.control.setHistory(feed.terminalKnown || readers.every(reader => reader.settled));
   }
 
-  function bind(scope: WorkerScope) {
-    if (entry.feed && !sameConversationScope(entry.feed.scope, scope)) discard();
-    for (const reader of subscribers) {
-      reader.ready = !reader.expected || sameConversationScope(reader.expected, scope);
-      if (!reader.ready) reader.listen(status("unavailable", "Worker attempt changed."), null);
-    }
-    if (![...subscribers].some(reader => reader.ready)) return;
-    if (!entry.feed) {
-      const feed: Feed = {
-        scope, terminalKnown: false,
-        control: monitor(client, worker, scope, value => {
-          if (entry.feed !== feed) return;
-          feed.last = value;
-          for (const reader of subscribers) if (reader.ready) reader.listen(value, scope);
-        }, () => {
-          if (entry.feed !== feed) return;
-          // A lookup started before Stop or Retry cannot verify its outcome.
-          entry.lookup?.abort();
-          entry.lookup = undefined;
-          discard();
-          for (const reader of subscribers) {
-            reader.ready = false;
-            reader.listen(status("reconnecting"), null);
-          }
-          refresh();
-        }),
-      };
-      entry.feed = feed;
-    }
-    updateMode();
-    const snapshot = entry.feed?.last ?? status("preparing");
-    for (const reader of subscribers) if (reader.ready) reader.listen(snapshot, scope);
+  function detach(reader: Subscriber) {
+    const feed = reader.feed;
+    if (!feed) return;
+    reader.feed = undefined;
+    feed.readers.delete(reader);
+    update(feed);
   }
 
+  function open(scope: WorkerScope): Feed {
+    const feed: Feed = {
+      scope, readers: new Set(), terminalKnown: false,
+      control: monitor(client, worker, scope, value => {
+        feed.last = value;
+        for (const reader of feed.readers) reader.listen(value, scope);
+      }, () => {
+        if (!feeds.has(feed)) return;
+        for (const tray of trays) {
+          if (tray.feed !== feed) continue;
+          detach(tray);
+          tray.listen(status("reconnecting"), null);
+        }
+        refresh();
+      }),
+    };
+    feeds.add(feed);
+    return feed;
+  }
+
+  function bind(reader: Subscriber, scope: WorkerScope) {
+    if (reader.feed && sameConversationScope(reader.feed.scope, scope)) return;
+    detach(reader);
+    const feed = [...feeds].find(candidate => sameConversationScope(candidate.scope, scope)) ?? open(scope);
+    reader.feed = feed;
+    feed.readers.add(reader);
+    update(feed);
+    reader.listen(feed.last ?? status("preparing"), scope);
+  }
+
+  // Only the tray follows latest admission. Its lookup never owns a receipt.
   function refresh() {
-    if (entry.lookup || !subscribers.size) return;
-    const lookup = new AbortController();
-    entry.lookup = lookup;
-    const initial = new Set(subscribers);
-    const history = [...initial].every(reader => reader.settled);
-    function notify(value: Snapshot) {
-      for (const reader of subscribers) if (!reader.ready) reader.listen(value, null);
-    }
+    if (!trays.size || lookup) return;
+    const request = new AbortController();
+    lookup = request;
+    const history = [...trays].every(reader => reader.settled);
     function failed(value: Snapshot) {
-      if (lookup.signal.aborted) return;
-      entry.lookup = undefined;
-      discard();
-      for (const reader of subscribers) reader.ready = false;
-      notify(value);
+      if (request.signal.aborted) return;
+      lookup = undefined;
+      for (const tray of trays) {
+        detach(tray);
+        tray.listen(value, null);
+      }
     }
-    void admission(client, worker, lookup.signal, history, missing =>
-      notify(status(missing && !history ? "preparing" : "reconnecting"))
-    ).then(scope => {
-      if (lookup.signal.aborted) return;
-      entry.lookup = undefined;
-      // A receipt that joined mid-request may be newer than the lookup.
-      // Recheck once with that reader present before rejecting its identity.
-      if ([...subscribers].some(reader => !initial.has(reader) && reader.expected &&
-          !sameConversationScope(reader.expected, scope))) return refresh();
+    void admission(client, worker, request.signal, history, missing => {
+      for (const tray of trays) if (!tray.feed) tray.listen(status(missing && !history ? "preparing" : "reconnecting"), null);
+    }).then(scope => {
+      if (request.signal.aborted) return;
+      lookup = undefined;
       if (!scope) return failed(status("unavailable", "Worker admission is unavailable."));
-      bind(scope);
+      for (const tray of trays) bind(tray, scope);
     }, error => {
       if (error instanceof ConversationScopeHttpError && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED")
         failed(status("recovery", "Worker admission needs recovery."));
@@ -407,26 +402,31 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
 
   return {
     add(reader: Subscriber) {
-      subscribers.add(reader);
-      if (reader.expected && entry.feed && !sameConversationScope(reader.expected, entry.feed.scope)) {
-        // Hide the previous tray result and command while resolving a different
-        // receipt. Already pinned waiters can still finish on their own feed.
-        for (const tray of subscribers) {
-          if (tray.expected || !tray.ready) continue;
-          tray.ready = false;
+      if (!reader.expected) {
+        trays.add(reader);
+        refresh();
+        return;
+      }
+      bind(reader, reader.expected);
+      // A new receipt can signal a follow-up, but only turn/scope can move the tray.
+      if ([...trays].some(tray => !sameConversationScope(tray.feed?.scope, reader.expected))) {
+        lookup?.abort();
+        lookup = undefined;
+        for (const tray of trays) {
+          if (sameConversationScope(tray.feed?.scope, reader.expected)) continue;
+          detach(tray);
           tray.listen(status("preparing"), null);
         }
+        refresh();
       }
-      refresh();
     },
     remove(reader: Subscriber) {
-      if (!subscribers.delete(reader)) return false;
-      if (!subscribers.size || [...subscribers].every(other => other.ready)) {
-        entry.lookup?.abort();
-        entry.lookup = undefined;
+      detach(reader);
+      if (trays.delete(reader) && !trays.size) {
+        lookup?.abort();
+        lookup = undefined;
       }
-      updateMode();
-      return !subscribers.size;
+      return !trays.size && !feeds.size;
     },
   };
 }
@@ -436,6 +436,10 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
 export async function waitForCloudWorker(client: AppServerClient, userId: string, expected: ConversationScope,
   signal: AbortSignal): Promise<WorkerResult | undefined> {
   signal.throwIfAborted();
+  const scope = { ...TurnScopeBootstrapSchema.parse(expected), sessionId: expected.sessionId,
+    runId: RunIdSchema.parse(expected.runId) };
+  if (!userId || !scope.sessionId || runIdFromTurnId(scope.turnId) !== scope.runId ||
+      !sameConversationScope(scope, expected)) return undefined;
   const worker = { id: expected.sessionId, userId, workspaceId: expected.workspaceId,
     threadId: expected.threadId, activeRunId: expected.runId, latestRunId: expected.runId };
   let release: (() => void) | undefined;
@@ -448,7 +452,7 @@ export async function waitForCloudWorker(client: AppServerClient, userId: string
         if (signal.aborted || (scope && !sameConversationScope(scope, expected))) return cancel();
         if (value.result && scope) resolve(value.result);
         else if (value.connection === "recovery" || value.connection === "unavailable") cancel();
-      }, expected);
+      }, scope);
     });
   } finally {
     signal.removeEventListener("abort", cancel);
