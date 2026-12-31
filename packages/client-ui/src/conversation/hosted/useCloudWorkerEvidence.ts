@@ -320,7 +320,7 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
 
   function status(connection: Connection, error: string | null = null): Snapshot {
     return { ...new CloudWorkerActivity().snapshot(), phase: connectionLabels[connection],
-      connection, error, stop: null, retry: connection === "unavailable" ? refresh : undefined };
+      connection, error, stop: null, retry: connection === "unavailable" ? () => refresh() : undefined };
   }
 
   function update(feed: Feed) {
@@ -373,11 +373,12 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
   }
 
   // Only the tray follows latest admission. Its lookup never owns a receipt.
-  function refresh() {
+  function refresh(rechecked = false) {
     if (!trays.size || lookup) return;
     const request = new AbortController();
     lookup = request;
-    const history = [...trays].every(reader => reader.settled);
+    const initial = new Set(trays);
+    const history = [...initial].every(reader => reader.settled);
     function failed(value: Snapshot) {
       if (request.signal.aborted) return;
       lookup = undefined;
@@ -392,7 +393,20 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
       if (request.signal.aborted) return;
       lookup = undefined;
       if (!scope) return failed(status("unavailable", "Worker admission is unavailable."));
-      for (const tray of trays) bind(tray, scope);
+      // An active row's last terminal belongs to the preceding turn. A
+      // settled row names the turn whose result it can display.
+      const conflicts = (tray: Subscriber) => !!tray.terminalId &&
+        (tray.settled ? tray.terminalId !== scope.turnId : tray.terminalId === scope.turnId);
+      if ([...trays].some(tray => (!rechecked && conflicts(tray)) ||
+          (!initial.has(tray) && tray.terminalId && (!tray.settled || conflicts(tray))))) {
+        return refresh(true);
+      }
+      for (const tray of trays) {
+        if (conflicts(tray)) {
+          detach(tray);
+          tray.listen(status("unavailable", "Worker admission does not match the session."), null);
+        } else bind(tray, scope);
+      }
     }, error => {
       if (error instanceof ConversationScopeHttpError && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED")
         failed(status("recovery", "Worker admission needs recovery."));
