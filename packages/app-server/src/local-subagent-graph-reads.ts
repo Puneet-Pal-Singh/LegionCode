@@ -1,4 +1,4 @@
-import type { LocalWorkerRepliesRequest, LocalSubagentGraphResult } from "./protocol.js";
+import type { LocalWorkerRepliesRequest } from "./protocol.js";
 import { randomBytes } from "node:crypto";
 import { EventIdSchema, type LifecycleEvent } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
@@ -8,7 +8,7 @@ import type { LocalLifecycleReplay } from "./local-lifecycle-replay.js";
 import { AppServerOperationError } from "./server.js";
 import {
   LOCAL_SUBAGENT_EMBEDDED_REQUEST_LIMIT,
-  type LocalSubagentGraphParams,
+  type LocalSubagentGraphParams, type LocalSubagentGraphResult,
   type LocalSubagentRequestsParams, type LocalSubagentRequestsResult,
   type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams,
 } from "./local-subagent-graph-schema.js";

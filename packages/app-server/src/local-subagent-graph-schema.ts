@@ -1,4 +1,5 @@
 import {
+  MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS,
   LocalSubagentAssignmentSchema, ApprovalIdSchema, DelegationIdSchema, ModelIdSchema, EventIdSchema, ItemIdSchema, RunAttemptIdSchema,
   RunIdSchema, ThreadIdSchema, TurnIdSchema, WorkspaceIdSchema,
   ReadLifecycleEventChunkRequestSchema, ReplayLifecycleEventsRequestSchema,
@@ -62,6 +63,19 @@ const embeddedRequests = z.discriminatedUnion("status", [
   stale, unavailable, requestPage.extend({ requests: requestRows.max(LOCAL_SUBAGENT_EMBEDDED_REQUEST_LIMIT) }),
 ]);
 
+const nestedWorker = z.object({
+  ownerTurnId: TurnIdSchema,
+  parentDelegationId: DelegationIdSchema,
+  delegationId: DelegationIdSchema,
+  name: z.string().min(1).max(256),
+  status: z.enum(["working", "completed", "failed", "interrupted", "unknown"]),
+  reportedModel: z.string().min(1).max(192).nullable(),
+  reportedReasoningEffort: z.string().max(48).optional(),
+  startedAt: z.string().datetime({ offset: true }),
+  updatedAt: z.string().datetime({ offset: true }),
+  sequence: z.number().int().positive().safe(),
+}).strict();
+
 const graphResult = z.discriminatedUnion("status", [
   stale, unavailable,
   z.object({ status: z.literal("unchanged"), revision: sequence.positive(), validator: graphValidator }).strict(),
@@ -69,6 +83,7 @@ const graphResult = z.discriminatedUnion("status", [
     status: z.literal("available"),
     revision: sequence.positive(),
     root: member.extend({ seal: z.enum(["stopped", "finalizing"]).nullable() }),
+    nested: z.array(nestedWorker).max(MAX_DIRECT_WORKERS * MAX_NESTED_WORKERS),
     children: z.array(member.extend({
       delegationId: DelegationIdSchema,
       worker: z.object({
@@ -79,7 +94,6 @@ const graphResult = z.discriminatedUnion("status", [
       reasoningEffort: z.string().min(1).max(48).optional(),
       startedAt: z.string().datetime({ offset: true }).optional(),
       settledAt: z.string().datetime({ offset: true }).optional(),
-      replyPreview: z.string().max(240).optional(),
       resultState: z.enum(["pending", "consuming", "consumed", "cancelled"]).nullable(),
     })).max(graphCapacity),
     next: cursor.nullable(),
