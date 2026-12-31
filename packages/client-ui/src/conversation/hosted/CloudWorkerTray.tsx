@@ -14,8 +14,7 @@ export function ChatTray({ host, sessions: candidates, local }: {
   const sessions = useMemo(() => candidates.filter(session => {
     const row = eligible.get(session.id);
     return host && row && row.userId === host.owner && row.workspaceId === host.workspaceId &&
-      row.dispatch?.requestId === session.dispatch?.requestId && row.activeRunId === session.activeRunId &&
-      row.latestRunId === session.latestRunId && row.threadId === session.threadId;
+      workerBinding(row) === workerBinding(session);
   }), [eligible, candidates, host]);
   const [views, setViews] = useState(new Map<string, WorkerView>());
   const report = useCallback((id: string, view: WorkerView) => {
