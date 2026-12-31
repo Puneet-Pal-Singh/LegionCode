@@ -20,7 +20,11 @@ const noWorkers: Roster = { client: undefined, admitted: empty, checks: empty };
 // One queue per mounted account. Transcript updates can replace every
 // session object without starting another read for the same dispatch.
 function proofQueue(client: Roster["client"], publish: (ids: Set<string>) => void) {
-  const checked = new Map<string, AbortController>();
+  const checked = new Map<string, { controller: AbortController; revision: string }>();
+  // A newly admitted run can replace an earlier negative lookup. A positive
+  // result belongs to the immutable dispatch, independent of later turns.
+  const revision = (session: HostedSession) =>
+    JSON.stringify([session.activeRunId, session.latestRunId, session.lastTerminalTurnId, session.status]);
   const verified = new Set<string>();
   let candidates = empty;
   let running = 0;
@@ -31,11 +35,11 @@ function proofQueue(client: Roster["client"], publish: (ids: Set<string>) => voi
       if (running >= 4) break;
       if (checked.has(key)) continue;
       const controller = new AbortController();
-      checked.set(key, controller);
+      checked.set(key, { controller, revision: revision(session) });
       running++;
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
       void startedChats.verifyOriginal(client, session, signal).then(valid => {
-        if (valid && !signal.aborted && checked.get(key) === controller) {
+        if (valid && !signal.aborted && checked.get(key)?.controller === controller) {
           verified.add(key);
           publish(new Set(verified));
         }
@@ -47,8 +51,9 @@ function proofQueue(client: Roster["client"], publish: (ids: Set<string>) => voi
     update(next: Roster["checks"]) {
       candidates = next;
       let removed = false;
-      for (const [key, controller] of checked) {
-        if (next.has(key)) continue;
+      for (const [key, { controller, revision: previous }] of checked) {
+        const session = next.get(key);
+        if (session && (verified.has(key) || previous === revision(session))) continue;
         controller.abort();
         checked.delete(key);
         if (verified.delete(key)) removed = true;
@@ -58,7 +63,7 @@ function proofQueue(client: Roster["client"], publish: (ids: Set<string>) => voi
     },
     dispose() {
       candidates = empty;
-      for (const controller of checked.values()) controller.abort();
+      for (const { controller } of checked.values()) controller.abort();
       checked.clear();
       verified.clear();
     },
@@ -67,16 +72,19 @@ function proofQueue(client: Roster["client"], publish: (ids: Set<string>) => voi
 
 function RosterProvider({ value, children }: { value: Roster; children: ReactNode }) {
   const { client, admitted, checks } = value;
-  const [proof, setProof] = useState<{ client: Roster["client"]; ids: Set<string> }>();
-  const queue = useMemo(() => proofQueue(client, ids => setProof({ client, ids })), [client]);
+  const [proof, setProof] = useState<{ generation: symbol; ids: Set<string> }>();
+  const queue = useMemo(() => {
+    const generation = Symbol();
+    return { generation, ...proofQueue(client, ids => setProof({ generation, ids })) };
+  }, [client]);
   useEffect(() => () => queue.dispose(), [queue]);
   useEffect(() => queue.update(checks), [queue, checks]);
   const sessions = useMemo(() => {
-    if (!checks.size || proof?.client !== client || !proof) return admitted;
+    if (!checks.size || proof?.generation !== queue.generation) return admitted;
     const rows = new Map(admitted);
     for (const [key, session] of checks) if (proof.ids.has(key)) rows.set(session.id, session);
     return rows;
-  }, [checks, admitted, client, proof]);
+  }, [checks, admitted, queue, proof]);
   return createElement(Sessions.Provider, { value: sessions }, children);
 }
 
@@ -111,8 +119,7 @@ export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterf
   const checks = new Map<string, HostedSession>();
   function verify(session: HostedSession) {
     if (!session.threadId || !session.dispatch) return;
-    const key = JSON.stringify([session.userId, session.workspaceId, session.id, session.threadId,
-      session.dispatch, session.activeRunId, session.latestRunId, session.lastTerminalTurnId]);
+    const key = JSON.stringify([session.userId, session.workspaceId, session.id, session.threadId, session.dispatch]);
     checks.set(key, session);
   }
   for (const session of sessions) {
