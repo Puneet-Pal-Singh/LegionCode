@@ -481,7 +481,8 @@ export class KernelAgenticProvider implements ProviderPort {
           } : {}),
       };
     }
-    if ((this.agents || this.localAssignments.length) &&
+    if ((this.agents || this.localAssignments.length || this.localFollowups ||
+        this.options.childResultInference?.hasContinuations?.()) &&
         (!this.execution.canRequestModel(this.spent + 1) || !this.execution.hasToolCapacity(1))) return {};
     // A dispatch-only parent has no workspace assignment. Once launch has
     // been attempted (including uncertain delivery), only synthesis remains.
