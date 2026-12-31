@@ -1,3 +1,4 @@
+import type { LinkedChat } from "@legioncode/sdk";
 import { createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Cloud, Laptop, LoaderCircle, MessagesSquare } from "lucide-react";
@@ -16,6 +17,7 @@ export interface SpawnedChat {
   createdAt: string;
   harness?: ActivityContext["harness"];
   role?: ActivityContext["role"];
+  linked?: LinkedChat;
   phase: string;
   open: () => void;
   stop?: { runId: string; interrupt: () => Promise<void> };

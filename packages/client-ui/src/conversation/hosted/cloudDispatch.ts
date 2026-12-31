@@ -1,5 +1,5 @@
 import {
-  executeCloudTurn, type CloudModel, type AppServerClient, type ConversationScope, type CloudWorkerJob,
+  executeCloudTurn, type CloudModel, type LinkedChat, type AppServerClient, type ConversationScope, type CloudWorkerJob,
 } from "@legioncode/sdk";
 import { CloudDispatchSchema, runIdFromTurnId, turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
 export {
@@ -25,7 +25,7 @@ export interface LocalPeer {
     startLocal: (signal: AbortSignal) => ReturnType<LocalPeer["send"]>;
     refreshLocal: () => void;
   };
-  list: () => Promise<Array<{ id: string; title: string; busy: boolean; parentThreadId?: string }>>;
+  list: () => Promise<Array<{ id: string; title: string; busy: boolean; parentThreadId?: string; linked?: LinkedChat }>>;
   read: (id: string) => Promise<Array<{ role: string; text: string }>>;
   send: (id: string, text: string, requestId: string, signal?: AbortSignal) => Promise<{
     client: Pick<AppServerClient, "replayLifecycleEvents">;
