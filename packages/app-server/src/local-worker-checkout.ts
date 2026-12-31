@@ -1,6 +1,8 @@
+import type { CheckoutReservation } from "./local-worker-capacity.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { NativeFileNotFoundError, NativeFilesystemBridge, NativeFilesystemError } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
+import { maxWorkerTreeDepth } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
 import { requestEdit } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
 import { replaceExactText } from "@legioncode/execution-engine/runtime/tools/ExactTextEdit";
 import { eligibleChildPath, type createChildPolicy } from "./local-subagent-policy.js";
@@ -71,6 +73,9 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
         const directory = entry.kind === "directory";
         if (entry.unavailableReason || (!directory && entry.kind !== "file")) continue;
         if (entry.name.includes("/") || join(path, entry.name) !== entry.path) unavailable();
+        // Relative paths omit the checkout root. Skip both files and
+        // directories beyond the manifest limit before reading or copying.
+        if (entry.path.split("/").length > maxWorkerTreeDepth) continue;
         if (!eligibleChildPath(entry.path, directory) || !await permits(entry.path, directory, signal)) continue;
         if (directory) {
           await storage.create(entry.path);
@@ -106,17 +111,20 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
 /** The binding authorizes host capture. Supply the child's additional policy
  * on every generation. A checkout grants neither Git nor command authority. */
 export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding,
-    signal: AbortSignal, policy: Permits, enableShell = false): Promise<WorkerCheckout> {
+    signal: AbortSignal, policy: Permits, enableShell: boolean, reservation: CheckoutReservation): Promise<WorkerCheckout> {
   const host = binding.workerCheckout;
   if (!host || !binding.observeNativeExecution || typeof policy !== "function") unavailable();
   const stop = new AbortController();
   const lifetime = AbortSignal.any([signal, binding.signal, stop.signal]);
   lifetime.throwIfAborted();
   await binding.assertReadCurrent();
-  const storage = await openWorkerStorage(host, binding.filesystemRoot, lifetime);
+  const storage = await openWorkerStorage(host, binding.filesystemRoot, lifetime, reservation, enableShell)
+    .finally(() => reservation.cancel());
+  let captured = false;
   const { pin } = storage;
   async function assertCurrent() {
     lifetime.throwIfAborted();
+    if (storage.editFailed) unavailable();
     await binding.assertReadCurrent();
     await pin.assertPathCurrent();
   }
@@ -141,7 +149,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       stop.abort();
       await tail;
       await pin.close();
-      await storage.cleanup();
+      await storage.cleanup(captured);
     })();
   }
 
@@ -158,6 +166,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     const baseline = await capture(binding, source, storage, policy, lifetime);
     await assertCurrent();
     const shell = enableShell ? await openWorkerShell(storage, assertCurrent, lifetime, policy) : undefined;
+    const commandAvailable = () => !!shell && !lifetime.aborted && !storage.editFailed;
     const retired = new WeakSet<Permits>();
     let currentPolicy = policy;
     let generation = new AbortController();
@@ -195,14 +204,15 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     }
 
     lifetime.throwIfAborted();
+    captured = true;
     lifetime.addEventListener("abort", onAbort, { once: true });
     return {
       filesystemRoot: pin.path, assertCurrent, close,
       parentMatchesBaseline(path, signal, permits) {
         return run(AbortSignal.any([signal, generation.signal]), active => matchesParent(path, active, permits));
       },
-      get capabilities() { return localWorkerCapabilities(!!shell && !lifetime.aborted); },
-      get commandAvailable() { return !!shell && !lifetime.aborted; },
+      get capabilities() { return localWorkerCapabilities(commandAvailable()); },
+      get commandAvailable() { return commandAvailable(); },
       command(command, signal) {
         const permits = currentPolicy;
         return run(AbortSignal.any([signal, generation.signal]), async active => {
@@ -246,10 +256,12 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
             throw new WorkerActionRefused("validation_failed");
           const next = replaceExactText(content, parsed.data, { maxOutputBytes: childSourceByteLimit });
           if (!safeChildSource(next.content, path)) throw new WorkerActionRefused("policy_denied");
+          // A recoverable conflict must leave the captured tree and journal untouched.
+          if (!await matchesParent(path, active, permits)) throw new WorkerActionRefused("conflict");
           await storage.replace(path, Buffer.from(next.content), active, async () => {
-            // Recheck the live grant immediately before private publication.
-            // A parent integration still needs a fresh comparison and approval.
-            if (!await matchesParent(path, active, permits)) throw new WorkerActionRefused("conflict");
+            // Staging can outlive the grant. Revalidate before private publication.
+            if (permits !== currentPolicy || !await permits(path, false, active)) unavailable();
+            await assertCurrent();
           });
         });
       },

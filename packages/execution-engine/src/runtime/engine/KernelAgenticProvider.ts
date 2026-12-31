@@ -385,7 +385,7 @@ export class KernelAgenticProvider implements ProviderPort {
         mailbox?: CloudChildWorkspace["mailbox"];
         assignmentIssue?: (input: unknown, continuing: boolean) => string | undefined;
         schedule?: (assignments: readonly AgenticLoopToolCall[], resume?: string, editors?: readonly (WorkerEditor | undefined)[],
-          record?: ProviderCallInput["onLocalWorkerMessage"]) => AgenticLoopToolCall[];
+          record?: ProviderCallInput["onLocalWorkerMessage"]) => AgenticLoopToolCall[] | "checkout_capacity";
       };
       budget?: Pick<IBudgetManager, "isOverBudget"> &
         Partial<Pick<IBudgetManager, "isOverSessionBudget" | "checkBudget" | "checkSessionBudget">>;
@@ -1446,7 +1446,7 @@ export class KernelAgenticProvider implements ProviderPort {
       const grantIssue = requested > free
         ? "Nested delegations requested " + requested + ", available " + free + ", shortfall " + (requested - free) + "."
         : undefined;
-      const issue = reviewIssue ?? capacityIssue ?? hostedIssue ?? grantIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
+      let issue = reviewIssue ?? capacityIssue ?? hostedIssue ?? grantIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
         assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
       const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
@@ -1456,7 +1456,18 @@ export class KernelAgenticProvider implements ProviderPort {
           !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerAction && this.options.tools.edit_file), false) ||
           !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
         (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
-      if (invalidDelegation) {
+      if (!invalidDelegation && schedule && assignments.length) {
+        const scheduled = assignments.map(call => ({ ...call, id: toProtocolId("toolcall", call.id) }));
+        const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, false, Boolean(this.options.tools.bash)));
+        const waits = schedule(scheduled, resume, editors, input.onLocalWorkerMessage);
+        if (waits === "checkout_capacity") {
+          for (const editor of editors ?? []) if (editor) this.edits.releaseUnstarted(editor);
+          issue = "Insufficient private checkout storage for this batch. Reduce the batch or nested delegation grants.";
+        } else scheduled.forEach((assignment, i) => this.scheduled.set(assignment.id, {
+          wait: waits[i]!, assignment, resume, editor: editors?.[i],
+        }));
+      }
+      if (invalidDelegation || issue) {
         await acknowledgeUpdates();
         // Discard the entire proposal before allocating a single child or wait.
         // Charge the actual model response even when the retry cannot run.
@@ -1474,12 +1485,6 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       if (schedule && assignments.length) {
         toolCalls = assignments;
-        const scheduled = assignments.map(call => ({ ...call, id: toProtocolId("toolcall", call.id) }));
-        const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, false, Boolean(this.options.tools.bash)));
-        const waits = schedule(scheduled, resume, editors, input.onLocalWorkerMessage);
-        scheduled.forEach((assignment, i) => this.scheduled.set(assignment.id, {
-          wait: waits[i]!, assignment, resume, editor: editors?.[i],
-        }));
       } else if (this.localWaits.length && (!toolCalls.length || toolCalls[0]?.toolName === "wait_agent")) {
         // Only the host mints canonical wait carriers. A request to finish
         // drains all remaining reports, while an explicit wait takes one.

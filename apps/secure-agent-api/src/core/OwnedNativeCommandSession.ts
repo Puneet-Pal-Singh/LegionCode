@@ -13,7 +13,7 @@ import type { ArtifactStorePort } from "../ports/ArtifactStorePort";
 import type { SandboxExecutionLease } from "../ports/SandboxExecutionLease";
 import type { GitRepositoryMetadataPaths } from "@repo/git-service";
 import { NativeCommandClosureSchema, NativeCommandScopeSchema, type NativeCommandClosure, type NativeCommandScope } from "@repo/shared-types/native-command-closure";
-import { validExecutionDomain, type ExecutionDomainSessionFields } from "./ExecutionSessionDomain";
+import { isWorkerCheckout, validExecutionDomain, type ExecutionDomainSessionFields } from "./ExecutionSessionDomain";
 import {
   NativeCommandReceiptSchema, NativeCommandRequestSchema, NativeWorkspaceStateSchema, NativeWorkspaceWriteReceiptSchema,
   sameNativeBinding, sameNativeIdentity,
@@ -519,6 +519,15 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
           phase: "settled" as const, originalTransportSettled: true as const } };
         const closure = nativeClosureEvidence(this.input.sessionId, this.input.lease, this.input.taskId, settled);
         if (closure?.state !== "settled" || !settled.nativeCommand.receiptArtifact) throw unavailable();
+        // A closing worker may already have exhausted its alarm budget.
+        // Arm first under the same concurrency gate so losing the owner
+        // cannot publish positive proof without a durable cleanup wakeup.
+        if (current.cleanupInProgress && isWorkerCheckout(current.workspaceScope)) {
+          const storage = this.input.state.storage;
+          const alarm = await storage.getAlarm();
+          const wake = Date.now() + 1;
+          if (alarm === null || alarm > wake) await storage.setAlarm(wake);
+        }
         await this.input.state.storage.put(prefix + this.input.sessionId, settled);
         this.settledOriginal = Object.freeze({
           closure: freezeOriginalEvidence(closure),

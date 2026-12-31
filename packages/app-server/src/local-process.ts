@@ -1,3 +1,5 @@
+import { WorkerCapacity, type RetirementProbe } from "./local-worker-capacity.js";
+import { workerStorageRecovery, type RetireWorkerStorage } from "./local-worker-recovery.js";
 import { readProfileAnchor } from "./local-workspace-remount.js";
 import { LocalSkills } from "./skills/service.js";
 import { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
@@ -76,6 +78,9 @@ export type LocalAppServerCompositionOptions = {
   providerModelCatalog?: LocalProviderModelCatalog;
   workspaceTerminals?: LocalShutdownOwner;
   createMetadataInspector?: LocalWorkspaceServiceOptions["createMetadataInspector"];
+  /** Trusted native owner only. Never supplied by the renderer or a request. */
+  retireWorkerStorage?: RetireWorkerStorage;
+  probeWorkerStorage?: RetirementProbe;
   createProbeExecution?: (authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">) => Promise<VerifiedMacGitExecution>;
   createWorkspaceFilesService?(workspaces: LocalWorkspaceService): NonNullable<AppServerComposition["localWorkspaceFilesService"]>;
   createWorkspaceGitReadsService?(workspaces: LocalWorkspaceService, grants: WorktreeGrantReads): NonNullable<AppServerComposition["localWorkspaceGitReadsService"]> & LocalShutdownOwner;
@@ -100,9 +105,15 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
   const persistence = new LocalPersistence({ storageDirectory: config.storageDirectory });
   try {
     const createProbeExecution = options?.createProbeExecution;
+    const profileAnchor = await readProfileAnchor(config.storageDirectory);
+    const capacity = profileAnchor && config.nativeFilesystemHelperPath && options?.retireWorkerStorage &&
+      options.probeWorkerStorage
+      ? new WorkerCapacity(config.storageDirectory, profileAnchor, options.probeWorkerStorage) : undefined;
     const workspaceService = new LocalWorkspaceService({
-      profileAnchor: await readProfileAnchor(config.storageDirectory),
-      workerCheckout: config.nativeFilesystemHelperPath ? {
+      profileAnchor,
+      // Only the restart owner receives retirement authority.
+      workerCheckout: config.nativeFilesystemHelperPath && capacity ? {
+        capacity: capacity.admission,
         storageDirectory: config.storageDirectory, helperPath: config.nativeFilesystemHelperPath,
       } : undefined,
       workspaceGrants: persistence.workspaceGrants,
@@ -187,8 +198,11 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     const server = createServer((request, response) => {
       void requests.track(() => handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, workspaceGitReads, turnService, providerPreferences, artifactReads, imageReads, artifactCommits, threadInputs, harnessOperations, skills?.request, () => requests.stopping));
     });
+    const recovery = config.nativeFilesystemHelperPath && profileAnchor
+      ? workerStorageRecovery(config.storageDirectory, profileAnchor, options?.retireWorkerStorage, capacity) : undefined;
+    if (recovery) server.once("listening", recovery.start);
     const owner = attachLocalServerShutdown(
-      server, persistence, combineLocalShutdownOwners(turnService, artifactCommits, workspaceGitReads, worktreeSource, options?.workspaceTerminals, requests),
+      server, persistence, combineLocalShutdownOwners(turnService, artifactCommits, workspaceGitReads, worktreeSource, options?.workspaceTerminals, requests, recovery),
       () => workspaceService.hasUnsettledResources,
     );
     // Attach the actual shutdown owner before invoking metadata recovery. Its

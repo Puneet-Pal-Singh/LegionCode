@@ -1,7 +1,7 @@
 import { assertWorkerPermission } from "./local-worker-refusal.js";
 import { runPrivateWorkerProcess, workerToolsAvailable } from "@legioncode/execution-engine/runtime/desktop/PrivateWorkerProcess";
 import { resolveTrustedMacGitExecutable } from "./local-mac-git-execution.js";
-import { initializeWorkerGit, parseWorkerCommand } from "./local-worker-git.js";
+import { commitWorkerBaseline, initializeWorkerGit, parseWorkerCommand } from "./local-worker-git.js";
 import type { openWorkerStorage } from "./local-worker-storage.js";
 
 type Storage = Awaited<ReturnType<typeof openWorkerStorage>>;
@@ -35,7 +35,7 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
     run: (request: ReturnType<typeof parseWorkerCommand>) => ReturnType<typeof runPrivateWorkerProcess>,
     scratch: string,
   ) => Promise<T>, beforeLaunch?: () => void) {
-    return repository.withScratch(async scratch => {
+    return repository.withScratch(async (scratch, containerFd) => {
       async function verify() {
         active.throwIfAborted();
         await scratch.assertCurrent();
@@ -47,7 +47,7 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
         await verify();
         beforeLaunch?.();
         const result = await runPrivateWorkerProcess({
-          ...request, git, root, scratch: scratch.path, signal: active,
+          ...request, git, root, scratch: scratch.path, containerFd, signal: active,
           rootFd: storage.pin.rootDirectory.fd, scratchFd: scratch.fd, gitFd: repository.directory.fd,
         });
         await verify();
@@ -56,15 +56,16 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
     });
   }
 
-  await session(signal, async (run, template) => {
-    const probe = await run({ kind: "bash", command: "printf ready" });
-    if (probe.exitCode || probe.stdout !== "ready") throw unavailable();
-    // History is a second copy of the capture. Recheck the whole manifest
-    // before staging, including paths whose grants changed during capture.
-    await repository.verify(policy, signal);
-    await initializeWorkerGit(root, template, repository.paths, args => run({ kind: "git", args }));
-    await repository.verify(policy, signal);
-  });
+  const probe = await session(signal, run => run({ kind: "bash", command: "printf ready" }));
+  if (probe.exitCode || probe.stdout !== "ready") throw unavailable();
+  // Every launch owns its own HOME, including each baseline staging batch.
+  // Only init receives the empty template from its own command directory.
+  await repository.verify(policy, signal);
+  await session(signal, (run, template) =>
+    initializeWorkerGit(root, template, args => run({ kind: "git", args })));
+  await commitWorkerBaseline(repository.paths, args =>
+    session(signal, run => run({ kind: "git", args })));
+  await repository.verify(policy, signal);
 
   return async (command: string, active: AbortSignal, permits: Permits) => {
     const request = parseWorkerCommand(command, files);

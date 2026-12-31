@@ -1,3 +1,4 @@
+import type { CheckoutReservation } from "./local-worker-capacity.js";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { WorkerInbox } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
 import { z } from "zod";
@@ -38,12 +39,15 @@ export function localNestedWorkspace(input: {
   deliver: Delivery;
   ownerActive: () => boolean;
   binding: LocalWorkspaceExecutionBinding;
+  reservation: CheckoutReservation | undefined;
   lifetime: AbortSignal;
   checkouts: Set<WorkerCheckout>;
   active: Map<string, NestedCheckout>;
   commands: ReturnType<typeof createChildCommands>;
 }): CloudChildWorkspace & { localInbox: CloudChildWorkspace["mailbox"]["inbox"] } {
   const { tools, editor, policy, binding, lifetime, active, checkouts } = input;
+  const reservation = input.reservation;
+  if (!reservation) throw new Error("Missing nested checkout reservation");
   const { run, turn, runAttemptId } = input.child;
   const attempt = { userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
     runId: run.id, turnId: turn.id, runAttemptId };
@@ -125,7 +129,7 @@ export function localNestedWorkspace(input: {
       if (!registration || !current(id) || lease) throw new Error("Unknown nested worker");
       const immediate = registration.parent;
       const bound = AbortSignal.any([signal, lifetime, registration.controller.signal, released.signal]);
-      const checkout = await openWorkerCheckout(binding, bound, policy.permits, false);
+      const checkout = await openWorkerCheckout(binding, bound, policy.permits, false, reservation);
       checkouts.add(checkout);
       lease = { checkout, editor, permits: policy.permits, bindingId: owner.bindingId,
         parent: immediate, signal: bound, tools };
@@ -147,6 +151,7 @@ export function localNestedWorkspace(input: {
     },
     async close() {
       released.abort();
+      reservation.cancel();
       if (!lease) return;
       await lease.checkout.close();
       checkouts.delete(lease.checkout);

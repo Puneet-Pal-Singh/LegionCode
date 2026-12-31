@@ -299,6 +299,22 @@ done:
 #include "legioncode-git-metadata.h"
 
 #include "legioncode-fs-transaction.h"
+#include "legioncode-worker-retirement.h"
+
+/* Capability only: no journal descriptor, manifest or mutation. */
+static int probe_worker_storage(void) {
+#if defined(__APPLE__) && defined(RENAME_EXCL)
+  struct statfs volume;
+  struct stat profile;
+  if (fstat(3, &profile) || !S_ISDIR(profile.st_mode) || profile.st_uid != geteuid() ||
+      (profile.st_mode & 0077) || !profile.st_ino || !worker_ns(profile.st_birthtimespec) ||
+      fstatfs(3, &volume) || !(volume.f_flags & MNT_LOCAL) || (volume.f_flags & MNT_RDONLY) ||
+      strcmp(volume.f_fstypename, "apfs")) return 1;
+  return write_exact(1, "LCWR\2P", 6) ? 1 : 0;
+#else
+  return 1;
+#endif
+}
 
 static int inspect_git_entry(void) {
   struct stat root, entry;
@@ -371,7 +387,10 @@ static int send_window(const unsigned char *bytes, uint32_t length, int exists) 
 
 static int run(void) {
   unsigned char header[6]; uint32_t path_length; char name[MAX_PATH_BYTES + 1];
-  if (read_exact(0, header, 6) || memcmp(header, "LCFM", 4) ||
+  if (read_exact(0, header, 6)) return stopped ? cancelled() : fail(1, "Invalid native filesystem protocol");
+  if (!memcmp(header, "LCWR\2P", 6)) return probe_worker_storage();
+  if (!memcmp(header, "LCWR\2X", 6)) return run_worker_retirement();
+  if (memcmp(header, "LCFM", 4) ||
       (header[4] != 1 && (header[4] != 2 || header[5] != 'T')) ||
       (header[5] != 'B' && header[5] != 'R' && header[5] != 'W' && header[5] != 'M' && header[5] != 'D' && header[5] != 'T' && header[5] != 'I' && header[5] != 'G' && header[5] != 'K') ||
       read_u32(&path_length) || !path_length || path_length > MAX_PATH_BYTES ||

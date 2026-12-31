@@ -1,5 +1,6 @@
+import { randomInt } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, opendir, realpath, rmdir, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 function changed(): never {
@@ -7,34 +8,9 @@ function changed(): never {
 }
 
 function verify(stat: BigIntStats, original: BigIntStats) {
-  if (!stat.isDirectory() || stat.dev !== original.dev || stat.ino !== original.ino ||
+  if (!stat.isDirectory() || stat.ino <= 0n || stat.birthtimeNs <= 0n || stat.dev !== original.dev || stat.ino !== original.ino ||
       stat.birthtimeNs !== original.birthtimeNs || stat.uid !== BigInt(process.geteuid!()) ||
       (stat.mode & 0o077n) !== 0n) changed();
-}
-
-// Children can populate only these two host-created directories. Never walk
-// the checkout itself, follow links, cross volumes or remove a replaced root.
-async function empty(directory: string, original: BigIntStats, depth = 0): Promise<void> {
-  if (depth > 64 || await realpath(directory) !== directory) changed();
-  const check = async () => {
-    const current = await lstat(directory, { bigint: true });
-    if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino ||
-        current.birthtimeNs !== original.birthtimeNs) changed();
-  };
-  await check();
-  for await (const entry of await opendir(directory)) {
-    const name = join(directory, entry.name);
-    const stat = await lstat(name, { bigint: true });
-    if (stat.dev !== original.dev || stat.uid !== original.uid) changed();
-    if (stat.isDirectory()) {
-      await empty(name, stat, depth + 1);
-      await rmdir(name);
-    } else {
-      if (!stat.isFile() || stat.nlink !== 1n) changed();
-      await unlink(name);
-    }
-  }
-  await check();
 }
 
 async function hold(path: string, assertParent: () => Promise<void>) {
@@ -49,17 +25,8 @@ async function hold(path: string, assertParent: () => Promise<void>) {
     }
     await assertCurrent();
     return {
-      path, fd: handle.fd, assertCurrent,
-      async dispose() {
-        try {
-          await assertCurrent();
-          await empty(path, original);
-          await assertCurrent();
-          await rmdir(path);
-        } finally {
-          await handle.close();
-        }
-      },
+      path, original, fd: handle.fd, assertCurrent,
+      detach: () => handle.close(),
     };
   } catch (error) {
     await handle.close();
@@ -67,21 +34,39 @@ async function hold(path: string, assertParent: () => Promise<void>) {
   }
 }
 
-export async function createWorkerGitDirectory(root: string, assertParent: () => Promise<void>) {
-  await assertParent();
-  const path = join(root, ".git");
-  await mkdir(path, { mode: 0o700 });
-  return hold(path, assertParent);
+type DirectoryJournal = Pick<Awaited<ReturnType<typeof import("./local-worker-recovery.js").startWorkerJournal>>,
+  "allocating" | "allocated">;
+
+function privateName(prefix: string) {
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  return prefix + Array.from({ length: 6 }, () => letters[randomInt(letters.length)]).join("");
 }
 
-export async function withWorkerScratch<T>(parent: string, assertParent: () => Promise<void>,
-    operation: (scratch: Awaited<ReturnType<typeof hold>>) => Promise<T>, failed: () => void): Promise<T> {
+async function allocate(parent: string, name: string, assertParent: () => Promise<void>, journal: DirectoryJournal) {
   await assertParent();
-  const path = await mkdtemp(join(parent, "worker-tmp-"));
-  const scratch = await hold(path, assertParent).catch(error => { failed(); throw error; });
+  const path = join(parent, name);
+  await journal.allocating(name);
+  await assertParent();
+  await mkdir(path, { mode: 0o700 });
+  const pin = await hold(path, assertParent);
   try {
-    return await operation(scratch);
-  } finally {
-    await scratch.dispose().catch(error => { failed(); throw error; });
+    await journal.allocated(pin);
+    await pin.assertCurrent();
+    return pin;
+  } catch (error) {
+    await pin.detach();
+    throw error;
   }
+}
+
+export function createWorkerGitDirectory(root: string, assertParent: () => Promise<void>, journal: DirectoryJournal) {
+  return allocate(root, ".git", assertParent, journal);
+}
+
+export function createWorkerScratch(parent: string, assertParent: () => Promise<void>, journal: DirectoryJournal) {
+  return allocate(parent, privateName("worker-tmp-"), assertParent, journal);
+}
+
+export function createCommandScratch(container: Awaited<ReturnType<typeof hold>>, journal: DirectoryJournal) {
+  return allocate(container.path, privateName("command-"), container.assertCurrent, journal);
 }

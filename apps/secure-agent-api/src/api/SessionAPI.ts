@@ -37,6 +37,7 @@ import {
   type ServerExecutionDomainBinding,
 } from "@repo/worker-protocol/private/execution-domain";
 import {
+  isWorkerCheckout,
   validExecutionDomain,
   matchesDomainWorkspace,
   hasExecutionDomain,
@@ -475,7 +476,7 @@ async function replaceDeadLease(
   const sessionStore = getRuntimeSessionStore(runtime);
   if (!sessionStore) return;
   // Marked attempts require their canonical claim/recovery owner; never issue a replacement here.
-  if (hasExecutionDomain(session)) return;
+  if (hasExecutionDomain(session) || isWorkerCheckout(session.workspaceScope)) return;
   if (session.lease.generation >= 1) {
     await sessionStore.storeExecutionSession(sessionId, {
       ...session,
@@ -981,7 +982,7 @@ export async function handleResumeSession(
       );
     }
     if (
-      domain &&
+      (domain || isWorkerCheckout(validation.data.workspaceScope)) &&
       (!rawSession ||
         rawSession.expiresAt <= Date.now() ||
         rawSession.lease.expiresAt <= Date.now())
@@ -992,7 +993,7 @@ export async function handleResumeSession(
         503,
       );
     }
-    const session = domain
+    const session = domain || isWorkerCheckout(validation.data.workspaceScope)
       ? rawSession
       : await getActiveSession(runtime, sessionId);
     if (!session) {
@@ -1200,7 +1201,7 @@ export async function handleExecuteTask(
     }
 
     const marked = hasExecutionDomain(auth.session);
-    if (marked && auth.session.lease.expiresAt <= Date.now()) {
+    if ((marked || isWorkerCheckout(auth.session.workspaceScope)) && auth.session.lease.expiresAt <= Date.now()) {
       return errorResponse(
         "The original marked lease has expired",
         "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",

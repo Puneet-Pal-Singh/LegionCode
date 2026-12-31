@@ -19,6 +19,7 @@ import { createArtifactGitService } from "@legioncode/app-server/local-artifact-
 import { createLocalArtifactCommitComposition, createLocalReviewedCommitExport } from "@legioncode/app-server/local-artifact-commit-composition";
 import { LocalWorktreeSourceObservation, type LocalAppServerCompositionOptions } from "@legioncode/app-server/local-process";
 import { NativePermissionPolicyResolver } from "@legioncode/execution-engine/runtime/engine/NativePermissionPolicyResolver";
+import { nativeWorkerRetirement, workerRetirementProbe } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
 import { probeNativeWriterIntentABI } from "@legioncode/execution-engine/runtime/desktop/NativeWriterFence";
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
@@ -39,6 +40,10 @@ export async function createDesktopNativeComposition(
   const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
   const discovery = {
     ...files,
+    ...(process.platform === "darwin" && config.nativeFilesystemHelperPath ? {
+      probeWorkerStorage: workerRetirementProbe(config.nativeFilesystemHelperPath, config.storageDirectory),
+      retireWorkerStorage: nativeWorkerRetirement(config.nativeFilesystemHelperPath, config.storageDirectory),
+    } : {}),
     connectionInventory: {
       async listConnections(params: import("@repo/platform-protocol").HarnessConnectionsListRequest) {
         // Capture reads only reference columns in the private provider store.

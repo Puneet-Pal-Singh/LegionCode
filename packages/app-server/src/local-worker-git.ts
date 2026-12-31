@@ -6,7 +6,7 @@ import { provisionGitProject } from "@repo/git-service/project-provision";
 type RunGit = (args: readonly string[]) => Promise<GitCommandExecutionResult>;
 const denied = () => new WorkerActionRefused("policy_denied");
 
-export async function initializeWorkerGit(root: string, template: string, paths: readonly string[], run: RunGit) {
+export async function initializeWorkerGit(root: string, template: string, run: RunGit) {
   const executor: GitCommandExecutor = {
     execute({ cwd, args, environment, stdin }) {
       if (cwd !== template || environment || stdin !== undefined || args[0] !== "init") throw denied();
@@ -14,6 +14,9 @@ export async function initializeWorkerGit(root: string, template: string, paths:
     },
   };
   await provisionGitProject({ source: { kind: "new" }, destination: root, template }, executor);
+}
+
+export async function commitWorkerBaseline(paths: readonly string[], run: RunGit) {
   async function required(args: string[]) {
     if ((await run(args)).exitCode !== 0) throw new Error("Private worker baseline unavailable");
   }

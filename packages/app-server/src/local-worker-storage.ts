@@ -1,9 +1,11 @@
+import type { CheckoutReservation } from "./local-worker-capacity.js";
 import { assertWorkerPermission } from "./local-worker-refusal.js";
 import { randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename } from "node:fs/promises";
 import { dirname, isAbsolute, join, sep } from "node:path";
-import { createWorkerGitDirectory, withWorkerScratch } from "./local-worker-directories.js";
+import { createCommandScratch, createWorkerGitDirectory, createWorkerScratch } from "./local-worker-directories.js";
+import { startWorkerJournal } from "./local-worker-recovery.js";
 import { eligibleChildPath } from "./local-subagent-policy.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { LocalWorkspaceRootPin } from "./local-workspace-root-pin.js";
@@ -23,8 +25,9 @@ function same(a: BigIntStats, b: BigIntStats) {
   return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
 }
 
-/** Only the host populates sources. Git metadata has a separate disposal boundary. */
-export async function openWorkerStorage(host: Host, source: string, signal: AbortSignal) {
+/** Only the host populates sources. Git metadata has separate journal receipts. */
+export async function openWorkerStorage(host: Host, source: string, signal: AbortSignal,
+    reservation: CheckoutReservation, shell: boolean) {
   const { storageDirectory: parent, anchor } = host;
   if (!isAbsolute(parent) || !isAbsolute(source) || source === sep || parent === source ||
       parent.startsWith(source + sep) || source.startsWith(parent + sep)) throw changed();
@@ -32,10 +35,18 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
     const stat = await privateDirectory(parent);
     if (stat.dev.toString(16) !== anchor.device || stat.ino.toString(16) !== anchor.inode ||
         stat.birthtimeNs.toString(16) !== anchor.birthtimeNs) throw changed();
+    return stat;
   }
-  await checkParent();
+  const profile = await checkParent();
   signal.throwIfAborted();
-  const root = await mkdtemp(join(parent, "worker-"));
+  reservation.claim(host.capacity, shell);
+  // Keep the failure boundary on creation alone. Once a root exists,
+  // even a failed identity check must leave its reservation charged.
+  const root = await mkdtemp(join(parent, "worker-")).catch((error: unknown) => {
+    reservation.creationFailed(error);
+    throw error;
+  });
+  await checkParent();
   const original = await privateDirectory(root);
   const entries = new Map<string, BigIntStats>([[".", original]]);
   async function check(path: string, directory: boolean) {
@@ -54,12 +65,19 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
     await check(".", true);
   }
 
+  let journal: Awaited<ReturnType<typeof startWorkerJournal>>;
+  type Scratch = Awaited<ReturnType<typeof createWorkerScratch>>;
+  let scratch: Scratch | undefined;
   let scratchFailure = false;
+  let editFailed = false;
+
   async function prepareRepository() {
     signal.throwIfAborted();
-    git = await createWorkerGitDirectory(root, checkRoot);
+    if (!shell || git) throw changed();
+    const directory = await createWorkerGitDirectory(root, checkRoot, journal);
+    git = directory;
     return {
-      directory: git,
+      directory,
       paths: [...entries].filter(([, stat]) => stat.isFile()).map(([path]) => path),
       async verify(permits: (path: string, directory: boolean, signal: AbortSignal) => Promise<boolean>,
           active: AbortSignal) {
@@ -75,27 +93,55 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
           }
         }
       },
-      withScratch: <T>(operation: Parameters<typeof withWorkerScratch<T>>[2]) => {
+      withScratch: async <T>(operation: (held: Scratch, containerFd: number) => Promise<T>) => {
         if (scratchFailure) throw changed();
-        return withWorkerScratch(parent, checkRoot, operation, () => { scratchFailure = true; });
+        await journal.beforeCommand();
+        scratchFailure = true;
+        scratch ??= await createWorkerScratch(parent, checkRoot, journal);
+        const container = scratch;
+        const child = await createCommandScratch(container, journal);
+        let settled = false;
+        try {
+          await child.assertCurrent();
+          await directory.assertCurrent();
+          const admitted = await journal.busy(container, child);
+          try {
+            if (!admitted) throw changed();
+            await child.assertCurrent();
+            return await operation(child, container.fd);
+          } finally {
+            // The private runner awaits child close even on cancellation.
+            await child.assertCurrent();
+            await directory.assertCurrent();
+            await journal.settled(container, child, async () => {
+              await child.assertCurrent();
+              await directory.assertCurrent();
+            });
+            settled = true;
+          }
+        } finally {
+          await child.detach();
+          scratchFailure = !settled;
+        }
       },
     };
   }
 
-  async function cleanup() {
-    await checkParent();
-    await check(".", true);
-    await git?.dispose();
-    // Reject substitutions before touching the first entry. Never follow a
-    // replaced ancestor or delete unknown files introduced after capture.
-    for (const [path, stat] of entries) await check(path, stat.isDirectory());
-    for (const [path, stat] of [...entries].reverse()) {
-      if (path !== ".") await check(dirname(path), true);
-      await check(path, stat.isDirectory());
-      if (stat.isDirectory()) await rmdir(join(root, path));
-      else await unlink(join(root, path));
+  async function cleanup(captured = false) {
+    let receipt: BigIntStats | undefined;
+    // The checkout owner has drained operations and closed the root pin.
+    // Leave the private tree and its receipts for exclusive restart recovery.
+    try {
+      try { await scratch?.detach(); }
+      finally { await git?.detach(); }
+    } finally {
+      receipt = await journal?.close();
     }
     if (scratchFailure) throw changed();
+    if (captured && receipt && !editFailed) {
+      try { reservation.detached(await journal.retained(entries, receipt)); }
+      catch { console.error("Private worker reservation retained for safety."); }
+    }
   }
 
   async function writeNew(path: string, content: Uint8Array, active: AbortSignal) {
@@ -105,8 +151,11 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       await file.writeFile(content, { signal: active });
     } finally {
       // Even a partial write belongs to this checkout and needs cleanup.
-      try { entries.set(path, await file.stat({ bigint: true })); }
-      finally { await file.close(); }
+      try {
+        const stat = await file.stat({ bigint: true });
+        entries.set(path, stat);
+        await journal.record(path, stat);
+      } finally { await file.close(); }
     }
   }
 
@@ -123,6 +172,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       await writeNew(path, content, signal);
     }
     await check(path, directory);
+    if (directory) await journal.record(path, entries.get(path)!);
   }
 
   // Only replace a captured entry. A cancelled stage has no effect on the
@@ -130,9 +180,10 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
   async function replace(path: string, content: Uint8Array, active: AbortSignal, authorize: () => Promise<void>) {
     await check(path, false);
     await check(".", true);
+    active.throwIfAborted();
+    assertWorkerPermission();
     const stage = ".worker-" + randomUUID();
     const name = join(root, stage);
-    let published = false;
     try {
       await writeNew(stage, content, active);
       await authorize();
@@ -142,30 +193,34 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       active.throwIfAborted();
       assertWorkerPermission();
       await rename(name, join(root, path));
-      published = true;
       const installed = await lstat(join(root, path), { bigint: true });
       if (!same(entries.get(stage)!, installed)) throw changed();
       entries.set(path, installed);
-      entries.delete(stage);
       await check(path, false);
+      await journal.record(path, installed);
+    } catch (error) {
+      // Only verified restart recovery can retire an uncertain stage. Fence
+      // further operations and retain the full reservation until then.
+      editFailed = true;
+      throw error;
     } finally {
-      if (!published && entries.has(stage)) {
-        await check(stage, false);
-        await unlink(name);
-        entries.delete(stage);
-      }
+      entries.delete(stage);
     }
   }
 
   let pin: LocalWorkspaceRootPin | undefined;
   try {
+    journal = await startWorkerJournal(root, profile, original, checkRoot);
     const handle = await open(root, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
     pin = new LocalWorkspaceRootPin(root, handle, signal, original, () => signal.throwIfAborted(),
       retained => quarantined.add(retained));
     await pin.assertPathCurrent();
     await checkParent();
-    return { pin, create, check, cleanup, replace, prepareRepository, contains: (path: string, directory: boolean) =>
-      entries.get(path)?.isDirectory() === directory };
+    return {
+      pin, create, check, cleanup, replace, prepareRepository,
+      get editFailed() { return editFailed; },
+      contains: (path: string, directory: boolean) => entries.get(path)?.isDirectory() === directory,
+    };
   } catch (error) {
     await pin?.close();
     await cleanup();
