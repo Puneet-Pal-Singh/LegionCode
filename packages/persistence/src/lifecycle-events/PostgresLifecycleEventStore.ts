@@ -133,6 +133,19 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
             await projectAssistantMessageDelta(tx, appended, admission);
           }
           if (isTerminalLifecycleEventType(appended.type)) {
+            // Fence unfinished generations in the same transaction as terminal replay.
+            // A transient parent failure leaves independent read-only checkpoints intact.
+            await tx.query(`UPDATE hosted_workers SET state=$3, checkpoint='[]', updated_at=now()
+              WHERE turn_id=$1 AND attempt_id=$2 AND (state IN ('running','checkout_required')
+                OR (state='ready' AND ($3='stopped' OR NOT EXISTS (
+                  SELECT 1 FROM canonical_lifecycle_events e WHERE e.turn_id=$1 AND e.run_attempt_id=$2
+                    AND e.thread_id=hosted_workers.thread_id AND e.event_type='delegation.observed'
+                    AND e.event_json->'payload'->>'provider'='native'
+                    AND e.event_json->'payload'->>'delegationId'=hosted_workers.worker_id
+                    AND e.event_json->'payload'->>'childTurnId'=hosted_workers.worker_id || '_' || hosted_workers.generation
+                    AND e.event_json->'payload'->>'status'='completed'
+                ))))`, [appended.turnId, appended.runAttemptId,
+              appended.type === "turn.interrupted" ? "stopped" : "non_resumable"]);
             await updateDelivery(tx, appended.turnId, appended.runAttemptId, null, appended.type === "turn.completed");
             const settledCurrent = await projectTerminalStatus(tx, appended, admission);
             await projectUndeliveredThreadInputs(tx, appended, admission, settledCurrent);

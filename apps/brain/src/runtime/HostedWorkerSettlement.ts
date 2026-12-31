@@ -60,9 +60,6 @@ async function openWorkers(history: readonly LifecycleEvent[]) {
         throw new Error("Invalid direct worker admission");
       descendants.set(child.delegationId, 0);
     }
-    if (child.cloudTask && (!child.childTurnId?.startsWith(child.delegationId + "_") ||
-        !/^(?:[1-9]|[12][0-9]|3[0-2])$/u.test(child.childTurnId.slice(child.delegationId.length + 1))))
-      throw new Error("Invalid hosted worker generation");
     const key = JSON.stringify([child.delegationId, child.childTurnId]);
     if (prior && child.childTurnId !== prior.childTurnId) {
       if (generations.has(key)) continue;
@@ -72,6 +69,9 @@ async function openWorkers(history: readonly LifecycleEvent[]) {
         throw new Error("Ambiguous worker generation");
     } else if (prior && (!unfinished(prior) || child.childTurnStarted)) continue;
 
+    if (child.cloudTask && (!child.childTurnId?.startsWith(child.delegationId + "_") ||
+        !/^(?:[1-9]|[12][0-9]|3[0-2])$/u.test(child.childTurnId.slice(child.delegationId.length + 1))))
+      throw new Error("Invalid hosted worker generation");
     generations.add(key);
     // Keep the opening identity. A terminal observation must never repeat
     // preview text, message receipts, actions or inspection evidence.

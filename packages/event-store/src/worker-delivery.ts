@@ -30,6 +30,7 @@ const Command = z.discriminatedUnion("type", [
   })).min(1).max(32) }).strict(),
   z.object({ type: z.literal("claim"), claim: key, recipient: Recipient.optional() }).strict(),
   z.object({ type: z.literal("closeInbox"), recipient: Recipient }).strict(),
+  z.object({ type: z.literal("refuseInbox"), recipient: Recipient, claim: key }).strict(),
   ...(["dispatch", "accept", "release", "uncertain"] as const).map(type =>
     z.object({ type: z.literal(type), claim: key }).strict()),
 ]);
@@ -140,6 +141,13 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
     return result;
   }
   if (!batch.length || batch.some(e => e.state !== expected)) throw new Error("Stale worker delivery claim");
+  if (command.type === "refuseInbox") {
+    const { workerId, childTurnId } = command.recipient;
+    if (batch.some(e => e.kind !== "inbox" || e.workerId !== workerId || e.childTurnId !== childTurnId))
+      throw new Error("Worker refusal does not match inbox");
+    for (const entry of batch) entry.state = "cancelled";
+    return result;
+  }
   for (const entry of batch) {
     entry.state = command.type === "dispatch" ? "dispatched" : command.type === "release" ? "retryable" :
       command.type === "accept" ? "accepted" : "uncertain";

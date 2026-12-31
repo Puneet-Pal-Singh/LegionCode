@@ -14,6 +14,7 @@ import type { IssuedTaskCheckout, TaskCheckoutIssuer } from "./TaskCheckoutIssue
 
 export interface HostedWorkerLease {
   readonly executor: RuntimeExecutionService;
+  assertLease(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -81,6 +82,12 @@ export class HostedWorkerLeases {
     void retained.catch(() => undefined);
     return await original;
   };
+
+  async assertWorkerLease(id: string) {
+    const lease = await this.opening.get(DelegationIdSchema.parse(id));
+    if (!lease) throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
+    await lease.assertLease();
+  }
 
   drain(): Promise<void> {
     this.shutdown.abort();
@@ -225,6 +232,7 @@ export class HostedWorkerLeases {
       if (!Number.isFinite(deadline) || deadline <= Date.now()) throw new Error("WORKER_LEASE_EXPIRED");
       timer = setTimeout(() => expired.abort(), Math.min(deadline - Date.now(), 2_147_483_647));
       const assertLease = async () => {
+        stop.signal.throwIfAborted();
         check();
         try {
           const [owner, worker] = await Promise.all([
@@ -238,6 +246,7 @@ export class HostedWorkerLeases {
           throw error;
         }
         check();
+        stop.signal.throwIfAborted();
       };
       check();
       service = new ExecutionService(this.env, sessionId, runId, signed ? undefined : userId, workspaceScope, executionSession);
@@ -259,7 +268,7 @@ export class HostedWorkerLeases {
       check();
       ready = true;
       lifetime.addEventListener("abort", onAbort, { once: true });
-      return Object.freeze({ executor, close });
+      return Object.freeze({ executor, close, assertLease });
     } catch (error) {
       await close();
       ownership.uncertain = false;
