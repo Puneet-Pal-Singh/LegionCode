@@ -68,7 +68,7 @@ export function planCloudWorkers(host: CloudParent, project: HostedWorkspaceConf
   return selected.map(({ text, worker, role, sessionId, requestId, destination }) => {
     const dispatch = CloudDispatchSchema.parse({
       owner: host.owner, source: host.source, turnId, attemptId, destination, proposalId: proposal?.proposalId,
-      requestId, runId: createCloudWorkerRunId(role), review,
+      requestId, runId: createCloudWorkerRunId(role, !!review), review,
       worker, permission: "ask_always",
     });
     const prompt = cloudWorkerPrompt(text, dispatch);

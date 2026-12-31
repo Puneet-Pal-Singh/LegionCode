@@ -50,7 +50,10 @@ export const UserInputRequestSchema = z.object({
       (request.chatExchange.launchedPair && request.chatExchange.action !== "wait_for_chat") ||
       (request.chatExchange.action === "send_message_to_chat") !== !!request.chatExchange.message))
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid chat exchange" });
-  if (request.cloudAssignments && (request.questions.length !== 1 || request.questions[0]?.id !== "cloudDispatch"))
+  const review = request.questions[0];
+  if (request.cloudAssignments && (request.prompt !== null || request.questions.length !== 1 ||
+      review?.id !== "cloudDispatch" || review.header !== "Cloud review" || review.question !== "Review Cloud assignments" ||
+      !review.required || review.multiple || !review.allowCustom || review.customMultiple || review.options.length))
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid Cloud review form" });
   if (new Set(request.questions.map((question) => question.id)).size !== request.questions.length)
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["questions"], message: "Questions must have distinct identities" });

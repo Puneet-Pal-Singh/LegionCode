@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ThreadIdSchema, RunAttemptIdSchema, TurnIdSchema } from "./ids.js";
-import { CloudDispatchSchema, isCloudExploreRun } from "./hosted-sessions.js";
+import { CloudDispatchSchema, isCloudExploreRun, isReviewedCloudRun } from "./hosted-sessions.js";
 
 const privateText = z.string().trim().min(1).max(4096).refine(text =>
   !/-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]|\b(?:gh[pousr]_|github_pat_|sk-[a-zA-Z0-9])[a-zA-Z0-9_-]{14,}|\bbearer\s+\S+/iu.test(text),
@@ -29,7 +29,7 @@ export const CloudReviewDecisionSchema = z.object({
   return slots.every((slot, index) => {
     if (!("dispatch" in slot)) return true;
     const { dispatch } = slot;
-    return !!dispatch.reportToParent === target?.report && dispatch.worker === index + 1 && dispatch.owner === target?.owner &&
+    return isReviewedCloudRun(dispatch.runId) && !!dispatch.reportToParent === target?.report && dispatch.worker === index + 1 && dispatch.owner === target?.owner &&
       isCloudExploreRun(dispatch.runId) === (slot.route === "explore") &&
       JSON.stringify(dispatch.review) === JSON.stringify(manifest);
   });

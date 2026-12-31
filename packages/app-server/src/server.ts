@@ -368,7 +368,8 @@ export async function handleAppServerHttpRequest(
         request.method === "thread/history" ? "History page exceeds the supported response size" : "Lifecycle response exceeds the supported response size",
         request.method === "thread/history" ? "history_page_too_large" : "lifecycle_response_too_large", false);
     }
-    const headers = request.method === "turn/localWorkerReplies" || request.method === "thread/subagentGraph"
+    const headers = (request.method === "turn/userInput" && "review" in request.params) ||
+      request.method === "turn/localWorkerReplies" || request.method === "thread/subagentGraph"
       ? { ...JSON_HEADERS, "cache-control": "private, no-store" } : JSON_HEADERS;
     return { statusCode, headers, payload: response };
   } catch (error) {

@@ -651,7 +651,7 @@ export {
   HostedSessionWorkspaceContextSchema,
   HostedSessionPullRequestSchema,
   HostedSessionPullRequestsResponseSchema,
-  cloudReportSender, createCloudWorkerRunId, isCloudExploreRun,
+  cloudReportSender, createCloudWorkerRunId, isCloudExploreRun, isReviewedCloudRun,
   CloudDispatchSchema,
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,

@@ -72,9 +72,14 @@ const HostedSessionTerminalTurnSchema = z.object({
 // The initial run is persisted on the dispatch even if admission needs recovery.
 // This reserved namespace only narrows permissions. Follow-ups have fresh IDs.
 const explorePrefix = "run_explore_";
-export function createCloudWorkerRunId(role?: "explore") {
+export function createCloudWorkerRunId(role?: "explore", reviewed = false) {
   const prefix = role === "explore" ? explorePrefix : "run_";
-  return RunIdSchema.parse(prefix + crypto.randomUUID().replaceAll("-", ""));
+  return RunIdSchema.parse(prefix + (reviewed ? "review_" : "") + crypto.randomUUID().replaceAll("-", ""));
+}
+
+// This marker restricts event visibility only. It grants no execution rights.
+export function isReviewedCloudRun(runId: string) {
+  return /^run_(?:explore_)?review_[a-f0-9]{32}$/u.test(runId);
 }
 
 export function isCloudExploreRun(runId: string) {

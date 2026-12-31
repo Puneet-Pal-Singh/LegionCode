@@ -1,3 +1,4 @@
+import { isReviewedCloudRun } from "@repo/platform-protocol";
 import type {
   ApprovalDecisionKind,
   ApprovalRequest,
@@ -143,6 +144,9 @@ export class RunEventRecorder {
       input?: Record<string, unknown>;
     },
   ): Promise<void> {
+    // Proposal arguments are private even when validation will reject them.
+    // The provider observes requests before the kernel opens the question.
+    if (task.type === "propose_cloud_work") return;
     const presentation = extractToolRequestedPresentation(task.input);
     await this.append(
       createToolRequestedEvent(
@@ -223,6 +227,8 @@ export class RunEventRecorder {
       status?: "active" | "completed";
     },
   ): Promise<void> {
+    // The worker transcript owns the private prompt. Do not mirror it in activity.
+    if (role === "user" && isReviewedCloudRun(this.runId)) return;
     if (!content.trim()) {
       return;
     }
