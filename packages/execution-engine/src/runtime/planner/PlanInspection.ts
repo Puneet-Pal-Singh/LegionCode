@@ -72,7 +72,7 @@ export function structuredPlanProvider(
   const questions: PlanQuestion[] = [];
   const calls = new Map<string, ToolCallItemContent>();
   return {
-    stopAgents: () => inspector.stopAgents(),
+    stopAgents: inspector.stopAgents.bind(inspector),
     spawnAgents: inspector.spawnAgents.bind(inspector),
     enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
     hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),

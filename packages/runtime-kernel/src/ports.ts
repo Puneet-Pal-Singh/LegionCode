@@ -64,7 +64,7 @@ export function isAgentTool(name: string) {
 
 export interface ProviderPort {
   /** Fence background child operations before the parent leaves its execution loop. */
-  stopAgents?(): Promise<void>;
+  stopAgents?(exit: { kind: "finalize" } | { kind: "provider_failed"; cause: unknown }): Promise<void>;
   generateNext(input: ProviderCallInput): Promise<ProviderStep>;
   /** Provider-only inference. Never dispatch this call to a workspace worker. */
   spawnAgents?(

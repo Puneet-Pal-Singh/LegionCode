@@ -69,7 +69,7 @@ import { formatRuntimeDiagnosticLogLine } from "../lib/RuntimeDiagnosticLog.js";
 import { RuntimeKernelProviderTranscript } from "./RuntimeKernelProviderTranscript.js";
 import { ProviderToolCallIdentityMap } from "./ProviderToolCallIdentityMap.js";
 import { buildProviderContextMessages } from "./NativeProviderContextMessages.js";
-import { runWithProviderRequestRecovery } from "./NativeProviderRequestRecovery.js";
+import { canDrainOnProviderLoss, runWithProviderRequestRecovery } from "./NativeProviderRequestRecovery.js";
 import {
   buildProviderRecoveryIdempotencyKey,
   buildProviderRecoveryProgress,
@@ -234,6 +234,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private get parentMailbox() {
     return this.options.childResultInference?.mailbox ?? this.options.cloudChildren?.mailbox ?? this.batchMailbox;
   }
+  private lostTransport?: { cause: unknown };
   private childSteps = 0;
   private collectingLastReports = false;
   private skippedForCollection = 0;
@@ -242,15 +243,23 @@ export class KernelAgenticProvider implements ProviderPort {
   private resumeNested?: () => void;
   private get spent() { return this.stepsExecuted + this.childSteps + (this.nestedWorkers?.heldSteps ?? 0); }
 
-  async stopAgents() {
+  async stopAgents(exit: Parameters<NonNullable<ProviderPort["stopAgents"]>>[0]) {
     this.edits.close();
+    const drain = exit.kind === "provider_failed" && this.lostTransport !== undefined && this.lostTransport.cause === exit.cause;
     try {
-      await this.nestedWorkers?.drain(true);
-      await this.agents?.stop();
+      await this.nestedWorkers?.drain(!drain);
+      if (drain) await this.options.childResultInference?.ready?.(true);
     } finally {
-      await this.options.cloudChildren?.close();
+      // A failed owner's inbox must remain writable until its final child
+      // report has been journaled. Cancelling it retains unconfirmed reports.
+      this.options.childChannel?.inbox.cancel();
+      try {
+        await this.agents?.stop();
+      } finally {
+        await this.options.cloudChildren?.close();
+        await this.options.childResultInference?.finish?.();
+      }
     }
-    await this.options.childResultInference?.finish?.();
   }
   // A smaller-context retry re-enters generateNext for the same model step.
   private recoveryAttempt = 0;
@@ -801,10 +810,7 @@ export class KernelAgenticProvider implements ProviderPort {
       return await this.generateStep(input);
     } catch (error) {
       const channel = this.options.childChannel;
-      if (channel) {
-        channel.accepting = false;
-        channel.inbox.cancel();
-      }
+      if (channel) channel.accepting = false;
       throw error;
     }
   }
@@ -1459,7 +1465,11 @@ export class KernelAgenticProvider implements ProviderPort {
     request: LLMTextRequest,
   ): Promise<LLMTextResponse> {
     const mailbox = this.parentMailbox;
-    const send = (payload: LLMTextRequest) => this.sendGeneratedText(input, context, payload);
+    this.lostTransport = undefined;
+    const send = (payload: LLMTextRequest) => this.sendGeneratedText(input, context, payload).catch((error: unknown) => {
+      if (canDrainOnProviderLoss(error)) this.lostTransport = { cause: error };
+      throw error;
+    });
     return mailbox ? mailbox.generate(request, send, message => {
       this.hasPrivateWorkerContext = true;
       if (message.kind === "result") this.agents?.acceptResult(message.workerId, message.childTurnId);
