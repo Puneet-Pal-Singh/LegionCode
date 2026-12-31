@@ -1,6 +1,6 @@
 import type { LifecycleEventStore } from "@repo/event-store";
 import {
-  UserInputRequestSchema, normalizeUserInputResponse, reviewedAnswer, type PrivateReviewRequest, type PrivateReviewResult,
+  UserInputRequestSchema, normalizeUserInputResponse, publicUserInputResponse, reviewedAnswer, type PrivateReviewRequest, type PrivateReviewResult,
   type LifecycleEvent,
   type SubmitUserInputResponseRequest,
   type TurnId,
@@ -116,7 +116,8 @@ export class UserInputResponses {
     if (receipt.payload.respondedBy !== input.respondedBy) return conflict;
     // Postgres may reorder JSON object keys. Normalize both sides in form order.
     const recorded = normalizeUserInputResponse(question.payload, receipt.payload.response);
-    if (JSON.stringify(recorded) !== JSON.stringify(response)) {
+    const expected = await publicUserInputResponse(question.payload, response);
+    if (JSON.stringify(recorded) !== JSON.stringify(expected)) {
       return { ok: false, status: 409, message: "This question already has a different answer." };
     }
     return { ok: true, event: receipt };

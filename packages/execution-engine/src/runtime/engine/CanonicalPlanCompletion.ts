@@ -1,5 +1,5 @@
 import {
-  LifecycleEventSchema, RunSchema, TurnSchema,
+  LifecycleEventSchema, RunSchema, TurnSchema, publicUserInputResponse,
   type ItemKind, type LifecycleEvent, type Run as ProtocolRun, type RunAttemptId, type Turn,
 } from "@repo/platform-protocol";
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
@@ -27,13 +27,18 @@ export interface CanonicalPlanCompletion {
   readonly captured: CapturedPlanCompletion | null;
 }
 
-export function capturePlanCompletion(
+export async function capturePlanCompletion(
   run: Run, value: Plan, clarifications: readonly PlanClarification[],
-): CapturedPlanCompletion {
+): Promise<CapturedPlanCompletion> {
+  // The planner already received the live observations. Capture only what
+  // the canonical question stream can prove, in the original question order.
+  const receipts = await Promise.all(clarifications.map(async ({ itemId, requestId, form, response }) => ({
+    itemId, requestId, form, response: await publicUserInputResponse(form, response),
+  })));
   const plan = PlanProposalSchema.parse(value);
   const artifact = persistPlanArtifact(run, plan);
   return Object.freeze({
-    clarifications: JSON.stringify(clarifications),
+    clarifications: JSON.stringify(receipts),
     plan: JSON.stringify(plan), artifact: JSON.stringify(artifact), output: buildPlanModeResponse(artifact),
   });
 }

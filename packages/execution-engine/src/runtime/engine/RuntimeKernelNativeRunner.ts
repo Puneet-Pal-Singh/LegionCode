@@ -729,7 +729,7 @@ export class RuntimeKernelNativeRunner {
     assertSignalNotAborted(signal);
     await assertNativeRunNotCancelled(this.isRunCancelled.bind(this));
     assertSignalNotAborted(signal);
-    const completion = capturePlanCompletion(run, plan, report.clarifications);
+    const completion = await capturePlanCompletion(run, plan, report.clarifications);
     recordLifecycleStep(run, "PLAN_VALIDATED");
     return completion;
   }
