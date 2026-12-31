@@ -1,5 +1,5 @@
-import { AppServerTransportError, cloudCheckoutTimeoutMs, createAppServerHttpTransport } from "@legioncode/sdk";
-import { WorkspaceScopeIdSchema } from "@repo/platform-protocol";
+import { createAppServerClient, AppServerTransportError, cloudCheckoutTimeoutMs, createAppServerHttpTransport } from "@legioncode/sdk";
+import { type CloseDeviceSlot, WorkspaceScopeIdSchema } from "@repo/platform-protocol";
 import {
   CancelHostedDraftSchema,
   sameHostedScope,
@@ -33,6 +33,23 @@ export class DesktopHostedAppServer {
 
   constructor(private readonly account: Pick<DesktopHostedAccount, "run">) {}
 
+  async closeSlot(slot: CloseDeviceSlot, scope: HostedRequestScope, clientVersion: string) {
+    if (scope.accountId !== slot.dispatch.owner) throw new Error("Cloud account changed");
+    return createAppServerClient({
+      clientId: "legioncode-desktop-hosted", clientVersion,
+      transport: {
+        request: async (envelope, serialized) => {
+          const result = await this.request({
+            requestId: crypto.randomUUID(), scope: { ...scope, expectedWorkspaceId: slot.workspaceId },
+            serializedEnvelope: serialized ?? JSON.stringify(envelope),
+          }, () => {});
+          if (!result.ok) throw new Error("Worker closure unavailable");
+          return result.payload;
+        },
+      },
+    }).closeDeviceSlot(slot);
+  }
+
   async request(value: unknown, onResponse: (event: HostedResponseEvent) => void): Promise<HostedRequestResult> {
     const input = HostedRequestSchema.parse(value);
     const request = parseHostedEnvelope(input.serializedEnvelope);
@@ -61,7 +78,8 @@ export class DesktopHostedAppServer {
         const listing = request.method === "session/list" || request.method === "workspace/list";
         const transport = createAppServerHttpTransport({
           baseUrl: BRAIN, credentials: "include",
-          timeoutMs: listing ? 30_000 : request.method === "harness/generate" ? 300_000 : cloudCheckoutTimeoutMs(request) ?? null,
+          timeoutMs: request.method === "turn/userInput" && "review" in request.params &&
+            request.params.review === "close-device-slot" ? 15_000 : listing ? 30_000 : request.method === "harness/generate" ? 300_000 : cloudCheckoutTimeoutMs(request) ?? null,
           signal: controller?.signal,
           acceptThreadInputConflict: true,
           requestHeaders: (envelope) => ({

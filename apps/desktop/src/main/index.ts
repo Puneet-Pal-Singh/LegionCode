@@ -146,6 +146,11 @@ const localAppServer = new LocalAppServerSupervisor(
     if (!hostedAccount || isQuitting || shutdownPromise) throw new Error("Hosted account unavailable");
     return new LocalPublicationCredentials(hostedAccount).pullRequest(command, signal);
   },
+  async slot => {
+    const scope = hostedAccount?.currentScope();
+    if (!scope || !hostedAppServer || isQuitting || shutdownPromise) throw new Error("Cloud unavailable");
+    return hostedAppServer.closeSlot(slot, scope, app.getVersion());
+  },
 );
 const terminals = new DesktopTerminalTransport((request, port) => {
   const kind = request.agent;
@@ -432,6 +437,7 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
       app.quit();
       return { target: result.target, generation: result.generation, state: "signed_out" };
     }
+    if (activeProfile && result.state === "signed_in") localAppServer.retryDeviceClosures();
     if (!account || activeProfile) return { ...result, pendingOpen };
     const profile = await selectProfile(parent, account);
     if (!profile) return controller.disconnect();
