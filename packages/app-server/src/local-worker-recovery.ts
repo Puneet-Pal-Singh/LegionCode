@@ -60,7 +60,9 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
     }
     await append(process.pid + " " + binding(root, parent, identity(checkout), original, process.pid) + "\n");
     await file.sync();
-    let scratchFull = false;
+    let retainedEntries = 0;
+    let retainedBytes = 0n;
+    let lastScratch: { token: string; entries: number; bytes: bigint } | undefined;
     let metadata = new Set<string>();
     async function inventory() {
       await checkRoot();
@@ -75,7 +77,8 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       record: (name: string, stat: BigIntStats) => append(receipt(name, stat) + "\n"),
       async beforeCommand() {
         // Leave space for a full scratch snapshot and its settlement markers.
-        if (scratchFull || size + scratchEntryLimit * 73 + 256 > maxBytes) throw invalid();
+        if (retainedEntries >= scratchEntryLimit || retainedBytes >= scratchByteLimit ||
+            size + scratchEntryLimit * 73 + 256 > maxBytes) throw invalid();
         // A detached child may survive the writer. Never infer its death
         // from the writer PID or the age of the directory.
         if (metadata.size) {
@@ -108,12 +111,15 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         let empty: BigIntStats | undefined;
         const budget = { remaining: scratchEntryLimit };
         let bytes = 0n;
+        let token: string | undefined;
         await visit(scratch, ".", parent.dev, budget, (name, stat) => {
           // Count both sparse logical length and physical allocation.
           const allocated = stat.blocks * 512n;
           bytes += stat.size > allocated ? stat.size : allocated;
-          if (name === ".") empty = stat;
-          else {
+          if (name === ".") {
+            token = receipt(prefix, stat);
+            empty = stat;
+          } else {
             empty = undefined;
             changes.push("scratch " + receipt(join(prefix, name), stat));
           }
@@ -126,7 +132,16 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         await file.sync();
         // Keep closure and receipts durable even when this command filled
         // the allowance. No subsequent command may allocate more scratch.
-        scratchFull = !budget.remaining || bytes >= scratchByteLimit;
+        if (!token) throw invalid();
+        // A fresh snapshot replaces only the same pinned allocation. Keep
+        // detached allocations charged until the checkout itself closes.
+        if (lastScratch?.token === token) {
+          retainedEntries -= lastScratch.entries;
+          retainedBytes -= lastScratch.bytes;
+        }
+        lastScratch = { token, entries: scratchEntryLimit - budget.remaining, bytes };
+        retainedEntries += lastScratch.entries;
+        retainedBytes += bytes;
         metadata = next;
         return empty;
       },
