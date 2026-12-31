@@ -126,6 +126,7 @@ export async function inspectIndependently(
   generate: (request: LLMTextRequest) => Promise<LLMTextResponse>,
   delegate: (task: NativeAssignment, id: string, nested?: CloudChildControls) => Promise<unknown>,
 ): Promise<LLMTextResponse> {
+  controls.contact?.activate(child.childTurnId ?? child.delegationId, signal, controls.directed);
   const workers = new HostedNestedWorkers(signal);
   try {
     return await runInspection(workers, controls, child, task, base, workers.signal, observe, generate, delegate);
@@ -268,9 +269,12 @@ async function runInspection(workers: HostedNestedWorkers,
       const result = reply ?? await controls.contact.handle(
         first.toolName, first.args, child.childTurnId ?? child.delegationId, id,
       );
+      signal.throwIfAborted();
+      if (first.toolName === "list_agents" && Array.isArray(result.agents)) result.agents.push(...workers.list());
       if (result.queued && result.target === "parent" && !controls.inbox.length && !controls.directed?.hasPending)
         await controls.progress?.(signal);
-      messages.push(buildAssistantMessage("", calls), buildToolResultMessage([
+      const history = first.toolName === "send_message" ? [{ ...first, args: { message: "[private]" } }] : calls;
+      messages.push(buildAssistantMessage("", history), buildToolResultMessage([
         { toolId: first.id, toolName: first.toolName, result: JSON.stringify(result) },
       ]));
       continue;
