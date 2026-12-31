@@ -124,7 +124,9 @@ export class WorkerBudget {
   private plan(window: WorkerWindow, kind: WorkspaceMode | "evidence", beforeSpawn: boolean, request?: WorkerLimits) {
     if (!this.available || !this.hasSlot || (kind === "inspection" && this.children.size)) return;
     const limits = limitsSchema.parse(request);
-    if (limits?.max_delegations) return;
+    const transfer = limits?.max_delegations ?? 0;
+    if (transfer && (kind !== "interactive" || this.depth < 2 || transfer >= this.delegations ||
+        limits?.max_depth === 0 || limits?.max_fanout === 0)) return;
     const room = this.capacity(window);
     const launch = beforeSpawn ? 1 : 0;
     const steps = room.steps - launch;
@@ -137,7 +139,9 @@ export class WorkerBudget {
       max_tools: Math.min(limits?.max_tools ?? Math.ceil(tools / 2), tools - keep.tools),
       max_output_tokens: Math.min(limits?.max_output_tokens ?? Math.max(minimum.output_tokens, Math.floor(output / 2)),
         output - keep.output_tokens),
-      max_delegations: 0, max_followups: 0,
+      max_delegations: transfer, max_followups: 0,
+      max_depth: Math.min(transfer, this.depth - 1),
+      max_fanout: Math.min(transfer, this.fanout),
     };
     if (grant.max_steps < minimum.steps || grant.max_tools < minimum.tools ||
         grant.max_output_tokens < minimum.output_tokens) return;
@@ -181,8 +185,11 @@ export class WorkerBudget {
     const child = new WorkerBudget(plan.grant);
     this.inspecting = mode === "inspection";
     child.leased = true;
+    child.admissions = this.admissions;
+    // Debit the launch plus the child's exclusive share before publication.
+    // Descendants count against the same branch even after the lease closes.
     this.admissions.workspace++;
-    this.delegations--;
+    this.delegations -= 1 + child.delegations;
     this.steps -= child.steps;
     this.tools -= child.tools;
     this.output -= child.output;
@@ -213,7 +220,7 @@ export class WorkerBudget {
 
   private release(child: WorkerBudget) {
     if (!this.children.has(child)) return;
-    if (child.scheduled || child.busy) throw new Error("Nested worker still running");
+    if (child.scheduled || child.busy || child.children.size) throw new Error("Nested worker still running");
     child.leased = false;
     const unused = child.close();
     this.children.delete(child);
@@ -221,6 +228,7 @@ export class WorkerBudget {
     this.steps += unused.steps;
     this.tools += unused.tools;
     this.output += unused.output_tokens;
+    this.delegations += unused.delegations;
   }
 
   close(): WorkerBudget["remaining"] {

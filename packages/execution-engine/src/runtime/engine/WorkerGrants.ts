@@ -11,12 +11,13 @@ export const replyTokens = 256;
 export const coordination = { steps: 3, tools: 2, output_tokens: 3 * replyTokens } as const;
 export const limitsSchema = LocalSubagentAssignmentSchema.shape.budget;
 
-// Depth stays at one until both hosts can register and replay immediate parents.
+// The legacy single-argument path stays at one hop. A deeper branch needs
+// explicit depth and lifetime slots from both the assignment and its owner.
 export function normalizeWorkerGrant(request?: WorkerLimits, owner?: WorkerLimits): Required<WorkerLimits> {
   const limits = limitsSchema.parse(request);
   const ceiling = limitsSchema.parse(owner);
   const slots = Math.min(limits?.max_delegations ?? 0, ceiling ? ceiling.max_delegations ?? 0 : MAX_NESTED_WORKERS);
-  const depth = Math.min(limits?.max_depth ?? 1, ceiling?.max_depth ?? 1, slots, 1);
+  const depth = Math.min(limits?.max_depth ?? 1, ceiling?.max_depth ?? 1, slots);
   const fanout = Math.min(limits?.max_fanout ?? MAX_NESTED_WORKERS, ceiling?.max_fanout ?? MAX_NESTED_WORKERS, slots);
   return {
     max_steps: Math.min(limits?.max_steps ?? 32, ceiling?.max_steps ?? 32),
