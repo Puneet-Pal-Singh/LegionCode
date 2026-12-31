@@ -3,7 +3,11 @@ import { transitionWorkerDelivery, type WorkerDeliveryStore } from "./worker-del
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { MAX_NESTED_WORKERS, observedDelegationIdentityInput, type ObservedDelegation, LocalTurnConfigurationSchema, PlatformEventSchema, LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
+import {
+  MAX_NESTED_WORKERS, observedDelegationIdentityInput, type ObservedDelegation,
+  ModelIdSchema, ReasoningEffortSchema, ProtocolTimestampSchema,
+  LocalTurnConfigurationSchema, PlatformEventSchema, LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type EventId, type LifecycleEvent, type ToolCallId,
+} from "@repo/platform-protocol";
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
@@ -547,6 +551,32 @@ export class LocalChildResults {
     })());
   }
 
+  // requireGraphWorkerId has already verified the admission fingerprint.
+  // getByTurn reconstructs the entire transcript, including private output.
+  private graphDisplay(scope: LocalTurnArtifactScope, workerId: string, latestEventId: string | null) {
+    const row = this.database.prepare(`SELECT
+        json_extract(r.event_json,'$.payload.run.modelId') AS model,
+        json_extract(p.event_json,'$.payload.item.content.configuration.reasoningEffort') AS effort,
+        json_extract(t.event_json,'$.createdAt') AS settled
+      FROM turn_admissions a
+      JOIN events r ON r.event_id=a.run_event_id AND r.family='platform'
+      JOIN events p ON p.event_id=a.prompt_event_id AND p.family='platform'
+      LEFT JOIN events t ON t.event_id=? AND t.family='lifecycle' AND t.stream_type='turn'
+        AND t.stream_id=a.turn_id AND t.thread_id=a.thread_id
+        AND json_extract(t.event_json,'$.type') IN ('turn.completed','turn.failed','turn.interrupted')
+        AND json_extract(t.event_json,'$.turnId')=a.turn_id AND json_extract(t.event_json,'$.threadId')=a.thread_id
+        AND json_extract(t.event_json,'$.runAttemptId')=a.run_attempt_id AND json_extract(t.event_json,'$.producer.id')=?
+      WHERE a.turn_id=? AND a.thread_id=? AND a.run_id=? AND a.run_attempt_id=? AND a.workspace_id=?`)
+      .get(latestEventId, workerId, scope.turnId, scope.threadId, scope.runId, scope.runAttemptId, scope.workspaceId) as
+      { model: unknown; effort: unknown; settled: unknown } | undefined;
+    if (!row) throw conflict("Missing graph admission");
+    return {
+      modelId: ModelIdSchema.parse(row.model),
+      reasoningEffort: row.effort === null ? undefined : ReasoningEffortSchema.parse(row.effort),
+      settledAt: row.settled === null ? undefined : ProtocolTimestampSchema.parse(row.settled),
+    };
+  }
+
   // Read on the graph transaction and only through the admitted owner's watermark.
   // Both local batch reviews and workspace workers issue a single _1 receipt.
   private readNestedRoster(root: RootInput, binding: LocalChildResultBinding, sequence: number) {
@@ -558,7 +588,7 @@ export class LocalChildResults {
 
     type Entry = Pick<ObservedDelegation, "delegationId" | "status" | "reportedModel" | "reportedReasoningEffort"> & {
       ownerTurnId: typeof child.turnId;
-      parentDelegationId: typeof owner.id;
+      parentDelegationId: LocalChildResultBinding["delegationId"];
       name: string;
       startedAt: string;
       updatedAt: string;
@@ -658,18 +688,13 @@ export class LocalChildResults {
           if (row.result_id && (!result || !same(result.input.binding, binding)))
             throw conflict("Graph result has no exact canonical input");
           const thread = readLocalOwnedThread(this.database, binding.child, false);
-          const { run, userMessage } = this.requireAdmission(binding.child);
-          const configuration = LocalTurnConfigurationSchema.safeParse(
-            userMessage.type === "user_message" ? userMessage.content.configuration : undefined,
-          );
           const member = readMember(row, binding.child, childWorkerId);
-          // Eviction ends supervision without appending a turn terminal.
-          const latest = isTerminalEvidence(member.executionEvidence) ? this.latest(binding.child) : null;
+          const display = this.graphDisplay(binding.child, childWorkerId,
+            isTerminalEvidence(member.executionEvidence) ? member.latestEventId : null);
+          if (["completed", "failed", "interrupted"].includes(member.executionEvidence) && !display.settledAt)
+            throw conflict("Graph terminal does not match the admitted worker");
           return {
-            binding, name: thread.title, modelId: run.modelId,
-            reasoningEffort: configuration.data?.reasoningEffort,
-            startedAt: thread.createdAt,
-            settledAt: isTerminal(latest) ? latest.createdAt : undefined,
+            binding, name: thread.title, startedAt: thread.createdAt, ...display,
             ...member, result, nested: this.readNestedRoster(exact, binding, member.sequence),
           };
         }),
