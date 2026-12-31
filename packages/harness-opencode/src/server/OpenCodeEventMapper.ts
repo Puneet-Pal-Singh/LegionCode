@@ -49,7 +49,14 @@ export class OpenCodeEventMapper {
   private readonly tools = new Map<string, { name: string; called: boolean }>();
   private readonly children = new Map<
     string,
-    { evidence: ObservedDelegation; position: number; start: number; replies: string[] }
+    {
+      evidence: ObservedDelegation;
+      position: number;
+      modelPosition: number;
+      pendingTerminal?: { position: number; status: ObservedDelegation["status"] };
+      start: number;
+      replies: string[];
+    }
   >();
   private readonly rootText = new Map<string, string>();
   private readonly usage: OpenCodeUsageReader;
@@ -250,7 +257,8 @@ export class OpenCodeEventMapper {
           status: "unknown",
           reportedModel: null,
         };
-        this.children.set(sessionID, { evidence, position: event.durable.seq, start: event.durable.seq, replies: [] });
+        const position = event.durable.seq;
+        this.children.set(sessionID, { evidence, position, modelPosition: position, start: position, replies: [] });
         return [{ kind: "delegation_observed", delegation: evidence }];
       }
       case "session.permissions":
@@ -591,25 +599,43 @@ export class OpenCodeEventMapper {
       child.replies = [...child.replies.slice(-255), reportedReply.id];
       return [{ kind: "delegation_observed", delegation: { ...child.evidence, reportedReply } }];
     }
-    if (position <= child.position) return [];
+    // Model metadata may arrive ahead of a start or terminal. Order it
+    // independently so it cannot suppress either lifecycle transition.
     const prior = child.evidence;
+    if (update.reportedModel !== undefined) {
+      if (position <= child.modelPosition) return [];
+      child.modelPosition = position;
+      if (prior.reportedModel === update.reportedModel) return [];
+      child.evidence = { ...prior, reportedModel: update.reportedModel };
+      return [{ kind: "delegation_observed", delegation: child.evidence }];
+    }
+    if (position <= child.position) return [];
     if (update.status && !update.childTurnId &&
-        prior.status !== "working" && prior.status !== "unknown") return [];
+        prior.status !== "working" && prior.status !== "unknown") {
+      // A later execution may finish before its start is delivered. Never
+      // replace a settled outcome without that intervening durable start.
+      if (!child.pendingTerminal || position > child.pendingTerminal.position)
+        child.pendingTerminal = { position, status: update.status };
+      return [];
+    }
     const next = { ...prior, ...update };
     this.children.set(providerChildId, {
-      evidence: next, position,
+      evidence: next, position, modelPosition: child.modelPosition,
       start: update.childTurnId ? position : child.start,
       replies: update.childTurnId ? [] : child.replies,
     });
-    return [
-      {
-        kind: "delegation_observed",
-        delegation: {
-          ...next,
-          ...(update.childTurnId ? { childTurnStarted: true } : {}),
-        },
+    const observations: HarnessObservationPayload[] = [{
+      kind: "delegation_observed",
+      delegation: {
+        ...next,
+        ...(update.childTurnId ? { childTurnStarted: true } : {}),
       },
-    ];
+    }];
+    const terminal = child.pendingTerminal;
+    if (update.childTurnId && terminal && terminal.position > position) {
+      observations.push(...this.observeChild(providerChildId, terminal.position, { status: terminal.status }));
+    }
+    return observations;
   }
 
   private rememberRequest(request: MappedRequest): void {
