@@ -45,12 +45,14 @@ const workerLabel = /^(?:cloud )?(?:worker|agent) [1-4](?=:|[,.!?]?(?:\s|$))/iu;
 // Only a quote boundary, colon or new line can separate it from a body.
 const anotherRecipient = /^(?:,\s*|\s+(?:and|or)\s+)(?:chat|thread|(?:cloud )?(?:worker|agent))\b/iu;
 
-function explicitTitle(value: string) {
+function explicitTitle(value: string, allowSlot = false) {
   const quoted = /^(?:"([^"]+)"|“([^”]+)”|'([^']+)'|\x60([^\x60]+)\x60)(?=:|[,.!?]?(?:\s|$))/u.exec(value);
   if (quoted && anotherRecipient.test(value.slice(quoted[0].length))) return;
   if (!quoted && /^["“'\x60]/u.test(value)) return;
   const name = quoted?.slice(1).find(Boolean) ?? value.split(/[:\r\n]/u, 1)[0];
   const title = name?.trim();
+  // A slash command names the whole destination before the separator.
+  if (allowSlot && !quoted && title && workerLabel.exec(title)?.[0] === title) return [title];
   // Exact numbered labels are reserved by the client for linked slots.
   if (!title || /^(?:cloud\s+)?(?:worker|agent)\s+\d+$/iu.test(title) ||
       (!quoted && /(?:,|\s+(?:and|or))\s+(?:chat|thread|(?:cloud )?(?:worker|agent))\b/iu.test(title))) return;
@@ -58,6 +60,7 @@ function explicitTitle(value: string) {
 }
 
 function requestedTargets(request: string, outbound: boolean, chatCommand: boolean) {
+  if (chatCommand) return explicitTitle(request, true);
   const destination = outbound ? request : request.replace(
     /^(?:for\s+)?(?:(?:the|a|an)\s+)?(?:(?:latest|recent|pending)\s+)?(?:messages?|repl(?:y|ies)|updates?|status|responses?)\s+(?:of|from|in|for)\s+/iu, "");
   const recipient = destination
@@ -67,7 +70,7 @@ function requestedTargets(request: string, outbound: boolean, chatCommand: boole
   if (prefix) return explicitTitle(recipient.slice(prefix[0].length));
   // Possessives qualify observations only. Leave explicit titles intact.
   const subject = outbound ? recipient : recipient.replace(
-    /['’]s\s+(?:(?:pending|latest|recent)\s+)?(?:repl(?:y|ies)|responses?|messages?|updates?|status|results?|progress)\b/giu, ":");
+    /['’]s\s+(?:(?:pending|latest|recent)\s+)?(?:repl(?:y|ies)|responses?|messages?|updates?|status|results?|progress)\b/giu, "");
   const first = workerLabel.exec(subject)?.[0];
   if (first) {
     const labels = [first];
@@ -87,7 +90,6 @@ function requestedTargets(request: string, outbound: boolean, chatCommand: boole
   }
   const parent = /^parent chat(?=:|[,.!?]?(?:\s|$))/iu.exec(subject);
   if (parent) return [parent[0]];
-  if (chatCommand) return explicitTitle(recipient);
 }
 
 // Only the current human request can name another chat. Earlier messages,
@@ -121,11 +123,12 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   // Only the leading destination determines access. A message to a named
   // worker may itself discuss creating a Cloud worker.
   const target = text.slice(command?.[0].length ?? 0).trimStart();
+  const chatCommand = /\/chat\s/iu.test(command?.[0] ?? "");
   const destination = intent === "send"
     ? /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(.+)/iu.exec(target)?.[1] : undefined;
-  if (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
+  if (!chatCommand && intent === "send" && (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
       (destination && /^(?:the\s+|(?:a|one|two|three|four|[1-4])\s+)?(?:new\s+)?cloud\b/iu.test(destination) &&
-        !/^(?:the\s+)?cloud\s+(?:worker|agent)\s+\d/iu.test(destination)))
+        !/^(?:the\s+)?cloud\s+(?:worker|agent)\s+\d/iu.test(destination))))
     return access;
   if (!intent || /^Work only in this Cloud checkout\./mu.test(text) ||
       !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return access;
@@ -133,7 +136,7 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   // A denied or ambiguous exchange must not become a Cloud proposal.
   access.chatRequested = true;
   const outbound = ["send", "ask", "message", "tell", "contact"].includes(intent);
-  const targets = requestedTargets(target, outbound, /\/chat\s/iu.test(command?.[0] ?? ""));
+  const targets = requestedTargets(target, outbound, chatCommand);
   if (!targets || targets.some(label => sensitive.test(label))) return access;
   access.targets = targets;
 
