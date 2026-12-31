@@ -187,7 +187,9 @@ startedChats.verifyOriginal = async (client: Pick<AppServerClient, "getTurnScope
       scope.data.threadId === session.threadId && scope.data.turnId === turn &&
       !scope.data.revisionOfTurnId && !scope.data.continuationOfTurnId && !scope.data.originalPromptId;
   } catch (error) {
-    if (error instanceof ConversationScopeHttpError && !error.retryable) return false;
+    if (error instanceof ConversationScopeHttpError && !error.retryable) {
+      return error.status === 409 && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED" ? null : false;
+    }
     return null;
   }
 };
