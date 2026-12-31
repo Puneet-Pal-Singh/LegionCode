@@ -1,6 +1,7 @@
-import { normalizeRuntimeModelId, resolveProviderRuntimeRoute } from "@repo/provider-core";
+import { ModelIdSchema } from "@repo/platform-protocol";
+import { builtinProviderRegistry, normalizeRuntimeModelId, resolveProviderRuntimeRoute } from "@repo/provider-core";
 import {
-  BYOKDiscoveredProviderModelSchema, ProviderModelTransportSchema,
+  BYOKDiscoveredProviderModelSchema, ProviderModelRuntimeRouteSchema,
   type BYOKDiscoveredProviderModel, type ReasoningEffort,
 } from "@repo/shared-types";
 import type { LLMTextRequest } from "../llm/types.js";
@@ -18,17 +19,22 @@ export interface WorkerCatalog {
 
 export function workerProviderCapabilities(parent: WorkerRoute, catalog?: WorkerCatalog) {
   const { providerId, model, runtimeModelId, providerTransport, providerEndpoint, reasoningEffort } = parent;
-  if (!model?.trim() || !providerId?.trim())
+  if (!model || !ModelIdSchema.safeParse(model).success || !providerId)
     return { error: "Workers require the parent's explicit provider and selected model." } as const;
+  const provider = builtinProviderRegistry.getProvider(providerId);
+  if (provider?.launchStage !== "supported")
+    return { error: "The selected provider is unavailable for native workers." } as const;
   const explicit = runtimeModelId !== undefined || providerTransport !== undefined || providerEndpoint !== undefined;
-  if (explicit && (!runtimeModelId?.trim() || !providerEndpoint?.trim() ||
-      !ProviderModelTransportSchema.safeParse(providerTransport).success || providerTransport === "cloudflare-ai-run"))
+  if (explicit && (providerTransport === "cloudflare-ai-run" || !runtimeModelId?.trim() ||
+      !ProviderModelRuntimeRouteSchema.safeParse({
+        providerId, modelId: runtimeModelId, transport: providerTransport, endpoint: providerEndpoint,
+      }).success))
     return { error: "Incomplete or unsupported worker provider route." } as const;
 
   // Without a snapshot the existing parent binding can only be inherited.
   let efforts: readonly ReasoningEffort[] = [];
   let transport = providerTransport;
-  let workspace = true;
+  let workspace = provider.capabilities.tools;
   if (catalog) {
     const parsed = BYOKDiscoveredProviderModelSchema.safeParse(catalog.model);
     if (!parsed.success || parsed.data.availability !== "available" ||
@@ -46,10 +52,10 @@ export function workerProviderCapabilities(parent: WorkerRoute, catalog?: Worker
         (runtimeModelId !== runtime || providerTransport !== transport ||
           providerEndpoint !== runtimeRoute.endpoint)))
       return { error: "Worker runtime model, transport or endpoint differs from the admitted route." } as const;
-    workspace = capabilities?.supportsTools !== false;
+    workspace = workspace && capabilities?.supportsTools !== false;
     if (capabilities?.supportsReasoning !== false) {
       efforts = capabilities?.reasoningEfforts?.filter(value =>
-        catalog.approvedReasoningEfforts.includes(value)) ?? [];
+        Array.isArray(catalog.approvedReasoningEfforts) && catalog.approvedReasoningEfforts.includes(value)) ?? [];
     }
   }
   if (transport !== "openai-responses" && transport !== "openai-chat-completions") {
