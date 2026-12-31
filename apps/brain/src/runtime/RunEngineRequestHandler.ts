@@ -15,6 +15,7 @@ import {
   type RunEvent,
 } from "@repo/shared-types";
 import {
+  WorkerApprovalScopeSchema,
   ApprovalDecisionSchema,
   ApprovalGrantScopeSchema,
   type ApprovalGrantScope,
@@ -135,6 +136,8 @@ const LifecycleApprovalDecisionRequestSchema = z
   .object({
     turnId: TurnIdSchema,
     approvalId: ApprovalIdSchema,
+    workerReviewId: z.string().uuid().optional(),
+    ownerUserId: z.string().min(1).optional(),
     decision: ApprovalDecisionSchema,
     grantScope: ApprovalGrantScopeSchema.or(z.literal("once")).optional(),
     decidedBy: z.string().nullable().optional(),
@@ -1004,6 +1007,25 @@ export class RunEngineRequestHandler {
     } satisfies ProtocolError, result.status);
   }
 
+  async handleWorkerApprovalRead(request: Request): Promise<Response> {
+    const parsed = z.object({ scope: WorkerApprovalScopeSchema, ownerUserId: z.string().min(1) })
+      .strict().safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return runEngineErrorResponse(request, this.env, "Invalid review request", 400);
+    const { scope, ownerUserId } = parsed.data;
+    await this.ensureTurnToRunMapLoaded();
+    const identity = this.turnRuntimeIdentities.get(scope.turnId);
+    if (!identity || identity.ownerUserId !== ownerUserId || scope.userId !== userIdFromExternalId(ownerUserId) ||
+        identity.workspaceId == null || workspaceIdFromExternalId(identity.workspaceId) !== scope.workspaceId ||
+        identity.runId !== this.turnToRunMap.get(scope.turnId) || identity.threadId !== scope.threadId ||
+        identity.runAttemptId !== scope.runAttemptId || !this.approvalResolutionRegistry.has(scope.turnId))
+      return runEngineErrorResponse(request, this.env, "Worker review unavailable", 404);
+    const review = this.nativeTurnOwners.get(scope.turnId)?.readWorkerApproval(scope);
+    if (!review) return runEngineErrorResponse(request, this.env, "Worker review expired", 409);
+    const response = runEngineJsonResponse(request, this.env, review);
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
+
   async handleLifecycleApprovalRequest(request: Request): Promise<Response> {
     let payload: z.infer<typeof LifecycleApprovalDecisionRequestSchema>;
     try {
@@ -1107,9 +1129,24 @@ export class RunEngineRequestHandler {
       );
     }
 
-    const approvalStore = new PermissionApprovalStore(runtimeState, runId);
-    const pendingApproval = await approvalStore.getPendingRequest();
-    if (!pendingApproval || pendingApproval.requestId !== payload.approvalId) {
+    const metadata = lifecycleApproval.requested?.payload.metadata;
+    const marker = metadata && typeof metadata === "object" && !Array.isArray(metadata)
+      ? metadata.workerReview : undefined;
+    // Only a live kernel-owned request can take the private route. It has no
+    // legacy allowance to read, consume or persist.
+    if (marker !== undefined) {
+      const scope = WorkerApprovalScopeSchema.safeParse(marker);
+      if (!scope.success || !identity?.ownerUserId || identity.ownerUserId !== payload.ownerUserId ||
+          scope.data.userId !== decidedBy || scope.data.threadId !== identity.threadId ||
+          scope.data.workspaceId !== workspaceIdFromExternalId(identity.workspaceId) ||
+          scope.data.runAttemptId !== identity.runAttemptId || scope.data.turnId !== payload.turnId ||
+          scope.data.approvalId !== payload.approvalId || scope.data.itemId !== lifecycleApproval.requested?.itemId ||
+          grantScope || !this.nativeTurnOwners.get(payload.turnId)?.readWorkerApproval(scope.data))
+        return runEngineErrorResponse(request, this.env, "Worker review expired", 409);
+    }
+    const approvalStore = marker === undefined ? new PermissionApprovalStore(runtimeState, runId) : undefined;
+    const pendingApproval = await approvalStore?.getPendingRequest();
+    if (approvalStore && pendingApproval?.requestId !== payload.approvalId) {
       return runEngineErrorResponse(
         request,
         this.env,
@@ -1125,6 +1162,7 @@ export class RunEngineRequestHandler {
         payload.approvalId,
         {
           decision: payload.decision,
+          workerReviewId: payload.workerReviewId,
           grantScope,
           decidedBy,
           reason: payload.reason ?? null,
@@ -1154,7 +1192,7 @@ export class RunEngineRequestHandler {
     // and woken its active loop; writing it first races the wait port and can
     // settle the turn before the canonical resolver receives the decision.
     try {
-      await approvalStore.resolveDecision(
+      await approvalStore?.resolveDecision(
         {
           kind: mapLifecycleApprovalDecision(payload.decision),
           requestId: payload.approvalId,
