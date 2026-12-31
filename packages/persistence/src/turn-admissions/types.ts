@@ -187,13 +187,13 @@ export interface TurnAdmissionRepository {
     threadId: string;
     claimId: string;
     /** Server-owned purpose. Settlement claims cannot authorize provider dispatch. */
-    purpose?: "execute" | "no_exposure_settlement" | "reconcile_handoff";
+    purpose?: "execute" | "no_exposure_settlement" | "reconcile_handoff" | "retire_handoff";
   }, confirmOwnership: (state: "pending" | "committed") => Promise<void>): Promise<{
     status: "claimed" | "committed" | "rolled_back" | "already_claimed" | "recovery_required" | "settled" | "conflict";
     admission: TurnAdmissionRecord | null;
   }>;
-  /** Read-only confirmation for an interrupted preparation settlement. */
-  hasRecoveryClaim(input: { turnId: string; runAttemptId: string; claimId: string }): Promise<boolean>;
+  /** A null claim checks only a persisted Stop fenced before execution. */
+  hasRecoveryClaim(input: { turnId: string; runAttemptId: string; claimId: string | null }): Promise<boolean>;
   markRecoveryRequired(input: { turnId: string; claimId: string }): Promise<boolean>;
   /** Retains an exact unowned Stop without retiring or replacing its claim. */
   markRecoveryRequiredForUnownedStop(input: {
