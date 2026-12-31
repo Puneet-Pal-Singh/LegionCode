@@ -35,6 +35,7 @@ type KnownPermission = Readonly<{
   requestID: string;
   generation: OpenCodeClient;
   pending: Pending | undefined;
+  gapDeadline?: ReturnType<typeof setTimeout>;
 }>;
 
 type PermissionClosure = KnownPermission &
@@ -83,6 +84,7 @@ export class OpenCodePendingRequests {
       this.confirmed.clear();
       this.seen.clear();
       this.knownForms.clear();
+      for (const permission of this.knownPermissions.values()) clearTimeout(permission.gapDeadline);
       this.knownPermissions.clear();
       this.permissionClosures.clear();
       this.stopFormClosures.clear();
@@ -103,6 +105,7 @@ export class OpenCodePendingRequests {
     this.buffered.add(event);
     this.knownPermissions.set(id, {
       sessionID, requestID: id, generation: this.transport, pending: undefined,
+      gapDeadline: this.transport.watchPermissionGap(),
     });
   }
 
@@ -213,6 +216,7 @@ export class OpenCodePendingRequests {
         if (!known || known.pending || known.sessionID !== event.data.sessionID ||
             known.generation !== this.transport)
           return this.transport.invalidate("invalid buffered permission");
+        clearTimeout(known.gapDeadline);
         this.buffered.delete(event);
       } else {
         this.reserve(`permission:${event.data.id}`);
@@ -448,8 +452,11 @@ export class OpenCodePendingRequests {
       // A sent reply retains its exact receipt. Any other reply lost at the
       // final HTTP fence and cannot start after the host is fenced.
       if (this.dispatched.has(`permission:${id}`)) continue;
-      if (!this.permissionClosures.has(id))
+      if (!this.permissionClosures.has(id)) {
         this.armPermissionClosure(permission, "native_cancelled");
+        // The dispatched interrupt now owns cancellation under the Stop deadline.
+        clearTimeout(permission.gapDeadline);
+      }
     }
     for (const [id, form] of this.knownForms) {
       if (form.sessionID !== sessionID) continue;
