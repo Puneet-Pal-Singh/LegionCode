@@ -46,9 +46,12 @@ function context(rows: Text[]) {
 async function resolve(host: CloudHost | null, peer: LocalPeer | undefined, target: string) {
   const label = target.trim().toLowerCase();
   const matches = (row: Target) => row.id === target || row.title.trim().toLowerCase() === label;
-  const local = peer ? (await peer.list()).filter(matches) : [];
   const worker = /^(?:cloud )?(?:worker|agent) ([1-4])$/iu.exec(label);
-  if (!host?.workspaceId || (peer && !worker)) return local;
+  // Numeric worker labels are reserved for linked dispatches, even when offline.
+  if (!worker && /^(?:cloud\s+)?(?:worker|agent)\s+\d+$/iu.test(label)) return [];
+  if (!worker && peer) return (await peer.list()).filter(matches);
+  if (!host?.workspaceId || !host.owner) return [];
+  if (peer && (host.source.kind !== "local" || host.source.id !== peer.sourceId)) return [];
   const sessions = (await host.client.listSessions({ includeActivity: true })).filter(s =>
     s.userId === host.owner && s.workspaceId === host.workspaceId && !s.archivedAt && s.repository);
   const origin = sessions.find(s => s.id === host.source.id);
@@ -62,7 +65,7 @@ async function resolve(host: CloudHost | null, peer: LocalPeer | undefined, targ
     const linked = rows.filter(r => r.hosted && related(r.hosted) && r.hosted.dispatch?.worker === Number(worker[1]));
     // A same-named project chat can make a slot ambiguous, never authorize it.
     if (rows.some(row => matches(row) && !linked.includes(row))) return [];
-    return [...local, ...linked];
+    return linked;
   }
   if (label === "parent chat" && origin?.dispatch?.source.kind === "hosted")
     return rows.filter(r => r.id === origin.dispatch?.source.id);

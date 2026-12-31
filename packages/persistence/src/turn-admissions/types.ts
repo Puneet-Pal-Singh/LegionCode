@@ -192,6 +192,8 @@ export interface TurnAdmissionRepository {
     status: "claimed" | "committed" | "rolled_back" | "already_claimed" | "recovery_required" | "settled" | "conflict";
     admission: TurnAdmissionRecord | null;
   }>;
+  /** Read-only confirmation for an interrupted preparation settlement. */
+  hasRecoveryClaim(input: { turnId: string; runAttemptId: string; claimId: string }): Promise<boolean>;
   markRecoveryRequired(input: { turnId: string; claimId: string }): Promise<boolean>;
   /** Retains an exact unowned Stop without retiring or replacing its claim. */
   markRecoveryRequiredForUnownedStop(input: {

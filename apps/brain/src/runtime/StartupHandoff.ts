@@ -2,6 +2,7 @@ import { z } from "zod";
 import { DomainError } from "../domain/errors";
 import { withTurnAdmissionRepository } from "../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import type { Env } from "../types/ai";
+import { buildAdmissionPolicy } from "./RunAdmissionPolicy";
 import { RunAdmissionService, type RunAdmissionExecutionScope } from "./RunAdmissionService";
 import {
   RunAdmissionLimiterClient, runAdmissionLeaseForAttempt, type RunAdmissionLease,
@@ -15,6 +16,8 @@ const Receipt = z.object({
   created: z.literal(true),
 }).strict();
 
+const SavedReceipt = Receipt.extend({ expiresAt: z.number().int().positive() });
+
 /** Keep the limiter capability separate from runtime identities and public replay. */
 export class StartupHandoff {
   constructor(private readonly env: Env, private readonly storage: DurableObjectStorage) {}
@@ -24,54 +27,87 @@ export class StartupHandoff {
     if (!receipt.success || receipt.data.leaseId !== runAdmissionLeaseForAttempt(scope.runAttemptId).leaseId)
       throw new DomainError("RUN_ADMISSION_LEASE_OWNERSHIP_UNKNOWN", "Startup ownership could not be confirmed.", 409, false, correlationId);
 
-    let attempted = false;
+    // Protect the generation before opening PG. Locking, UPDATE, mapping
+    // and connection failures can all precede the ownership callback.
+    const service = new RunAdmissionService(this.env);
+    const ttl = buildAdmissionPolicy(scope, this.env).leaseTtlSeconds;
+    try {
+      await this.storage.put(this.key(scope), {
+        ...receipt.data, expiresAt: Date.now() + ttl * 1_000 + 15 * 60_000,
+      });
+    } catch (error) {
+      // No transfer was attempted. Only a still submission-owned grant matches.
+      await service.release({ lease: receipt.data }, correlationId);
+      throw error;
+    }
+
+    let transferring = false;
     try {
       const result = await withTurnAdmissionRepository(this.env, repository =>
         repository.claimExecution(scope, async () => {
-          // SQL has locked and verified the full tuple. Retain the generation
-          // before the limiter can accept a transfer whose ACK may be lost.
-          attempted = true;
-          await this.storage.put(this.key(scope), receipt.data);
-          await new RunAdmissionService(this.env).claimAttempt(
-            scope.runAttemptId, receipt.data, scope.claimId, correlationId,
-          );
+          transferring = true;
+          await service.claimAttempt(scope.runAttemptId, receipt.data, scope.claimId, correlationId);
         }),
       );
-      if (attempted) await this.forget(scope);
+      await this.forget(scope);
       return result;
-    } catch (error) {
-      if (!attempted) throw error;
-      // Only this invocation has not yet exposed resources or acknowledged
-      // execution. Reopen PG so the first transaction must finish before repair.
-      return this.repair(scope, receipt.data, correlationId);
+    } catch {
+      const result = await this.repair(scope, receipt.data, correlationId);
+      // A failure before our callback cannot adopt an earlier execution.
+      if (!transferring && result.status === "committed")
+        return { status: "already_claimed" as const, admission: result.admission };
+      return result;
     }
   }
 
   async reconcilePending(scope: Claim) {
-    const saved = Receipt.safeParse(await this.storage.get(this.key(scope)));
-    if (!saved.success || saved.data.claimId !== scope.claimId ||
-        saved.data.leaseId !== runAdmissionLeaseForAttempt(scope.runAttemptId).leaseId) return;
+    const raw = await this.storage.get(this.key(scope));
+    if (raw === undefined) return;
+    const saved = SavedReceipt.safeParse(raw);
+    if (!saved.success || saved.data.expiresAt <= Date.now() ||
+        saved.data.claimId !== scope.claimId ||
+        saved.data.leaseId !== runAdmissionLeaseForAttempt(scope.runAttemptId).leaseId) {
+      await this.forget(scope);
+      return;
+    }
     return this.repair(scope, saved.data, crypto.randomUUID());
   }
 
   private async repair(scope: Claim, receipt: z.infer<typeof Receipt>, correlationId: string) {
-    const result = await withTurnAdmissionRepository(this.env, repository =>
+    const reconcile = () => withTurnAdmissionRepository(this.env, repository =>
       repository.claimExecution({ ...scope, purpose: "reconcile_handoff" }, state =>
         new RunAdmissionLimiterClient(this.env).reconcileHandoff(receipt, scope.claimId, state, correlationId),
       ),
     );
-    await this.forget(scope);
-    return result;
+    try {
+      // A lost disposal ACK or a failed settlement transaction is safe to
+      // read back under a new lock. Further transient failures defer to wake.
+      const result = await reconcile().catch(error => {
+        if (error instanceof DomainError && !error.retryable) throw error;
+        return reconcile();
+      });
+      await this.forget(scope);
+      return result;
+    } catch (error) {
+      if (error instanceof DomainError && error.code === "RUN_STARTUP_OWNERSHIP_LOST")
+        await this.forget(scope);
+      throw error;
+    }
   }
 
-  private key(scope: Claim) {
+  private key(scope: Pick<Claim, "turnId">) {
     return `startup-handoff:${scope.turnId}`;
   }
 
-  private async forget(scope: Claim) {
-    // An acknowledged SQL claim must never be retried because cleanup failed.
-    await this.storage.delete(this.key(scope)).catch(() =>
-      console.warn("[run/admission] Startup receipt cleanup remains unresolved"),
-    );
+  async forget(scope: Pick<Claim, "turnId">): Promise<boolean> {
+    // A cleanup failure must never cause another execution claim. Keep the
+    // terminal marker for a later sweep if storage did not confirm deletion.
+    try {
+      await this.storage.delete(this.key(scope));
+      return true;
+    } catch {
+      console.warn("[run/admission] Startup receipt cleanup remains unresolved");
+      return false;
+    }
   }
 }
