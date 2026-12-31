@@ -138,6 +138,7 @@ export class LocalTurnService {
   private readonly resources: LocalTurnResources;
   private readonly approvals: LocalApprovalService;
   private readonly userInputs = new UserInputResponses();
+  private readonly closingReviews = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly interruption: LocalInterruptionService;
   private readonly titles: LocalThreadTitleGeneration;
   private shutdownPromise?: Promise<void>;
@@ -703,6 +704,9 @@ export class LocalTurnService {
     try {
       return await this.interruption.interruptTurn(params);
     } catch (error) {
+      const key = JSON.stringify([params.turnId, params.runAttemptId]);
+      clearTimeout(this.closingReviews.get(key));
+      this.closingReviews.delete(key);
       if (error instanceof LocalInterruptionAttemptNotActiveError) {
         throw new AppServerOperationError(409, "conflict", error.message);
       }
@@ -722,10 +726,18 @@ export class LocalTurnService {
     if (thread.archivedAt || thread.status !== "active" || thread.userId !== run.userId ||
         thread.workspaceId !== run.workspaceId || (thread.parentThreadId && params.reserve?.target))
       throw new AppServerOperationError(403, "forbidden", "Parent unavailable.");
+    const key = JSON.stringify([params.turnId, runAttemptId]);
+    if (params.reserve && (params.prepareDeviceStop || this.closingReviews.has(key)))
+      throw new AppServerOperationError(409, "conflict", "This review is stopping.");
     const result = NativeUserInput.cloudReview({
       userId: run.userId, threadId: run.threadId, turnId: params.turnId, runAttemptId,
     }, params, { kind: "local" });
     if (!result) throw new AppServerOperationError(409, "conflict", "This proposal is unavailable.");
+    // No decision yet: exclude a racing first reservation until the local
+    // interrupt is issued. Bound the hold if the renderer disappears.
+    if (params.prepareDeviceStop && !result.decision && !this.closingReviews.has(key)) {
+      this.closingReviews.set(key, setTimeout(() => this.closingReviews.delete(key), 30_000));
+    }
     return result;
   }
 

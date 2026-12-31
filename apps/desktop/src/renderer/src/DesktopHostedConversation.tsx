@@ -436,7 +436,8 @@ export function DesktopHostedConversation({
     ? { status: controller.continuationStatus, onRetry: controller.reload } : null;
   const stopPendingTurn = () => {
     const selected = current.current;
-    if (!selected.active || selected.scopeKey !== scopeKey || !selected.controller.canStop) return;
+    if (!selected.active || selected.scopeKey !== scopeKey || !selected.controller.canStop)
+      throw new Error("The Cloud turn changed before Stop.");
     return selected.controller.stop();
   };
 

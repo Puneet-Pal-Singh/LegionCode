@@ -44,7 +44,7 @@ const scope = z.object({
   requestId: z.string().min(1).max(160), refs: AssignmentReferences,
 }).strict();
 export const PrivateReviewRequestSchema = scope.extend({
-  review: z.literal("cloud"), reserve: CloudReviewDecisionSchema.optional(),
+  review: z.literal("cloud"), prepareDeviceStop: z.literal(true).optional(), reserve: CloudReviewDecisionSchema.optional(),
 }).strict().refine(input => new TextEncoder().encode(JSON.stringify(input)).length <= 65536);
 export const PrivateReviewResultSchema = scope.extend({
   assignments: PrivateAssignments, admitted: z.array(z.string().uuid()).max(4).optional(), decision: CloudReviewDecisionSchema.optional(),
