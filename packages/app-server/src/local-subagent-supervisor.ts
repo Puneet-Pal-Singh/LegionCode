@@ -138,9 +138,14 @@ export function createSubagentSupervisor(options: Options) {
     }
   }
 
+  function assertAccepting() {
+    assertActive();
+    if (finishing) throw new Error("The parent is finalizing.");
+  }
+
   function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[], resume?: string,
       assigned?: readonly Worker["channel"]["editor"][], record?: ProviderCallInput["onLocalWorkerMessage"]) {
-    assertActive();
+    assertAccepting();
     const agentId = resume && lookup(resume);
     if (resume && (!agentId || assignments.length !== 1 || continuations.size >= MAX_DIRECT_WORKERS))
       throw new Error("Invalid continuation.");
@@ -175,6 +180,7 @@ export function createSubagentSupervisor(options: Options) {
 
   let opened = false;
   let stopping = false;
+  let finishing = false;
 
   function assertActive() {
     signal.throwIfAborted();
@@ -186,7 +192,7 @@ export function createSubagentSupervisor(options: Options) {
     childLifetime.throwIfAborted();
     await results.openRoot(scope);
     opened = true;
-    assertActive();
+    assertAccepting();
     const agent = LOCAL_SUBAGENT_ROLES[role];
     const resume = continuations.get(callId);
     const previous = resume ? live.get(resume) : undefined;
@@ -443,7 +449,7 @@ export function createSubagentSupervisor(options: Options) {
         assertActive();
       },
       followup(target: string, message: string) {
-        assertActive();
+        assertAccepting();
         const id = lookup(target);
         const worker = id && live.get(id);
         if (!worker || worker.closed || worker.active || !worker.channel.history || !worker.channel.budget.available || !acknowledged.has(worker.binding.bindingId)) return;
@@ -459,14 +465,14 @@ export function createSubagentSupervisor(options: Options) {
       },
       async control(name: string, target: string | undefined, message: string | undefined,
         observe: (event: ObservedDelegation) => Promise<void>, callId: ToolCallId): Promise<JsonRecord> {
-        assertActive();
+        assertAccepting();
         const agents = [...live].map(([agent_id, worker]) => ({
           ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
           agent_id, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
         if (name === "list_agents") return { agents: [...agents, ...commands.listNested()] };
         const messageId = name === "send_message" ? await workerMessageId("root", "root", callId) : undefined;
-        assertActive();
+        assertAccepting();
         const id = target && lookup(target);
         const childControl = commands.controlNested(name, id, message, messageId);
         if (childControl) return childControl;
@@ -496,14 +502,12 @@ export function createSubagentSupervisor(options: Options) {
       },
       async finish() {
         if (!opened || stopping || signal.aborted) return;
-        // Provider cleanup also runs on failure. Only an explicit Stop may
-        // mark this root stopped. Leave failed handoff disposition to the
-        // canonical parent terminal event and preserve completed artifacts.
-        stopping = true;
-        await Promise.all([
-          results.sealRoot({ ...scope, reason: "finalizing" }),
-          ...interruptActive("Parent ended before collecting all worker results."),
-        ]);
+        // Kernel cleanup also runs on provider failure. Keep the root open
+        // for existing inboxes and private settlement until children release.
+        // Stop and grant revocation remain effective throughout the drain.
+        finishing = true;
+        await drain();
+        if (!stopping && !signal.aborted) await results.sealRoot({ ...scope, reason: "finalizing" });
       },
     },
     stop,
