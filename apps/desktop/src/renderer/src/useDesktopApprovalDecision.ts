@@ -37,7 +37,7 @@ export function useDesktopApprovalDecision(
     return () => { active.current = null; };
   }, [client, identity]);
 
-  async function resolve(decision: Decision, grantScope?: GrantScope): Promise<void> {
+  async function resolve(decision: Decision, grantScope?: GrantScope, workerReviewId?: string): Promise<void> {
     const owner = active.current;
     if (!owner || owner.identity !== identity || owner.client !== client || !approval) return;
     if (owner.request) return owner.request;
@@ -53,7 +53,7 @@ export function useDesktopApprovalDecision(
     setError(null);
     const pending = client.submitLifecycleApproval({
       turnId: admission.turn.id, approvalId: approval.approvalId,
-      decision, ...(grantScope ? { grantScope } : {}),
+      decision, ...(workerReviewId ? { workerReviewId } : {}), ...(grantScope ? { grantScope } : {}),
       decidedBy: admission.run.userId, reason: null,
     }).then((receipt) => {
       if (active.current !== owner) return;

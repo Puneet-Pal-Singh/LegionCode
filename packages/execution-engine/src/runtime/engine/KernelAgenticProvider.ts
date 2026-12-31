@@ -230,7 +230,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private delegated = false;
   private agents?: NativeAgentSession;
   private readonly hostedQuota?: HostedKernelQuota;
-  private readonly edits = new WorkerEdits();
+  private readonly edits: WorkerEdits;
   private wakeLocalWait?: () => void;
   private readonly scheduled = new Map<string, {
     wait: AgenticLoopToolCall; assignment: AgenticLoopToolCall; resume?: string; editor?: WorkerEditor;
@@ -407,6 +407,7 @@ export class KernelAgenticProvider implements ProviderPort {
       }
     }
     this.execution = new KernelWorkerQuota(options, settled);
+    this.edits = new WorkerEdits(this.execution);
     this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
     this.execution.usage = options.childResultInference?.bindWorkerQuota?.({
       ceiling: this.workerCeiling(),
@@ -469,6 +470,19 @@ export class KernelAgenticProvider implements ProviderPort {
     this.threadInputBuffer.enqueue(input);
     this.agents?.wake();
     this.wakeLocalWait?.();
+  }
+
+  reservedWorkerReviews() { return this.execution.reservedReviews; }
+
+  cancelQueuedWorkerReview(id: string) { return this.execution.cancelQueuedReview(id); }
+
+  private suppressWorkerProse(input: ProviderCallInput) {
+    return Boolean(this.options.childChannel || this.hasPrivateWorkerContext || input.hasPrivateWorkerContext?.());
+  }
+
+  private reviewSlots(calls: readonly AgenticLoopToolCall[]) {
+    return calls.map(call => call.toolName === "review_worker_edit"
+      ? agentControls.review_worker_edit.parameters.safeParse(call.args).data?.edit : undefined);
   }
 
   hasQueuedToolCalls(): boolean {
@@ -603,9 +617,12 @@ export class KernelAgenticProvider implements ProviderPort {
           } : {}),
       });
     }
-    if ((this.agents?.hasHandles || this.localAssignments.length || this.localFollowups ||
-        this.options.childResultInference?.hasContinuations?.()) &&
-        (!this.execution.canRequestModel(this.spent + 1) || !this.execution.hasToolCapacity(1))) return {};
+    if (this.agents?.hasHandles || this.localAssignments.length || this.localFollowups ||
+        this.options.childResultInference?.hasContinuations?.() || this.execution.reservedReviews) {
+      if (!this.execution.canRequestModel(this.spent + 1)) return {};
+      if (!this.execution.hasToolCapacity(1)) return this.execution.reservedReviews
+        ? { review_worker_edit: agentControls.review_worker_edit } : {};
+    }
     // A dispatch-only parent has no workspace assignment. Once launch has
     // been attempted (including uncertain delivery), only synthesis remains.
     if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
@@ -826,7 +843,7 @@ export class KernelAgenticProvider implements ProviderPort {
           try {
             const result = this.agents.control(call, input.runAttemptId, input.signal, this.options.isRunCancelled,
               () => this.threadInputBuffer.hasPending(), this.collectingLastReports);
-            return waiting ? await this.edits.duringWait(result, input, this.execution, 1) : await result;
+            return waiting ? await this.edits.duringWait(result, input, 1) : await result;
           } finally {
             this.collectingLastReports = false;
           }
@@ -938,20 +955,18 @@ export class KernelAgenticProvider implements ProviderPort {
         } else {
           if (!this.agents.reserve) this.agents.setReserve(childReservations(estimate.synthesis, new Map(), allowed));
           const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
-          const hold = this.hostedQuota.hold(continuation?.window ?? plan.window, input.signal);
+          const budget = continuation?.budget ?? new WorkerBudget(plan.grant, this.hostedQuota.ceiling);
+          const hold = this.hostedQuota.hold(continuation?.window ?? plan.window, input.signal, budget);
           output = await this.agents.start({
             ...batch, steeringPending: input.steeringPending,
-            observe: async event => {
-              await observe(event);
-              hold.observe(event);
-            },
+            settleQuota: hold.settle,
             account: async usage => {
               hold.account(usage.completionTokens);
               await batch.account(usage);
             },
             cloud: {
               workspace, editor, reserve: this.agents.reserve, ...hold.controls, generation: continuation?.generation,
-              budget: continuation?.budget ?? new WorkerBudget(plan.grant, this.hostedQuota.ceiling),
+              budget,
             },
           }, continuation?.id, wake);
           if (output.cancelled || output.error) {
@@ -1132,7 +1147,7 @@ export class KernelAgenticProvider implements ProviderPort {
       // A staged steering input isn't canonical until provider acknowledgement.
       // Worker requests and later requests carrying accepted private evidence
       // must stay off the public preview stream.
-      const onVisibleDelta = channel || this.hasPrivateWorkerContext || this.threadInputBuffer.hasStaged() ||
+      const onVisibleDelta = this.suppressWorkerProse(input) || this.threadInputBuffer.hasStaged() ||
         this.localWaits.length || this.agents?.pending
         ? undefined : input.onVisibleDelta;
       const context = {
@@ -1328,7 +1343,7 @@ export class KernelAgenticProvider implements ProviderPort {
       // a response to synthesize the results. Never partially execute a batch.
       const reserved = this.localWaits.length + (this.agents?.pending ? 1 : 0);
       if (reserved && (!this.execution.canRequestModel(this.spent + 1) ||
-          !this.execution.hasToolCapacity(reserved + toolCalls.length))) {
+          !this.execution.hasToolCapacity(reserved + toolCalls.length, this.reviewSlots(toolCalls)))) {
         // The host will issue collection calls below. Never let synthesis
         // mistake the model's replaced batch for work that actually ran.
         if (toolCalls.length && !(toolCalls.length === 1 && toolCalls[0]?.toolName === "wait_agent")) {
@@ -1373,6 +1388,9 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       const capacityIssue = assignments.length && !resume
         ? this.options.childResultInference?.capacityIssue?.(assignments.length) : undefined;
+      const reviewIssue = this.execution.reservedReviews &&
+        !this.execution.hasToolCapacity(toolCalls.length, this.reviewSlots(toolCalls))
+        ? "Remaining calls are reserved for unread edits. Review each unread edit once or finish." : undefined;
       const hosted = this.hostedQuota && toolCalls.filter(call => call.toolName === "spawn_agent");
       const slots = hosted?.length ? this.hostedQuota?.plan(this.parentWindow(toolCalls.length), this.agents?.availableSlots ?? 0)?.slots ?? 0 : 0;
       // A continuation draws from a verified predecessor balance. Its hold
@@ -1399,7 +1417,7 @@ export class KernelAgenticProvider implements ProviderPort {
       const grantIssue = requested > free
         ? "Nested delegations requested " + requested + ", available " + free + ", shortfall " + (requested - free) + "."
         : undefined;
-      const issue = capacityIssue ?? hostedIssue ?? grantIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
+      const issue = reviewIssue ?? capacityIssue ?? hostedIssue ?? grantIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
         assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
       const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
@@ -1450,7 +1468,7 @@ export class KernelAgenticProvider implements ProviderPort {
               if (mailbox.pending) this.wakeLocalWait?.();
             }
             if (this.threadInputBuffer.hasPending()) this.wakeLocalWait?.();
-            await this.edits.duringWait(Promise.race([ready, steer]), input, this.execution, this.localWaits.length);
+            await this.edits.duringWait(Promise.race([ready, steer]), input, this.localWaits.length);
           } finally {
             if (mailbox) mailbox.onProgress = undefined;
             this.wakeLocalWait = undefined;
@@ -1530,7 +1548,7 @@ export class KernelAgenticProvider implements ProviderPort {
           toProtocolId("itm", `${input.run.id}-final`),
         ),
         output: terminal.text,
-        ...(responseReasoningSummary
+        ...(responseReasoningSummary && !this.suppressWorkerProse(input)
           ? { reasoning: responseReasoningSummary }
           : {}),
         usage: this.recordUsage(input, responseUsage),
@@ -1538,7 +1556,7 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     await this.checkCost();
     const admission = this.execution.admitBatch(
-      toolCalls.map((call) => toProtocolId("toolcall", call.id)),
+      toolCalls.map((call) => toProtocolId("toolcall", call.id)), this.reviewSlots(toolCalls),
     );
     if (admission === "limit") this.stopAtLimit("tool_loop_limit_exceeded");
     if (admission === "duplicate") {
@@ -1548,7 +1566,9 @@ export class KernelAgenticProvider implements ProviderPort {
       );
     }
     await acknowledgeUpdates();
-    const commentary = resolveModelCommentary(visibleText);
+    // The legacy observer writes before the kernel receives this step.
+    const commentary = this.suppressWorkerProse(input)
+      ? null : resolveModelCommentary(visibleText);
     if (commentary) {
       await this.options.legacyObserver?.recordMessageEmitted(
         "assistant",
@@ -1571,8 +1591,9 @@ export class KernelAgenticProvider implements ProviderPort {
     this.pendingToolCallBatchId = ToolCallBatchIdSchema.parse(
       toProtocolId("batch", `${this.options.runId}-${this.stepsExecuted}`),
     );
-    this.pendingCommentary = commentary;
-    this.pendingReasoningSummary = responseReasoningSummary;
+    const suppress = this.suppressWorkerProse(input);
+    this.pendingCommentary = suppress ? null : commentary;
+    this.pendingReasoningSummary = suppress ? undefined : responseReasoningSummary;
     this.pendingUsage = this.recordUsage(input, responseUsage);
     return this.shiftQueuedToolCallOrThrow();
   }
@@ -1922,6 +1943,7 @@ export class KernelAgenticProvider implements ProviderPort {
         }
       }
       if (toolName === "subagent_wait" && !result.failure && result.output.status !== "timeout") {
+        this.hasPrivateWorkerContext = true;
         this.receivedLocalResult = true;
       }
       const excerpt = (toolName === "run_executable" || toolName === "bash" || toolName === "shell_session") &&

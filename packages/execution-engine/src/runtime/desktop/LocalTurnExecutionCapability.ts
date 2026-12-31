@@ -67,5 +67,7 @@ export type LocalTurnExecutionCapability<
         /** Same immutable per-attempt policy owner also supplied to RuntimeKernel. */
         toolAuthorization: ToolAuthorizationPort,
         delegation?: LocalCapturedDelegation,
+        /** Register the writer before asynchronous backend preparation. */
+        watchAuthority?: (source: AbortSignal) => void,
       ) => Promise<LocalCapturedExecutionPorts>;
     };

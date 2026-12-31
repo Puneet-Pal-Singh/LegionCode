@@ -1,4 +1,5 @@
 import type { CheckoutReservation } from "./local-worker-capacity.js";
+import { assertWorkerPermission } from "./local-worker-refusal.js";
 import { randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename } from "node:fs/promises";
@@ -182,6 +183,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       await check(dirname(path), true);
       await check(path, false);
       active.throwIfAborted();
+      assertWorkerPermission();
       await rename(name, join(root, path));
       const installed = await lstat(join(root, path), { bigint: true });
       if (!same(entries.get(stage)!, installed)) throw changed();

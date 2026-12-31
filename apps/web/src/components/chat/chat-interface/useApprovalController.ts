@@ -64,7 +64,7 @@ export function useApprovalController(input: ApprovalControllerInput) {
 
   const pendingApproval = identity === resolvedRequestId ? null : pending?.request ?? null;
   const resolve = useCallback(
-    async (decision: ApprovalDecisionKind, grantScope?: SubmitLifecycleApprovalRequest["grantScope"]) => {
+    async (decision: ApprovalDecisionKind, grantScope?: SubmitLifecycleApprovalRequest["grantScope"], workerReviewId?: string) => {
       if (!identity || !pending || !pendingApproval?.availableDecisions.includes(decision) ||
           current.current.identity !== identity || !current.current.input.isMutationAllowed() ||
           submitting.current.has(identity)) return;
@@ -72,7 +72,7 @@ export function useApprovalController(input: ApprovalControllerInput) {
       setBusyDecision(decision);
       setError(null);
       try {
-        await submitDecision(lifecycleClient, pending, decision, grantScope);
+        await submitDecision(lifecycleClient, pending, decision, grantScope, workerReviewId);
         if (current.current.identity === identity) {
           current.current.identity = null;
           setBusyDecision(null);
@@ -159,6 +159,7 @@ async function submitDecision(
   { approval, turnId, attempt }: PendingApprovalState,
   decision: ApprovalDecisionKind,
   scope?: SubmitLifecycleApprovalRequest["grantScope"],
+  workerReviewId?: string,
 ): Promise<void> {
   const grantScope = decision === "allow_once" ? "once"
     : decision === "allow_persistent_rule" ? scope : undefined;
@@ -171,7 +172,7 @@ async function submitDecision(
     turnId,
     approvalId: ApprovalIdSchema.parse(approval.approvalId),
     decision: status,
-    ...(grantScope ? { grantScope } : {}),
+    ...(workerReviewId ? { workerReviewId } : grantScope ? { grantScope } : {}),
     decidedBy: null,
     reason: null,
   });
