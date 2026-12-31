@@ -109,6 +109,7 @@ export interface WorkflowItem {
 }
 
 export interface WorkflowRequest {
+  readonly launch?: Pick<LifecycleEvent, "threadId" | "turnId" | "runAttemptId">;
   readonly worker?: Pick<WorkflowDelegation, "delegationId" | "runAttemptId" | "childTurnId">;
   readonly form?: UserInputRequest;
   readonly requestId: string;

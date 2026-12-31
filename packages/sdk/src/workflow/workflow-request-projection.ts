@@ -145,6 +145,8 @@ export function requestUserInput(
       requestId,
       requestedAt: event.createdAt,
       ...(form.success ? { form: form.data } : {}),
+      ...(form.success && (form.data.cloudAssignments || form.data.chatExchange?.action === "start_child_chats")
+        ? { launch: { threadId: event.threadId, turnId: event.turnId, runAttemptId: event.runAttemptId } } : {}),
       questions:
         questions.length > 0
           ? questions

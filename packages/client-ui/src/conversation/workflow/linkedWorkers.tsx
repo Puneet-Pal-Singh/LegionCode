@@ -1,5 +1,7 @@
 import { LinkedWorkerStop } from "./LinkedWorkerStop.js";
 import { useMemo } from "react";
+import type { useChatDirectory } from "../chat-message/ChatLink.js";
+import type { WorkflowRequest } from "@legioncode/sdk";
 import type { HostedSession } from "@repo/platform-protocol";
 import { cloudChildren, workerTitle, type CloudHost } from "../hosted/cloudDispatch.js";
 import { savedWorkerPhase } from "../hosted/useCloudWorkerEvidence.js";
@@ -33,6 +35,13 @@ export function linkedSessions(host: CloudHost | null) {
     (source.kind === "local" || (!!parent?.repository && row.repository === parent.repository)));
 }
 
+export function matchesLaunch(session: HostedSession, request: WorkflowRequest) {
+  const { dispatch } = session;
+  return !!dispatch && !!request.launch && dispatch.proposalId === request.requestId &&
+    dispatch.turnId === request.launch.turnId && dispatch.attemptId === request.launch.runAttemptId &&
+    (dispatch.source.kind !== "local" || dispatch.source.id === request.launch.threadId);
+}
+
 function linkedChat(chat: Chat, session?: HostedSession, host?: CloudHost): Subagent {
   const dispatch = session?.dispatch;
   const localStatus = chat.phase === "Working" || chat.phase === "Waiting for approval" ||
@@ -59,11 +68,19 @@ function linkedChat(chat: Chat, session?: HostedSession, host?: CloudHost): Suba
   };
 }
 
-export function usePublishLinkedWorkers(host: CloudHost | null) {
+export function usePublishLinkedWorkers({ host, local }: ReturnType<typeof useChatDirectory>) {
   const entries = useStartedChats();
   const chats = entries.length ? entries : empty;
   const workers = useMemo(() => {
     const rows = chats.filter(chat => chat.location === "Local").map(chat => linkedChat(chat));
+    if (local) for (const row of local.rows) {
+      if (row.id === local.peer.sourceId || row.parentThreadId !== local.peer.sourceId ||
+          rows.some(agent => agent.chat?.id === row.id)) continue;
+      rows.push(linkedChat({
+        id: row.id, title: row.title || "Local chat", location: "Local",
+        phase: row.busy ? "Working" : "Idle", open: () => local.peer.open(row.id),
+      }));
+    }
     if (host) for (const session of linkedSessions(host)) {
       rows.push(linkedChat({
         id: session.id, title: workerTitle(session), location: "Cloud",
@@ -71,7 +88,7 @@ export function usePublishLinkedWorkers(host: CloudHost | null) {
       }, session, host));
     }
     return rows;
-  }, [chats, host]);
+  }, [chats, host, local]);
   usePublishSubagents(workers);
 }
 

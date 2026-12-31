@@ -1,6 +1,7 @@
 import { chatToolLabel, startedChats, type WorkflowItem, type WorkflowRequest } from "@legioncode/sdk";
 import { runIdFromTurnId } from "@repo/platform-protocol";
 import { Clock, MessageCircle } from "lucide-react";
+import { linkedSessions, matchesLaunch, useWorkerLinks } from "./linkedWorkers.js";
 import { cn } from "../../classnames.js";
 import { ChatLink, useChatDirectory } from "../chat-message/ChatLink.js";
 
@@ -45,19 +46,22 @@ export function chatToolIcon(item: WorkflowItem) {
 
 export function ChatToolRow({ item, className }: { item: WorkflowItem; className: string }) {
   const directory = useChatDirectory();
+  const link = useWorkerLinks();
   const action = chatToolLabel(item);
   if (!action || !item.request) return null;
   if (item.request.form?.chatExchange?.action === "start_child_chats") {
-    const { related, local, host, byId } = directory;
-    const links = startedChats(item.request).filter(({ id, local: isLocal }) => isLocal
+    const { local, host, byId } = directory;
+    const request = item.request;
+    const sessions = linkedSessions(host);
+    const links = startedChats(request).filter(({ id, local: isLocal }) => isLocal
       ? local?.rows.some(row => row.parentThreadId === local.peer.sourceId && row.id === id)
-      : related.some(row => row.id === id && row.dispatch && row.dispatch.source.id === host?.source.id &&
-        row.dispatch.source.kind === host.source.kind && row.dispatch.proposalId === item.request?.requestId));
+      : sessions.some(row => row.id === id && matchesLaunch(row, request)));
     return <div className={cn("flex min-w-0 flex-wrap gap-x-3 text-zinc-400", className)}>
       <span>{action}</span>
-      {links.map(({ id }) => {
+      {links.map(({ id, local }) => {
         const chat = byId(id);
-        return chat && <ChatLink key={id} chat={chat} />;
+        const open = link(local ? "Local" : "Cloud", id);
+        return chat && open && <ChatLink key={id} chat={{ ...chat, open }} />;
       })}
     </div>;
   }
@@ -73,12 +77,11 @@ export function ChatToolRow({ item, className }: { item: WorkflowItem; className
 }
 
 export function CreatedChats({ request, className }: { request: WorkflowRequest; className: string }) {
-  const { host, related, byId } = useChatDirectory();
+  const { host, byId } = useChatDirectory();
+  const link = useWorkerLinks();
   const result = request.answers[0]?.value ?? "";
   const admitted = new Set(startedChats(request).map(chat => chat.id));
-  const workers = related.filter(s => s.dispatch && s.dispatch.source.id === host?.source.id &&
-    s.dispatch.source.kind === host.source.kind && s.dispatch.proposalId === request.requestId &&
-    admitted.has(s.id)).sort((a, b) => a.dispatch!.worker - b.dispatch!.worker);
+  const workers = linkedSessions(host).filter(s => matchesLaunch(s, request) && admitted.has(s.id)).sort((a, b) => a.dispatch!.worker - b.dispatch!.worker);
   const status = request.state === "pending" ? "Review Cloud assignments" :
     result.startsWith("Declined.") ? "Cloud work declined" :
       result.includes("Unconfirmed requests") ? "Cloud launch unconfirmed" :
@@ -87,7 +90,8 @@ export function CreatedChats({ request, className }: { request: WorkflowRequest;
     <span>{status}</span>
     {workers.map(s => {
       const chat = byId(s.id);
-      return chat && <ChatLink key={s.id} chat={chat} />;
+      const open = link("Cloud", s.id);
+      return chat && open && <ChatLink key={s.id} chat={{ ...chat, open }} />;
     })}
   </div>;
 }
