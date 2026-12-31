@@ -228,7 +228,6 @@ function SelectedConversation({
       onAdmissionConfirmed?.(receipt);
     },
     agent.refresh,
-    cloud,
   );
   const latestReviewTurn = useMemo(() => {
     for (let index = conversation.admissions.length - 1; index >= 0; index--) {
