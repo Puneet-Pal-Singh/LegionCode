@@ -301,6 +301,7 @@ function retirementEvidence(bytes: Buffer, journal: BigIntStats) {
   const root = first && [journal.dev, first.readBigUInt64BE(96), first.readBigUInt64BE(104)]
     .map(value => value.toString(16)).join(":");
   return { lines: bytes.toString("latin1", 0, end).split("\n"), pending: claims.length, root, kind,
+    claimedSlot: first && ".worker-retire-" + first.toString("hex", 9, 33),
     movedSuffix: final?.toString("hex", 9, 33) };
 }
 
@@ -319,7 +320,7 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
     const bytes = Buffer.alloc(Number(journal.size) + 1);
     if ((await file.read(bytes, 0, bytes.length, 0)).bytesRead !== bytes.length - 1) throw invalid();
     await checkJournal();
-    const { lines, pending, root: recordedRoot, kind, movedSuffix } = retirementEvidence(bytes.subarray(0, -1), journal);
+    const { lines, pending, root: recordedRoot, kind, claimedSlot, movedSuffix } = retirementEvidence(bytes.subarray(0, -1), journal);
     if (path !== root + suffix && (!movedSuffix || path !== root + suffix + "." + movedSuffix)) throw invalid();
     const header = /^([1-9]\d{0,9}) ([a-f0-9]{64})$/u.exec(lines.shift() ?? "");
     if (!header || lines.pop() !== "") throw invalid();
@@ -456,7 +457,18 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
       checkout: entries, scratch: scratchEntries, signal, pending,
     });
     if (result !== "retired") throw invalid();
-    return [basename(root), basename(path), ...(scratch ? [scratch] : [])];
+    // Only credit names covered by this receipt and still absent on the
+    // original profile. The slot nonce comes from the validated LCWR claim.
+    const retired: string[] = [];
+    for (const name of [basename(root), basename(path), scratch, claimedSlot]) {
+      if (!name) continue;
+      try { await lstat(join(profile, name)); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") retired.push(name);
+      }
+    }
+    if (identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
+    return retired;
   } finally { await file.close(); }
 }
 

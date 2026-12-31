@@ -4,8 +4,9 @@ import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 
 type Usage = { bytes: bigint; entries: number };
 export type RetirementProbe = (anchor: BigIntStats) => Promise<() => boolean>;
+export type WorkerAdmission = Pick<WorkerCapacity, "initialize" | "available" | "reserve">;
 export type CheckoutReservation = {
-  claim(owner: WorkerCapacity, shell: boolean): void;
+  claim(owner: WorkerAdmission, shell: boolean): void;
   cancel(): void;
   detached(usage: Usage): void;
 };
@@ -28,6 +29,13 @@ function priorCharge(name: string): Usage {
 // One instance per exclusive profile writer, shared across workspace grants.
 // After initialization every check-and-reserve is synchronous and indivisible.
 export class WorkerCapacity {
+  // Workspace bindings cannot issue restart credits.
+  readonly admission: WorkerAdmission = Object.freeze({
+    initialize: () => this.initialize(),
+    available: (enabled: boolean) => this.available(enabled),
+    reserve: (requests: readonly boolean[]) => this.reserve(requests),
+  });
+
   private readonly prior = new Map<string, Usage>();
   private used: Usage = { bytes: 0n, entries: 0 };
   private current?: () => boolean;
@@ -107,7 +115,7 @@ export class WorkerCapacity {
       let state: "pending" | "claimed" | "done" = "pending";
       return {
         claim: (owner, enabled) => {
-          if (owner !== this || state !== "pending" || (enabled && charge !== shell) || !this.current?.())
+          if (owner !== this.admission || state !== "pending" || (enabled && charge !== shell) || !this.current?.())
             throw unavailable();
           state = "claimed";
         },

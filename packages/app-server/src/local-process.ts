@@ -113,7 +113,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
       profileAnchor,
       // Only the restart owner receives retirement authority.
       workerCheckout: config.nativeFilesystemHelperPath && capacity ? {
-        capacity,
+        capacity: capacity.admission,
         storageDirectory: config.storageDirectory, helperPath: config.nativeFilesystemHelperPath,
       } : undefined,
       workspaceGrants: persistence.workspaceGrants,

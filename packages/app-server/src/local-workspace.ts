@@ -1,4 +1,4 @@
-import type { WorkerCapacity } from "./local-worker-capacity.js";
+import type { WorkerAdmission } from "./local-worker-capacity.js";
 import {
   parseNativeGitMetadataIdentity,
   type NativeFilesystemBridge,
@@ -37,7 +37,7 @@ import { workspaceGrantFailure, type LocalWorkspaceGrantStage } from "./local-wo
 
 export type LocalWorkspaceServiceOptions = {
   profileAnchor?: LocalFilesystemWorkspaceIdentity;
-  workerCheckout?: Readonly<{ storageDirectory: string; helperPath: string; capacity: WorkerCapacity }>;
+  workerCheckout?: Readonly<{ storageDirectory: string; helperPath: string; capacity: WorkerAdmission }>;
   workspaceGrants: LocalPersistence["workspaceGrants"];
   /** Trusted host storage/app/helper locations; never workspace request fields. */
   protectedHostRoots?: readonly string[];
