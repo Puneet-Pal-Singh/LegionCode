@@ -648,7 +648,7 @@ export class KernelAgenticProvider implements ProviderPort {
     };
     // A named chat exchange cannot authorize new Cloud work. One proposal
     // covers the complete batch, even if its review receipt is lost.
-    if (this.options.input.mode === "build" && !Object.keys(this.chat.tools).length &&
+    if (this.options.input.mode === "build" && !this.chat.chatRequested &&
         !this.lastToolArgsByName.has("propose_cloud_work")) tools.propose_cloud_work = cloudProposalTool;
     else delete tools.propose_cloud_work;
     if (this.chat.dispatched) {

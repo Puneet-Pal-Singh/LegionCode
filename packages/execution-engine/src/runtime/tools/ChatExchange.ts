@@ -59,17 +59,20 @@ function explicitTitle(value: string) {
 
 function requestedTargets(request: string, outbound: boolean, chatCommand: boolean) {
   const destination = outbound ? request : request.replace(
-    /^(?:for\s+)?(?:(?:the|a|an)\s+)?(?:(?:latest|recent)\s+)?(?:messages?|repl(?:y|ies)|updates?|status|responses?)\s+(?:of|from|in|for)\s+/iu, "");
+    /^(?:for\s+)?(?:(?:the|a|an)\s+)?(?:(?:latest|recent|pending)\s+)?(?:messages?|repl(?:y|ies)|updates?|status|responses?)\s+(?:of|from|in|for)\s+/iu, "");
   const recipient = destination
     .replace(/^(?:(?:a|the)\s+)?(?:message|work|tasks?|assignments?|checks?|build|tests?)\s+to\s+/iu, "")
     .replace(/^(?:(?:to|for|on|from)\s+)?(?:the\s+)?/iu, "");
   const prefix = /^(?:chat|thread)\s+(?:(?:named|called)\s+)?/iu.exec(recipient);
   if (prefix) return explicitTitle(recipient.slice(prefix[0].length));
-  const first = workerLabel.exec(recipient)?.[0];
+  // Possessives qualify observations only. Leave explicit titles intact.
+  const subject = outbound ? recipient : recipient.replace(
+    /['’]s\s+(?:(?:pending|latest|recent)\s+)?(?:repl(?:y|ies)|responses?|messages?|updates?|status|results?|progress)\b/giu, ":");
+  const first = workerLabel.exec(subject)?.[0];
   if (first) {
     const labels = [first];
     // Only an observation may address a list. Never scan the body of a send.
-    let rest = recipient.slice(first.length);
+    let rest = subject.slice(first.length);
     if (outbound && anotherRecipient.test(rest)) return;
     while (!outbound) {
       const separator = /^(?:,\s*(?:and\s+)?|\s+and\s+)/iu.exec(rest);
@@ -82,7 +85,7 @@ function requestedTargets(request: string, outbound: boolean, chatCommand: boole
     }
     return labels;
   }
-  const parent = /^parent chat(?=:|[,.!?]?(?:\s|$))/iu.exec(recipient);
+  const parent = /^parent chat(?=:|[,.!?]?(?:\s|$))/iu.exec(subject);
   if (parent) return [parent[0]];
   if (chatCommand) return explicitTitle(recipient);
 }
@@ -95,9 +98,17 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
     last?.content.flatMap(part => part.type === "text" ? [part.text] : []).join(" ") ?? "";
   const text = raw.trim();
   const tools: Record<string, CoreTool> = {};
-  const access: { tools: typeof tools; text: string; targets?: string[]; dispatched: boolean } = { tools, text, dispatched: false };
-  const launch = allowSend && localChildren && childChatRequest(text);
+  const access: {
+    tools: typeof tools;
+    text: string;
+    targets?: string[];
+    dispatched: boolean;
+    chatRequested: boolean;
+  } = { tools, text, dispatched: false, chatRequested: false };
+  const launch = childChatRequest(text);
   if (launch) {
+    access.chatRequested = true;
+    if (!allowSend || !localChildren) return access;
     tools[chatLaunchTool] = operations[chatLaunchTool];
     if (!launch.launchOnly) tools.wait_for_chat = {
       description: "Wait up to 30 seconds for this turn's original local and Cloud attempts. No arguments.",
@@ -112,16 +123,19 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   const target = text.slice(command?.[0].length ?? 0).trimStart();
   const destination = intent === "send"
     ? /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(.+)/iu.exec(target)?.[1] : undefined;
-  const outbound = !!intent && ["send", "ask", "message", "tell", "contact"].includes(intent);
-  const targets = requestedTargets(target, outbound, /\/chat\s/iu.test(command?.[0] ?? ""));
-  if (!targets || targets.some(label => sensitive.test(label))) return access;
-  access.targets = targets;
   if (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
       (destination && /^(?:the\s+|(?:a|one|two|three|four|[1-4])\s+)?(?:new\s+)?cloud\b/iu.test(destination) &&
-        !workerLabel.test(destination.replace(/^the\s+/iu, ""))))
+        !/^(?:the\s+)?cloud\s+(?:worker|agent)\s+\d/iu.test(destination)))
     return access;
   if (!intent || /^Work only in this Cloud checkout\./mu.test(text) ||
       !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return access;
+
+  // A denied or ambiguous exchange must not become a Cloud proposal.
+  access.chatRequested = true;
+  const outbound = ["send", "ask", "message", "tell", "contact"].includes(intent);
+  const targets = requestedTargets(target, outbound, /\/chat\s/iu.test(command?.[0] ?? ""));
+  if (!targets || targets.some(label => sensitive.test(label))) return access;
+  access.targets = targets;
 
   // Waiting returns saved text too. Explicit read restrictions cover both
   // observations, while "do not message it" only forbids outbound delivery.
