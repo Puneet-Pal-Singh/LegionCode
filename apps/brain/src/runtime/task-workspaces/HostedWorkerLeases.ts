@@ -8,13 +8,14 @@ import type { ExecuteRunPayload } from "../parsing/ExecuteRunPayloadSchema";
 import type { NativePreparationCleanupReceipt } from "../RetainedNativeAttempt";
 import { WorkspaceBootstrapService } from "../services/WorkspaceBootstrapService";
 import type { CloudCheckoutPin } from "./CloudCheckout";
-import { hostedWorkerExecutor } from "./HostedWorkerExecutor";
+import { hostedWorkerCapabilities, hostedWorkerExecutor } from "./HostedWorkerExecutor";
 import { nativeCheckoutBootstrapIntent } from "./NativeCheckoutBootstrap";
 import type { TaskCheckoutExecutionOrchestrator } from "./TaskCheckoutExecutionOrchestrator";
 import type { IssuedTaskCheckout, TaskCheckoutIssuer } from "./TaskCheckoutIssuer";
 
 export interface HostedWorkerLease {
   readonly executor: RuntimeExecutionService;
+  readonly capabilities: ReturnType<typeof hostedWorkerCapabilities>;
   close(): Promise<void>;
 }
 
@@ -64,6 +65,10 @@ export class HostedWorkerLeases {
     private readonly selection: CloudCheckoutPin,
     private readonly authority: "signed" | "workspace",
   ) {}
+
+  get capabilities() {
+    return hostedWorkerCapabilities(this.payload.input.mode === "build" && this.payload.input.agentType === "coding");
+  }
 
   readonly openWorker = async (id: string, signal: AbortSignal): Promise<HostedWorkerLease> => {
     const delegation = DelegationIdSchema.parse(id);
@@ -281,13 +286,14 @@ export class HostedWorkerLeases {
         }).safeParse(state).success) throw new Error("WORKER_BASE_MISMATCH");
       }
       await assertLease();
+      const capabilities = this.capabilities;
       const executor = hostedWorkerExecutor(service, parent.workspaceScope, workspaceScope,
-        AbortSignal.any([lifetime, stop.signal]), payload.input.mode === "build" && payload.input.agentType === "coding",
+        AbortSignal.any([lifetime, stop.signal]), capabilities.edit,
         assertLease);
       check();
       ready = true;
       lifetime.addEventListener("abort", onAbort, { once: true });
-      return Object.freeze({ executor, close });
+      return Object.freeze({ executor, capabilities, close });
     } catch (error) {
       await close();
       ownership.uncertain = false;

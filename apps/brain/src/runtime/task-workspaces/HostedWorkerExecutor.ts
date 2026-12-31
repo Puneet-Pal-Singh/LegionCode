@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { restrictedInspectionPath } from "@legioncode/execution-engine/runtime/engine/CloudChildWindow";
 import { requestEdit } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
 import type { RuntimeExecutionService } from "@legioncode/execution-engine/runtime";
@@ -7,6 +8,27 @@ import { sameWorkspaceScope } from "../../services/ExecutionService";
 
 const verification = LocalSubagentAssignmentSchema.shape.verification.unwrap();
 
+export function hostedWorkerCapabilities(writable: boolean) {
+  return Object.freeze({
+    source: "authorized-commit",
+    edit: writable,
+    shell: false,
+    git: false,
+    verification: writable ? Object.freeze([...verification.options]) : null,
+  } as const);
+}
+
+const path = z.string().refine(relative);
+const read = z.object({
+  path,
+  offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER - 1000).optional(),
+  limit: z.number().int().min(1).max(1000).optional(),
+  byteColumn: z.number().int().min(0).max(4194304).optional(),
+}).strict();
+const list = z.object({ path }).strict();
+const glob = list.extend({ pattern: path, maxResults: z.number().int().min(1).max(200).optional() });
+const success = z.object({ success: z.literal(true), status: z.literal("success") });
+
 function relative(value: unknown): boolean {
   return typeof value === "string" && !restrictedInspectionPath(value);
 }
@@ -14,13 +36,14 @@ function relative(value: unknown): boolean {
 function permitted(plugin: string, action: string, input: Record<string, unknown>, writable: boolean) {
   if (plugin === "bash") {
     return writable && action === "run" && verification.safeParse(input.command).success &&
-      Object.keys(input).every(key => key === "command" || key === "description");
+      input.cwd === undefined && (input.description === undefined || input.description === "Execute bash") &&
+      Object.keys(input).every(key => key === "command" || key === "cwd" || key === "description");
   }
-  if (plugin !== "filesystem" || (input.path !== undefined && !relative(input.path))) return false;
+  if (plugin !== "filesystem" || !relative(input.path)) return false;
   switch (action) {
-    case "read_file": return relative(input.path);
-    case "list_files": return true;
-    case "glob": return relative(input.pattern) && input.cursor === undefined;
+    case "read_file": return read.safeParse(input).success;
+    case "list_files": return list.safeParse(input).success;
+    case "glob": return glob.safeParse(input).success;
     case "edit_file": {
       const { expectedReplacements, replaceAll, ...edit } = input;
       return writable && expectedReplacements === 1 && replaceAll === false &&
@@ -46,6 +69,7 @@ export function hostedWorkerExecutor(
       parent.runAttemptId === physical.runAttemptId || parent.root === physical.root)
     throw new Error("WORKER_SCOPE_MISMATCH");
   let verificationRequested = false;
+  const reads = new Set<string>();
   return Object.freeze({
     async execute(plugin, action, input, options) {
       const signal = options?.signal ? AbortSignal.any([lifetime, options.signal]) : lifetime;
@@ -53,13 +77,26 @@ export function hostedWorkerExecutor(
       const payload = { ...input };
       if (!options?.scope || !sameWorkspaceScope(options.scope, parent) ||
           !permitted(plugin, action, payload, writable) || (plugin === "bash" && verificationRequested)) throw new Error("WORKER_EXECUTION_DENIED");
-      if (plugin === "bash") verificationRequested = true;
+      if (action === "edit_file" && (typeof payload.path !== "string" || !reads.delete(payload.path)))
+        throw new Error("WORKER_READ_REQUIRED");
+      if (plugin === "bash") {
+        verificationRequested = true;
+        reads.clear();
+      }
       await assertLease();
       signal.throwIfAborted();
-      return service.execute(plugin, action, payload, {
-        scope: physical, onOutput: options.onOutput,
-        signal,
-      });
+      // Never stream a private source window or verification log to observers.
+      const result = await service.execute(plugin, action, plugin === "bash" ? { command: payload.command } : payload,
+        { scope: physical, signal });
+      signal.throwIfAborted();
+      await assertLease();
+      signal.throwIfAborted();
+      if (!success.safeParse(result).success)
+        return { success: false, error: "Private worker operation failed." };
+      if (action === "read_file" && typeof payload.path === "string") reads.add(payload.path);
+      if (plugin === "bash" || action === "edit_file")
+        return { success: true, status: "success", output: "Private worker operation completed." };
+      return result;
     },
     async awaitQuiescence(input) {
       return input.turnId === parent.turnId && !!service.awaitQuiescence && await service.awaitQuiescence(input);
