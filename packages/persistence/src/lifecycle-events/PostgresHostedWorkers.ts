@@ -24,7 +24,10 @@ const idleEntry = z.object({
   kind: z.enum(["message", "question"]),
   message: z.string().trim().min(1).max(2048),
 }).strict();
-const idleQueue = z.array(idleEntry).max(4);
+const idleQueue = z.array(idleEntry).max(4).refine(
+  entries => new Set(entries.map(entry => entry.id)).size === entries.length,
+  "Duplicate worker inbox identity",
+);
 const generation = z.number().int().min(1).max(32);
 
 export type HostedWorkerOwner = NativeProviderBindingScope & { claimId: string; authority: string };
@@ -184,7 +187,8 @@ export class PostgresHostedWorkers {
   }
 
   confirmHandoff(id: string, current: number, batch: readonly z.infer<typeof idleEntry>[]) {
-    const expected = idleQueue.min(1).parse(batch);
+    const expected = idleQueue.parse(batch);
+    if (!expected.length) throw new Error("Empty worker inbox handoff");
     return this.run(async (tx, scope) => {
       await this.lockClaim(tx, scope, id, current);
       // Enqueue already checks exact content on duplicate identities. Verify
@@ -193,11 +197,13 @@ export class PostgresHostedWorkers {
       const result = await tx.query(`UPDATE hosted_workers SET idle_messages='[]'
         WHERE ${authorized} AND ${leased} AND worker_id=$9 AND generation=$10 AND state='running'
           AND (idle_messages=$11::jsonb OR idle_messages='[]'::jsonb)
-          AND (SELECT jsonb_agg(entry->>'messageId' ORDER BY position)
-            FROM private_worker_deliveries d, jsonb_array_elements(d.entries) WITH ORDINALITY AS inbox(entry, position)
-            WHERE d.turn_id=$6 AND d.run_attempt_id=$7 AND entry->>'kind'='inbox'
-              AND entry->>'workerId'=$9 AND entry->>'childTurnId'=$12 AND entry->>'state'='pending'
-              AND $13::jsonb ? (entry->>'messageId'))=$13::jsonb`,
+          AND (SELECT jsonb_agg(inbox.entry->>'messageId' ORDER BY inbox.ordinality)
+            FROM private_worker_deliveries d
+            CROSS JOIN LATERAL jsonb_array_elements(d.entries) WITH ORDINALITY AS inbox(entry, ordinality)
+            WHERE d.turn_id=$6 AND d.run_attempt_id=$7 AND inbox.entry->>'kind'='inbox'
+              AND inbox.entry->>'workerId'=$9 AND inbox.entry->>'childTurnId'=$12
+              AND jsonb_exists($13::jsonb, inbox.entry->>'messageId')
+            HAVING bool_and(inbox.entry->>'state'='pending'))=$13::jsonb`,
         [...scope, DelegationIdSchema.parse(id), generation.parse(current), JSON.stringify(expected),
           id + "_" + current, JSON.stringify(expected.map(entry => entry.id))]);
       if (result.rowCount !== 1) throw new Error("Worker inbox handoff unconfirmed");

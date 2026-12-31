@@ -6,13 +6,12 @@ import type { ObservedDelegation, ToolCallId } from "@repo/platform-protocol";
 type Id = ObservedDelegation["delegationId"];
 type Store = ReturnType<LocalPersistence["childResults"]["workerInbox"]>;
 
-export function localInbox(store: Store, current: () => void) {
+export function localInbox(store: Store, current: () => void, notify: LocalChildChannel["inbox"]["applied"]) {
   // A live count wakes the provider. Only SQLite holds pending bodies and
   // selects which entries cross the dispatch fence.
   let pending = 0;
   let dispatched = 0;
   let stopped = false;
-  let notify: LocalChildChannel["inbox"]["applied"] | undefined;
   const enqueue = (...args: Parameters<Store["enqueue"]>) => {
     if (stopped) return false;
     current();
@@ -35,10 +34,8 @@ export function localInbox(store: Store, current: () => void) {
   };
   return {
     get length() { return pending; },
-    parent(id: ToolCallId, text: string, applied: LocalChildChannel["inbox"]["applied"], reconcile = false) {
-      if (!enqueue({ kind: "parent", id, text, existingOnly: reconcile ? true : undefined })) return false;
-      notify = applied;
-      return true;
+    parent(id: ToolCallId, text: string, reconcile = false) {
+      return enqueue({ kind: "parent", id, text, existingOnly: reconcile ? true : undefined });
     },
     receive(sender: Id, id: string, text: string, sibling?: Parameters<Store["enqueue"]>[1], reconcile = false) {
       return enqueue({ kind: "peer", sender, id, text, existingOnly: reconcile ? true : undefined }, sibling);
@@ -77,7 +74,8 @@ export function localInbox(store: Store, current: () => void) {
       };
     },
     async applied(count: number) {
-      if (!notify) throw new Error("Missing worker observer");
+      if (stopped) throw new Error("Worker inbox stopped");
+      current();
       await notify(count);
     },
     cancel() {
@@ -85,7 +83,6 @@ export function localInbox(store: Store, current: () => void) {
       stopped = true;
       store.cancel();
       pending = 0;
-      notify = undefined;
     },
   };
 }
