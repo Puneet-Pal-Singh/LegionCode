@@ -15,7 +15,7 @@ import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
 import { type WorkerMessageInput, agentControls, evidenceParameters, workspaceAssignment, workspaceParameters, workerIssue, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, identify, runChild, runNativeAgentBatch, type Batch } from "./NativeAgentBatch.js";
-import { chatAccess, chatForm } from "../tools/ChatExchange.js";
+import { chatAccess, chatForm, chatLaunchTool, chatSendTool, offeredLaunches } from "../tools/ChatExchange.js";
 import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
@@ -535,7 +535,7 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private get launchOnly() {
-    return !this.options.attachedSourcesOnly && !!this.chat.tools.start_child_chats && !this.chat.tools.wait_for_chat;
+    return !this.options.attachedSourcesOnly && offeredLaunches(this.chat.tools).launchOnly;
   }
 
   private workerAccess(): WorkerAccess {
@@ -639,14 +639,21 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     // A dispatch-only parent has no workspace assignment. Once launch has
     // been attempted (including uncertain delivery), only synthesis remains.
-    if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
+    if (this.launchOnly) return this.chat.dispatched ? {} : this.chat.tools;
+    const { pair } = offeredLaunches(this.chat.tools);
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
       ...this.chat.tools,
-      ...(!this.chat.tools.start_child_chats && this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
+      ...(!pair && this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
     };
-    if (this.chat.tools.start_child_chats) {
+    if (this.chat.dispatched) {
+      delete tools[chatLaunchTool];
+      delete tools[chatSendTool];
+    }
+    if (pair) {
+      delete tools.spawn_agent;
+      delete tools.spawn_agents;
       delete tools.subagent_spawn;
       return tools;
     }
@@ -698,10 +705,11 @@ export class KernelAgenticProvider implements ProviderPort {
     prompt: string,
     repositoryContext = this.options.input.repositoryContext,
   ): string {
-    if (this.launchOnly && this.lastToolArgsByName.has("start_child_chats")) {
+    if (this.launchOnly && this.chat.dispatched) {
       return buildAgenticLoopSystemPrompt({ finalSynthesisOnly: true, tools: {} }) +
         "\nReport confirmed and unconfirmed launches briefly. The app attaches chat links automatically.";
     }
+    const launches = offeredLaunches(tools);
     const workspace = buildAgenticLoopWorkspaceContext({
       repositoryContext,
       prompt,
@@ -715,10 +723,8 @@ export class KernelAgenticProvider implements ProviderPort {
       ].filter(Boolean).join("\n"),
       finalSynthesisOnly: false,
       cloudInspection: Boolean(this.options.cloudChildren),
-      workerOffer: tools.spawn_agent || tools.subagent_spawn || tools.spawn_agents ||
-          this.options.cloudChildren || this.options.childResultInference?.schedule || this.batchMailbox
-        ? this.workerCapabilities(tools.spawn_agents && !tools.spawn_agent ? { kind: "evidence" } : this.workerAccess())
-        : undefined,
+      workerOffer: launches.workspace ? this.workerCapabilities()
+        : launches.evidence ? this.workerCapabilities({ kind: "evidence" }) : undefined,
       proactiveDelegation: !this.options.attachedSourcesOnly && !this.options.childChannel &&
         this.options.input.metadata?.proactiveDelegation === true,
       planMode: this.options.input.mode === "plan",
@@ -1270,7 +1276,7 @@ export class KernelAgenticProvider implements ProviderPort {
         responseParts = response.parts ?? [];
       }
       if (this.launchOnly && (toolCalls.length > 1 ||
-          toolCalls.some(call => call.toolName !== "start_child_chats" || !offered?.start_child_chats))) {
+          toolCalls.some(call => call.toolName !== chatLaunchTool || !offered?.[chatLaunchTool]))) {
         await this.accountIntermediateUsage(input, responseUsage);
         throw new RuntimeKernelError("invalid_tool_input", "Only one launch is permitted for this request.");
       }

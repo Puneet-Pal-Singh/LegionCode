@@ -5,15 +5,34 @@ import { z } from "zod";
 const target = z.string().trim().min(1).max(160).describe("Copy the exact user-supplied chat title, ID, or worker label (Worker 1 through Worker 4, including Agent and Cloud variants).");
 const reference = z.object({ target }).strict();
 const message = reference.extend({ message: z.string().trim().min(1).max(2000) });
+export const chatLaunchTool = "start_child_chats";
+export const chatSendTool = "send_message_to_chat";
+
 const operations = {
-  start_child_chats: {
-    description: "Start the explicitly assigned local and Cloud chats together. Returns launch receipts only. No arguments.",
+  [chatLaunchTool]: {
+    description: "Call once with {}. Never retry. Start the explicitly assigned local and Cloud chats together. Returns launch receipts only. No arguments.",
     parameters: z.object({}).strict(),
   },
   read_chat: { description: "Read recent saved user and assistant messages in the named project chat.", parameters: reference },
   wait_for_chat: { description: "Wait up to 30 seconds for the named chat to finish or need attention.", parameters: reference },
-  send_message_to_chat: { description: "Ask a named chat for information in a tool-free turn. Never forward history or secrets. Delivery does not prove completion.", parameters: message },
+  [chatSendTool]: { description: "Ask a named chat for information once in a tool-free turn. Never retry uncertain delivery. Never forward history or secrets. Delivery does not prove completion.", parameters: message },
 };
+
+export function isChatTool(name: string) {
+  return Object.hasOwn(operations, name);
+}
+
+export function offeredLaunches(tools: Readonly<Record<string, CoreTool>>) {
+  const has = (name: string) => Object.hasOwn(tools, name) && Boolean(tools[name]);
+  const pair = has(chatLaunchTool);
+  return {
+    pair,
+    launchOnly: pair && !has("wait_for_chat"),
+    pairWait: has("wait_for_chat") && (pair || tools.wait_for_chat?.parameters === operations[chatLaunchTool].parameters),
+    workspace: has("subagent_spawn") || has("spawn_agent"),
+    evidence: has("spawn_agents"),
+  };
+}
 
 // Reserve numbered labels for linked slots. Never fall back to a title
 // when a number is malformed or is only a prefix of a longer identifier.
@@ -46,10 +65,10 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   const access: { tools: typeof tools; text: string; recipient?: string; dispatched: boolean } = { tools, text, dispatched: false };
   const launch = allowSend && localChildren && childChatRequest(text);
   if (launch) {
-    tools.start_child_chats = operations.start_child_chats;
+    tools[chatLaunchTool] = operations[chatLaunchTool];
     if (!launch.launchOnly) tools.wait_for_chat = {
       description: "Wait up to 30 seconds for this turn's original local and Cloud attempts. No arguments.",
-      parameters: operations.start_child_chats.parameters,
+      parameters: operations[chatLaunchTool].parameters,
     };
     return access;
   }
@@ -79,33 +98,33 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   if (!noRead && intent !== "wait") tools.read_chat = operations.read_chat;
   if (!noRead && !noWait) tools.wait_for_chat = operations.wait_for_chat;
   if (outbound && allowSend && !noRead && !noSend)
-    tools.send_message_to_chat = operations.send_message_to_chat;
+    tools[chatSendTool] = operations[chatSendTool];
   return access;
 }
 
 export function chatForm(access: ReturnType<typeof chatAccess>, name: string, args: unknown) {
   if (!Object.hasOwn(access.tools, name)) return;
   const action = name as keyof typeof operations;
-  if (action === "start_child_chats" || (action === "wait_for_chat" && access.tools.start_child_chats)) {
-    if (!operations.start_child_chats.parameters.safeParse(args).success || !childChatRequest(access.text)) return;
-    if (action === "start_child_chats") {
+  if (action === chatLaunchTool || (action === "wait_for_chat" && access.tools[chatLaunchTool])) {
+    if (!operations[chatLaunchTool].parameters.safeParse(args).success || !childChatRequest(access.text)) return;
+    if (action === chatLaunchTool) {
       if (access.dispatched) return;
       access.dispatched = true;
     }
-    return chatLaunchForm(action);
+    return chatLaunchForm(action === chatLaunchTool ? "start_child_chats" : action);
   }
   const value = operations[action].parameters.safeParse(args);
   if (!value.success) return;
   const to = access.recipient;
   if (!to || to.length < 3 || to.toLowerCase() !== value.data.target.toLowerCase()) return;
   // Consume authorization before handing off, even if the receipt never arrives.
-  if (action === "send_message_to_chat") {
+  if (action === chatSendTool) {
     if (access.dispatched) return;
     access.dispatched = true;
   }
-  const label = { read_chat: "Read chat", wait_for_chat: "Wait for chat", send_message_to_chat: "Send message to chat" }[action];
+  const label = { read_chat: "Read chat", wait_for_chat: "Wait for chat", [chatSendTool]: "Send message to chat" }[action];
   return UserInputRequestSchema.parse({
-    prompt: null, chatExchange: { action, ...value.data, target: to },
+    prompt: null, chatExchange: { action: action === chatSendTool ? "send_message_to_chat" : action, ...value.data, target: to },
     questions: [{ id: "chatExchange", header: null, question: label + " · " + to,
       required: true, multiple: false, allowCustom: true, customMultiple: false, maxAnswerLength: 8192, options: [] }],
   });
