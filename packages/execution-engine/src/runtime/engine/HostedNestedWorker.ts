@@ -1,15 +1,21 @@
 import { agentControls, type NativeAssignment } from "../tools/NativeAgentTool.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { NestedScheduler } from "./NestedScheduler.js";
+import type { WorkspaceMode } from "./WorkerBudget.js";
+import { denied, type BudgetReason, type WorkerWindow } from "./WorkerGrants.js";
 import type { WorkerEditor } from "./WorkerEdits.js";
 import { DelegationIdSchema, type JsonRecord, type LocalSubagentAssignment, type ObservedDelegation } from "@repo/platform-protocol";
 
 export const hostedSpawn = {
-  parameters: agentControls.spawn_agent.parameters,
+  parameters: agentControls.spawn_agent.parameters.strict(),
   description: "Only when explicitly authorized, call alone to start an independent checkout. Reports arrive asynchronously. " +
     "Supply scope, rules and acceptance criteria. A worker may edit only a subset of your owned_paths. " +
-    "No verification commands or further delegation. All work spends your remaining budget.",
+    "No verification commands. Only an explicitly authorized onward share permits another hop. All work spends your remaining budget.",
 };
+
+export function nestedDenial(scope: "workspace" | "evidence", reason: BudgetReason) {
+  return { scope, reason, error: "Nested " + scope + " denied (" + reason + "). No worker started." };
+}
 
 type Id = ObservedDelegation["delegationId"];
 type WorkspaceLease = NonNullable<ReturnType<CloudChildControls["budget"]["reserveWorkspace"]>> & {
@@ -25,24 +31,22 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
     cloud: CloudChildControls; controller: AbortController; name: string; turn: string;
   }>();
 
-  reserve(parent: Pick<CloudChildControls, "budget" | "editor">, steps: number,
+  reserve(parent: Pick<CloudChildControls, "budget" | "editor">, window: number | WorkerWindow,
     assignment: Pick<LocalSubagentAssignment, "budget" | "owned_paths">, observe?: Parameters<WorkerEditor["fork"]>[1],
-  ): WorkspaceLease | { error: string } {
-    if (!this.hasRoom) return { error: "Nested capacity unavailable. No worker started." };
+    mode: WorkspaceMode = "interactive",
+  ): WorkspaceLease | ReturnType<typeof nestedDenial> {
+    if (!this.hasRoom) return nestedDenial("workspace", this.signal.aborted ? "stopped" : "scheduler_full");
     const paths = assignment.owned_paths;
+    if (paths && mode === "inspection") return nestedDenial("workspace", "scope");
     const fork = paths && parent.editor?.fork(paths, observe);
-    if (paths && !fork) return { error: "No editor available. No worker started." };
-    if (fork && "error" in fork) return fork;
-    // Refuse conflicts before spending a delegation. Transfer the path claim
-    // to the scheduler's settlement hook only after budget admission.
-    let lease;
-    try {
-      lease = parent.budget.reserveWorkspace(steps, assignment.budget);
-    } finally {
-      if (!lease) fork?.release();
+    if ((paths && !fork) || (fork && "error" in fork)) return nestedDenial("workspace", "scope");
+    const room = typeof window === "number" ? { ...parent.budget.remaining, steps: window } : window;
+    const decision = parent.budget.tryReserveWorkspace(room, assignment.budget, mode);
+    if (!decision.ok) {
+      fork?.release();
+      return nestedDenial("workspace", decision.reason);
     }
-    if (!lease) return { error: "Insufficient nested budget. No worker started." };
-    const { budget, settle } = lease;
+    const { budget, settle } = decision.value;
     return { budget, editor: fork?.editor, settle: () => {
       fork?.release();
       settle();
@@ -51,6 +55,7 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
 
   bind(name: string, cloud: CloudChildControls) {
     const workspace = unwrapped.get(cloud.workspace) ?? cloud.workspace;
+    if (cloud.parentDelegationId) cloud.ancestors ??= [cloud.parentDelegationId];
     cloud.progress = signal => this.progress(signal);
     cloud.workspace = {
       ...workspace,
@@ -87,7 +92,7 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
         ? [{ agent_id, name, status: "working" }] : []);
   }
 
-  interrupt(args: unknown) {
+  interrupt(args: unknown): JsonRecord {
     const parsed = agentControls.interrupt_agent.parameters.safeParse(args);
     const active = parsed.success && this.active.get(parsed.data.target);
     if (!active) return { error: "Unknown or inactive nested worker." };
@@ -117,23 +122,57 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
 }
 
 export class HostedNestedWorkers extends NestedWorkspaceScheduler {
-  launch(parent: CloudChildControls, owner: ObservedDelegation, input: unknown, steps: number,
-    run: (task: NativeAssignment, cloud: CloudChildControls) => Promise<unknown>) {
-    const { name, role, task, evidence, budget, owned_paths, verification } = hostedSpawn.parameters.parse(input);
-    if (parent.local || parent.parentDelegationId !== undefined || verification || budget?.max_delegations ||
-        (role === "worker" ? !parent.editor || !owned_paths : owned_paths !== undefined))
-      throw new Error("Invalid nested worker authority");
-    if (!parent.canInspect(1)) return { error: "Nested capacity unavailable. No worker started." };
-    const lease = this.reserve(parent, steps, { owned_paths, budget });
+  offers(parent: CloudChildControls, window: WorkerWindow) {
+    const review = parent.budget.delegationDecision(window, "evidence");
+    let mode: WorkspaceMode = "interactive";
+    let workspace = parent.budget.delegationDecision(window, mode);
+    if (!workspace.ok && !this.running && parent.budget.canOfferWorkspace(window, "inspection")) {
+      mode = "inspection";
+      workspace = { ok: true, value: undefined };
+    }
+    if (!this.hasRoom) workspace = denied(this.signal.aborted ? "stopped" : "scheduler_full");
+    if (parent.local && !parent.localWorkspace) workspace = denied("checkout_unavailable");
+    const guidance = (workspace.ok ? mode === "inspection"
+      ? " Only a blocking read-only inspection fits. No edits, messaging or onward grants."
+      : " Workspace assignments run asynchronously."
+      : " spawn_agent unavailable: " + workspace.reason + ".") +
+      (review.ok ? "" : " spawn_agents unavailable: " + review.reason + ".");
+    return { review, workspace, mode, guidance };
+  }
+
+  launch(parent: CloudChildControls, owner: ObservedDelegation, input: unknown, window: WorkerWindow,
+    run: (task: NativeAssignment, cloud: CloudChildControls) => Promise<unknown>,
+    mode: WorkspaceMode, observe: Parameters<WorkerEditor["fork"]>[1]) {
+    const parsed = hostedSpawn.parameters.safeParse(input);
+    if (!parsed.success) return nestedDenial("workspace", "invalid_grant");
+    const { name, role, task, evidence, budget, owned_paths, verification } = parsed.data;
+    const lineage = parent.ancestors ?? [];
+    if (owner.parentDelegationId !== parent.parentDelegationId || lineage.at(-1) !== parent.parentDelegationId ||
+        lineage.includes(owner.delegationId) || owner.childTurnId !== owner.delegationId + "_" + parent.generation)
+      return nestedDenial("workspace", "invalid_owner");
+    if (lineage.length >= 2 || parent.inspectionOnly) return nestedDenial("workspace", "depth");
+    if (parent.local && !parent.localWorkspace) return nestedDenial("workspace", "checkout_unavailable");
+    if (verification || (role === "worker" ? !parent.editor || !owned_paths : owned_paths !== undefined))
+      return nestedDenial("workspace", "scope");
+    const lease = this.reserve(parent, window, { owned_paths, budget }, observe, mode);
     if ("error" in lease) return lease;
-    this.start(lease, budget => run(
-      { name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" },
-      this.bind(name, {
-        parentDelegationId: owner.delegationId, generation: 1, editor: lease.editor, inbox: [],
-        budget, reserve: parent.reserve, steps: budget.remaining.steps, workspace: parent.workspace,
-        canInspect: parent.canInspect, admit: parent.admit, countStep: parent.countStep,
-      }),
-    ));
+    this.start(lease, async (childBudget, signal) => {
+      const workspace = parent.local ? parent.localWorkspace!(owner, lease.editor, signal) : parent.workspace;
+      if (parent.local && (workspace === parent.workspace || workspace.mailbox !== parent.workspace.mailbox))
+        throw new Error("Invalid local descendant lease");
+      try {
+        return await run({ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" },
+          this.bind(name, {
+            parentDelegationId: owner.delegationId, ancestors: [...lineage, owner.delegationId],
+            local: parent.local, generation: 1, editor: lease.editor, inbox: [], inspectionOnly: mode === "inspection",
+            budget: childBudget, reserve: parent.reserve, steps: childBudget.remaining.steps, workspace,
+            canInspect: parent.canInspect, admit: parent.admit, countStep: parent.countStep,
+            messagingCurrent: parent.messagingCurrent, liveWindow: parent.liveWindow,
+          }));
+      } finally {
+        if (parent.local) await workspace.close();
+      }
+    });
     return { name, status: "scheduled" };
   }
 }
