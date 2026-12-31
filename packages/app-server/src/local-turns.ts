@@ -293,9 +293,9 @@ export class LocalTurnService {
     if (thread.parentThreadId && (params.proactiveDelegation === true || params.shareParentHistory === true)) {
       params = { ...params, proactiveDelegation: undefined, shareParentHistory: undefined };
     }
-    if (params.shareParentHistory === true &&
-        /^(?:agent-report-|local-child-|toolcall_)/u.test(queued?.item.clientInputId ?? params.clientRequestId)) {
-      throw new AppServerOperationError(400, "invalid_request", "Worker messages cannot authorize parent history.");
+    if ((queued || params.shareParentHistory === true || params.proactiveDelegation === true) &&
+        /^(?:agent-report-|local-child-|toolcall_)/u.test((queued?.item.clientInputId ?? params.clientRequestId).trim())) {
+      throw new AppServerOperationError(400, "invalid_request", "Worker messages cannot queue turns or authorize delegation or history.");
     }
     const previous =
       await this.options.persistence.turnAdmissions.findByRequest(

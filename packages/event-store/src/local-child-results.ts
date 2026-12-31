@@ -301,7 +301,7 @@ export class LocalChildResults {
       childAdmission.userMessage.type === "user_message" ? childAdmission.userMessage.content.configuration ?? {} : {},
     );
     if (!configuration.success || configuration.data.proactiveDelegation === true ||
-        ("shareParentHistory" in configuration.data && configuration.data.shareParentHistory === true))
+        configuration.data.shareParentHistory === true)
       throw conflict("A child cannot inherit proactive delegation or parent history consent");
     if (!same(root, parent) || parent.threadId === child.threadId ||
         parent.userId !== child.userId || parent.workspaceId !== child.workspaceId ||

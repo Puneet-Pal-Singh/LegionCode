@@ -20,6 +20,12 @@ import { WorkspaceScopeIdSchema } from "./turn-scope-bootstrap.js";
 
 const ClientCommandIdSchema = z.string().trim().min(1).max(200);
 const ClientInputIdSchema = z.string().trim().min(1).max(200);
+// Worker reports use their dedicated read-only route. Never turn their IDs into
+// user commands whose generated prompt IDs would hide the original sender.
+const UserCommandIdSchema = ClientInputIdSchema.refine(
+  id => !/^(?:agent-report-|local-child-|toolcall_)/u.test(id),
+  "Worker messages cannot be submitted as user commands",
+);
 const ThreadInputIdSchema = z.string().uuid();
 const QueueVersionSchema = z.number().int().positive().safe();
 const QueueOrderSchema = z.number().int().positive().safe();
@@ -95,7 +101,7 @@ const ThreadWorkspaceScopeSchema = z
 
 export const ResumeTurnCommandSchema = ThreadWorkspaceScopeSchema.extend({
   operation: z.literal("turn.resume"),
-  clientCommandId: ClientCommandIdSchema,
+  clientCommandId: UserCommandIdSchema,
   expectedTurnId: TurnIdSchema,
   expectedRunAttemptId: RunAttemptIdSchema,
   expectedTerminalSequence: EventSequenceSchema,
@@ -104,7 +110,7 @@ export const ResumeTurnCommandSchema = ThreadWorkspaceScopeSchema.extend({
 
 export const SteerTurnCommandSchema = ThreadWorkspaceScopeSchema.extend({
   operation: z.literal("turn.steer"),
-  clientInputId: ClientInputIdSchema,
+  clientInputId: UserCommandIdSchema,
   expectedTurnId: TurnIdSchema,
   expectedRunAttemptId: RunAttemptIdSchema,
   content: ThreadInputContentSchema,
@@ -112,7 +118,7 @@ export const SteerTurnCommandSchema = ThreadWorkspaceScopeSchema.extend({
 
 export const EnqueueThreadInputCommandSchema = ThreadWorkspaceScopeSchema.extend({
   operation: z.literal("thread.input.enqueue"),
-  clientInputId: ClientInputIdSchema,
+  clientInputId: UserCommandIdSchema,
   content: ThreadInputContentSchema,
   configuration: ThreadInputConfigurationSchema,
 }).strict();
