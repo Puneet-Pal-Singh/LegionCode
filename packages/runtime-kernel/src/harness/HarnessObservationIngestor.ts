@@ -248,7 +248,9 @@ export class HarnessObservationIngestor {
     const payload = observation.payload;
     if (
       payload.kind === "delegation_observed" &&
-      (payload.delegation.provider !== selection.harness ||
+      // External harness evidence cannot attest a local reviewer admission.
+      (payload.delegation.reviewChild !== undefined ||
+        payload.delegation.provider !== selection.harness ||
         payload.delegation.providerChildId === session.externalSessionId ||
         !(await this.matchesDelegationIdentity(payload.delegation)))
     ) {
