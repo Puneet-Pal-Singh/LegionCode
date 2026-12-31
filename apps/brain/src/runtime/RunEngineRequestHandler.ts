@@ -267,9 +267,9 @@ function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmi
 export class RunEngineRequestHandler {
   private readonly lifecycleStore: LifecycleEventStore;
   private readonly durableStore: LifecycleEventStore;
-  // Stop must remain deliverable while execution owns the run lock. Order
-  // its publication only against replay settlement for the same turn.
-  private readonly stopAndReplay = new RunExecutionLock();
+  // Serialize startup registration, Stop and replay settlement per turn.
+  // Execution itself must never hold this lock: Stop needs to reach it.
+  private readonly turnCommands = new RunExecutionLock();
   private readonly reconcilingRuns = new Set<string>();
   private readonly turnToRunMap = new Map<string, string>();
   private readonly turnRuntimeIdentities = new Map<
@@ -588,15 +588,15 @@ export class RunEngineRequestHandler {
     const { identity, userId, runId, sessionId, clientMessageId, replay } = parsed.data;
     const { turnId, workspaceId } = identity;
     if (runIdFromTurnId(turnId) !== runId ||
-        !this.ctx.id.equals(this.env.RUN_ENGINE_RUNTIME.idFromName(runId)))
+        this.ctx.id.toString() !== this.env.RUN_ENGINE_RUNTIME.idFromName(runId).toString())
       return runEngineErrorResponse(request, this.env, "Invalid replay scope", 409);
 
     const reply = (status: "deferred" | "settled" | "unclaimed") =>
       runEngineJsonResponse(request, this.env, { status });
     // Never queue replay behind an active executor or interrupt. A later
     // canonical read can observe the winner without disclosing Stop details.
-    if (this.stopAndReplay.hasQueuedOrActiveRun(turnId)) return reply("deferred");
-    return this.stopAndReplay.run(turnId, async () => {
+    if (this.turnCommands.hasQueuedOrActiveRun(turnId)) return reply("deferred");
+    return this.turnCommands.run(turnId, async () => {
       if (this.reconcilingRuns.has(runId) || this.withExecutionLock.hasQueuedOrActiveRun(runId))
         return reply("deferred");
       return this.withExecutionLock(runId, async () => {
@@ -820,7 +820,7 @@ export class RunEngineRequestHandler {
       );
     }
 
-    return this.stopAndReplay.run(payload.turnId, () => this.interruptTurn(request, payload));
+    return this.turnCommands.run(payload.turnId, () => this.interruptTurn(request, payload));
   }
 
   private async interruptTurn(request: Request, payload: RunInterruptRequest): Promise<Response> {
@@ -1885,21 +1885,26 @@ export class RunEngineRequestHandler {
       // lock can hide Stop. This request never unregisters another owner.
       if (payload.identity && payload.userId) {
         const startupIdentity = TurnScopeBootstrapSchema.parse(payload.identity);
-        const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(startupIdentity.turnId));
         const candidate = { ...startupIdentity, runId: payload.runId, sessionId: payload.sessionId, ownerUserId: payload.userId };
-        if (sameRuntimeAdmission(candidate, admission)) {
-          // A queued startup may hold an expired generation. Let its replacement
-          // queue behind it without taking over its Stop registration.
-          const active = this.interruptRegistry.hasActiveOwner(startupIdentity.turnId);
-          if (active && admission.executionState !== "pending") {
-            if (admission.executionState === "settled" || admission.executionState === "recovery_required")
-              await protectRollback("defer_closed");
-            return runEngineErrorResponse(request, this.env, "This admitted turn already has an active startup or execution owner.", 409, "TURN_EXECUTION_ALREADY_CLAIMED");
+        const conflict = await this.turnCommands.run(startupIdentity.turnId, async () => {
+          const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(startupIdentity.turnId));
+          if (sameRuntimeAdmission(candidate, admission)) {
+            // A queued startup may hold an expired generation. Let its replacement
+            // queue behind it without taking over its Stop registration.
+            const active = this.interruptRegistry.hasActiveOwner(startupIdentity.turnId);
+            if (active && admission.executionState !== "pending") {
+              return admission.executionState;
+            }
+            if (!active && admission.executionState === "pending") {
+              this.interruptRegistry.beginStartup(startupIdentity.turnId);
+              startupOwner = true;
+            }
           }
-          if (!active && admission.executionState === "pending") {
-            this.interruptRegistry.beginStartup(startupIdentity.turnId);
-            startupOwner = true;
-          }
+          return null;
+        });
+        if (conflict) {
+          if (conflict === "settled" || conflict === "recovery_required") await protectRollback("defer_closed");
+          return runEngineErrorResponse(request, this.env, "This admitted turn already has an active startup or execution owner.", 409, "TURN_EXECUTION_ALREADY_CLAIMED");
         }
       }
       const trace = parseTraceparent(request.headers.get("traceparent"));
@@ -1936,7 +1941,11 @@ export class RunEngineRequestHandler {
             this.env,
             (repository) => repository.getByTurnId(identity.turnId),
           );
-          if (
+          // Stop can publish its durable identity during the SQL read.
+          // Reuse that mapping instead of replacing its pending command.
+          storedIdentity = this.turnRuntimeIdentities.get(identity.turnId);
+          storedRunId = this.turnToRunMap.get(identity.turnId);
+          if (!storedIdentity &&
             durableAdmission?.state === "admitted" &&
             durableAdmission.userId === payload.userId &&
             durableAdmission.sessionId === payload.sessionId &&
