@@ -51,7 +51,8 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       const next = update.childTurnId;
       if (next) {
         if (update.childTurnStarted) {
-          if (known.seenTurns.has(next)) return;
+          if (known.seenTurns.has(next) &&
+              (current.childTurnId !== next || current.status !== "unknown")) return;
         } else if ((current.childTurnId && current.childTurnId !== next) ||
             (!current.childTurnId && current.status !== "working" && current.status !== "unknown")) {
           // A late terminal also rules out a subsequent replay of its start.
@@ -98,9 +99,11 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
         ? prior.status : incoming.status,
       reportedModel: incoming.reportedModel ?? prior?.reportedModel ?? null,
     };
-    let replyIds = childTurnStarted ? [] : child?.replyIds ?? [];
-    const replyDigests = childTurnStarted ? [] : child?.replyDigests ?? [];
-    let waitDigest = childTurnStarted ? undefined : child?.waitDigest;
+    const followup = childTurnStarted && prior?.childTurnId !== incoming.childTurnId &&
+      (prior?.childTurnId || settled);
+    let replyIds = followup ? [] : child?.replyIds ?? [];
+    const replyDigests = followup ? [] : child?.replyDigests ?? [];
+    let waitDigest = followup ? undefined : child?.waitDigest;
     // A wait can repeat a directly delivered message under a different ID.
     // Keep distinct native messages with identical text and separate IDs.
     const digest = reportedReply && createHash("sha256")
@@ -126,7 +129,6 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
     if (evidence.childTurnId) rememberTurn(seenTurns, evidence.childTurnId);
     await emit({ ...evidence, ...(childTurnStarted ? { childTurnStarted } : {}),
       ...(reply ? { reportedReply: reply } : {}) });
-    const followup = childTurnStarted && (prior?.childTurnId || settled);
     children.set(providerChildId, {
       evidence, seenTurns,
       generation: (child?.generation ?? 0) + (followup ? 1 : 0),
