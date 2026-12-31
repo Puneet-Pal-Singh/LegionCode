@@ -531,22 +531,10 @@ export class LocalChildResults {
       const binding = this.readBinding(bindingKey(child.turnId));
       if (!admitted || !binding?.worker || binding.bindingId !== admitted.bindingId ||
           nested === binding.worker.id || generation !== nested + "_1") return null;
-      // A report is enqueued before completion is published. Never expose it
-      // on the strength of delivery state alone.
-      const row = this.database.prepare(`SELECT event_json FROM events WHERE family='lifecycle'
-        AND stream_type='turn' AND stream_id=? AND json_extract(event_json,'$.type')='delegation.observed'
-        AND json_extract(event_json,'$.payload.delegationId')=?
-        AND json_extract(event_json,'$.payload.childTurnId')=?
-        AND json_extract(event_json,'$.payload.status')='completed' LIMIT 1`)
-        .get(child.turnId, nested, generation) as { event_json: string } | undefined;
-      if (!row) return null;
-      const event = LifecycleEventSchema.parse(JSON.parse(row.event_json));
-      if (event.type !== "delegation.observed" || event.producer.kind !== "runtime_kernel" ||
-          event.producer.id !== admitted.workerId || event.threadId !== child.threadId ||
-          event.turnId !== child.turnId || event.runAttemptId !== child.runAttemptId ||
-          event.payload.provider !== "native" || event.payload.parentDelegationId !== binding.worker.id ||
-          event.payload.delegationId !== nested || event.payload.childTurnId !== generation ||
-          event.payload.status !== "completed") return null;
+      // Transcript admission checks the canonical tail inside this transaction.
+      // Apply the same bounded ancestry and first-terminal rules as the graph.
+      const roster = this.readNestedRoster(input, binding, Number.MAX_SAFE_INTEGER);
+      if (!roster.some(entry => entry.delegationId === nested && entry.status === "completed")) return null;
       return this.inbox.readReport(binding, nested);
     })());
   }
@@ -600,6 +588,7 @@ export class LocalChildResults {
       sequence: number;
     };
     const roster = new Map<string, Entry>();
+    const workspaces = new Set<string>();
     const limit = 512;
     const rows = this.database.prepare(`SELECT sequence, event_id,
       json_remove(json_replace(event_json, '$.payload.cloudTask', 'Private worker assignment'),
@@ -607,8 +596,8 @@ export class LocalChildResults {
         '$.payload.messageTarget', '$.payload.messagesApplied') AS metadata
       FROM events WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? AND thread_id=?
         AND sequence<=? AND json_extract(event_json,'$.type')='delegation.observed'
-        AND json_extract(event_json,'$.payload.parentDelegationId')=?
-      ORDER BY sequence LIMIT ?`).iterate(child.turnId, child.threadId, sequence, owner.id, limit + 1) as
+        AND json_extract(event_json,'$.payload.parentDelegationId') IS NOT NULL
+      ORDER BY sequence LIMIT ?`).iterate(child.turnId, child.threadId, sequence, limit + 1) as
       Iterable<{ sequence: number; event_id: string; metadata: string }>;
     let count = 0;
     for (const row of rows) {
@@ -621,10 +610,32 @@ export class LocalChildResults {
       const data = event.payload;
       const id = data.delegationId;
       const identity = observedDelegationIdentityInput("native", child.runAttemptId, data.providerChildId);
-      if (data.provider !== "native" || data.parentDelegationId !== owner.id || id === owner.id ||
+      const parent = data.parentDelegationId;
+      if (data.provider !== "native" || !parent || id === owner.id || id === binding.delegationId ||
           id !== "dlg_" + createHash("sha256").update(identity).digest("hex") || data.childTurnId !== id + "_1")
         throw conflict("Invalid nested worker identity");
       const previous = roster.get(id);
+      if (previous && previous.parentDelegationId !== parent) throw conflict("Nested worker changed parent");
+      if (parent !== owner.id) {
+        const intermediate = roster.get(parent);
+        // Only a previously opened workspace in this exact stream can own
+        // a second hop. A late receipt may settle after its parent has ended.
+        if (!intermediate || intermediate.parentDelegationId !== owner.id || !workspaces.has(parent) ||
+            (!previous && (intermediate.status !== "working" ||
+              (!data.childTurnStarted && data.status !== "interrupted" && data.status !== "failed"))))
+          throw conflict("Invalid intermediate worker");
+        const prefix = (data.cloudTask ? "nested:" + parent + ":" : "") + "toolcall_" + parent + "_1_";
+        const suffix = data.cloudTask ? "_spawn:1" : "_review:1";
+        if (!data.providerChildId.startsWith(prefix) || !data.providerChildId.endsWith(suffix) ||
+            !/^(?:0|[1-9][0-9]*)$/u.test(data.providerChildId.slice(prefix.length, -suffix.length)))
+          throw conflict("Invalid descendant launch");
+      } else if (!previous && data.childTurnStarted && data.cloudTask) {
+        const prefix = "nested:" + owner.id + ":";
+        if (!data.providerChildId.startsWith(prefix) || !data.providerChildId.endsWith(":1") ||
+            !ToolCallIdSchema.safeParse(data.providerChildId.slice(prefix.length, -2)).success)
+          throw conflict("Invalid nested workspace launch");
+        workspaces.add(id);
+      }
       // A late disposition can resolve a queue receipt without reopening the worker.
       const receipts = previous?.receipts ?? new Map<string, Receipt["state"]>();
       if (data.inboxReceipt) {
@@ -650,7 +661,7 @@ export class LocalChildResults {
           (previous.status !== "working" && previous.status !== "unknown"))) continue;
       roster.set(id, {
         receipts, operations, undeliveredMessages: data.undeliveredMessages ?? previous?.undeliveredMessages,
-        ownerTurnId: child.turnId, parentDelegationId: owner.id, delegationId: id,
+        ownerTurnId: child.turnId, parentDelegationId: parent, delegationId: id,
         name: data.reportedAgentNickname ?? data.title, status: data.status,
         reportedModel: data.reportedModel, reportedReasoningEffort: data.reportedReasoningEffort,
         startedAt: previous?.startedAt ?? event.createdAt, updatedAt: event.createdAt, sequence: event.sequence,
