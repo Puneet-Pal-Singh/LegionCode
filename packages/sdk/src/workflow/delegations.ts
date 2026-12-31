@@ -208,7 +208,9 @@ export function observeDelegation(
       ? [...retired, previous.childTurnId] : retired,
     cloudTask: childTurnStarted ? data.cloudTask : previous?.cloudTask ?? data.cloudTask,
     reportedAgentNickname: data.reportedAgentNickname ?? previous?.reportedAgentNickname,
-    reportedAgentRole: data.reportedAgentRole ?? previous?.reportedAgentRole,
+    // The admitted reviewer's role belongs to the same generation as its receipt.
+    reportedAgentRole: data.reportedAgentRole ??
+      (childTurnStarted && previous?.reviewChild ? undefined : previous?.reportedAgentRole),
     inspections: unfinished(status) ? inspections : closeInspections(inspections),
     reportedModel: data.reportedModel ?? previous?.reportedModel ?? null,
     reportedAgentPath: data.reportedAgentPath ?? previous?.reportedAgentPath,
