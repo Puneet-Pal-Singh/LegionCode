@@ -27,7 +27,9 @@ function same(a: BigIntStats, b: BigIntStats) {
 // concurrently. Serialize the bounded census through root creation. Charge
 // a full slot for each root (including its source, Git history and journal)
 // and conservatively charge unpaired artifacts and scratch separately.
+// Reserve both profile entries up front, even when shell setup is delayed.
 const profileSlots = 12;
+const slotsPerCheckout = 2;
 const reservations = new Map<string, Set<string>>();
 let admission = Promise.resolve();
 
@@ -57,16 +59,28 @@ async function allocateCheckout(parent: string, checkParent: () => Promise<BigIn
         const journal = /^(worker-[A-Za-z0-9]{6})\.checkout-v1$/u.exec(name);
         charged.add(journal?.[1] ?? name);
       }
-      if (charged.size >= profileSlots) throw new Error("Private worker storage allowance exhausted");
+      if (charged.size + slotsPerCheckout > profileSlots)
+        throw new Error("Private worker storage allowance exhausted");
       if ((await checkParent()).ctimeNs === before.ctimeNs) break;
       if (attempt === 2) throw changed();
     }
     signal.throwIfAborted();
     const root = await mkdtemp(join(parent, "worker-"));
     // Detachment, failed initialization and quarantine never refund a slot.
-    issued.add(basename(root));
+    const name = basename(root);
+    if (issued.has(name)) throw changed();
+    issued.add(name);
+    // A slash cannot collide with a single profile entry.
+    const pendingScratch = name + "/scratch";
+    issued.add(pendingScratch);
     reservations.set(key, issued);
-    return root;
+    return {
+      root,
+      bindScratch(path: string) {
+        issued.add(basename(path));
+        issued.delete(pendingScratch);
+      },
+    };
   } finally { release(); }
 }
 
@@ -81,7 +95,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
         stat.birthtimeNs.toString(16) !== anchor.birthtimeNs) throw changed();
     return stat;
   }
-  const root = await allocateCheckout(parent, checkParent, signal);
+  const { root, bindScratch } = await allocateCheckout(parent, checkParent, signal);
   const profile = await checkParent();
   const original = await privateDirectory(root);
   const entries = new Map<string, BigIntStats>([[".", original]]);
@@ -131,7 +145,10 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
         if (scratchFailure) throw changed();
         await journal.beforeCommand();
         scratchFailure = true;
-        scratch ??= await createWorkerScratch(parent, checkRoot, journal);
+        if (!scratch) {
+          scratch = await createWorkerScratch(parent, checkRoot, journal);
+          bindScratch(scratch.path);
+        }
         const container = scratch;
         const child = await createCommandScratch(container, journal);
         let settled = false;
