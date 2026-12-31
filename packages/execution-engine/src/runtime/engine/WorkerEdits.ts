@@ -156,8 +156,9 @@ export class WorkerEdits {
     let remainingEdits = 12;
     let remainingCommands = 6;
     const reservation = new AbortController();
-    const build = (paths: readonly string[], command?: WorkerEditor["verification"],
+    const build = (paths: readonly string[], commands: { shell: boolean; verification: WorkerEditor["verification"] } | undefined,
       observe?: Pending["observe"], lifetime = reservation.signal): WorkerEditor => {
+      const command = commands?.verification;
       const active = () => !lifetime.aborted;
       const reads = new Set<string>();
       // The assignment already excludes case aliases. Exact subset checks
@@ -178,6 +179,7 @@ export class WorkerEdits {
           if (owned.some(path => busy.has(path)))
             return { error: "An assigned file is already reserved for editing. Choose disjoint paths. No worker started." };
           const fork = new AbortController();
+          // Nested assignments transfer file ownership only, never command grants.
           const editor = build(owned, undefined, report, AbortSignal.any([lifetime, fork.signal]));
           for (const path of owned) {
             reads.delete(path);
@@ -189,7 +191,7 @@ export class WorkerEdits {
             for (const path of owned) busy.delete(path);
           } };
         },
-        shell: canShell ? async (args, signal) => {
+        shell: commands?.shell ? async (args, signal) => {
           const parsed = WorkerShellCommandSchema.safeParse(args);
           if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !remainingCommands)
             return "Command unavailable or allowance exhausted. Do not retry.";
@@ -229,7 +231,7 @@ export class WorkerEdits {
         },
       };
     };
-    const editor = build(paths, verification.parse(args.verification));
+    const editor = build(paths, { shell: canShell, verification: verification.parse(args.verification) });
     this.reservations.set(editor, reservation);
     return editor;
   }
