@@ -264,9 +264,11 @@ function buildInputConfiguration(input: {
   selectedModelId?: string | null;
   selectedModelEfforts?: readonly ReasoningEffort[];
 }) {
+  const preferences = readDevicePreferences();
   return createChatThreadInputConfiguration({
     mode: input.mode,
-    ...(readDevicePreferences().proactiveDelegation === true ? { proactiveDelegation: true } : {}),
+    ...(preferences.proactiveDelegation === true ? { proactiveDelegation: true } : {}),
+    ...(preferences.shareParentHistory === true ? { shareParentHistory: true } : {}),
     ...(input.productMode ? { productMode: input.productMode } : {}),
     harnessId: resolveRuntimeHarnessId(input.sessionId),
     ...(input.selectedProviderId && input.selectedModelId
