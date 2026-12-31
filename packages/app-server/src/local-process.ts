@@ -74,13 +74,13 @@ export type LocalAppServerParentPort = {
 };
 
 export type LocalAppServerCompositionOptions = {
-  /** Trusted native owner only. Never supplied by the renderer or a request. */
-  retireWorkerStorage?: RetireWorkerStorage;
-  probeWorkerStorage?: RetirementProbe;
   connectionInventory?: import("./harness/LocalHarnessOperations.js").LocalHarnessConnectionInventory;
   providerModelCatalog?: LocalProviderModelCatalog;
   workspaceTerminals?: LocalShutdownOwner;
   createMetadataInspector?: LocalWorkspaceServiceOptions["createMetadataInspector"];
+  /** Trusted native owner only. Never supplied by the renderer or a request. */
+  retireWorkerStorage?: RetireWorkerStorage;
+  probeWorkerStorage?: RetirementProbe;
   createProbeExecution?: (authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">) => Promise<VerifiedMacGitExecution>;
   createWorkspaceFilesService?(workspaces: LocalWorkspaceService): NonNullable<AppServerComposition["localWorkspaceFilesService"]>;
   createWorkspaceGitReadsService?(workspaces: LocalWorkspaceService, grants: WorktreeGrantReads): NonNullable<AppServerComposition["localWorkspaceGitReadsService"]> & LocalShutdownOwner;
