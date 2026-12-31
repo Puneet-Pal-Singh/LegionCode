@@ -27,6 +27,7 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
     readonly settledAt?: string;
     readonly inspections?: WorkflowDelegation["inspections"];
     readonly childTurnId?: string;
+    readonly reviewChild?: ObservedDelegation["reviewChild"];
     readonly cloudTask?: string;
   })[];
   readonly inspections?: readonly NonNullable<ObservedDelegation["inspection" | "workerAction"]>[];
@@ -105,6 +106,20 @@ export function observeDelegation(
     if (!unfinished(previous.status) && previous.status !== data.status) return reports;
   }
 
+  // A partial update may omit the receipt. Never let it replace the
+  // admission or carry a previous generation's scope into a follow-up.
+  const priorChild = previous?.childTurnId === childTurnId ? previous?.reviewChild : undefined;
+  const receipt = data.reviewChild;
+  if (priorChild) {
+    if (data.reportedAgentRole !== undefined && data.reportedAgentRole !== "reviewer") return reports;
+    if (receipt && (receipt.threadId !== priorChild.threadId || receipt.turnId !== priorChild.turnId ||
+        receipt.runId !== priorChild.runId || receipt.runAttemptId !== priorChild.runAttemptId)) return reports;
+  } else if (receipt && !data.childTurnStarted) {
+    // Settlement alone cannot establish that the reviewer launched.
+    return reports;
+  }
+  const reviewChild = priorChild ?? receipt;
+
   let inboxReceipts = childTurnStarted ? [] : previous?.inboxReceipts;
   if (inboxReceipt) {
     const prior = inboxReceipts?.find(item => item.messageId === inboxReceipt.messageId);
@@ -119,7 +134,7 @@ export function observeDelegation(
   const observedAt = previous && !childTurnStarted && !unfinished(previous.status)
     ? previous.lastObservedAt : event.createdAt;
   const reply = reportedReply && childTurnId
-    ? { ...reportedReply, createdAt: event.createdAt, childTurnId, cloudTask: data.cloudTask ?? previous?.cloudTask,
+    ? { ...reportedReply, createdAt: event.createdAt, childTurnId, reviewChild, cloudTask: data.cloudTask ?? previous?.cloudTask,
         settledAt: !unfinished(data.status) ? observedAt : undefined,
         startedAt: previous?.childTurnId === childTurnId ? previous.firstObservedAt : undefined,
         inspections: data.provider === "native" ? closeInspections(previous?.inspections) : undefined,
@@ -174,6 +189,7 @@ export function observeDelegation(
     unsuccessfulTasks,
     ...historyUpdate,
     ...data,
+    reviewChild,
     // A progress receipt is incremental. Only settlement, a reply or a new
     // assignment replaces the current preview.
     cloudPreview: unfinished(status) && !reportedReply
@@ -192,7 +208,9 @@ export function observeDelegation(
       ? [...retired, previous.childTurnId] : retired,
     cloudTask: childTurnStarted ? data.cloudTask : previous?.cloudTask ?? data.cloudTask,
     reportedAgentNickname: data.reportedAgentNickname ?? previous?.reportedAgentNickname,
-    reportedAgentRole: data.reportedAgentRole ?? previous?.reportedAgentRole,
+    // The admitted reviewer's role belongs to the same generation as its receipt.
+    reportedAgentRole: data.reportedAgentRole ??
+      (childTurnStarted && previous?.reviewChild ? undefined : previous?.reportedAgentRole),
     inspections: unfinished(status) ? inspections : closeInspections(inspections),
     reportedModel: data.reportedModel ?? previous?.reportedModel ?? null,
     reportedAgentPath: data.reportedAgentPath ?? previous?.reportedAgentPath,
