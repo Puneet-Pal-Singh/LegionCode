@@ -1,3 +1,4 @@
+import { canDrainOnProviderLoss } from "./NativeProviderRequestRecovery.js";
 import { inspectIndependently, inspectionPrompt, type CloudChildControls } from "./CloudChildLoop.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
 import {
@@ -173,7 +174,10 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     const generate = async (request: LLMTextRequest) => {
       await assertNativeRunNotCancelled(batch.isRunCancelled);
       assertSignalNotAborted(signal);
-      const response = await batch.gateway.generateText(request);
+      const response = await batch.gateway.generateText(request).catch((error: unknown) => {
+        if (batch.cloud) batch.cloud.lostTransport = canDrainOnProviderLoss(error);
+        throw error;
+      });
       await account(response.usage);
       return response;
     };

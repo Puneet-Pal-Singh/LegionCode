@@ -519,10 +519,18 @@ export class RuntimeKernel {
   private async executeNativePreparedTurn(prepared: PreparedTurn) {
     const { run, turn, runAttemptId, workspace, tools } = prepared;
     if (!tools) throw new RuntimeKernelError("worker_failed", "Native tool ports are unavailable for this strategy");
+    const { provider } = this.requireNativePorts();
+    let failure: RuntimeKernelError | undefined;
     try {
       return await this.executeLoop(prepared, run, runAttemptId, turn, workspace, tools);
+    } catch (error) {
+      if (error instanceof RuntimeKernelError && error.code === "provider_failed") failure = error;
+      throw error;
     } finally {
-      await this.requireNativePorts().provider.stopAgents?.();
+      // Keep the lease and lifecycle open until all admitted work is fenced.
+      // Explicit interruption takes precedence even during failure recovery.
+      await provider.stopAgents?.(failure && !prepared.executionSignal.aborted
+        ? { kind: "provider_failed", cause: failure.causeError } : { kind: "finalize" });
     }
   }
 
