@@ -105,9 +105,28 @@ export class LocalChildResults {
             throw conflict("Invalid worker sender");
           source = from.child.turnId;
         }
-        // Nested identities are bound by the owning checkout, without a separate turn admission.
-        return this.inbox.enqueue(target, message, !sibling && message.kind !== "parent"
-          ? JSON.stringify([target.bindingId, message.sender, message.kind]) : source);
+        if (!sibling && message.kind !== "parent") {
+          const { root, rootEpoch } = target;
+          const roster = this.readNestedRoster({ root, rootEpoch }, target, Number.MAX_SAFE_INTEGER);
+          const sender = roster.find(entry => entry.delegationId === message.sender);
+          if (!sender || (sender.status !== "working" &&
+              !(message.kind === "report" && sender.status === "completed")))
+            throw conflict("Invalid nested inbox sender");
+          const indirect = sender.parentDelegationId !== target.worker?.id;
+          if (indirect && message.kind !== "report") throw conflict("Invalid nested peer");
+          if (message.kind === "report") {
+            // The report adapter uses the exact launch call. A retry can
+            // arrive after completion, but cannot change the worker or call.
+            const call = message.id + ":1";
+            const matches = (providerId: string) => message.sender === "dlg_" + createHash("sha256")
+              .update(observedDelegationIdentityInput("native", target.child.runAttemptId, providerId)).digest("hex");
+            if (!matches(call) && !matches("nested:" + sender.parentDelegationId + ":" + call))
+              throw conflict("Invalid nested report call");
+          }
+          const senderKey = JSON.stringify([target.bindingId, message.sender, message.kind]);
+          return this.inbox.enqueue(target, message, senderKey, indirect);
+        }
+        return this.inbox.enqueue(target, message, source);
       }),
       snapshot: () => active(() => {
         const entries = this.inbox.pending(target);
