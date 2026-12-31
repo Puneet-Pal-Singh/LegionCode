@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import {
   createThreadId, DelegationIdSchema, WorkerShellCommandSchema, MAX_DIRECT_WORKERS, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
   ThreadSchema, ToolCallIdSchema, type LocalSubagentAssignment, type ToolCallId, type LocalTurnConfiguration,
-  type JsonRecord, type ObservedDelegation, type TurnAdmission, type TurnId,
+  type JsonRecord, type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
 import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
 import { assertLocalTurnReasoningEffort } from "./local-turn-model.js";
@@ -357,10 +357,19 @@ export function createSubagentSupervisor(options: Options) {
         provider: "native", title, reportedModel: null, status: "working",
       });
       const policy = createChildPolicy(child.run, options.toolAuthorization);
+      // One observer per admitted binding. A later send cannot replace the
+      // observer while a mixed batch of parent updates is in flight.
+      const record = observers.get(callId);
+      observers.delete(callId);
       const inbox = localInbox(results.workerInbox(receipt.binding), () => {
         assertActive();
         childLifetime.throwIfAborted();
-        if (!options.policyUnchanged() || live.get(agentId)?.turnId !== child.turn.id) throw new Error("Stale worker generation");
+        if (!options.policyUnchanged() || live.get(agentId) !== worker || worker.turnId !== child.turn.id)
+          throw new Error("Stale worker generation");
+      }, async messagesApplied => {
+        if (!record || !worker.active || worker.closed || worker.interrupted)
+          throw new Error("Inactive worker observer");
+        await record({ delegationId: agentId, title, childTurnId: child.turn.id, messagesApplied });
       });
       const worker: Worker = {
         binding: receipt.binding, inbox, lease,
@@ -417,7 +426,7 @@ export function createSubagentSupervisor(options: Options) {
                 () => !lifetime.aborted && !stopping && !worker.interrupted &&
                   !worker.closed && live.get(agentId) === worker && options.policyUnchanged(),
                 (content, reconcile, messageId) =>
-                  inbox.parent(ToolCallIdSchema.parse(messageId), content, async () => {}, reconcile));
+                  inbox.parent(ToolCallIdSchema.parse(messageId), content, reconcile));
               lifetime.throwIfAborted();
               worker.channel.accepting = worker.channel.budget.canContinue;
             } catch {
@@ -479,8 +488,6 @@ export function createSubagentSupervisor(options: Options) {
       });
       children.set(child.turn.id, executor);
       const settled = () => executor.awaitResourceRelease(child.turn.id);
-      const record = observers.get(callId);
-      observers.delete(callId);
       worker.channel.accepting = !deferred.length && worker.channel.budget.canContinue;
       live.set(agentId, worker);
       if (record) {
@@ -694,7 +701,7 @@ export function createSubagentSupervisor(options: Options) {
         return { ...metadata };
       },
       async control(name: string, target: string | undefined, message: WorkerMessageInput | undefined,
-        observe: (event: ObservedDelegation) => Promise<void>, callId: ToolCallId): Promise<JsonRecord> {
+        callId: ToolCallId): Promise<JsonRecord> {
         assertAccepting();
         const agents = [...live].map(([agent_id, worker]) => ({
           ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
@@ -770,10 +777,7 @@ export function createSubagentSupervisor(options: Options) {
             !worker.closed && !worker.interrupted && worker.channel.accepting;
           return commands.mailbox.sendFromRoot(delegationId, worker.turnId, callId,
             { ...message, target: id }, current, (content, reconcile, messageId) =>
-              worker.inbox.parent(ToolCallIdSchema.parse(messageId), content, messagesApplied => observe({
-                delegationId, providerChildId: delegationId, childTurnId: worker.turnId,
-                provider: "native", title: worker.name, reportedModel: null, status: "working", messagesApplied,
-              }), reconcile));
+              worker.inbox.parent(ToolCallIdSchema.parse(messageId), content, reconcile));
         }
         if (name !== "interrupt_agent" && name !== "close_agent") return { error: "Unknown control." };
         worker.channel.accepting = false;

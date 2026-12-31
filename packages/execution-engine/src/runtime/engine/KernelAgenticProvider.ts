@@ -317,7 +317,7 @@ export class KernelAgenticProvider implements ProviderPort {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
         control?: (name: string, target: string | undefined, message: WorkerMessageInput | undefined,
-          observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2], id: ToolResult["toolCallId"]) => Promise<ToolResult["output"]>;
+          id: ToolResult["toolCallId"]) => Promise<ToolResult["output"]>;
         hasContinuations?: () => boolean;
         directCapacity?: () => number;
         capacityIssue?: (count: number) => string | undefined;
@@ -629,7 +629,7 @@ export class KernelAgenticProvider implements ProviderPort {
       const name = call.toolName as "list_agents" | "send_message" | "interrupt_agent" | "close_agent";
       const message = name === "send_message" ? agentControls.send_message.parameters.parse(call.input) : undefined;
       const control: { target?: string } = message ?? agentControls[name].parameters.parse(call.input);
-      return local.control(name, control.target, message, observe, call.toolCallId);
+      return local.control(name, control.target, message, call.toolCallId);
     }
     const workspace = this.options.cloudChildren;
     const channel = this.options.childChannel;
