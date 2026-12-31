@@ -177,6 +177,8 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
   const selected = tasks.filter((_, index) => !review.proposal || remote(index));
   const local = review.proposal && host.source.kind === "local" && host.localPeer?.sourceId === host.source.id;
   const missing = review.proposal && tasks.some((_, i) => remote(i) && !destinations[i]);
+  const canReport = !review.proposal || (routes.every((_, i) => i < 2 || !remote(i)) &&
+    (host.source.kind === "hosted" || !!host.reportLocal));
   const ready = selected.length ? !!project && !missing && selected.every(t => t.trim()) : !!review.proposal;
   const current = useRef(canSend);
   current.current = canSend;
@@ -234,7 +236,7 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
       const jobs = pending ?? planWorkers({ ...host, cloudRole: review.cloudRole }, project, tasks, proposal);
       if (!pending) batch.current = jobs;
       onDispatch?.();
-      if (!pending && followUp) rememberCloudBatch(host, jobs);
+      if (!pending && followUp && canReport) rememberCloudBatch(host, jobs);
       setPending(jobs);
       const { failed, message } = await deliver(host, jobs, () => !signal.aborted && !stopped.current && current.current?.() !== false, launched.current);
       if (signal.aborted || stopped.current || current.current?.() === false) return;
@@ -282,7 +284,12 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
             <p>{review.cloudRole ? "Explore only reads the repository." : project.checkoutAuthority === "signed" ? "Commands require approval." :
               "This deployment supports file edits. Builds after edits require a verified Cloud command runner."}</p>
           </div> : !error && <p role="status">Checking destination…</p>}
-        {selected.length > 0 && review.proposal && <label className="flex items-center gap-2 text-zinc-300">
+        {selected.length > 0 && review.proposal && <p className="text-xs text-zinc-400">
+          {selected.length} Cloud {selected.length === 1 ? "request" : "requests"}. Capacity limits may prevent some
+          workers from starting. Retry only unconfirmed requests here. Stopping the parent leaves admitted workers independent.
+          {!canReport && " Open worker chats for results. Automatic reporting is unavailable for this selection."}
+        </p>}
+        {selected.length > 0 && review.proposal && canReport && <label className="flex items-center gap-2 text-zinc-300">
           <input type="checkbox" disabled={!!pending || sending} checked={followUp}
             onChange={event => setFollowUp(event.target.checked)} />
           Send results back to this chat when the work finishes
@@ -293,6 +300,7 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
             value={routes[index]} onChange={event => {
               const route = event.target.value;
               if (route === "skip" || route === "explore" || route === "build" || (local && route === "local")) {
+                setFollowUp(false);
                 setRoutes(routes.map((current, i) => i === index ? route : current));
                 setDestinations(destinations.map((choice, i) => i === index ? null : choice));
                 setTasks(tasks.map((text, i) => i === index && route === "local" ? review.assignments?.[i] ?? text : text));
@@ -309,6 +317,7 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
               value={destinations[index] ? destinations[index]?.environmentId ?? "fresh" : ""}
               onChange={event => {
                 const choice = choices.find(item => (item.environmentId ?? "fresh") === event.target.value);
+                setFollowUp(false);
                 setDestinations(destinations.map((item, i) => index === i ? choice ?? null : item));
               }}>
               <option value="">Choose a checkout</option>
@@ -335,6 +344,9 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
         {!review.proposal && !pending && workspaceId && <button type="button" className="flex items-center gap-1.5 text-zinc-300 hover:text-white"
           onClick={() => setTasks(tasks.length === 1 ? [...tasks, ""] : tasks.slice(0, 1))}>
           {tasks.length === 1 ? <><Plus size={14} />Add worker</> : <><X size={14} />Remove second worker</>}</button>}
+        {review.proposal && routes.includes("local") && <p className="text-xs text-zinc-300">
+          Confirming keeps the marked original tasks in this local chat with its existing permissions. No local child chat starts.
+        </p>}
         {workspaceId && <p className="text-xs leading-relaxed text-zinc-400">Each worker gets only its assignment in a separate checkout. Local files and chat history stay here. Remove any secrets before sending.</p>}
       </div>
       <footer className="shrink-0 border-t border-white/10 px-5 py-3">

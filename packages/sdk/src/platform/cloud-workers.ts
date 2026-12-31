@@ -15,6 +15,8 @@ type CloudParent = {
 };
 
 export type CloudProposal = Pick<Dispatch, "turnId" | "attemptId" | "proposalId"> & {
+  /** Only the separate, user-authored Local + Cloud launch can omit review. */
+  pairedLaunch?: true;
   /** Indexed by the original assignment so skipping one never renumbers a retry. */
   routes?: readonly ("skip" | "local" | "build" | "explore")[];
   destinations?: readonly (Dispatch["destination"] | null)[];
@@ -24,8 +26,11 @@ export function planCloudWorkers(host: CloudParent, project: HostedWorkspaceConf
     throw new Error("Verify the Cloud account, linked project and checkout authorization.");
   const routes = proposal?.routes;
   const destinations = proposal?.destinations;
+  if (proposal && (!proposal.proposalId?.trim() || (proposal.pairedLaunch
+    ? routes !== undefined || instructions.length !== 1 || host.source.kind !== "local" || environmentId !== undefined
+    : !routes))) throw new Error("Missing assignment review.");
   if (instructions.length < 1 || instructions.length > (routes ? 4 : 2) ||
-      (routes && (!proposal?.proposalId || routes.length !== instructions.length ||
+      (routes && (routes.length !== instructions.length ||
         destinations?.length !== routes.length || environmentId !== undefined)) || (!routes && destinations))
     throw new Error("Review each assignment and its destination.");
   const eligible = routes ? planCloudWorkers.destinations(project) : [];
