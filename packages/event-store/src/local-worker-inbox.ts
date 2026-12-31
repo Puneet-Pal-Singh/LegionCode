@@ -85,10 +85,17 @@ export class LocalWorkerInbox {
       // Returning rejection commits retention. A matching retry may promote it
       // while the owner is live. Replay and reopen never schedule a dispatch.
       if (counts.outstanding >= 2) return "rejected";
-      const promoted = this.db.prepare(`UPDATE local_worker_inbox SET state='pending'
-        WHERE root=? AND child=? AND binding=? AND sender=? AND id=? AND digest=? AND state='retained'`)
-        .run(root, child, target.bindingId, source, id, digest);
-      return promoted.changes === 1 ? "queued" : "rejected";
+      // The owner holds an immediate transaction. Roll back only the handoff
+      // on a statement failure, provided SQLite kept the outer writer alive.
+      try {
+        const promoted = this.db.transaction(() => this.db.prepare(`UPDATE local_worker_inbox SET state='pending'
+          WHERE root=? AND child=? AND binding=? AND sender=? AND id=? AND digest=? AND state='retained'`)
+          .run(root, child, target.bindingId, source, id, digest))();
+        return promoted.changes === 1 ? "queued" : "rejected";
+      } catch (error) {
+        if (!this.db.inTransaction) throw error;
+        return "rejected";
+      }
     }
     if (counts.outstanding >= 4) return "rejected";
     this.db.prepare(`INSERT INTO local_worker_inbox(root,child,binding,sender,id,kind,digest,text,state)
