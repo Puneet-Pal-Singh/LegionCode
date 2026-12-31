@@ -95,12 +95,13 @@ async function admission(client: AppServerClient, worker: WorkerBinding, signal:
 type Snapshot = Omit<Evidence, "stop"> & { stop: ((owner: AbortSignal) => Promise<void>) | null };
 type Listener = (value: Snapshot, scope: WorkerScope | null) => void;
 
-function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolean, publish: Listener, expected?: ConversationScope) {
+function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerScope,
+  publish: (value: Snapshot) => void, refresh: () => void) {
   const controller = new AbortController();
   const { signal } = controller;
   const activity = new CloudWorkerActivity();
   let following = new AbortController();
-  let scope: WorkerScope | null = null;
+  let settled: boolean | undefined;
   let cursor = 0;
   let recovery = false;
   let stopping = false;
@@ -131,23 +132,23 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     lastStop = enabled;
     const generation = following;
     publish({
-      ...view, state, connection, scope: scope ?? undefined,
+      ...view, state, connection, scope,
       retry: connection === "unavailable" ? () => {
-        if (generation === following && !signal.aborted && !activity.terminal && !recovery && !stopping) restart();
+        if (generation === following && !signal.aborted && !activity.terminal && !recovery && !stopping) refresh();
       } : undefined,
-      result: activity.terminal && scope ? { turn: scope.turnId, outcome: activity.terminal,
+      result: activity.terminal ? { turn: scope.turnId, outcome: activity.terminal,
         answer: view.answer, issue: view.issue } : undefined,
       phase: display,
       error,
       stop: enabled ? owner => stop(owner, generation.signal) : null,
-    }, scope);
+    });
   }
 
   async function stop(owner: AbortSignal, generation: AbortSignal) {
     owner.throwIfAborted();
     generation.throwIfAborted();
     if (activity.terminal) return;
-    if (!scope || !canStop || stopping || signal.aborted) throw new Error("Worker is no longer active.");
+    if (!canStop || stopping || signal.aborted) throw new Error("Worker is no longer active.");
     stopping = true;
     show();
     try {
@@ -155,7 +156,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
       const current = await readWorkerScope(client, worker, command);
       command.throwIfAborted();
       if (activity.terminal) return;
-      if (!current || !sameConversationScope(current, scope) || !canStop) {
+      if (settled || !current || !sameConversationScope(current, scope) || !canStop) {
         canStop = false;
         throw new Error("Worker attempt changed.");
       }
@@ -177,7 +178,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     } finally {
       stopping = false;
       if (!signal.aborted && !activity.terminal) {
-        if (!recovery) restart();
+        if (!recovery) refresh();
         else show("Worker recovery required.", "recovery");
       }
     }
@@ -191,31 +192,24 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     void read();
   }
 
-  // A paired wait may own the stream before the tray learns of settlement.
-  function settle() {
-    if (settled) return;
-    settled = true;
-    canStop = false;
-    if (!activity.terminal && !recovery && !stopping && lastConnection !== "unavailable") restart();
+  function setHistory(history: boolean) {
+    if (settled === history) return;
+    const initial = settled === undefined;
+    settled = history;
+    if (initial) void read();
+    else if (!activity.terminal && !recovery && !stopping) restart();
   }
 
   async function read() {
     const tail = following.signal;
     try {
       const reconnect = () => show("Could not read worker activity.", "reconnecting");
-      const verified = await admission(client, worker, tail, settled, missing =>
-        missing && !settled ? show(null, "preparing") : reconnect());
-      tail.throwIfAborted();
-      if (!verified) return show("Worker admission is unavailable.", "unavailable");
       let failures = 0;
       function retryReplay() {
         tail.throwIfAborted();
         if (++failures >= MAX_READ_ATTEMPTS) throw new Error("Worker replay unavailable.");
         reconnect();
       }
-      const pinned = scope ?? expected;
-      if (pinned && !sameConversationScope(pinned, verified)) throw new Error("Worker attempt changed.");
-      scope = verified;
       const lifecycle = workerLifecycle(client, scope, worker.userId);
       // Bound duplicate tracking during history replay to a validated page.
       while (!tail.aborted) {
@@ -250,7 +244,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
         },
         onLifecycleContinuationStatus(status) {
           if (tail.aborted || recovery || activity.terminal) return;
-          canStop = status === "following" && !!worker.activeRunId && typeof client.interruptTurn === "function";
+          canStop = status === "following" && typeof client.interruptTurn === "function";
           if (status === "reconnecting") retryReplay();
           if (status === "following") {
             failures = 0;
@@ -269,10 +263,6 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
       if (tail.aborted) return;
       canStop = false;
       if (recovery) return show("Worker recovery required.", "recovery");
-      if (error instanceof ConversationScopeHttpError && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED") {
-        show("Worker admission needs recovery.", "recovery");
-        return;
-      }
       if (error instanceof PlatformClientOperationError && error.code === "capability_unsupported") {
         show("Worker activity is unavailable on this client.", "unavailable");
         return;
@@ -281,44 +271,149 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     }
   }
 
-  void read();
-  return { dispose, settle };
+  return { dispose, setHistory };
 }
 
-// Share admission, replay and live continuation, whichever consumer mounts
-// first. Only mounted consumers retain the latest private snapshot.
-type Stream = {
-  listeners: Set<Listener>;
-  last?: [Snapshot, WorkerScope | null];
-  control: ReturnType<typeof monitor>;
+// A run can be reused. Share only an in-flight lookup at this level. The
+// single current feed is retained only for an equal verified turn and attempt.
+type Subscriber = {
+  listen: Listener;
+  expected?: ConversationScope;
+  settled: boolean;
+  terminalId?: string | null;
+  ready: boolean;
 };
-const streams = new WeakMap<AppServerClient, Map<string, Stream>>();
+type Feed = {
+  scope: WorkerScope;
+  control: ReturnType<typeof monitor>;
+  last?: Snapshot;
+};
+type Run = ReturnType<typeof createRun>;
+const runs = new WeakMap<AppServerClient, Map<string, Run>>();
 
-function subscribe(client: AppServerClient, worker: WorkerBinding, settled: boolean, listen: Listener, expected?: ConversationScope) {
+function subscribe(client: AppServerClient, worker: WorkerBinding, settled: boolean, listen: Listener,
+  expected?: ConversationScope, terminalId?: string | null) {
   const run = worker.activeRunId ?? worker.latestRunId;
   const key = JSON.stringify([worker.userId, worker.workspaceId, worker.id, worker.threadId, run, worker.latestRunId ?? run]);
-  const directory = streams.get(client) ?? new Map<string, Stream>();
-  streams.set(client, directory);
-  let stream = directory.get(key);
-  if (!stream) {
-    const listeners = new Set<Listener>();
-    const created: Stream = {
-      listeners,
-      control: monitor(client, worker, settled, (value, scope) => {
-        created.last = [value, scope];
-        for (const listener of listeners) listener(value, scope);
-      }, expected),
-    };
-    directory.set(key, created);
-    stream = created;
-  }
-  if (settled) stream.control.settle();
-  stream.listeners.add(listen);
-  if (stream.last) listen(...stream.last);
+  const directory = runs.get(client) ?? new Map<string, Run>();
+  runs.set(client, directory);
+  const entry = directory.get(key) ?? createRun(client, worker);
+  directory.set(key, entry);
+  // Authority belongs to the subscriber, independent of who opened the feed.
+  const subscriber: Subscriber = {
+    expected, settled, terminalId, ready: false,
+    listen: !expected && !settled && worker.activeRunId ? listen :
+      (value, scope) => listen({ ...value, stop: null }, scope),
+  };
+  entry.add(subscriber);
   return () => {
-    if (!stream.listeners.delete(listen) || stream.listeners.size) return;
-    directory.delete(key);
-    stream.control.dispose();
+    if (entry.remove(subscriber)) directory.delete(key);
+  };
+}
+
+function createRun(client: AppServerClient, worker: WorkerBinding) {
+  const subscribers = new Set<Subscriber>();
+  const entry: { lookup?: AbortController; feed?: Feed } = {};
+
+  function status(connection: Connection, error: string | null = null): Snapshot {
+    return { ...new CloudWorkerActivity().snapshot(), phase: connectionLabels[connection],
+      connection, error, stop: null, retry: connection === "unavailable" ? refresh : undefined };
+  }
+
+  function discard() {
+    entry.feed?.control.dispose();
+    entry.feed = undefined;
+  }
+
+  function updateMode() {
+    const feed = entry.feed;
+    if (!feed) return;
+    const readers = [...subscribers].filter(reader => reader.ready);
+    if (!readers.length) return discard();
+    // A saved terminal for an earlier message cannot close a live receipt.
+    feed.control.setHistory(readers.every(reader => reader.settled) ||
+      readers.some(reader => reader.settled && (!reader.terminalId || reader.terminalId === feed.scope.turnId)));
+  }
+
+  function bind(scope: WorkerScope) {
+    if (entry.feed && !sameConversationScope(entry.feed.scope, scope)) discard();
+    for (const reader of subscribers) {
+      reader.ready = !reader.expected || sameConversationScope(reader.expected, scope);
+      if (!reader.ready) reader.listen(status("unavailable", "Worker attempt changed."), null);
+    }
+    if (![...subscribers].some(reader => reader.ready)) return;
+    if (!entry.feed) {
+      const feed: Feed = {
+        scope,
+        control: monitor(client, worker, scope, value => {
+          if (entry.feed !== feed) return;
+          feed.last = value;
+          for (const reader of subscribers) if (reader.ready) reader.listen(value, scope);
+        }, () => {
+          if (entry.feed !== feed) return;
+          discard();
+          for (const reader of subscribers) {
+            reader.ready = false;
+            reader.listen(status("reconnecting"), null);
+          }
+          refresh();
+        }),
+      };
+      entry.feed = feed;
+    }
+    updateMode();
+    const snapshot = entry.feed?.last ?? status("preparing");
+    for (const reader of subscribers) if (reader.ready) reader.listen(snapshot, scope);
+  }
+
+  function refresh() {
+    if (entry.lookup || !subscribers.size) return;
+    const lookup = new AbortController();
+    entry.lookup = lookup;
+    const initial = new Set(subscribers);
+    const history = [...initial].every(reader => reader.settled);
+    function notify(value: Snapshot) {
+      for (const reader of subscribers) if (!reader.ready) reader.listen(value, null);
+    }
+    function failed(value: Snapshot) {
+      if (lookup.signal.aborted) return;
+      entry.lookup = undefined;
+      discard();
+      for (const reader of subscribers) reader.ready = false;
+      notify(value);
+    }
+    void admission(client, worker, lookup.signal, history, missing =>
+      notify(status(missing && !history ? "preparing" : "reconnecting"))
+    ).then(scope => {
+      if (lookup.signal.aborted) return;
+      entry.lookup = undefined;
+      // A receipt that joined mid-request may be newer than the lookup.
+      // Recheck once with that reader present before rejecting its identity.
+      if ([...subscribers].some(reader => !initial.has(reader) && reader.expected &&
+          !sameConversationScope(reader.expected, scope))) return refresh();
+      if (!scope) return failed(status("unavailable", "Worker admission is unavailable."));
+      bind(scope);
+    }, error => {
+      if (error instanceof ConversationScopeHttpError && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED")
+        failed(status("recovery", "Worker admission needs recovery."));
+      else failed(status("unavailable", "Could not read worker admission."));
+    });
+  }
+
+  return {
+    add(reader: Subscriber) {
+      subscribers.add(reader);
+      refresh();
+    },
+    remove(reader: Subscriber) {
+      if (!subscribers.delete(reader)) return false;
+      if (!subscribers.size || [...subscribers].every(other => other.ready)) {
+        entry.lookup?.abort();
+        entry.lookup = undefined;
+      }
+      updateMode();
+      return !subscribers.size;
+    },
   };
 }
 
@@ -376,7 +471,7 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
       setResult({ owner, value: { ...snapshot, stop,
         retry: retry && (() => { if (!controller.signal.aborted) retry(); }),
       } });
-    });
+    }, undefined, owner.terminalId);
     return () => { controller.abort(); release(); };
   }, [owner, ready]);
 
