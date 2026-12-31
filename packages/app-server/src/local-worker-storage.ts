@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename } from "node:fs/promises";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { lstat, mkdir, mkdtemp, open, opendir, readdir, realpath, rename } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { createCommandScratch, createWorkerGitDirectory, createWorkerScratch } from "./local-worker-directories.js";
 import { startWorkerJournal } from "./local-worker-recovery.js";
 import { eligibleChildPath } from "./local-subagent-policy.js";
@@ -23,6 +23,53 @@ function same(a: BigIntStats, b: BigIntStats) {
   return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
 }
 
+// The profile writer is exclusive, but different turns can open workers
+// concurrently. Serialize the bounded census through root creation. Charge
+// a full slot for each root (including its source, Git history and journal)
+// and conservatively charge unpaired artifacts and scratch separately.
+const profileSlots = 12;
+const reservations = new Map<string, Set<string>>();
+let admission = Promise.resolve();
+
+async function allocateCheckout(parent: string, checkParent: () => Promise<BigIntStats>, signal: AbortSignal) {
+  const previous = admission;
+  let release!: () => void;
+  admission = new Promise<void>(resolve => { release = resolve; });
+  await previous;
+  try {
+    signal.throwIfAborted();
+    const profile = await checkParent();
+    const key = [profile.dev, profile.ino, profile.birthtimeNs].join(":");
+    const issued = reservations.get(key) ?? new Set<string>();
+    // Journal creation or restart recovery may change the directory while
+    // scanning. Retry only within the same total enumeration budget.
+    let scanned = 0;
+    for (let attempt = 0; ; attempt++) {
+      const before = await checkParent();
+      const charged = new Set(issued);
+      for await (const { name } of await opendir(parent)) {
+        signal.throwIfAborted();
+        if (++scanned > 8192) throw changed();
+        if (/^worker-sessions-v2-[a-f0-9]{64}$/u.test(name)) continue;
+        if (!name.startsWith("worker-") && !name.startsWith(".worker-retire-")) continue;
+        // Count even malformed names, symlinks and incomplete allocations.
+        // Never open an entry or rely on its journal to prove it is idle.
+        const journal = /^(worker-[A-Za-z0-9]{6})\.checkout-v1$/u.exec(name);
+        charged.add(journal?.[1] ?? name);
+      }
+      if (charged.size >= profileSlots) throw new Error("Private worker storage allowance exhausted");
+      if ((await checkParent()).ctimeNs === before.ctimeNs) break;
+      if (attempt === 2) throw changed();
+    }
+    signal.throwIfAborted();
+    const root = await mkdtemp(join(parent, "worker-"));
+    // Detachment, failed initialization and quarantine never refund a slot.
+    issued.add(basename(root));
+    reservations.set(key, issued);
+    return root;
+  } finally { release(); }
+}
+
 /** Only the host populates sources. Git metadata has separate journal receipts. */
 export async function openWorkerStorage(host: Host, source: string, signal: AbortSignal) {
   const { storageDirectory: parent, anchor } = host;
@@ -34,9 +81,8 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
         stat.birthtimeNs.toString(16) !== anchor.birthtimeNs) throw changed();
     return stat;
   }
+  const root = await allocateCheckout(parent, checkParent, signal);
   const profile = await checkParent();
-  signal.throwIfAborted();
-  const root = await mkdtemp(join(parent, "worker-"));
   const original = await privateDirectory(root);
   const entries = new Map<string, BigIntStats>([[".", original]]);
   async function check(path: string, directory: boolean) {
