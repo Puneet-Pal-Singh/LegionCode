@@ -1,4 +1,4 @@
-import { settleUnclaimedStartupFailure } from "../../services/thread-inputs/AdmittedTurnExecutionService";
+import { requestPreparationSettlement } from "../../services/thread-inputs/PreparationSettlement";
 import { PersistenceService, type PromptPublication } from "../../services/PersistenceService";
 import { DomainError, ValidationError } from "../../domain/errors";
 import type { AgentType } from "@legioncode/execution-engine/runtime";
@@ -104,8 +104,9 @@ export async function submitHostedChat(
     workflowIntent: body.workflowIntent,
   };
 
+  const submittedMessage = coreMessages[coreMessages.length - 1];
+  let preserveLease = false;
   try {
-    const submittedMessage = coreMessages[coreMessages.length - 1];
     if (!submittedMessage || submittedMessage.role !== "user")
       throw new ValidationError("Latest chat message must be the submitted user prompt", "LATEST_MESSAGE_NOT_USER", correlationId);
     await new PersistenceService(env).assertNativeRootAdmissionAllowed({
@@ -240,11 +241,13 @@ export async function submitHostedChat(
   } catch (error) {
     if (publication && admissionGrant && !nativeOwnershipTransferred) {
       const worker = publication === "worker";
-      await settleUnclaimedStartupFailure({
-        admissionLease: admissionGrant.lease,
-        env, userId, sessionId, workspaceId, identity, run: { id: runId }, correlationId,
-        publication,
-      });
+      preserveLease = true;
+      if (submittedMessage && "id" in submittedMessage && typeof submittedMessage.id === "string") {
+        preserveLease = !(await requestPreparationSettlement(env, {
+          userId, sessionId, runId, identity, publication,
+          clientMessageId: submittedMessage.id, admissionLease: admissionGrant.lease,
+        }));
+      }
       if (!worker) {
         throw new DomainError("RUN_STARTUP_UNCONFIRMED", "Check the saved status of this attempt.", 503, true, correlationId);
       }
@@ -259,7 +262,7 @@ export async function submitHostedChat(
     );
     throw error;
   } finally {
-    if (admissionGrant && !nativeOwnershipTransferred) {
+    if (admissionGrant && !nativeOwnershipTransferred && !preserveLease) {
       await admissionService.release(admissionGrant, correlationId);
     }
   }
