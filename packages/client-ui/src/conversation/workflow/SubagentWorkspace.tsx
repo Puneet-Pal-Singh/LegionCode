@@ -4,23 +4,23 @@ import { useWorkerSelection, workerScope } from "./workerSelection.js";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
 import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
-import type { AppServerClient, ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
+import type { AppServerClient, ConversationScope, LinkedChat, LinkedChatProvider, WorkflowDelegation } from "@legioncode/sdk";
 
 export interface Subagent {
   id: string;
   name: string;
-  report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
+  report: Pick<WorkflowDelegation, "title" | "status" | "reportedModel" |
     "attemptEnded" | "inboxReceipts" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
+    provider: LinkedChatProvider;
     delivery?: { uncertain: number; cancelled: number };
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
-  chat?: {
+  chat?: LinkedChat & {
     id: string;
     location: "Local" | "Cloud";
     phase: string;
-    source?: { kind: "local" | "hosted"; id: string; workspaceId?: string | null };
   };
   permissions?: ReturnType<typeof workerPermissions>;
   activeRequest?: "approval" | "user_input";
@@ -154,10 +154,17 @@ export function SubagentWorkspace({ scope, show, children }: {
       for (const agent of group) {
         const thread = agent.localRoot?.threadId ?? agent.threadId;
         if (thread && thread !== binding?.threadId) continue;
-        if (agent.chat && !binding) continue;
-        const source = agent.chat?.source;
-        if (source?.kind === "hosted" && (!binding || source.id !== binding.source || source.workspaceId !== binding.workspaceId)) continue;
-        if (source?.kind === "local" && source.id !== binding?.threadId) continue;
+        const chat = agent.chat?.binding;
+        if (chat) {
+          if (!binding) continue;
+          if (chat.location === "Local") {
+            if (chat.parentThreadId !== binding.threadId || chat.workspaceId !== binding.workspaceId) continue;
+          } else {
+            const { source } = chat.dispatch;
+            if (source.kind === "hosted" ? source.id !== binding.source || chat.workspaceId !== binding.workspaceId
+              : source.id !== binding.threadId) continue;
+          }
+        }
         unique.set(agent.id, agent);
       }
     }
