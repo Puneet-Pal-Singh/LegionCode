@@ -1,3 +1,4 @@
+import { nestedAncestry } from "./NestedWorkerLineage.js";
 import { isPrivateWorkerHistory } from "./WorkerHistory.js";
 import { preflightWorker, type WorkerAdmission, type WorkerOptions } from "./NativeWorkerPreflight.js";
 import { workerRouteMatches } from "./WorkerProviderCapabilities.js";
@@ -27,11 +28,7 @@ import {
 } from "./NativeRunCancellation.js";
 
 export interface Batch {
-  cloud?: CloudChildControls & {
-    ancestors?: readonly ObservedDelegation["delegationId"][];
-    inspectionOnly?: boolean;
-    parentTurn?: string;
-  };
+  cloud?: CloudChildControls;
   // The local assignment owns recovery, but each launch binds a new sender,
   // original call ID and generation through KernelAgenticProvider's adapter.
   nestedResultMailbox?: (launch: Batch) => Promise<CloudChildControls["workspace"]["mailbox"]>;
@@ -156,18 +153,6 @@ function visibleReply(response: LLMTextResponse, id: string) {
   };
 }
 
-function ancestry(parentDelegationId: ObservedDelegation["delegationId"], child: ObservedDelegation,
-  ancestors: readonly ObservedDelegation["delegationId"][] = [parentDelegationId]) {
-  if (ancestors.at(-1) !== parentDelegationId || ancestors.length > 2 ||
-      new Set(ancestors).size !== ancestors.length || ancestors.includes(child.delegationId))
-    throw new Error("Invalid nested worker ancestry");
-  return {
-    parentDelegationId,
-    reportedAgentNickname: child.title,
-    reportedAgentPath: "/root/" + [...ancestors, child.delegationId].map(id => id.replace(/-/gu, "_")).join("/"),
-  };
-}
-
 export async function runChild(batch: Batch, task: WorkerAssignment, index: number, parent: AbortSignal,
   worker?: { identity: ObservedDelegation; controller: AbortController }): Promise<JsonRecord> {
   const checked = checkAssignment(batch, task);
@@ -182,7 +167,7 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
   // Attach ancestry before editor.reset so queued actions use the same owner as inspections.
   const child: ObservedDelegation = {
     ...identity,
-    ...(parentDelegationId ? ancestry(parentDelegationId, identity, batch.cloud?.ancestors) : {}),
+    ...(parentDelegationId ? nestedAncestry(batch.cloud?.ancestors ?? [parentDelegationId], identity) : {}),
   };
   // Only workspace children open a nested checkout. Evidence-only reviews
   // keep the gateway of the owner that supplied their evidence.
@@ -263,7 +248,7 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
       openingCheckout = false;
     }
     const response = cloud
-      ? await inspectIndependently(cloud, child, task, request, signal, observe, generate, async (assignment, id, nestedCloud?: Batch["cloud"]) => {
+      ? await inspectIndependently(cloud, child, task, request, signal, observe, generate, async (assignment, id, nestedCloud) => {
           signal.throwIfAborted();
           const ancestors = [...(cloud.ancestors ?? (parentDelegationId ? [parentDelegationId] : [])), child.delegationId];
           if (cloud.inspectionOnly || ancestors.length > 2) throw new Error("Terminal worker cannot delegate");
@@ -294,7 +279,7 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
           cloud.countStep();
           return runChild({
             ...nestedBatch,
-            observe: event => observe({ ...event, ...ancestry(child.delegationId, event, ancestors),
+            observe: event => observe({ ...event, ...nestedAncestry(ancestors, event),
               reportedAgentRole: "Review for " + child.title }),
             gateway: { generateText: nested => cloud.budget.generate(nested, async bounded => {
               await cloud.reserve.acquire(assignment, 1, bounded);
