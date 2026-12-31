@@ -62,7 +62,7 @@ function scopeOf({ run, turn, runAttemptId }: TurnAdmission) {
   return { userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId, runId: run.id, turnId: turn.id, runAttemptId };
 }
 
-function bindCustody(results: Results, scope: Root): ProtectedChildProviderCustody {
+function bindCustody(results: Results, scope: Root, acknowledge: () => Promise<void>): ProtectedChildProviderCustody {
   return {
     ...scope.root, rootEpoch: scope.rootEpoch,
     previewProviderInputs: (id) => results.previewProviderInputs(scope, id),
@@ -71,7 +71,11 @@ function bindCustody(results: Results, scope: Root): ProtectedChildProviderCusto
     readHistoricalChildWait: (id) => results.readHistoricalChildWait(scope, id),
     prepareProviderRequest: (value) => results.prepareProviderRequest(scope, { ...value, history: value.history?.slice() }),
     dispatchProviderRequest: (value) => results.dispatchProviderRequest(scope, value),
-    settleProviderRequest: (value) => results.settleProviderRequest(scope, value),
+    async settleProviderRequest(value) {
+      const receipt = await results.settleProviderRequest(scope, value);
+      await acknowledge();
+      return receipt;
+    },
     markProviderRequestAmbiguous: (value) => results.markProviderRequestAmbiguous(scope, value),
   };
 }
@@ -92,11 +96,24 @@ export function createSubagentSupervisor(options: Options) {
   const observers = new Map<ToolCallId, NonNullable<ProviderCallInput["onLocalWorkerMessage"]>>();
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
   const continuations = new Map<ToolCallId, string>();
+  const unconfirmed = new Set<ToolCallId>();
+  const acknowledged = new Set<string>();
+  async function acknowledge() {
+    for (const wait of unconfirmed) {
+      const saved = await results.readHistoricalChildWait(scope, wait);
+      if (!saved) continue;
+      unconfirmed.delete(wait);
+      if (saved.result.input.status === "completed") acknowledged.add(saved.result.input.binding.bindingId);
+    }
+  }
   const lookup = (target: string) => {
-    if (live.has(target)) return target;
+    const nested = commands.listNested();
+    if (live.has(target) || nested.some(item => item.agent_id === target)) return target;
     if (DelegationIdSchema.safeParse(target).success) return;
-    const matches = [...live].filter(([, worker]) => worker.name === target);
-    return matches.length === 1 ? matches[0]?.[0] : undefined;
+    const name = target.trim().toLowerCase();
+    const matches = [...live].map(([agent_id, worker]) => ({ agent_id, name: worker.name }))
+      .concat(nested).filter(item => item.name.trim().toLowerCase() === name);
+    return matches.length === 1 ? matches[0]?.agent_id : undefined;
   };
   const pending = new Set<Promise<boolean>>();
   let collected = 0;
@@ -391,6 +408,7 @@ export function createSubagentSupervisor(options: Options) {
     const marker = await results.waitForChildResult(scope, { toolCallId, timeoutMs: 0, signal: input.signal ?? signal });
     if (marker.status === "timeout") throw new Error("A subagent result is missing.");
     waits.delete(toolCallId);
+    unconfirmed.add(toolCallId);
     collected++;
     return { kind: "completed", output: marker };
   };
@@ -408,7 +426,7 @@ export function createSubagentSupervisor(options: Options) {
     },
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
-      gateway, custody: bindCustody(results, scope), schedule, assignmentIssue, mailbox: commands.mailbox,
+      gateway, custody: bindCustody(results, scope, acknowledge), schedule, assignmentIssue, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {
         const waitId = proposed.get(id);
         if (!waitId || waitId !== wait) throw new Error("Cannot withdraw an attached or unknown assignment.");
@@ -428,7 +446,7 @@ export function createSubagentSupervisor(options: Options) {
         assertActive();
         const id = lookup(target);
         const worker = id && live.get(id);
-        if (!worker || worker.closed || worker.active || !worker.channel.history || !worker.channel.budget.available || collected !== calls.size) return;
+        if (!worker || worker.closed || worker.active || !worker.channel.history || !worker.channel.budget.available || !acknowledged.has(worker.binding.bindingId)) return;
         const { editor } = worker.channel;
         // The continuation becomes a JSON tool input before SQLite admission.
         const parsed = LocalSubagentAssignmentSchema.safeParse({
@@ -449,9 +467,9 @@ export function createSubagentSupervisor(options: Options) {
         if (name === "list_agents") return { agents: [...agents, ...commands.listNested()] };
         const messageId = name === "send_message" ? await workerMessageId("root", "root", callId) : undefined;
         assertActive();
-        const childControl = commands.controlNested(name, target, message, messageId);
-        if (childControl) return childControl;
         const id = target && lookup(target);
+        const childControl = commands.controlNested(name, id, message, messageId);
+        if (childControl) return childControl;
         const worker = id && live.get(id);
         if (!worker || worker.closed) return { error: "Unknown or closed agent." };
         if (name === "send_message") {
