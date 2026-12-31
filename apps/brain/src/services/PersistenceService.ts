@@ -74,6 +74,8 @@ export interface EnsureRunInput {
   headCommitSha?: string | null;
 }
 
+export type PromptPublication = "chat" | "worker";
+
 export class PersistenceService {
   constructor(private env: Env) {}
 
@@ -247,7 +249,7 @@ export class PersistenceService {
     identity: TurnScopeBootstrap;
     message: CoreMessage;
     mode: string;
-    onWorkerCommitted: () => void;
+    onPromptCommitted: (kind: PromptPublication) => void;
     productMode?: string;
     proactiveDelegation?: boolean;
     shareParentHistory?: boolean;
@@ -318,8 +320,12 @@ export class PersistenceService {
         input.mode !== (isCloudExploreRun(review.runId) ? "plan" : "build")))
       throw new DomainError("CLOUD_REVIEW_CONFLICT", "Cloud worker permissions changed.", 409);
     if (review)
-      return publishWorker(this.env, review, input.identity, publication, input.onWorkerCommitted);
-    const result = await withTurnAdmissionRepository(this.env, store => store.admitWithPrompt(publication));
+      return publishWorker(this.env, review, input.identity, publication, () => input.onPromptCommitted("worker"));
+    const result = await withTurnAdmissionRepository(this.env, async (store) => {
+      const admitted = await store.admitWithPrompt(publication);
+      input.onPromptCommitted("chat");
+      return admitted;
+    });
     return { id: result.promptMessageId, run: result.run, admission: result.admission };
   }
 

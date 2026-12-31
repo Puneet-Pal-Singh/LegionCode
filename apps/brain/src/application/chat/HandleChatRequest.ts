@@ -31,7 +31,7 @@ import type { Env } from "../../types/ai";
 import { EnqueueThreadInputCommandSchema, isCloudExploreRun, type ResumeWorkspaceSnapshotRef, type TurnScopeBootstrap } from "@repo/platform-protocol";
 import { ValidationError } from "../../domain/errors";
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
-import { PersistenceService } from "../../services/PersistenceService";
+import { PersistenceService, type PromptPublication } from "../../services/PersistenceService";
 import { type BackgroundTaskOwner } from "../../services/thread-titles";
 import type { SerializableToolDefinition } from "../../types/tools";
 import type {
@@ -98,7 +98,7 @@ export interface HandleChatRequestInput {
     readonly resumeSnapshotRef?: ResumeWorkspaceSnapshotRef;
   };
   backgroundTaskOwner?: BackgroundTaskOwner;
-  onWorkerCommitted?: () => void;
+  onPromptCommitted?: (kind: PromptPublication) => void;
 }
 
 export interface HandleChatRequestOutput {
@@ -238,7 +238,7 @@ export class HandleChatRequest {
           message: lastUserMessage,
           mode,
           productMode: input.productMode,
-          onWorkerCommitted: () => input.onWorkerCommitted?.(),
+          onPromptCommitted: (kind) => input.onPromptCommitted?.(kind),
           proactiveDelegation: input.proactiveDelegation,
           shareParentHistory: input.shareParentHistory,
           providerId: input.providerId ?? null,
@@ -393,7 +393,7 @@ export class HandleChatRequest {
         executionPayload,
       };
     } catch (error) {
-      console.error(`[chat/usecase] ${correlationId}: Error:`, error);
+      console.error(`[chat/usecase] ${correlationId}: Chat preparation failed`);
       throw error;
     }
   }
