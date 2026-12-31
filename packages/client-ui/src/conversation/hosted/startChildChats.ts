@@ -16,7 +16,8 @@ const launches = new WeakMap<object, Promise<PromiseSettledResult<Receipt>[]>>()
 // assignment comes from the model, prior messages or the worker transcript.
 export async function startChildChats(host: CloudHost | null, peer: LocalPeer | undefined,
   projection: LifecycleProjection, requestId: string, signal: AbortSignal, active: () => boolean,
-  action: "start_child_chats" | "wait_for_chat", present: (review?: DraftReview) => void) {
+  action: "start_child_chats" | "wait_for_chat", present: (review?: DraftReview) => void,
+  beforeWrite?: () => void) {
   const launch = peer?.children;
   const attempt = projection.runtimeAttempt;
   if (!launch || !attempt || !host || host.source.kind !== "local" || host.source.id !== peer?.sourceId ||
@@ -29,6 +30,12 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
   if (wait && launch.launchOnly) return "Launch only. Report the original receipt and finish.";
   let pair = launches.get(launch.ticket);
   if (!pair && (wait || launch.observeOnly)) return "Original launch unavailable. Check the project. Do not relaunch.";
+  let started = false;
+  function markWrite() {
+    if (!active()) throw new Error("Chat exchange changed.");
+    beforeWrite?.();
+    started = true;
+  }
   const startCloud = async () => {
     let issue: typeof chatLaunchIssues[number] = "Cloud project lookup failed.";
     try {
@@ -47,7 +54,7 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
         const workspaceTarget = job.dispatch.destination.authority === "workspace" ? {
           fullName: project.repository.fullName, branch: job.dispatch.destination.branch,
         } : undefined;
-        return { owner: host.owner, client: host.client, scope: await admitWorker(host, job, active), workspaceTarget };
+        return { owner: host.owner, client: host.client, scope: await admitWorker(host, job, active, markWrite), workspaceTarget };
       } finally {
         if (active()) void host.refresh(job.sessionId).catch(() => undefined);
       }
@@ -65,12 +72,21 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
     }
   };
   if (!pair) {
-    pair = Promise.allSettled([launch.startLocal(signal), startCloud()]);
+    if (!peer?.tracksChatWrites) markWrite();
+    pair = Promise.allSettled([launch.startLocal(signal, markWrite), startCloud()]);
     launches.set(launch.ticket, pair);
+  } else if (!wait) {
+    // An existing pair may already have mutated either destination.
+    markWrite();
   }
   const receipts = await pair;
-  signal.throwIfAborted();
-  if (!active()) throw new Error("Chat exchange changed.");
+  if (wait || !started) {
+    if (!wait && !active() && launches.get(launch.ticket) === pair) launches.delete(launch.ticket);
+    signal.throwIfAborted();
+    if (!active()) throw new Error("Chat exchange changed.");
+  }
+  // After a write, finish the admission summary even if its dock detached.
+  // Only a live wait can observe workers or present a draft.
   const reports = await Promise.all(receipts.map(async (entry, index) => {
     const where = index === 0 ? "Local" : "Cloud";
     if (entry.status === "rejected") {
