@@ -162,13 +162,14 @@ startedChats.roster = (request: WorkflowRequest, parent: Pick<Dispatch, "owner" 
       return "sessionId" in slot && (!("sessionId" in decision) || slot.sessionId !== decision.sessionId);
     }))) return [];
     if (row.status === "unconfirmed" && !manifest) return [];
-    if (parent.source.kind === "local") {
-      // A device answer cannot attest admission in Cloud. Only these
-      // receipt-bound candidates may request an authenticated original scope.
+    // Keep an independently proven live admission visible across a pending
+    // request becoming an unconfirmed receipt. Neither that receipt nor a
+    // device answer alone attests that the original Cloud turn was admitted.
+    if (parent.source.kind === "local" ||
+        (row.status === "unconfirmed" && (!session.threadId || !originalTerminal(session, dispatch)))) {
       if (session.threadId) verify.push(session.id);
       return [];
     }
-    if (row.status === "unconfirmed" && (!session.threadId || !originalTerminal(session, dispatch))) return [];
     return [{ id: session.id, assignment: row.assignment, role, runId: dispatch.runId }];
   });
   return {
