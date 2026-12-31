@@ -12,7 +12,7 @@ import {
   TurnWorkspaceSnapshotSchema,
   type TurnAdmission,
 } from "@repo/platform-protocol";
-import { WorkerActionRefused } from "./local-worker-refusal.js";
+import { WorkerActionRefused, withWorkerPermission } from "./local-worker-refusal.js";
 import { assertLocalToolAuthorized, LocalToolPolicyDenied } from "@legioncode/execution-engine/runtime/desktop/LocalToolApproval";
 import { BASH_TOOL_INPUT_SCHEMA, EDIT_FILE_TOOL_INPUT_SCHEMA } from "@legioncode/execution-engine/runtime/tools/CodingToolRegistry";
 import { LocalGuardedFileWorker } from "@legioncode/execution-engine/runtime/desktop/LocalGuardedFileWorker";
@@ -367,7 +367,9 @@ export function createLocalCapturedExecutionCapability(
                 lifecycleEvents: options.persistence.lifecycleEvents,
               }).then(async () => {
                 await assertMutationReady(attempt);
-                return delegation.execute(tool);
+                const policy = tool.workerPolicy;
+                if (!policy?.current()) throw new WorkerActionRefused("policy_denied");
+                return withWorkerPermission(policy.current, () => delegation.execute(tool));
               }).catch((error: unknown) => {
                 if (activeSignal.aborted || tool.signal?.aborted)
                   return { kind: "cancelled" as const, reason: "Private action cancelled" };

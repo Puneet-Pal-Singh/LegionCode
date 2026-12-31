@@ -141,7 +141,12 @@ export async function assertLocalToolAuthorized(
   if (!supportsLocalToolAuthorization(input.toolCall.toolName)) {
     throw new Error("This worker cannot recheck scoped authorization");
   }
-  if (input.approval !== null) return assertLocalToolApproved(options);
+  if (input.approval !== null) {
+    await assertLocalToolApproved(options);
+    if (input.workerCheckout !== undefined && !await input.workerPolicy?.reauthorize())
+      throw new LocalToolPolicyDenied("Worker permission changed during review");
+    return;
+  }
   const { events, tool, parsed } = await readCanonicalLocalToolRequest(options, false);
   const attemptStarted = events[2];
   if (attemptStarted?.type !== "run_attempt.started" ||

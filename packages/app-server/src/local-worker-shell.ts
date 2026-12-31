@@ -1,3 +1,4 @@
+import { assertWorkerPermission } from "./local-worker-refusal.js";
 import { runPrivateWorkerProcess, workerToolsAvailable } from "@legioncode/execution-engine/runtime/desktop/PrivateWorkerProcess";
 import { resolveTrustedMacGitExecutable } from "./local-mac-git-execution.js";
 import { initializeWorkerGit, parseWorkerCommand } from "./local-worker-git.js";
@@ -33,7 +34,7 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
   function session<T>(active: AbortSignal, operation: (
     run: (request: ReturnType<typeof parseWorkerCommand>) => ReturnType<typeof runPrivateWorkerProcess>,
     scratch: string,
-  ) => Promise<T>) {
+  ) => Promise<T>, beforeLaunch?: () => void) {
     return repository.withScratch(async scratch => {
       async function verify() {
         active.throwIfAborted();
@@ -44,6 +45,7 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
       }
       return operation(async request => {
         await verify();
+        beforeLaunch?.();
         const result = await runPrivateWorkerProcess({
           ...request, git, root, scratch: scratch.path, signal: active,
           rootFd: storage.pin.rootDirectory.fd, scratchFd: scratch.fd, gitFd: repository.directory.fd,
@@ -67,7 +69,7 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
   return async (command: string, active: AbortSignal, permits: Permits) => {
     const request = parseWorkerCommand(command, files);
     await repository.verify(permits, active);
-    const result = await session(active, run => run(request));
+    const result = await session(active, run => run(request), assertWorkerPermission);
     await repository.verify(permits, active);
     await assertCurrent();
     active.throwIfAborted();
