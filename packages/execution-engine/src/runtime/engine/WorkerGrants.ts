@@ -10,7 +10,7 @@ export type WorkerWindow = Readonly<{ steps: number; tools: number; output_token
 export type BudgetReason =
   | "stopped" | "closed" | "busy" | "invalid_window" | "invalid_grant" | "direct_limit"
   | "steps" | "tools" | "output_tokens" | "delegations" | "depth" | "fanout"
-  | "followups" | "attempt_followups" | "incomplete" | "uncollected" | "stale_generation";
+  | "followup_required" | "followups" | "attempt_followups" | "incomplete" | "uncollected" | "stale_generation";
 export type BudgetDecision<T> = { ok: true; value: T } | { ok: false; reason: BudgetReason };
 
 export function denied(reason: BudgetReason) {

@@ -59,6 +59,7 @@ export class WorkerBudget {
   private readonly children = new Set<WorkerBudget>();
   private admissions = { workspace: 0, evidence: 0 };
   private dispatched = false;
+  private awaitingFollowup = false;
   private inspecting = false;
   private busy = false;
   private stopped = false;
@@ -89,7 +90,10 @@ export class WorkerBudget {
     }, ceiling);
     budget.output = Math.min(saved.output_tokens, budget.output);
     budget.generation = saved.lifetimeGeneration;
+    // Discovery can inspect a verified checkpoint. Only a successful
+    // generation claim may spend it or lend it to a nested worker.
     budget.dispatched = true;
+    budget.awaitingFollowup = true;
     budget.admissions = saved.admitted;
     return budget;
   }
@@ -145,6 +149,7 @@ export class WorkerBudget {
   private plan(window: WorkerWindow, kind: WorkspaceMode | "evidence", beforeSpawn: boolean, request?: WorkerLimits) {
     const blocked = this.blocked;
     if (blocked) return denied(blocked);
+    if (this.awaitingFollowup) return denied("followup_required");
     if (!validWindow(window)) return denied("invalid_window");
     if (!this.delegations) return denied("delegations");
     if (this.children.size >= this.fanout || (kind === "inspection" && this.children.size)) return denied("fanout");
@@ -214,6 +219,7 @@ export class WorkerBudget {
   tryTakeFollowup(input: FollowupAdmission): BudgetDecision<WorkerWindow> {
     const decision = this.followupDecision(input);
     if (decision.ok) {
+      this.awaitingFollowup = false;
       this.dispatched = false;
       this.generation++;
       this.followups--;
@@ -237,6 +243,7 @@ export class WorkerBudget {
 
   tryReserveWorkspace(window: WorkerWindow, request?: WorkerLimits,
       mode: WorkspaceMode = "interactive"): BudgetDecision<AccountedReservation> {
+    if (mode !== "interactive" && mode !== "inspection") return denied("invalid_grant");
     const plan = this.plan(window, mode, false, request);
     if (!plan.ok) return plan;
     const child = new WorkerBudget(plan.grant);
@@ -310,6 +317,7 @@ export class WorkerBudget {
     const room = this.capacity(dispatch?.window ?? this.remaining);
     const blocked = this.blocked;
     if (blocked || !room.steps) throw new WorkerBudgetError(blocked ?? "steps");
+    if (this.awaitingFollowup) throw new WorkerBudgetError("followup_required");
     const tools = !review && room.steps > 1 && room.tools && room.output_tokens >= 2 * reply ? request.tools : undefined;
     let reserve = tools ? reply : 0;
     if (review || tools?.spawn_agent || tools?.spawn_agents) {
