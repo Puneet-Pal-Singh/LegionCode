@@ -144,10 +144,21 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
     const child = children.get(id);
     if (!child) {
       const prior = deferred.get(id);
-      if ((!prior && deferred.size < 256) ||
-          (prior?.event.status === "working" && event.status !== "working") ||
-          (prior && prior.event.status === event.status && !prior.event.reportedReply && event.reportedReply))
-        deferred.set(id, result);
+      if (prior) {
+        if ((prior.event.status === "working" && event.status !== "working") ||
+            (prior.event.status === event.status && !prior.event.reportedReply && event.reportedReply))
+          deferred.set(id, result);
+        return;
+      }
+      if (deferred.size >= 256) {
+        // A provisional snapshot is replaceable. Never evict a terminal
+        // or acknowledge one we cannot retain until lineage is verified.
+        if (event.status === "working") return;
+        const provisional = Array.from(deferred).find(([, item]) => item.event.status === "working");
+        if (!provisional) throw new Error("Codex deferred terminal limit exceeded");
+        deferred.delete(provisional[0]);
+      }
+      deferred.set(id, result);
       return;
     }
     const { status, childTurnId } = child.evidence;
