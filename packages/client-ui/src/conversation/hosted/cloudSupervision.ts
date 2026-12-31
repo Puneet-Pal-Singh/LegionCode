@@ -1,5 +1,5 @@
 import { startedChats } from "@legioncode/sdk";
-import { UserInputResponseSchema, userIdFromExternalId } from "@repo/platform-protocol";
+import { UserInputResponseSchema, userIdFromExternalId, turnIdFromRunId, TurnIdSchema, RunAttemptIdSchema } from "@repo/platform-protocol";
 import type { CloudReviewDecision, EventSequence, HostedSession } from "@repo/platform-protocol";
 import { z } from "zod";
 import type { CloudHost, CloudJob } from "./cloudDispatch.js";
@@ -7,6 +7,9 @@ import type { CloudHost, CloudJob } from "./cloudDispatch.js";
 // A scoped delivery ticket contains only IDs. A saved worker from an earlier
 // visit or a different tab is never enough to initiate a new model turn.
 const receipt = z.object({
+  parent: z.object({
+    turn: TurnIdSchema, attempt: RunAttemptIdSchema, proposal: z.string().min(1).max(160),
+  }).strict().optional(),
   id: z.string().uuid(), request: z.string().uuid(), settled: z.literal(true).optional(),
 }).strict();
 const batches = z.array(z.array(receipt).min(1).max(4)).max(20);
@@ -45,7 +48,7 @@ export function rememberCloudBatch(host: CloudHost, jobs: Pick<CloudJob, "sessio
   store(host, batches.parse([...cloudBatches(host), next].slice(-20)));
 }
 
-// A hosted intent survives a lost response but cannot send until the parent
+// A reviewed intent survives a lost response but cannot send until the parent
 // acknowledges the exact answer or its durable receipt is replayed.
 export function settleReviewBatch(host: CloudHost, decision: CloudReviewDecision, confirmed: ReadonlySet<string>, settled = true) {
   const { target } = decision;
@@ -55,8 +58,9 @@ export function settleReviewBatch(host: CloudHost, decision: CloudReviewDecision
   const requests = new Set(workers.map(slot => slot.dispatch.requestId));
   const remaining = cloudBatches(host).filter(batch => !batch.some(row => requests.has(row.request)));
   if (!settled && cloudBatches(host).some(batch => batch.some(row => requests.has(row.request) && row.settled))) return;
-  const next = workers.flatMap(slot => confirmed.has(slot.sessionId)
-    ? [{ id: slot.sessionId, request: slot.dispatch.requestId, settled: settled ? true as const : undefined }] : []);
+  const next = workers.flatMap(slot => slot.dispatch.proposalId && confirmed.has(slot.sessionId)
+    ? [{ id: slot.sessionId, request: slot.dispatch.requestId, settled: settled ? true as const : undefined,
+        parent: { turn: slot.dispatch.turnId, attempt: slot.dispatch.attemptId, proposal: slot.dispatch.proposalId } }] : []);
   if (next.length) remaining.push(next);
   store(host, batches.parse(remaining.slice(-20)));
 }
@@ -102,34 +106,63 @@ export function reportSessions(host: CloudHost, sessions: readonly HostedSession
 
 // Recover a lost ACK or an older full-batch intent. No model text, task text
 // or worker result is needed to determine the final membership.
-export async function reconcileReview(host: CloudHost, parent: HostedSession, worker: HostedSession) {
+export async function reconcileReview(host: CloudHost, parent: HostedSession | undefined, worker: HostedSession) {
   const d = worker.dispatch;
-  if (!d?.review || !d.reportToParent || d.source.kind !== "hosted" || d.source.id !== parent.id ||
-      parent.id !== host.source.id || parent.userId !== host.owner || d.owner !== host.owner ||
-      worker.userId !== host.owner || worker.workspaceId !== host.workspaceId || !parent.threadId) throw new Error("Parent scope changed.");
+  const local = host.source.kind === "local" ? host.reportParent : undefined;
+  const threadId = local?.thread.id ?? parent?.threadId;
+  const actor = local?.thread.userId ?? userIdFromExternalId(host.owner);
+  if (!d?.review || !d.reportToParent || d.source.kind !== host.source.kind || d.source.id !== host.source.id ||
+      (host.source.kind === "local" ? local?.thread.id !== host.source.id :
+        parent?.id !== host.source.id || parent.userId !== host.owner || parent.workspaceId !== host.workspaceId) ||
+      d.owner !== host.owner || worker.archivedAt || worker.userId !== host.owner ||
+      worker.workspaceId !== host.workspaceId || !threadId) throw new Error("Parent scope changed.");
+  const ticket = cloudBatches(host).find(batch => batch.some(row => row.id === worker.id && row.request === d.requestId));
+  if (!ticket || ticket[0]?.settled) return;
+  if (local && ticket.some(row => !row.parent || row.parent.turn !== d.turnId ||
+      row.parent.attempt !== d.attemptId || row.parent.proposal !== d.proposalId))
+    throw new Error("Local report intent changed.");
   const manifest = d.review;
   const requests = new Set(manifest.flatMap(slot => "requestId" in slot ? [slot.requestId] : []));
   let afterSequence: EventSequence | null = null;
   for (;;) {
-    const page = await host.client.replayLifecycleEvents({ turnId: d.turnId, afterSequence, limit: 128 },
+    const page = await (local?.client ?? host.client).replayLifecycleEvents({ turnId: d.turnId, afterSequence, limit: 128 },
       { signal: AbortSignal.timeout(10_000) });
     for (const event of page.events) {
-      if (event.threadId !== parent.threadId || event.turnId !== d.turnId || event.runAttemptId !== d.attemptId)
+      if (event.threadId !== threadId || event.turnId !== d.turnId || event.runAttemptId !== d.attemptId)
         throw new Error("Parent scope changed.");
       const terminal = event.type === "turn.failed" || event.type === "turn.interrupted" || event.type === "turn.completed";
       if (!terminal && !(event.type === "user_input.responded" && event.requestId === d.proposalId)) continue;
-      const value = event.type === "user_input.responded" && event.payload.respondedBy === userIdFromExternalId(host.owner)
+      const value = event.type === "user_input.responded" && event.payload.respondedBy === actor
         ? UserInputResponseSchema.parse(event.payload.response).answers.cloudDispatch?.answers[0] : undefined;
       const rows = value ? startedChats.reviewReceipt(value, manifest.length) : undefined;
-      const next = manifest.flatMap((slot, i) => {
-        const row = rows?.[i];
-        if (!("sessionId" in slot) || row?.status !== "admitted" || row.sessionId !== slot.sessionId ||
-            row.route !== slot.route) return [];
-        return [{ id: slot.sessionId, request: slot.requestId, settled: true as const }];
-      });
+      if (!terminal && (!rows || manifest.some((slot, i) => {
+        const row = rows[i];
+        return !row || row.route !== slot.route || ("sessionId" in slot &&
+          (!("sessionId" in row) || row.sessionId !== slot.sessionId));
+      }))) throw new Error("Parent receipt mismatch.");
+      const next: z.infer<typeof receipt>[] = [];
+      const fresh = local && rows ? await host.client.listSessions({ includeActivity: true }) : [];
+      for (const [i, slot] of manifest.entries()) {
+        if (!rows || !("sessionId" in slot)) continue;
+        if (local) {
+          // Local history deliberately leaves remote launches unconfirmed.
+          // Require a fresh owned dispatch and its original SQL-backed scope.
+          if (!ticket.some(row => row.id === slot.sessionId && row.request === slot.requestId)) continue;
+          const [session] = reportSessions(host, fresh, slot.sessionId, [slot.sessionId]);
+          const child = session?.dispatch;
+          if (!session || !child || child.turnId !== d.turnId || child.attemptId !== d.attemptId ||
+              child.proposalId !== d.proposalId || child.worker !== i + 1 || child.requestId !== slot.requestId ||
+              JSON.stringify(child.review) !== JSON.stringify(manifest)) throw new Error("Worker scope changed.");
+          const scope = await host.client.getTurnScope({ sessionId: session.id, runId: child.runId }, AbortSignal.timeout(10_000));
+          if (!scope || scope.workspaceId !== host.workspaceId || scope.threadId !== session.threadId ||
+              scope.turnId !== turnIdFromRunId(child.runId, child.requestId)) throw new Error("Worker admission unconfirmed.");
+        } else if (rows[i]?.status !== "admitted") continue;
+        next.push({ id: slot.sessionId, request: slot.requestId, settled: true });
+      }
       const matches = (batch: z.infer<typeof receipt>[]) => batch.some(row => requests.has(row.request));
       const saved = cloudBatches(host);
-      if (!saved.some(matches) || saved.some(batch => matches(batch) && batch[0]?.settled)) return;
+      if (!saved.some(batch => JSON.stringify(batch) === JSON.stringify(ticket)) ||
+          saved.some(batch => matches(batch) && batch[0]?.settled)) return;
       const remaining = saved.filter(batch => !matches(batch));
       if (next.length) remaining.push(next);
       store(host, remaining);
