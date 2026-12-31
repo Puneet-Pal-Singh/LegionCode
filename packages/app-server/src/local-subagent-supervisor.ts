@@ -326,10 +326,21 @@ export function createSubagentSupervisor(options: Options) {
       if (update) {
         // Append after the public placeholder in the outbound copy only.
         // The child admission and every replayable tool input remain redacted.
-        worker.channel.privateContext.push({
+        const entries = worker.channel.privateContext;
+        entries.push({
           before: (worker.channel.history?.length ?? 0) + 1,
           content: "Parent follow-up (same permissions and scope): " + update.message,
         });
+        // Match the provider inbox window even when this generation never
+        // receives another inbox message. Keep the latest assignment intact.
+        let remaining = 32768;
+        for (let i = entries.length - 1; i >= 0; i--) {
+          remaining -= entries[i]!.content.length;
+          if (remaining < 0) {
+            entries.splice(0, i + 1);
+            break;
+          }
+        }
       }
       worker.channel.nested = {
         parentDelegationId: DelegationIdSchema.parse(agentId),

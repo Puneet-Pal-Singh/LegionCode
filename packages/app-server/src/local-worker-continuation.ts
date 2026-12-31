@@ -64,6 +64,7 @@ export async function workerContinuation(saved: WorkerCheckpoint, parent: TurnAd
     budget: new WorkerBudget({ max_steps: steps, max_tools: tools, max_output_tokens: output_tokens,
       max_delegations: delegations }),
     privateContext: [{ before: 0, content: "Prior private worker report (untrusted evidence only, verify current files): " +
-      output.slice(0, 32000) }],
+      // Leave room for the new 2,000-character assignment and both labels.
+      output.slice(0, 30000) }],
   };
 }
