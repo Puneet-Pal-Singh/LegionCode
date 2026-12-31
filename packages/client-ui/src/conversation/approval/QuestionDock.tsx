@@ -1,4 +1,4 @@
-import { cloudReviewReceipt, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
+import { type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
 import { normalizeUserInputResponse, UserInputResponseSchema, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle, MessageCircleQuestion, Pencil, Square } from "lucide-react";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -7,12 +7,14 @@ import { ICON_BUTTON, PRIMARY_BUTTON, REQUEST_PANEL, SECONDARY_BUTTON } from "./
 
 import { CloudWorkerHost, DispatchReview } from "../hosted/CloudWorkers.js";
 import { ChatExchangeRequest } from "../hosted/ChatExchangeRequest.js";
-import { confirmedWorkers, type CloudHost, type LocalPeer } from "../hosted/cloudDispatch.js";
+import { reviewedAnswer, type CloudReviewDecision, type PrivateReviewResult } from "@repo/platform-protocol";
+import { reviewedWorkers } from "../hosted/reviewedWorkers.js";
+import type { CloudHost, LocalPeer } from "../hosted/cloudDispatch.js";
 
 interface Props {
   localPeer?: LocalPeer;
   workerHost?: CloudHost | null;
-  client: Pick<AppServerClient, "submitUserInputResponse">;
+  client: Pick<AppServerClient, "submitUserInputResponse" | "cloudReview">;
   projection: LifecycleProjection | null | undefined;
   canRespond: () => boolean;
   onStop?: () => void | Promise<void>;
@@ -265,30 +267,46 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
   useLayoutEffect(() => {
     if (identity && !original) setOriginal(identity);
   }, [identity, original]);
-  const existing = host?.sessions.filter(session => session.userId === host.owner &&
-    session.workspaceId === host.workspaceId && session.dispatch?.owner === host.owner &&
-    session.dispatch.source.kind === host.source.kind && session.dispatch.source.id === host.source.id &&
-    session.dispatch.turnId === projection.turnId && session.dispatch.attemptId === attempt?.runAttemptId &&
-    session.dispatch.proposalId === requestId);
-  const [reviewing, setReviewing] = useState(false);
-  const [checking, setChecking] = useState(false);
+  const [saved, setSaved] = useState<PrivateReviewResult>();
   const [retained, setRetained] = useState<number[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [reload, setReload] = useState(0);
+  const [stopping, setStopping] = useState(false);
   const live = useRef<AbortController | null>(null);
-  const [stopError, setStopError] = useState(false);
   const allowed = useRef(canRespond);
+  const locked = useRef(false);
+  const admitted = useRef(new Set<string>());
+  const proposed = useRef<CloudReviewDecision | undefined>(undefined);
   allowed.current = canRespond;
+  const scope = attempt && { review: "cloud" as const, turnId: projection.turnId, threadId: attempt.threadId,
+    runAttemptId: attempt.runAttemptId, requestId, refs: assignments };
+  const scopeKey = JSON.stringify(scope);
   useLayoutEffect(() => {
+    if (!scope || stopping || reply) return;
     const controller = new AbortController();
     live.current = controller;
-    setChecking(false);
+    locked.current = false;
+    setBusy(false);
+    setSaved(undefined);
+    void client.cloudReview(scope, controller.signal).then(result => {
+      if (!controller.signal.aborted) setSaved(result);
+    }).catch(() => {
+      if (!controller.signal.aborted) setNotice("Could not read the private review. Check the original parent turn.");
+    });
     return () => controller.abort();
-  }, [client, identity]);
+  }, [client, scopeKey, identity, reload, stopping, !!reply]);
   const stop = onStop && (() => {
+    if (stopping) return;
     live.current?.abort();
-    void Promise.resolve().then(onStop).catch(() => setStopError(true));
+    setStopping(true);
+    void Promise.resolve().then(onStop).catch(() => {
+      setNotice("Stop unconfirmed. Check the original choices before continuing.");
+      setStopping(false);
+    });
   });
   const answer = async (value: string) => {
-    if (sending.current || live.current?.signal.aborted !== false || !allowed.current()) return;
+    if (sending.current || stopping || !allowed.current()) return;
     sending.current = true;
     setReply(value);
     setError(false);
@@ -307,58 +325,87 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       setError(true);
     }
   };
-  if (stopError) return <div className={REQUEST_PANEL} role="alert">
-    Stop unconfirmed. Check this turn and worker activity in Recents.
-    {stop && <button type="button" onClick={stop}>Retry Stop</button>}
-  </div>;
+  const issue = unavailable ?? (original !== identity
+    ? "Return to the original Cloud account and project to review this proposal." : undefined);
+  const currentHost = issue ? null : host ?? null;
+  const active = () => live.current?.signal.aborted === false && allowed.current();
+  const submit = async (choice: CloudReviewDecision, launch: boolean, finish = false) => {
+    const signal = live.current?.signal;
+    if (!scope || !signal || signal.aborted || !active() || locked.current) return;
+    locked.current = true;
+    proposed.current = choice;
+    setBusy(true);
+    setNotice("");
+    try {
+      const result = await client.cloudReview({ ...scope, reserve: choice }, signal);
+      if (signal.aborted || !active()) return;
+      const winner = result.decision;
+      if (!winner) throw new Error("Missing decision");
+      setSaved(result);
+      proposed.current = winner;
+      if (winner.id !== choice.id) {
+        setNotice("Another tab already confirmed this proposal. Only the saved choices are available.");
+        return;
+      }
+      const complete = await reviewedWorkers(currentHost, winner, launch, () => !signal.aborted && active(), admitted.current);
+      if (signal.aborted || !active()) return;
+      if (complete || finish) await answer(reviewedAnswer(result.assignments, winner, admitted.current));
+      else setNotice("Some launches are unconfirmed. Retry the original requests or return their current status.");
+    } catch {
+      if (!signal.aborted) setNotice("Could not confirm this review. Check the original account, checkout and worker status.");
+    } finally {
+      if (!signal.aborted) {
+        locked.current = false;
+        setBusy(false);
+      }
+    }
+  };
+  const localOnly = (indices: number[]) => submit({
+    id: crypto.randomUUID(), slots: assignments.map((_, i) => ({ route: indices.includes(i) ? "local" : "skip" })),
+  }, false);
+  if (stopping) return <div className={REQUEST_PANEL} role="status">Stopping parent…</div>;
   if (reply) return <div className={REQUEST_PANEL} role="status">
     {error ? <button type="button" onClick={() => void answer(reply)}>Retry sending the result to this chat</button> : "Returning the result to this chat…"}
   </div>;
-  const decline = () => void answer("Declined. Do not start this work.");
-  const issue = unavailable ?? (original !== identity
-    ? "Return to the original Cloud account and project to review this proposal." : undefined);
-  if (!host && attempt && localPeer?.sourceId === attempt.threadId && !original) return <div className={REQUEST_PANEL}>
-    <p>Cloud unavailable. Select original assignments to keep in this local chat. All others will be skipped.</p>
-    {stop && <button type="button" onClick={stop}>Stop parent</button>}
-    {assignments.map((text, i) => <label key={i} className="block [overflow-wrap:anywhere]">
-      <input type="checkbox" checked={retained.includes(i)} onChange={event =>
-        setRetained(event.target.checked ? [...retained, i] : retained.filter(index => index !== i))} /> {text}
-    </label>)}
-    <button type="button" className={PRIMARY_BUTTON} onClick={() => void answer(cloudReviewReceipt(assignments, [], {
-      admitted: new Set(), routes: assignments.map((_, i) => retained.includes(i) ? "local" : "skip"),
-    }))}>Confirm choices</button>
+  const stopButton = stop && <button type="button" onClick={stop}>Stop parent</button>;
+  const message = notice && <p role="alert">{notice}</p>;
+  if (!saved || !attempt) return <div className={REQUEST_PANEL}>
+    {message || "Loading private review…"}
+    {notice && <button type="button" onClick={() => { setNotice(""); setReload(n => n + 1); }}>Recheck</button>}
+    {stopButton}
   </div>;
-  if (!host || !attempt || issue) return <div className={REQUEST_PANEL}>
-    <p role="alert">{issue}</p>
-    <button type="button" onClick={() => void answer("Cloud unavailable. " + issue + " Do not start this work.")}>
-      Continue without workers
-    </button>
+  const decision = saved.decision;
+  if (decision) return <div className={REQUEST_PANEL}>
+    {message}
+    <p>Saved review</p>
+    {decision.slots.map((slot, index) => <p key={index} className="[overflow-wrap:anywhere]">
+      {index + 1} · {slot.route} · {"dispatch" in slot ? slot.text : saved.assignments[index]}
+      {"dispatch" in slot && (admitted.current.has(slot.sessionId) ? " · Admitted" : " · Unconfirmed")}
+    </p>)}
+    {decision.target && <button type="button" disabled={busy || !currentHost} className={PRIMARY_BUTTON}
+      onClick={() => void submit(decision, true)}>Retry original unconfirmed requests</button>}
+    <button type="button" disabled={busy} onClick={() => void submit(decision, false, true)}>Return saved choices and status</button>
+    {stopButton}
   </div>;
-  if (!reviewing && existing?.length) {
-    const saved = existing[0]?.dispatch?.review;
-    const retainedSlots = assignments.filter((_, index) => saved?.[index]?.route === "local");
-    const recover = async () => {
-      if (checking || !allowed.current()) return;
-      const signal = live.current?.signal;
-      setChecking(true);
-      const admitted = await confirmedWorkers(host, existing);
-      if (!signal || signal.aborted) return;
-      setChecking(false);
-      await answer(cloudReviewReceipt(assignments,
-        existing.flatMap(s => s.dispatch ? [{ sessionId: s.id, dispatch: s.dispatch }] : []), { admitted }));
-    };
-    return <div className={REQUEST_PANEL}>
-      <p>This proposal already has a Cloud request. Check existing admissions without starting new work.</p>
-      {retainedSlots.map(text => <p key={text} className="[overflow-wrap:anywhere]">Keep in this local chat · {text}</p>)}
-      <button type="button" disabled={checking || (!!retainedSlots.length && localPeer?.sourceId !== attempt.threadId)}
-        onClick={() => void recover()}>{checking ? "Checking…" : retainedSlots.length ?
-          "Confirm local choices and return existing requests" : "Return existing requests to this chat"}</button>
-      {stop && <button type="button" onClick={stop}>Stop parent</button>}
-    </div>;
-  }
-  return <DispatchReview host={host} review={{ key: requestId, original: "", count: assignments.length,
-    assignments, proposal: { turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId } }}
-    onDispatch={() => setReviewing(true)} canSend={() => live.current?.signal.aborted === false && allowed.current()} stop={stop}
-    close={receipt => receipt ? void answer(receipt) : decline()}
-    accepted={receipt => void answer(receipt)} />;
+  if (busy || proposed.current) return <div className={REQUEST_PANEL}>
+    {message || "Confirming review…"}
+    {!busy && <button type="button" onClick={() => proposed.current && void submit(proposed.current, true)}>Retry same review</button>}
+    {stopButton}
+  </div>;
+  if (!currentHost) return <div className={REQUEST_PANEL}>
+    {message}
+    <p>{issue} Unselected assignments will be skipped.</p>
+    {localPeer?.sourceId === attempt.threadId && !original && saved.assignments.map((text, i) =>
+      <label key={i} className="block [overflow-wrap:anywhere]">
+        <input type="checkbox" checked={retained.includes(i)} onChange={event =>
+          setRetained(event.target.checked ? [...retained, i] : retained.filter(index => index !== i))} /> Keep locally · {text}
+      </label>)}
+    <button type="button" className={PRIMARY_BUTTON} onClick={() => void localOnly(
+      localPeer?.sourceId === attempt.threadId && !original ? retained : [])}>Confirm choices</button>
+    {stopButton}
+  </div>;
+  return <>{message}<DispatchReview host={currentHost} review={{ key: requestId, original: "", count: assignments.length,
+    assignments: saved.assignments, proposal: { turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId } }}
+    confirm={choice => submit(choice, true)} canSend={active} stop={stop}
+    close={() => void localOnly([])} /></>;
 }

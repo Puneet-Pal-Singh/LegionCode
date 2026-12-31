@@ -1,33 +1,20 @@
+import { deliver, reviewDecision } from "./reviewedWorkers.js";
 import { createContext, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { Cloud, GitBranch, LoaderCircle, Plus, X } from "lucide-react";
 import { ICON_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
 import { HandoffHistory } from "../../harness/handoffHistory.js";
 import { safeChatText } from "./chatExchange.js";
-import { cloudDestination, cloudReviewReceipt, prepareAgentHandoff } from "@legioncode/sdk";
-import type { HostedWorkspaceConfiguration } from "@repo/platform-protocol";
+import { cloudDestination, prepareAgentHandoff } from "@legioncode/sdk";
+import type { CloudReviewDecision, HostedWorkspaceConfiguration } from "@repo/platform-protocol";
 import { cloudRequest } from "./cloudIntent.js";
 import { rememberCloudBatch } from "./cloudSupervision.js";
-import { cloudChildren, launchWorker, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
+import { cloudChildren, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
 import type { SpawnedChat } from "./ChatPopup.js";
 import { ChatTray } from "./CloudWorkerTray.js";
 import { SavedChatDirectory } from "./StartedChatDirectory.js";
 
 export const CloudWorkerHost = createContext<CloudHost | null>(null);
 type Review = { cloudRole?: "explore"; key: string; original: string; count: number; assignments?: string[]; proposal?: Proposal };
-
-async function deliver(host: CloudHost, jobs: CloudJob[], active: () => boolean, launched: Set<string>) {
-  const results = await Promise.allSettled(jobs.map(async job => {
-    try {
-      launched.add(await launchWorker(host, job, active));
-    } finally {
-      if (active()) await host.refresh(job.sessionId).catch(() => undefined);
-    }
-  }));
-  const failed = jobs.filter((_, i) => results[i]?.status === "rejected");
-  const first = results.find(result => result.status === "rejected");
-  return { failed, message: first ? "Worker " + failed.map(job => job.dispatch.worker).join(", ") + " · " +
-    (first.reason instanceof Error ? first.reason.message : "Check the original request before retrying.") : "" };
-}
 
 type Direct = { key: string; original: string; jobs?: CloudJob[]; error?: string };
 
@@ -149,10 +136,10 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
   };
 }
 
-export function DispatchReview({ host, review, close, accepted, canSend, onDispatch, stop }: {
+export function DispatchReview({ host, review, close, accepted, canSend, confirm, stop }: {
   stop?: () => void;
-  onDispatch?: () => void;
-  host: CloudHost; review: Review; close: (receipt?: string) => void; accepted: (receipt: string) => void; canSend?: () => boolean;
+  confirm?: (decision: CloudReviewDecision) => Promise<void>;
+  host: CloudHost; review: Review; close: () => void; accepted?: () => void; canSend?: () => boolean;
 }) {
   const [open, setOpen] = useState(!review.proposal);
   const [followUp, setFollowUp] = useState(!review.proposal);
@@ -177,8 +164,6 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
   const selected = tasks.filter((_, index) => !review.proposal || remote(index));
   const local = review.proposal && host.source.kind === "local" && host.localPeer?.sourceId === host.source.id;
   const missing = review.proposal && tasks.some((_, i) => remote(i) && !destinations[i]);
-  const canReport = !review.proposal || (routes.every((_, i) => i < 2 || !remote(i)) &&
-    (host.source.kind === "hosted" || !!host.reportLocal));
   const ready = selected.length ? !!project && !missing && selected.every(t => t.trim()) : !!review.proposal;
   const current = useRef(canSend);
   current.current = canSend;
@@ -188,11 +173,6 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const [pending, setPending] = useState<CloudJob[]>();
-  // Retain the original slots across retries of only the unconfirmed jobs.
-  const batch = useRef<CloudJob[]>([]);
-  const launched = useRef(new Set<string>());
-  const receipt = () => cloudReviewReceipt(review.assignments ?? tasks, batch.current,
-    { tasks, admitted: launched.current, routes });
   const locked = useRef(false);
   const mounted = useRef(false);
   const { client, workspaceId } = host;
@@ -223,9 +203,8 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
   const send = async () => {
     if (locked.current || stopped.current || current.current?.() === false ||
         (!pending && (!ready || (!local && routes.includes("local"))))) return;
-    if (!pending && !selected.length) return accepted(receipt());
     const signal = lifetime.current?.signal;
-    if (!project || !signal || signal.aborted) return;
+    if ((!project && selected.length) || !signal || signal.aborted) return;
     locked.current = true;
     setSending(true);
     setError("");
@@ -233,16 +212,19 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
       if (!pending && selected.some(task => safeChatText(task, task.length) !== task))
         throw new Error("Remove credentials from the selected Cloud assignments.");
       const proposal = review.proposal && { ...review.proposal, routes, destinations };
-      const jobs = pending ?? planWorkers({ ...host, cloudRole: review.cloudRole }, project, tasks, proposal);
-      if (!pending) batch.current = jobs;
-      onDispatch?.();
-      if (!pending && followUp && canReport) rememberCloudBatch(host, jobs);
+      const jobs = pending ?? (project && selected.length
+        ? planWorkers({ ...host, cloudRole: review.cloudRole }, project, tasks, proposal) : []);
+      if (proposal) {
+        if (!confirm) throw new Error("Review unavailable.");
+        return await confirm(reviewDecision(host, tasks, routes, jobs, followUp));
+      }
+      if (!pending && followUp) rememberCloudBatch(host, jobs);
       setPending(jobs);
-      const { failed, message } = await deliver(host, jobs, () => !signal.aborted && !stopped.current && current.current?.() !== false, launched.current);
-      if (signal.aborted || stopped.current || current.current?.() === false) return;
-      if (!failed.length) return accepted(receipt());
+      const { failed, message } = await deliver(host, jobs, () => !signal.aborted, new Set());
+      if (signal.aborted) return;
+      if (!failed.length) return accepted?.();
       setPending(failed);
-      setError(review.proposal ? "Delivery unconfirmed for assignment " + failed.map(job => job.dispatch.worker).join(", ") + ". Check Recents or retry the same request." : message);
+      setError(message);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not prepare this request.");
     } finally {
@@ -253,7 +235,7 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
   const dismiss = () => {
     if (locked.current) return;
     if (review.proposal && !pending) return setOpen(false);
-    close(pending && review.proposal ? receipt() : undefined);
+    close();
   };
   if (!open) return <div className="mb-2 flex flex-wrap items-center gap-2 px-2 text-sm text-zinc-200">
     <Cloud size={16} aria-hidden="true" />
@@ -287,9 +269,8 @@ export function DispatchReview({ host, review, close, accepted, canSend, onDispa
         {selected.length > 0 && review.proposal && <p className="text-xs text-zinc-400">
           {selected.length} Cloud {selected.length === 1 ? "request" : "requests"}. Capacity limits may prevent some
           workers from starting. Retry only unconfirmed requests here. Stopping the parent leaves admitted workers independent.
-          {!canReport && " Open worker chats for results. Automatic reporting is unavailable for this selection."}
         </p>}
-        {selected.length > 0 && review.proposal && canReport && <label className="flex items-center gap-2 text-zinc-300">
+        {selected.length > 0 && review.proposal && <label className="flex items-center gap-2 text-zinc-300">
           <input type="checkbox" disabled={!!pending || sending} checked={followUp}
             onChange={event => setFollowUp(event.target.checked)} />
           Send results back to this chat when the work finishes

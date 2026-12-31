@@ -76,21 +76,6 @@ export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job
   return scope;
 }
 
-// Recovery is read-only. A reserved session can exist without a persisted prompt.
-export async function confirmedWorkers(host: CloudHost, sessions: readonly HostedSession[]) {
-  const ids = new Set<string>();
-  await Promise.allSettled(sessions.map(async session => {
-    const dispatch = session.dispatch;
-    if (!dispatch || session.userId !== host.owner || dispatch.owner !== host.owner ||
-        session.workspaceId !== host.workspaceId || dispatch.source.kind !== host.source.kind ||
-        dispatch.source.id !== host.source.id) return;
-    const scope = await host.client.getTurnScope({ sessionId: session.id, runId: dispatch.runId });
-    if (scope && scope.workspaceId === host.workspaceId && (!session.threadId || scope.threadId === session.threadId) &&
-        scope.turnId === turnIdFromRunId(dispatch.runId, dispatch.requestId)) ids.add(session.id);
-  }));
-  return ids;
-}
-
 export async function launchWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob, active: () => boolean) {
   return (await admitWorker(host, job, active)).sessionId;
 }
