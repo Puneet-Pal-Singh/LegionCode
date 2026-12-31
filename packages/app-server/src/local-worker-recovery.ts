@@ -9,6 +9,8 @@ const suffix = ".checkout-v1";
 const recordName = /^(worker-[A-Za-z0-9]{6})\.checkout-v1(?:\.[a-f0-9]{48})?$/u;
 const maxBytes = 12 * 1024 * 1024;
 const maxEntries = 150_000; // 50k captured entries plus private Git objects and metadata
+const scratchEntryLimit = 8192;
+const scratchByteLimit = 64n * 1024n * 1024n;
 const invalid = () => new Error("Worker checkout recovery evidence unavailable");
 
 function identity(stat: BigIntStats) {
@@ -58,6 +60,7 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
     }
     await append(process.pid + " " + binding(root, parent, identity(checkout), original, process.pid) + "\n");
     await file.sync();
+    let scratchFull = false;
     let metadata = new Set<string>();
     async function inventory() {
       await checkRoot();
@@ -71,6 +74,8 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
     return {
       record: (name: string, stat: BigIntStats) => append(receipt(name, stat) + "\n"),
       async beforeCommand() {
+        // Leave space for a full scratch snapshot and its settlement markers.
+        if (scratchFull || size + scratchEntryLimit * 73 + 256 > maxBytes) throw invalid();
         // A detached child may survive the writer. Never infer its death
         // from the writer PID or the age of the directory.
         if (metadata.size) {
@@ -101,7 +106,12 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         const changes: string[] = [];
         const prefix = basename(scratch);
         let empty: BigIntStats | undefined;
-        await visit(scratch, ".", parent.dev, { remaining: 8192 }, (name, stat) => {
+        const budget = { remaining: scratchEntryLimit };
+        let bytes = 0n;
+        await visit(scratch, ".", parent.dev, budget, (name, stat) => {
+          // Count both sparse logical length and physical allocation.
+          const allocated = stat.blocks * 512n;
+          bytes += stat.size > allocated ? stat.size : allocated;
           if (name === ".") empty = stat;
           else {
             empty = undefined;
@@ -114,6 +124,9 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         await file.sync();
         await append("idle\n");
         await file.sync();
+        // Keep closure and receipts durable even when this command filled
+        // the allowance. No subsequent command may allocate more scratch.
+        scratchFull = !budget.remaining || bytes >= scratchByteLimit;
         metadata = next;
         return empty;
       },
