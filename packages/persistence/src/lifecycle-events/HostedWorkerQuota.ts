@@ -25,8 +25,7 @@ export function claimedBalance(value: unknown, generation: number) {
   return previous;
 }
 
-export function completedBalance(value: unknown, generation: number, remaining: WorkerBudgetBalance) {
-  const before = claimedBalance(value, generation);
+export function completedBalance(before: WorkerBudgetBalance, generation: number, remaining: WorkerBudgetBalance) {
   const parsed = WorkerBudgetBalanceSchema.safeParse(remaining);
   if (!parsed.success) throw new Error("Invalid completed worker balance");
   const after = parsed.data;
