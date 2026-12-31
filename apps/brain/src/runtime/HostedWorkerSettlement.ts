@@ -1,4 +1,4 @@
-import type { LifecycleEvent, ObservedDelegation } from "@repo/platform-protocol";
+import { MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, type LifecycleEvent, type ObservedDelegation } from "@repo/platform-protocol";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 import type { RuntimeLifecycleSettlementIdentity } from "./RuntimeLifecycleSettlement";
 
@@ -12,6 +12,7 @@ export type ReadWorkerResults = () => Promise<readonly {
 function openWorkers(history: readonly LifecycleEvent[]) {
   const workers = new Map<string, ObservedDelegation>();
   const generations = new Set<string>();
+  const counts = new Map<string, number>();
   for (const event of history) {
     if (event.producer.kind !== "runtime_kernel") throw new Error("Unexpected Native producer");
     if (event.type !== "delegation.observed") continue;
@@ -20,12 +21,28 @@ function openWorkers(history: readonly LifecycleEvent[]) {
     if (child.provider !== "native" || (prior && (prior.providerChildId !== child.providerChildId ||
         prior.parentDelegationId !== child.parentDelegationId)))
       throw new Error("Worker ownership changed during replay");
+    if (!prior) {
+      const parent = child.parentDelegationId && workers.get(child.parentDelegationId);
+      if (child.parentDelegationId && (!parent || parent.parentDelegationId || !unfinished(parent) || !parent.cloudTask))
+        throw new Error("Invalid worker ancestry during replay");
+      const owner = child.parentDelegationId ?? "root";
+      const count = (counts.get(owner) ?? 0) + 1;
+      if (count > (parent ? MAX_NESTED_WORKERS : MAX_DIRECT_WORKERS))
+        throw new Error("Worker quota exceeded during replay");
+      counts.set(owner, count);
+    }
     const key = JSON.stringify([child.delegationId, child.childTurnId]);
     if (prior && child.childTurnId !== prior.childTurnId) {
       if (generations.has(key)) continue;
-      if (!child.childTurnStarted || unfinished(prior)) throw new Error("Ambiguous worker generation");
+      const previous = Number(prior.childTurnId?.slice(child.delegationId.length + 1));
+      if (!child.childTurnStarted || prior.status !== "completed" || child.parentDelegationId ||
+          !Number.isSafeInteger(previous) || child.childTurnId !== child.delegationId + "_" + (previous + 1))
+        throw new Error("Ambiguous worker generation");
     } else if (prior && (!unfinished(prior) || child.childTurnStarted)) continue;
 
+    if (child.cloudTask && (!child.childTurnId?.startsWith(child.delegationId + "_") ||
+        !/^(?:[1-9]|[12][0-9]|3[0-2])$/u.test(child.childTurnId.slice(child.delegationId.length + 1))))
+      throw new Error("Invalid hosted worker generation");
     generations.add(key);
     // Keep the opening identity. A terminal observation must never repeat
     // preview text, message receipts, actions or inspection evidence.
@@ -66,7 +83,8 @@ export async function buildHostedWorkerSettlement(
     const completed = results.some(result => result.workerId === delegationId &&
       result.childTurnId === (childTurnId ?? delegationId));
     await draft.recordObservedDelegation({
-      delegationId, parentDelegationId, provider, providerChildId, childTurnId, title, reportedModel, cloudTask,
+      delegationId, parentDelegationId, provider, providerChildId, childTurnId, title, reportedModel,
+      ...(cloudTask ? { cloudTask: "Private worker assignment" } : {}),
       status: completed ? "completed" : stopReason ? "interrupted" : "failed",
     });
   }
