@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
-  readdirSync, readFileSync, realpathSync, writeFileSync,
+  opendirSync, readSync, realpathSync, writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
@@ -11,7 +11,13 @@ import {
 } from "@repo/platform-protocol";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 
-const epoch = z.number().int().positive().max(32);
+// Per thread, context boundary and authority. Reserve room for every
+// lifetime generation, including incomplete claims, without evicting fences.
+const MAX_SESSIONS = 64;
+const MAX_GENERATIONS = 32;
+const MAX_ENTRIES = MAX_SESSIONS * MAX_GENERATIONS * 3;
+const MAX_RECORD_BYTES = 8192;
+const epoch = z.number().int().positive().max(MAX_GENERATIONS);
 const lease = z.object({
   id: DelegationIdSchema, generation: epoch, token: z.string().uuid(),
   root: TurnIdSchema, attempt: RunAttemptIdSchema,
@@ -81,10 +87,12 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   }
   function insert(name: string, value: unknown) {
     check();
+    const bytes = Buffer.from(JSON.stringify(value));
+    if (bytes.length > MAX_RECORD_BYTES) throw new Error("Worker session record exceeds limit");
     const fd = openSync(join(path, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
       constants.O_NOFOLLOW, 0o600);
     try {
-      writeFileSync(fd, JSON.stringify(value));
+      writeFileSync(fd, bytes);
       fsyncSync(fd);
     } finally { closeSync(fd); }
     const folder = openSync(path, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -96,14 +104,42 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.uid !== process.geteuid!() || stat.nlink !== 1 ||
-          (stat.mode & 0o077) || stat.size > 8192) throw new Error("Invalid worker session record");
-      return schema.parse(JSON.parse(readFileSync(fd, "utf8")));
+          (stat.mode & 0o077) || !stat.size || stat.size > MAX_RECORD_BYTES)
+        throw new Error("Invalid worker session record");
+      const bytes = Buffer.alloc(stat.size + 1);
+      if (readSync(fd, bytes, 0, bytes.length, 0) !== stat.size)
+        throw new Error("Worker session record changed");
+      return schema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, stat.size))));
     } finally { closeSync(fd); }
+  }
+
+  function inventory() {
+    check();
+    const latest = new Map<string, number>();
+    const ready = new Set<string>();
+    const folder = opendirSync(path);
+    try {
+      let count = 0;
+      for (let item = folder.readSync(); item; item = folder.readSync()) {
+        if (++count > MAX_ENTRIES) throw new Error("Worker session directory limit exceeded");
+        const match = /^([a-f0-9]{64})\.([1-9]\d?)\.(lease|seal|ready)$/u.exec(item.name);
+        if (!match || Number(match[2]) > MAX_GENERATIONS) throw new Error("Unexpected worker session entry");
+        const hash = match[1]!;
+        if (match[3] === "ready") ready.add(item.name);
+        if (match[3] === "lease") latest.set(hash, Math.max(latest.get(hash) ?? 0, Number(match[2])));
+        if (latest.size > MAX_SESSIONS) throw new Error("Worker session count exceeded");
+      }
+      return { latest, ready, count };
+    } finally { folder.closeSync(); }
   }
 
   const key = (owner: WorkerLease) => digest(owner.id) + "." + owner.generation;
   function claim(id: WorkerLease["id"], prior?: WorkerCheckpoint) {
-    if (prior && (prior.id !== id || prior.root === turn.id ||
+    const { latest, ready, count } = inventory();
+    if (count + 3 > MAX_ENTRIES || (!prior && latest.size >= MAX_SESSIONS))
+      throw new Error("Worker session storage full");
+    if (prior && (prior.id !== id || prior.root === turn.id || latest.get(digest(id)) !== prior.generation ||
+        !ready.has(key(prior) + ".ready") ||
         read(key(prior) + ".seal", checkpoint).token !== prior.token))
       throw new Error("Invalid worker predecessor");
     const owner = lease.parse({ id, generation: (prior?.generation ?? 0) + 1, token: randomUUID(),
@@ -114,17 +150,13 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
 
   function list() {
     if (!existsSync(path)) return [];
-    check();
-    const files = new Set(readdirSync(path));
-    const latest = new Map<string, number>();
-    for (const file of files) {
-      const match = /^([a-f0-9]{64})\.(\d+)\.lease$/u.exec(file);
-      if (match) latest.set(match[1]!, Math.max(latest.get(match[1]!) ?? 0, Number(match[2])));
-    }
+    // Never authorize from a partial directory scan. A later unseen
+    // lease could have consumed an otherwise valid checkpoint.
+    const { latest, ready } = inventory();
     const saved: WorkerCheckpoint[] = [];
     for (const [hash, generation] of latest) {
       const prefix = hash + "." + generation;
-      if (!files.has(prefix + ".ready")) continue;
+      if (!ready.has(prefix + ".ready")) continue;
       directory(join(path, prefix + ".ready"));
       const owner = read(prefix + ".lease", lease);
       const record = read(prefix + ".seal", checkpoint);
@@ -135,7 +167,15 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     return saved;
   }
   return {
-    list, claim,
+    list() {
+      try { return list(); }
+      catch {
+        // Damage or overflow disables restoration, not unrelated parent turns.
+        console.error("Local worker session inventory unavailable. Continuations disabled.");
+        return [];
+      }
+    },
+    claim,
     seal(record: WorkerCheckpoint) {
       const saved = checkpoint.parse(record);
       const owner = read(key(saved) + ".lease", lease);
