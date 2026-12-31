@@ -1,3 +1,4 @@
+import { cloudLinkedChat, type ConversationScope, type LinkedChat, type LinkedChatState } from "@legioncode/sdk";
 import { useCloudSessions } from "../workflow/cloudRoster.js";
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { HostedSession } from "@repo/platform-protocol";
@@ -7,6 +8,7 @@ import { savedWorkerPhase, type WorkerResult } from "./useCloudWorkerEvidence.js
 import { chatAnswerPreview } from "./chatExchange.js";
 
 export type WorkerView = Pick<SpawnedChat, "phase" | "stop"> & {
+  state: LinkedChatState; scope?: ConversationScope;
   binding: string; client: CloudHost["client"]; result?: WorkerResult; retry?: () => void;
 };
 
@@ -14,10 +16,11 @@ export function workerBinding(session: HostedSession) {
   return JSON.stringify([session.userId, session.workspaceId, session.id, session.threadId,
     session.dispatch?.source.kind, session.dispatch?.source.id, session.dispatch?.turnId, session.dispatch?.attemptId,
     session.dispatch?.proposalId, session.dispatch?.worker, session.dispatch?.requestId, session.dispatch?.runId,
-    session.activeRunId, session.latestRunId, session.lastTerminalTurnId]);
+    session.activeRunId, session.latestRunId, session.lastTerminalTurnId, session.status,
+    session.waitingForInputTurnId, session.lastTerminalTurn?.outcome, session.activityContext?.harness]);
 }
 
-type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open" | "stop"> & { location: "Local" | "Cloud"; retry?: () => void; preview?: string; binding?: string; client?: CloudHost["client"] };
+type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open" | "stop"> & { linked: LinkedChat; location: "Local" | "Cloud"; retry?: () => void; preview?: string; binding?: string; client?: CloudHost["client"] };
 type Register = (entries: Entry[]) => () => void;
 const RegisterChats = createContext<Register | null>(null);
 const empty: readonly Entry[] = [];
@@ -48,15 +51,20 @@ export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost 
   }, [register]);
   useLayoutEffect(() => {
     if (!register) return;
-    const rows: Entry[] = local.map(({ id, title, phase, open, stop }) => ({ id, title, phase, open, stop, location: "Local" }));
+    const rows: Entry[] = local.flatMap(({ id, title, phase, open, stop, linked }) =>
+      linked?.binding.location === "Local" && linked.binding.id === id
+        ? [{ id, title, phase, open, stop, linked, location: "Local" as const }] : []);
     if (host) for (const session of sessions ?? cloudChildren(host)) {
       const allowed = eligible.get(session.id);
       if (!allowed || workerBinding(allowed) !== workerBinding(session)) continue;
       const view = views?.get(session.id);
+      if (view && (view.client !== host.client || view.binding !== workerBinding(session))) continue;
+      const linked = cloudLinkedChat(session, view?.scope && { scope: view.scope, state: view.state });
+      if (!linked) continue;
       const result = view?.result;
-      const answer = session.status === "completed" && result?.outcome === "Completed" &&
+      const answer = session.status === "completed" && linked.state === "completed" && result &&
         result.turn === session.lastTerminalTurnId ? result.answer : undefined;
-      rows.push({ id: session.id, location: "Cloud", title: workerTitle(session),
+      rows.push({ linked, id: session.id, location: "Cloud", title: workerTitle(session),
         preview: chatAnswerPreview(answer),
         binding: workerBinding(session), client: host.client, stop: view?.stop, retry: view?.retry,
         phase: view?.phase ?? savedWorkerPhase(session), open: () => host.open(session.id) });
@@ -67,6 +75,7 @@ export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost 
     if (previous && rows.length === previous.rows.length && rows.every((row, index) => {
       const old = previous.rows[index];
       return old && row.location === old.location && row.id === old.id && row.title === old.title &&
+        JSON.stringify(row.linked) === JSON.stringify(old.linked) &&
         row.phase === old.phase && row.preview === old.preview && row.binding === old.binding &&
         row.client === old.client && row.retry === old.retry && row.stop?.runId === old.stop?.runId &&
         (row.location === "Local" || row.stop === old.stop);

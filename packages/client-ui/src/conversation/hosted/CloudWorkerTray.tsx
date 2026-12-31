@@ -1,3 +1,4 @@
+import { savedCloudState } from "@legioncode/sdk";
 import { useCloudSessions } from "../workflow/cloudRoster.js";
 import { useCallback, useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatPopup, ChatRow, type SpawnedChat } from "./ChatPopup.js";
@@ -5,7 +6,7 @@ import { isCloudExploreRun, type HostedSession } from "@repo/platform-protocol";
 import { workerTitle, type CloudHost } from "./cloudDispatch.js";
 import { CloudReports } from "./CloudReports.js";
 import { useRegisterChats, workerBinding, type WorkerView } from "./StartedChatDirectory.js";
-import { savedWorkerPhase, useCloudWorkerEvidence, type WorkerResult } from "./useCloudWorkerEvidence.js";
+import { useCloudWorkerEvidence, type WorkerResult } from "./useCloudWorkerEvidence.js";
 
 export function ChatTray({ host, sessions: candidates, local }: {
   host?: CloudHost; sessions: readonly HostedSession[]; local: readonly SpawnedChat[];
@@ -40,7 +41,8 @@ export function ChatTray({ host, sessions: candidates, local }: {
   useRegisterChats(local, host, sessions, current.rows);
   return <>
     {host && sessions.length > 0 && <CloudReports host={host} sessions={sessions} results={current.results} />}
-    <ChatPopup phases={[...local.map(chat => chat.phase), ...sessions.map(chat => current.rows.get(chat.id)?.phase ?? savedWorkerPhase(chat))]}>
+    <ChatPopup states={[...local.map(chat => chat.linked?.state ?? "unknown"),
+      ...sessions.map(chat => current.rows.get(chat.id)?.state ?? savedCloudState(chat))]}>
       {local.map(chat => <ChatRow key={chat.id} chat={chat} />)}
       {host && sessions.map(session => <WorkerCard key={session.id} host={host} session={session} report={report} />)}
     </ChatPopup>
@@ -51,9 +53,9 @@ function WorkerCard({ host, session, report }: {
   host: CloudHost; session: HostedSession; report: (id: string, view: WorkerView) => () => void;
 }) {
   const evidence = useCloudWorkerEvidence(host.client, session);
-  const phase = evidence.phase;
+  const { phase, state, scope } = evidence;
   // A failed tool call does not end the run or remove its Stop action.
-  const display = phase === "Completed" && evidence.result && evidence.issue ? "Needs review" : phase;
+  const display = state === "completed" && evidence.result && evidence.issue ? "Needs review" : phase;
   const { id, activeRunId } = session;
   const { stop, result, retry } = evidence;
   const binding = workerBinding(session);
@@ -74,8 +76,8 @@ function WorkerCard({ host, session, report }: {
     return { runId: activeRunId, interrupt: () =>
       pending ??= interrupt(stop).finally(() => { pending = undefined; }) };
   }, [id, activeRunId, session.dispatch?.runId, stop]);
-  useLayoutEffect(() => report(id, { binding, client: host.client, phase: display, result, retry, stop: action }),
-    [report, id, binding, host.client, display, result, retry, action]);
+  useLayoutEffect(() => report(id, { binding, client: host.client, state, scope, phase: display, result, retry, stop: action }),
+    [report, id, binding, host.client, state, scope, display, result, retry, action]);
   const refreshed = useRef<string | undefined>(undefined);
   const terminal = evidence.result?.turn;
   useEffect(() => {
@@ -86,7 +88,7 @@ function WorkerCard({ host, session, report }: {
   const run = session.activeRunId ?? session.latestRunId ?? session.dispatch?.runId;
   const explore = run && run === session.dispatch?.runId && isCloudExploreRun(run);
   return <ChatRow cloud chat={{
-    id: session.id, title: workerTitle(session), role: explore ? "explore" : undefined, phase: display, harness: session.activityContext?.harness,
+    id: session.id, title: workerTitle(session), state, role: explore ? "explore" : undefined, phase: display, harness: session.activityContext?.harness,
     createdAt: session.createdAt, open: () => host.open(session.id),
     stop: action,
   }} />;
