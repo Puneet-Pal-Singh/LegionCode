@@ -244,7 +244,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
           await storage.replace(path, Buffer.from(next.content), active, async () => {
             // Recheck the live grant immediately before private publication.
             // A parent integration still needs a fresh comparison and approval.
-            if (!await matchesParent(path, active, permits)) unavailable();
+            if (!await matchesParent(path, active, permits)) throw new WorkerActionRefused("conflict");
           });
         });
       },
