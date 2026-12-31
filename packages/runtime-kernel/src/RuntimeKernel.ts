@@ -627,6 +627,10 @@ export class RuntimeKernel {
     }
   }
 
+  readWorkerApproval(scope: import("@repo/platform-protocol").WorkerApprovalScope) {
+    return this.approvalCoordinators.get(scope.turnId)?.readWorkerApproval(scope);
+  }
+
   async resolveApproval(
     turnId: Turn["id"],
     approvalId: Parameters<ApprovalCoordinator["resolve"]>[0],

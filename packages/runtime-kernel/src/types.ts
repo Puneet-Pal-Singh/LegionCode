@@ -113,6 +113,8 @@ export type WorkerToolRuntimeEvent =
     };
 
 export interface ApprovalResolution {
+  /** Returned by a live worker review. Never included in a lifecycle receipt. */
+  readonly workerReviewId?: string;
   readonly decision: ApprovalDecision;
   readonly decidedBy: UserId | null;
   readonly reason: string | null;
