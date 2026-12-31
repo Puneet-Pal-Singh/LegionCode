@@ -22,7 +22,7 @@ export const hostedWorkersMigration: SqlMigration = {
       state TEXT NOT NULL CHECK (state IN ('running','ready','checkout_required','non_resumable','stopped','closed')),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`,
-    `CREATE UNIQUE INDEX hosted_workers_open_name ON hosted_workers(session_id, name_key)
+    `CREATE UNIQUE INDEX hosted_workers_open_name ON hosted_workers(session_id, authority, name_key)
       WHERE state IN ('running','ready','checkout_required')`,
     `CREATE INDEX hosted_workers_owner ON hosted_workers(turn_id, attempt_id)`,
     `CREATE INDEX hosted_workers_recent ON hosted_workers(session_id, updated_at DESC)`,

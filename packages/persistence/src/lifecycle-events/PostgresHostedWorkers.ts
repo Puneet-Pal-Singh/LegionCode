@@ -27,7 +27,12 @@ function header(row: SqlRow) {
   if (identity.provider !== "native" || identity.parentDelegationId || identity.delegationId !== row.worker_id ||
       identity.status !== "working" || identity.childTurnId || identity.title !== identity.reportedAgentNickname)
     throw new Error("Invalid hosted worker identity");
-  return { identity, generation: generation.parse(row.generation), remaining: quota.parse(row.remaining) };
+  // Reconstruct the opening identity from an allowlist. A persisted progress
+  // payload or reply must never become part of a new public observation.
+  const { delegationId, providerChildId, title, reportedModel, reportedAgentRole } = identity;
+  const direct = ObservedDelegationSchema.parse({ delegationId, providerChildId, title, reportedModel,
+    reportedAgentRole, reportedAgentNickname: title, provider: "native", status: "working" });
+  return { identity: direct, generation: generation.parse(row.generation), remaining: quota.parse(row.remaining) };
 }
 
 // The turn lock serializes against terminal replay and the session lock serializes
@@ -43,7 +48,12 @@ export class PostgresHostedWorkers {
         o.turnId, o.runAttemptId, o.claimId];
       const parent = await tx.query(`SELECT 1 FROM canonical_turn_admissions a
         JOIN sessions s ON s.id=a.session_id AND s.active_run_id=a.run_id AND s.current_turn_id=a.turn_id
-        WHERE s.id=$1 AND s.user_id=$2 AND s.workspace_id::text=$3 AND s.thread_id=$4
+        JOIN tasks t ON t.id=s.task_id AND t.user_id=s.user_id
+        JOIN runs r ON r.id=a.run_id AND r.session_id=s.id AND r.user_id=s.user_id
+        WHERE s.archived_at IS NULL AND t.archived_at IS NULL
+          AND (r.workspace_id IS NULL OR r.workspace_id=s.workspace_id)
+          AND (t.workspace_id IS NULL OR t.workspace_id=s.workspace_id)
+          AND s.id=$1 AND s.user_id=$2 AND s.workspace_id::text=$3 AND s.thread_id=$4
           AND a.workspace_id=$3 AND a.thread_id=$4 AND a.turn_id=$5 AND a.run_attempt_id=$6
           AND a.execution_claim_id=$7 AND a.run_id=$8 AND a.admission_state='admitted'
           AND a.execution_state='running' AND a.native_provider_binding_json IS NOT NULL FOR UPDATE OF s,a`,
@@ -56,7 +66,8 @@ export class PostgresHostedWorkers {
   list() {
     return this.run(async (tx, scope) => {
       const { rows } = await tx.query(`SELECT worker_id, identity_json, generation, remaining, state
-        FROM hosted_workers WHERE ${authorized} AND state IN ('ready','non_resumable','stopped') AND attempt_id<>$6
+        FROM hosted_workers WHERE ${authorized} AND state IN ('ready','non_resumable','stopped')
+          AND attempt_id<>$6 AND ${settled}
         ORDER BY (state='ready') DESC, updated_at DESC, worker_id LIMIT $7`, [...scope.slice(0, 5), this.owner.runAttemptId, MAX_DIRECT_WORKERS]);
       return rows.map(row => ({ ...header(row), resumable: row.state === "ready" }));
     });
@@ -73,8 +84,9 @@ export class PostgresHostedWorkers {
       reportedAgentRole, reportedAgentNickname: title, provider: "native", status: "working" });
     return this.run(async (tx, scope) => {
       const { rows } = await tx.query(`SELECT 1 FROM hosted_workers WHERE session_id=$1
-        AND (attempt_id=$2 OR state IN ('running','ready','checkout_required')) LIMIT $3`,
-        [this.owner.sessionId, this.owner.runAttemptId, MAX_DIRECT_WORKERS]);
+        AND (attempt_id=$2 OR state='running' OR (state IN ('ready','checkout_required') AND authority=$3))
+        LIMIT $4`,
+        [this.owner.sessionId, this.owner.runAttemptId, this.owner.authority, MAX_DIRECT_WORKERS]);
       if (rows.length >= MAX_DIRECT_WORKERS) return false;
       const result = await tx.query(`INSERT INTO hosted_workers
         (session_id,user_id,workspace_id,thread_id,authority,turn_id,attempt_id,claim_id,worker_id,
@@ -91,7 +103,7 @@ export class PostgresHostedWorkers {
       const { rows } = await tx.query(`UPDATE hosted_workers SET turn_id=$6, attempt_id=$7, claim_id=$8,
         generation=generation+1, state='running', updated_at=now()
         WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
-        AND (state='ready' OR (state='checkout_required' AND ${leased}))
+        AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))
         RETURNING worker_id, identity_json, generation, remaining, checkpoint`,
         [...scope, DelegationIdSchema.parse(id), generation.parse(previous)]);
       const row = rows[0];
@@ -138,7 +150,7 @@ export class PostgresHostedWorkers {
     return this.run(async (tx, scope) => {
       const result = await tx.query(`UPDATE hosted_workers SET state=$11, checkpoint='[]', updated_at=now()
         WHERE ${authorized} AND worker_id=$9 AND generation=$10
-        AND (${leased} OR (state='ready' AND $11 IN ('closed','stopped')))`,
+        AND (${leased} OR (state='ready' AND ${settled} AND $11 IN ('closed','stopped')))`,
         [...scope, id, current, state]);
       if (!result.rowCount) throw new Error("Hosted worker retirement fenced");
     });
@@ -147,3 +159,9 @@ export class PostgresHostedWorkers {
 
 const authorized = "session_id=$1 AND user_id=$2 AND workspace_id=$3 AND thread_id=$4 AND authority=$5";
 const leased = "turn_id=$6 AND attempt_id=$7 AND claim_id=$8";
+
+const settled = `EXISTS (SELECT 1 FROM canonical_turn_admissions prior
+  WHERE prior.turn_id=hosted_workers.turn_id AND prior.run_attempt_id=hosted_workers.attempt_id
+    AND prior.execution_claim_id=hosted_workers.claim_id AND prior.session_id=hosted_workers.session_id
+    AND prior.thread_id=hosted_workers.thread_id AND prior.workspace_id=hosted_workers.workspace_id
+    AND prior.execution_state='settled')`;
