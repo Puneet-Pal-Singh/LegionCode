@@ -1,5 +1,6 @@
 import type { BigIntStats } from "node:fs";
 import { lstat, opendir, realpath } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 
 type Usage = { bytes: bigint; entries: number };
@@ -36,21 +37,27 @@ export class WorkerCapacity {
     reserve: (requests: readonly boolean[]) => this.reserve(requests),
   });
 
-  private readonly prior = new Map<string, Usage>();
+  private prior = new Map<string, Usage>();
   private used: Usage = { bytes: 0n, entries: 0 };
   private current?: () => boolean;
   private ready?: Promise<void>;
+  private shutdown?: AbortSignal;
 
   constructor(private readonly profile: string, private readonly anchor: LocalFilesystemWorkspaceIdentity,
       private readonly probe: RetirementProbe) {}
 
-  initialize() {
+  initialize(shutdown?: AbortSignal) {
+    // Only the recovery owner supplies the profile lifetime. Later admission
+    // attempts share it, including retries after a transient inventory failure.
+    if (shutdown) this.shutdown = shutdown;
     return this.ready ??= this.load().catch(() => {
-      console.error("Private worker storage admission unavailable.");
+      this.ready = undefined;
+      if (!this.shutdown?.aborted) console.error("Private worker storage admission unavailable.");
     });
   }
 
   private async load() {
+    this.shutdown?.throwIfAborted();
     const stat = await lstat(this.profile, { bigint: true });
     if (!stat.isDirectory() || stat.uid !== BigInt(process.geteuid!()) || (stat.mode & 0o077n) ||
         await realpath(this.profile) !== this.profile || stat.dev.toString(16) !== this.anchor.device ||
@@ -59,21 +66,38 @@ export class WorkerCapacity {
     const current = await this.probe(stat);
     // Run before restart retirement. Charge unknown, detached and interrupted
     // allocations without trusting a journal or following a directory entry.
-    let scanned = 0;
     for (let attempt = 0; attempt < 3; attempt++) {
       const before = await lstat(this.profile, { bigint: true });
       if (!current()) throw unavailable();
+      // Keep the iterator across slices. Discard the entire tentative
+      // inventory on churn so retries cannot double-charge or miss credits.
+      const prior = new Map<string, Usage>();
+      const used = { bytes: 0n, entries: 0 };
+      let scanned = 0;
+      let deadline = performance.now() + 10;
       for await (const { name } of await opendir(this.profile)) {
-        if (++scanned > 8192) throw unavailable();
+        this.shutdown?.throwIfAborted();
+        if (scanned >= 8192 || performance.now() >= deadline) {
+          await delay(25, undefined, { signal: this.shutdown });
+          if (!current()) throw unavailable();
+          scanned = 0;
+          deadline = performance.now() + 10;
+        }
+        scanned++;
         if (/^worker-sessions-v2-[a-f0-9]{64}$/u.test(name)) continue;
         if (!name.startsWith("worker-") && !name.startsWith(".worker-retire-")) continue;
-        if (!this.prior.has(name)) {
-          const charge = priorCharge(name);
-          this.prior.set(name, charge);
-          this.adjust(charge, 1);
-        }
+        if (prior.has(name)) continue;
+        const charge = priorCharge(name);
+        prior.set(name, charge);
+        used.bytes += charge.bytes;
+        used.entries += charge.entries;
       }
-      if (current() && before.ctimeNs === (await lstat(this.profile, { bigint: true })).ctimeNs) {
+      const after = await lstat(this.profile, { bigint: true });
+      this.shutdown?.throwIfAborted();
+      if (current() && before.ctimeNs === after.ctimeNs && before.dev === after.dev &&
+          before.ino === after.ino && before.birthtimeNs === after.birthtimeNs) {
+        this.prior = prior;
+        this.used = used;
         this.current = current;
         return;
       }

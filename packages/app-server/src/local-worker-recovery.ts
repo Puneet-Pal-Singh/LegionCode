@@ -501,7 +501,7 @@ async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorks
     deadline = performance.now() + 10;
   }
   try {
-    await capacity?.initialize();
+    await capacity?.initialize(signal);
     await checkpoint();
     const original = await inspect(parent, BigInt("0x" + anchor.device));
     if (!original.isDirectory() || identity(original) !== [anchor.device, anchor.inode, anchor.birthtimeNs].join(":"))
@@ -539,5 +539,9 @@ async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorks
     }
   } catch {
     if (!signal.aborted) console.error("Private worker checkout recovery unavailable.");
+  } finally {
+    // Retry a failed inventory after retirement stops changing the profile.
+    // Successful initialization stays cached so live reservations survive.
+    if (!signal.aborted) await capacity?.initialize(signal);
   }
 }
