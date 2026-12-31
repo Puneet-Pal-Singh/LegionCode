@@ -32,6 +32,7 @@ import type { createChildReader } from "@legioncode/execution-engine/runtime/des
 type Worker = {
   lease?: WorkerLease;
   interrupted?: boolean;
+  released?: boolean;
   binding: Parameters<Results["workerInbox"]>[0];
   inbox: ReturnType<typeof localInbox>;
   checkout?: WorkerCheckout;
@@ -173,9 +174,23 @@ export function createSubagentSupervisor(options: Options) {
     if (finishing) throw new Error("The parent is finalizing.");
   }
 
-  function directCapacity() {
+  function turnCapacity() {
     const restored = new Set([...continuations.values()].filter(id => !live.has(id)));
     return MAX_DIRECT_WORKERS - (calls.size - continuations.size) - restored.size;
+  }
+
+  function directCapacity() {
+    let free = options.sessions?.capacity ?? MAX_DIRECT_WORKERS;
+    for (const id of proposed.keys()) if (!continuations.has(id)) free--;
+    return Math.max(0, Math.min(turnCapacity(), free));
+  }
+
+  function capacityIssue(count: number) {
+    if (count > turnCapacity()) return "Direct worker limit reached for this turn.";
+    const free = directCapacity();
+    if (count > free) return free
+      ? "Only " + free + " new local worker sessions available. Reduce the batch."
+      : "Local worker session storage is full or unavailable. Continue existing work or close an unused saved session.";
   }
 
   function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[], resume?: string,
@@ -191,8 +206,9 @@ export function createSubagentSupervisor(options: Options) {
     const restoring = agentId && saved.has(agentId);
     if (restoring && (!options.policyUnchanged() || [...continuations.values()].includes(agentId)))
       throw new Error("Worker continuation unavailable");
-    if ((!agentId || restoring) && assignments.length > directCapacity())
-      throw new Error("Direct worker limit reached for this turn.");
+    if (restoring && turnCapacity() <= 0) throw new Error("Direct worker limit reached for this turn.");
+    const limit = !agentId && capacityIssue(assignments.length);
+    if (limit) throw new Error(limit);
     // Validate the entire batch before reserving any calls or wait carriers.
     const ids = new Set<ToolCallId>();
     const batch = assignments.map(({ id, args }, index) => {
@@ -442,10 +458,18 @@ export function createSubagentSupervisor(options: Options) {
         worker.channel.accepting = false;
         if (worker.closed || worker.interrupted || !released) worker.channel.history = undefined;
         if (!worker.channel.history || stopping) worker.channel.privateContext.length = 0;
+        worker.released = released;
         if (!released) failedRelease = true;
+        else if (!worker.channel.history || !worker.channel.budget.available) discardReleased(worker);
       });
     }
     return { name: title, agent_id: live.get(agentId)?.lease?.id ?? agentId, delegationId: receipt.binding.delegationId };
+  }
+
+  function discardReleased(worker: Worker) {
+    if (!worker.lease || !worker.released || stopping || childLifetime.aborted) return;
+    try { options.sessions?.discard(worker.lease); }
+    catch { console.error("Local worker session retirement could not be confirmed."); }
   }
 
   function interruptActive(reason: string) {
@@ -563,7 +587,7 @@ export function createSubagentSupervisor(options: Options) {
     childResultInference: {
       // Provider tool discovery must also work before a new root spawns
       // and after its only assignment was a restored continuation.
-      directCapacity,
+      directCapacity, capacityIssue,
       hasContinuations: () => live.size > 0 || (options.policyUnchanged() && saved.size > 0),
       gateway, custody: bindCustody(results, scope, acknowledge), schedule, assignmentIssue, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {
@@ -594,7 +618,7 @@ export function createSubagentSupervisor(options: Options) {
         if (worker) {
           if (worker.closed || worker.interrupted || worker.active || !worker.channel.history ||
               !worker.channel.budget.available || !acknowledged.has(worker.binding.bindingId)) return;
-        } else if (!prior || !options.policyUnchanged() || directCapacity() <= 0) return;
+        } else if (!prior || !options.policyUnchanged() || turnCapacity() <= 0) return;
         const source = worker ?? prior;
         const bindingId = worker?.binding.bindingId ?? prior?.bindingId;
         if (!source || !bindingId) return;
@@ -618,7 +642,8 @@ export function createSubagentSupervisor(options: Options) {
           const resumable = options.policyUnchanged() ? [...saved.values()].map(item => ({
             agent_id: item.id, name: item.name, remaining: item.remaining, status: "settled",
           })) : [];
-          return { agents: [...agents, ...resumable, ...commands.listNested()] };
+          return { agents: [...agents, ...resumable, ...commands.listNested()],
+            new_workers_remaining: directCapacity(), capacity_issue: capacityIssue(1) ?? null };
         }
         const messageId = name === "send_message" ? await workerMessageId("root", "root", callId) : undefined;
         assertAccepting();
@@ -628,7 +653,11 @@ export function createSubagentSupervisor(options: Options) {
         const worker = id && live.get(id);
         const prior = id && saved.get(id);
         if (prior && name === "close_agent" && options.policyUnchanged() && options.sessions) {
-          options.sessions.close(prior);
+          try { options.sessions.close(prior); }
+          catch {
+            saved.delete(prior.id);
+            return { error: "Worker session closure could not be confirmed." };
+          }
           saved.delete(prior.id);
           return { name: prior.name, status: "closed" };
         }
@@ -653,6 +682,7 @@ export function createSubagentSupervisor(options: Options) {
         if (worker.closed) {
           worker.channel.privateContext.length = 0;
           worker.channel.history = undefined;
+          discardReleased(worker);
         }
         return { name: worker.name, status: worker.closed ? "closed" : worker.active ? "stop_requested" : "settled" };
       },

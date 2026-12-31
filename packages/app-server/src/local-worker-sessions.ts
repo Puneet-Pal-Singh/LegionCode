@@ -71,6 +71,9 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   const { storageDirectory: parent, anchor } = host;
   const { run, turn, runAttemptId } = admission;
   const owned = new Set<string>();
+  // Discovery uses the last complete inventory. Claims always recheck it
+  // synchronously on the same exclusive writer before creating a lease.
+  let available = 0;
   const scope = digest([run.userId, run.workspaceId, run.threadId, contextStart, run.workerId,
     run.providerId, run.modelId, run.permissionProfileId, run.mode, binding.workspace.grantedAt,
     binding.workspace.repositoryIdentity, binding.metadataIdentity, authority]);
@@ -190,6 +193,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       throw new Error("Invalid worker predecessor");
     const owner = lease.parse({ id, generation: (prior?.generation ?? 0) + 1, token: randomUUID(),
       root: turn.id, attempt: runAttemptId });
+    available = 0;
     insert(key(owner) + ".lease", owner);
     if (prior) {
       // Consume the predecessor exactly once. A delayed claimant cannot
@@ -197,13 +201,17 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       rmdirSync(join(path, key(prior) + ".ready"));
       syncDirectory(path);
     }
+    available = MAX_SESSIONS - latest.size - (prior ? 0 : 1);
     owned.add(owner.token);
     publishing.add(owner.token);
     return owner;
   }
 
   function list() {
-    if (!existsSync(path)) return [];
+    if (!existsSync(path)) {
+      available = MAX_SESSIONS;
+      return [];
+    }
     // Never authorize from a partial directory scan. A later unseen
     // lease could have consumed an otherwise valid checkpoint.
     const files = inventory();
@@ -230,7 +238,21 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         saved.push(record);
       else if (settled) retire(owner, files);
     }
+    available = MAX_SESSIONS - inventory().latest.size;
     return saved;
+  }
+
+  function discard(owner: WorkerLease) {
+    if (!owned.has(owner.token)) return;
+    available = 0;
+    try {
+      const files = inventory();
+      retire(owner, files);
+      available = MAX_SESSIONS - files.latest.size + 1;
+    } finally {
+      publishing.delete(owner.token);
+      owned.delete(owner.token);
+    }
   }
   return {
     list() {
@@ -241,14 +263,10 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         return [];
       }
     },
-    claim,
+    get capacity() { return available; },
+    claim, discard,
     close(prior: WorkerCheckpoint) {
-      const owner = claim(prior.id, prior);
-      try { retire(owner, inventory()); }
-      finally {
-        publishing.delete(owner.token);
-        owned.delete(owner.token);
-      }
+      discard(claim(prior.id, prior));
     },
     release() {
       for (const token of owned) publishing.delete(token);

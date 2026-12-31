@@ -315,6 +315,7 @@ export class KernelAgenticProvider implements ProviderPort {
           observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2], id: ToolResult["toolCallId"]) => Promise<ToolResult["output"]>;
         hasContinuations?: () => boolean;
         directCapacity?: () => number;
+        capacityIssue?: (count: number) => string | undefined;
         followup?: (target: string, message: string, registeredId: string) => Record<string, unknown> | undefined;
         finish?: (recoverTransport: boolean) => Promise<void>;
         withdraw?: (id: ToolResult["toolCallId"], waitId: string) => void;
@@ -1149,7 +1150,9 @@ export class KernelAgenticProvider implements ProviderPort {
           assignments = [{ ...follow, toolName: "subagent_spawn", args }];
         }
       }
-      const issue = assignments.map(call =>
+      const capacityIssue = assignments.length && !resume
+        ? this.options.childResultInference?.capacityIssue?.(assignments.length) : undefined;
+      const issue = capacityIssue ?? assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
       const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
@@ -1165,7 +1168,7 @@ export class KernelAgenticProvider implements ProviderPort {
         const usage = this.recordUsage(input, responseUsage);
         await input.onIntermediateUsage?.(usage);
         if (delegationCorrection || !this.execution.canRequestModel(this.spent)) {
-          throw new RuntimeKernelError("invalid_tool_input", "Invalid or unavailable subagent batch.");
+          throw new RuntimeKernelError("invalid_tool_input", capacityIssue ?? "Invalid or unavailable subagent batch.");
         }
         await this.checkCost();
         delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, within the offered limits, with distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly." + (issue ? " " + issue : "");
@@ -1466,7 +1469,8 @@ export class KernelAgenticProvider implements ProviderPort {
     const skipped = this.skippedForCollection
       ? "\nThe runtime skipped " + this.skippedForCollection + " proposed tool calls to reserve worker collection and final synthesis. Those calls did not run. Disclose this limit and any unfinished work."
       : "";
-    return this.collectionGuidance() + this.edits.reviewGuidance() + skipped;
+    const localLimit = this.options.childResultInference?.capacityIssue?.(1);
+    return this.collectionGuidance() + this.edits.reviewGuidance() + skipped + (localLimit ? "\n" + localLimit : "");
   }
 
   private collectionGuidance() {
