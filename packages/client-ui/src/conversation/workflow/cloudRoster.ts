@@ -141,11 +141,9 @@ function linkedSessions(host: CloudHost | null) {
     (source.kind === "local" || (!!parent?.repository && row.repository === parent.repository)));
 }
 
-export function matchesLaunch(session: HostedSession, request: WorkflowRequest) {
-  const { dispatch } = session;
-  return !!dispatch && !!request.launch && dispatch.proposalId === request.requestId &&
-    dispatch.turnId === request.launch.turnId && dispatch.attemptId === request.launch.runAttemptId &&
-    (dispatch.source.kind !== "local" || dispatch.source.id === request.launch.threadId);
+export function launchLinks(request: WorkflowRequest, sessions: ReadonlyMap<string, HostedSession>,
+  { host, origin }: { host: CloudHost | null; origin: HostedSession | undefined }) {
+  return startedChats.links(request, sessions, host?.source.kind === "local" ? host.source.id : origin?.threadId);
 }
 
 export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterfaceEntry[],

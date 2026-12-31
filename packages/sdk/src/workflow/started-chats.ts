@@ -136,6 +136,32 @@ startedChats.roster = (request: WorkflowRequest, parent: Pick<Dispatch, "owner" 
   };
 };
 
+// Keep startedChats(request) as the saved receipt. Navigation may also
+// include reconciled slots, but only from the verified parent roster.
+startedChats.links = (request: WorkflowRequest, verified: ReadonlyMap<string, HostedSession>,
+  threadId: string | null | undefined) => {
+  const launch = request.launch;
+  const review = reviewRows(request);
+  const candidates = review
+    ? review.flatMap(row => "sessionId" in row ? [{ id: row.sessionId, local: false }] : [])
+    : startedChats(request);
+  const links = candidates.filter(({ id, local }) => {
+    if (local) return true;
+    const dispatch = verified.get(id)?.dispatch;
+    if (!dispatch || !launch || threadId !== launch.threadId || dispatch.proposalId !== request.requestId ||
+        dispatch.turnId !== launch.turnId || dispatch.attemptId !== launch.runAttemptId ||
+        (dispatch.source.kind === "local" && dispatch.source.id !== threadId)) return false;
+    if (!review) return true;
+    const slot = review[dispatch.worker - 1];
+    return !!slot && "sessionId" in slot && slot.sessionId === id &&
+      slot.route === (isCloudExploreRun(dispatch.runId) ? "explore" : "build");
+  });
+  const unconfirmed = review
+    ? review.some(row => row.status === "unconfirmed" && !links.some(link => link.id === row.sessionId))
+    : !!request.answers[0]?.value.includes("Unconfirmed requests");
+  return { links, unconfirmed };
+};
+
 function originalTerminal(session: HostedSession, dispatch: Dispatch) {
   try {
     return session.lastTerminalTurnId === turnIdFromRunId(dispatch.runId, dispatch.requestId);

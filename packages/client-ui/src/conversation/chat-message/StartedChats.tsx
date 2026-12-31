@@ -1,9 +1,9 @@
-import { startedChats, type LifecycleProjection } from "@legioncode/sdk";
+import type { LifecycleProjection } from "@legioncode/sdk";
 import { useEffect, useRef, useState } from "react";
 import { chatAnswerPreview } from "../hosted/chatExchange.js";
 import { savedWorkerPhase } from "../hosted/useCloudWorkerEvidence.js";
 import type { LocalPeer } from "../hosted/cloudDispatch.js";
-import { useCloudSessions, useRetryCloudRoster, matchesLaunch } from "../workflow/cloudRoster.js";
+import { useCloudSessions, useRetryCloudRoster, launchLinks } from "../workflow/cloudRoster.js";
 import { usePublishLinkedWorkers, useWorkerLinks } from "../workflow/linkedWorkers.js";
 import { useChatDirectory } from "./ChatLink.js";
 import { StartedChatLabel, type StartedChatInfo } from "./StartedChatLabel.js";
@@ -59,11 +59,13 @@ function LaunchList({ projection }: { projection: LifecycleProjection }) {
   return <ChatCards rows={rows} label="Chats started by this turn" />;
 }
 
-function launchRows(projection: LifecycleProjection, { host, local, byId }: ReturnType<typeof useChatDirectory>,
+function launchRows(projection: LifecycleProjection, directory: ReturnType<typeof useChatDirectory>,
   chats: ReturnType<typeof useStartedChats>, allowed: ReturnType<typeof useCloudSessions>) {
+  const { host, local, byId } = directory;
   const rows = new Map<string, Row>();
   for (const { request } of projection.items) {
-    for (const { id, local: isLocal } of startedChats(request)) {
+    if (!request?.launch) continue;
+    for (const { id, local: isLocal } of launchLinks(request, allowed, directory).links) {
       if (rows.has(id)) continue;
       if (isLocal) {
         // The scoped navigation list can load before the execution grant on refresh.
@@ -79,7 +81,7 @@ function launchRows(projection: LifecycleProjection, { host, local, byId }: Retu
         const chat = byId(id);
         if (!chat) continue;
         const session = allowed.get(id);
-        if (!host || !session || !request?.launch || !matchesLaunch(session, request) ||
+        if (!host || !session ||
             request.launch.turnId !== projection.turnId || request.launch.threadId !== projection.runtimeAttempt?.threadId ||
             request.launch.runAttemptId !== projection.runtimeAttempt.runAttemptId) continue;
         const live = chats.find(row => row.location === "Cloud" && row.id === id &&
@@ -110,7 +112,7 @@ export function ConversationChats({ entries }: { entries: readonly ChatInterface
   for (const chat of chats) {
     if (chat.location === "Cloud") {
       const session = allowed.get(chat.id);
-      if (!session || chat.client !== directory.host?.client || chat.binding !== workerBinding(session)) continue;
+      if (!session || session.dispatch?.proposalId || chat.client !== directory.host?.client || chat.binding !== workerBinding(session)) continue;
     }
     const canRead = chat.location === "Local" && (chat.phase === "Completed" || chat.phase === "Idle") &&
       local?.rows.some(row => row.id === chat.id && row.parentThreadId === local.peer.sourceId && !row.busy);
