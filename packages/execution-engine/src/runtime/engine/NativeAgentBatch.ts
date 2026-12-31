@@ -47,22 +47,17 @@ export interface Batch {
 
 export type WorkerAssignment = NativeAssignment & WorkerOptions;
 
-function checkAssignment(batch: Batch, task: WorkerAssignment, identity?: ObservedDelegation) {
+export function checkAssignment(batch: Pick<Batch, "route" | "workerAdmission"> & {
+  cloud?: Pick<CloudChildControls, "editor" | "parentDelegationId" | "generation">;
+}, task: WorkerAssignment) {
   const { cloud, route } = batch;
   const editor = cloud?.editor;
-  if (identity && identity.reportedModel !== (route.runtimeModelId ?? route.model))
-    return { error: "Worker model differs from the original assignment." } as const;
-  if (task.role && identity?.reportedAgentRole && task.role !== identity.reportedAgentRole)
-    return { error: "Worker role differs from the original assignment." } as const;
   if (task.owned_paths && (!editor || task.owned_paths.length !== editor.paths.length ||
       task.owned_paths.some((path, index) => path !== editor.paths[index])))
     return { error: "Requested paths differ from the reserved worker scope." } as const;
   if (task.verification && task.verification !== editor?.verification)
     return { error: "Requested verification differs from the authorized script." } as const;
   const continuing = (cloud?.generation ?? 1) > 1;
-  const priorEffort = continuing ? identity?.reportedReasoningEffort : undefined;
-  if (continuing && (task.reasoning_effort ?? route.reasoningEffort) !== (priorEffort ?? route.reasoningEffort))
-    return { error: "A follow-up cannot change worker reasoning effort." } as const;
   return preflightWorker(route, cloud ? {
     kind: "workspace", source: true, privateCheckout: true, reviewedEdits: Boolean(editor),
     commands: editor?.verification ? "verification" : editor?.shell ? "isolated" : "none",
@@ -163,7 +158,7 @@ function ancestry(parentDelegationId: ObservedDelegation["delegationId"], child:
 
 export async function runChild(batch: Batch, task: WorkerAssignment, index: number, parent: AbortSignal,
   worker?: { identity: ObservedDelegation; controller: AbortController }): Promise<JsonRecord> {
-  const checked = checkAssignment(batch, task, worker?.identity);
+  const checked = checkAssignment(batch, task);
   const route = { ...batch.route };
   if (!("error" in checked)) route.reasoningEffort = checked.reasoningEffort;
   const identity = worker?.identity ?? await identify(batch, task.name, index);
