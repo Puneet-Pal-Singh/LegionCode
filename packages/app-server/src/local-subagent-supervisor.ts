@@ -307,6 +307,7 @@ export function createSubagentSupervisor(options: Options) {
         !previous || live.get(resume) !== previous || !eligible(previous)))) throw new Error("Worker authority changed");
     const source = previous?.lease ?? prior;
     const deferred = source && update && options.sessions ? options.sessions.idle(source, update.bindingId) : [];
+    const persistedCount = deferred.length;
     if (wake) {
       if (deferred.some(entry => entry.id === wake.id)) throw new Error("Conflicting queued identity");
       if (deferred.length >= 4) throw new Error("Private worker inbox full");
@@ -429,6 +430,21 @@ export function createSubagentSupervisor(options: Options) {
                 (content, reconcile, messageId) =>
                   inbox.parent(ToolCallIdSchema.parse(messageId), content, reconcile));
               lifetime.throwIfAborted();
+              if (persistedCount && source && update && lease && options.sessions) {
+                // Confirm the exact ordered SQLite batch, including any wake.
+                // Only the persisted prefix belongs to the predecessor.
+                const pending = inbox.snapshot().entries;
+                if (pending.length !== deferred.length || pending.some((entry, index) =>
+                    entry.kind !== "parent" || entry.id !== deferred[index]!.id))
+                  throw new Error("Unexpected worker inbox handoff");
+                try {
+                  options.sessions.confirmIdle(source, update.bindingId, lease, receipt.binding.bindingId,
+                    deferred.slice(0, persistedCount));
+                } catch {
+                  // Cleanup cannot revoke an already committed SQLite delivery.
+                  console.error("Local worker inbox cleanup could not be confirmed.");
+                }
+              }
               worker.channel.accepting = worker.channel.budget.canContinue;
             } catch {
               worker.expiredMessages = deferred.map(entry => entry.id);
