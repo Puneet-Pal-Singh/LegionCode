@@ -309,6 +309,76 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         terminal?.attempt === from.attempt && terminal.completed) return position;
   }
 
+  // Older writers could stop anywhere in the canonical mail serialization.
+  // Recognize only a prefix under the verified recipient. Never complete a
+  // fragment, infer a sender, or make its slot available for overwrite.
+  function incompleteMail(bytes: Buffer, owner: WorkerLease, bindingId: string) {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, { stream: true });
+    const splitCharacter = Buffer.byteLength(text) !== bytes.length;
+    const header = JSON.stringify({ token: owner.token, bindingId }).slice(0, -1) + ',"entry":{"id":"toolcall_';
+    if (header.startsWith(text)) return !splitCharacter;
+    if (!text.startsWith(header)) return false;
+    const id = text.slice(header.length, header.length + 64);
+    if (!/^[a-f0-9]+$/u.test(id)) return false;
+    if (id.length < 64) return !splitCharacter;
+    const rest = text.slice(header.length + 64);
+    const labels = ['","kind":"message","message":"', '","kind":"question","message":"'];
+    const label = labels.find(item => rest.startsWith(item));
+    if (!label) return !splitCharacter && labels.some(item => item.startsWith(rest));
+
+    // A cut inside a JSON string can also split an escape or UTF-8 character.
+    let length = 0;
+    for (let i = label.length; i < rest.length; i++) {
+      const char = rest[i]!;
+      if (char === '"') {
+        if (splitCharacter || !length) return false;
+        const literal = rest.slice(label.length - 1, i + 1);
+        const message = idleMessage.shape.message.safeParse(JSON.parse(literal));
+        if (!message.success || JSON.stringify(message.data) !== literal) return false;
+        const suffix = rest.slice(i + 1);
+        if (!suffix || suffix === "}") return true;
+        // Only an actual admission in this context can explain a partial
+        // sender suffix. The complete record still requires normal validation.
+        return history.some(item => {
+          const from = { turn: item.turn.id, attempt: item.runAttemptId, run: item.run.id, scope };
+          const ending = '},"sender":' + JSON.stringify(from) + '}';
+          return suffix.length < ending.length && ending.startsWith(suffix);
+        });
+      }
+      if (++length > 2048 || char < " ") return false;
+      if (char !== "\\") continue;
+      const escape = rest[++i];
+      if (!escape) return !splitCharacter;
+      if (escape === "u") {
+        const hex = rest.slice(i + 1, i + 5);
+        if (!/^[a-f0-9]*$/u.test(hex)) return false;
+        if (hex.length < 4) return !splitCharacter;
+        i += 4;
+      } else if (!'"\\bfnrt'.includes(escape)) return false;
+    }
+    return !splitCharacter || length < 2048;
+  }
+
+  const fragments = new Map<string, string>();
+  function readIdle(name: string, owner: WorkerLease, bindingId: string) {
+    const bytes = readBytes(name);
+    const fragment = fragments.get(name);
+    if (fragment) {
+      if (digest(bytes) !== fragment) throw new Error("Worker inbox fragment changed");
+      return;
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch {
+      if (owned.has(owner.token) || !incompleteMail(bytes, owner, bindingId))
+        throw new Error("Invalid worker inbox record");
+      fragments.set(name, digest(bytes));
+      return;
+    }
+    return mail.parse(value);
+  }
+
   // Each binding keeps four stable slots. Reusing a hole after cancellation
   // must not move a later sender ahead of surviving earlier mail.
   function idle(owner: WorkerLease, bindingId: string, append?: IdleMessage) {
@@ -338,7 +408,8 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     if (names.includes(base + "done")) throw new Error("Worker inbox already transferred");
     const expired: string[] = [];
     const batch = names.flatMap(name => {
-      const saved = read(name, mail);
+      const saved = readIdle(name, owner, bindingId);
+      if (!saved) return [];
       if (saved.token !== owner.token || saved.bindingId !== bindingId) throw new Error("Invalid worker inbox binding");
       const position = senderPosition(name, saved, first, files);
       if (position === undefined) {
@@ -358,8 +429,9 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       const prior = batch.find(item => item.entry.id === append.id);
       if (prior && (prior.position !== history.length - 1 || digest(prior.entry) !== digest(append)))
         throw new Error("Conflicting idle message");
-      if (!prior && batch.length < 4) {
-        const slot = [0, 1, 2, 3].find(index => !batch.some(item => item.slot === index))!;
+      const slot = [0, 1, 2, 3].find(index => !fragments.has(base + index + ".mail") &&
+        !batch.some(item => item.slot === index));
+      if (!prior && slot !== undefined) {
         const name = base + slot + ".mail";
         const record = mail.parse({ token: owner.token, bindingId, entry: append, sender: currentSender });
         const fingerprint = digest(record);
@@ -495,7 +567,13 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       if (digest(read(marker, handoff)) !== digest(receipt)) throw new Error("Conflicting worker handoff");
       syncDirectory(path);
     } else {
-      const pending = names.filter(name => name.startsWith(base));
+      const pending = names.filter(name => {
+        if (!name.startsWith(base)) return false;
+        const fragment = fragments.get(name);
+        if (!fragment) return true;
+        if (digest(readBytes(name)) !== fragment) throw new Error("Worker inbox fragment changed");
+        return false;
+      });
       if (pending.length !== receipt.entries.length || receipt.entries.some(entry => {
         const name = base + entry.slot + ".mail";
         return !pending.includes(name) || digest(read(name, mail)) !== entry.fingerprint;
