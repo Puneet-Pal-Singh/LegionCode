@@ -227,7 +227,7 @@ startedChats.verifyOriginal = async (client: Pick<AppServerClient, "getTurnScope
   try { turn = turnIdFromRunId(d.runId, d.requestId); }
   catch { return false; }
   try {
-    const result = await client.getTurnScope({ sessionId: session.id, runId: d.runId }, signal);
+    const result = await client.getTurnScope({ sessionId: session.id, runId: d.runId, originalRequestId: d.requestId }, signal);
     if (result === null || signal.aborted) return null;
     const scope = TurnScopeBootstrapSchema.safeParse(result);
     return scope.success && scope.data.workspaceId === session.workspaceId &&

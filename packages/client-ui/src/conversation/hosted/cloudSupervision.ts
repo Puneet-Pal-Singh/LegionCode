@@ -194,7 +194,7 @@ export async function reconcileReview(
           if (!session || !child || child.turnId !== d.turnId || child.attemptId !== d.attemptId ||
               child.proposalId !== d.proposalId || child.worker !== i + 1 || child.requestId !== slot.requestId ||
               JSON.stringify(child.review) !== JSON.stringify(manifest)) throw new Error("Worker scope changed.");
-          const scope = await read(signal => host.client.getTurnScope({ sessionId: session.id, runId: child.runId }, signal));
+          const scope = await read(signal => host.client.getTurnScope({ sessionId: session.id, runId: child.runId, originalRequestId: child.requestId }, signal));
           if (!scope || scope.workspaceId !== host.workspaceId || scope.threadId !== session.threadId ||
               scope.turnId !== turnIdFromRunId(child.runId, child.requestId)) throw new Error("Worker admission unconfirmed.");
         } else if (!admitted.has(slot.sessionId)) continue;
