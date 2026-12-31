@@ -32,6 +32,8 @@ export interface Batch {
   callId: ToolResult["toolCallId"];
   signal?: AbortSignal;
   gateway: Pick<ILLMGateway, "generateText">;
+  nestedCheckoutGateway?: (owner: ObservedDelegation["delegationId"],
+    checkout: ObservedDelegation["delegationId"]) => Batch["gateway"];
   route: Pick<LLMTextRequest, "model" | "runtimeModelId" | "providerId" |
     "providerTransport" | "providerEndpoint" | "reasoningEffort" | "context">;
   maxOutputTokens: number;
@@ -132,6 +134,11 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     ...identity,
     ...(parentDelegationId ? ancestry(parentDelegationId, identity) : {}),
   };
+  // Only workspace children open a nested checkout. Evidence-only reviews
+  // keep the gateway of the owner that supplied their evidence.
+  if (parentDelegationId && batch.nestedCheckoutGateway) {
+    batch = { ...batch, gateway: batch.nestedCheckoutGateway(parentDelegationId, child.delegationId) };
+  }
   const controller = worker?.controller ?? new AbortController();
   const generation = batch.cloud?.generation ?? (parentDelegationId || batch.resultMailbox || batch.nestedArchive ? 1 : undefined);
   const receipt = generation ? child.delegationId + "_" + generation : child.delegationId;

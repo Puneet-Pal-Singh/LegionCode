@@ -1,3 +1,4 @@
+import { deliverIdle, type IdleMessage } from "./IdleWorkerMessages.js";
 import { accountForWorkers, nestedCoordination, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
 import { workerMessageGuidance, workerMessageTools, type WorkerContact, type WorkerInbox } from "./WorkerMailbox.js";
 import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
@@ -31,6 +32,9 @@ export interface CloudChildControls {
   directed?: WorkerInbox;
   inbox: (string | { peer: string })[];
   generation?: number;
+  deferred?: IdleMessage[];
+  confirmHandoff?: () => Promise<void>;
+  messagingCurrent?: () => boolean;
   sealed?: boolean;
 }
 
@@ -126,6 +130,22 @@ export async function inspectIndependently(
   generate: (request: LLMTextRequest) => Promise<LLMTextResponse>,
   delegate: (task: NativeAssignment, id: string, nested?: CloudChildControls) => Promise<unknown>,
 ): Promise<LLMTextResponse> {
+  controls.contact?.activate(child.childTurnId ?? child.delegationId, signal, controls.directed,
+    controls.messagingCurrent, () => !controls.deferred?.length && !controls.sealed);
+  if (controls.deferred?.length) {
+    const current = () => !signal.aborted && controls.messagingCurrent?.() === true;
+    if (!controls.confirmHandoff) throw new Error("Worker handoff unavailable");
+    await deliverIdle(controls.workspace.mailbox, child.delegationId, child.childTurnId ?? child.delegationId,
+      controls.deferred, current);
+    try {
+      await controls.confirmHandoff();
+    } catch (error) {
+      if (!current()) throw error;
+      await controls.confirmHandoff();
+    }
+    if (!current()) throw new Error("Worker handoff expired");
+    controls.deferred.length = 0;
+  }
   const workers = new HostedNestedWorkers(signal);
   try {
     return await runInspection(workers, controls, child, task, base, workers.signal, observe, generate, delegate);
@@ -207,6 +227,7 @@ async function runInspection(workers: HostedNestedWorkers,
     const instructions = assignmentInstructions + (workers.running ? nestedCoordination : "");
     const request: LLMTextRequest = {
       ...base, signal, messages, beforeWorkerDispatch: delivery?.beforeWorkerDispatch,
+      refuseWorkerDispatch: delivery?.refuseWorkerDispatch,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
       maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, outputLeft - reserve),
       tools: final ? undefined : canDelegate ? {
@@ -268,9 +289,12 @@ async function runInspection(workers: HostedNestedWorkers,
       const result = reply ?? await controls.contact.handle(
         first.toolName, first.args, child.childTurnId ?? child.delegationId, id,
       );
+      signal.throwIfAborted();
+      if (first.toolName === "list_agents" && Array.isArray(result.agents)) result.agents.push(...workers.list());
       if (result.queued && result.target === "parent" && !controls.inbox.length && !controls.directed?.hasPending)
         await controls.progress?.(signal);
-      messages.push(buildAssistantMessage("", calls), buildToolResultMessage([
+      const history = first.toolName === "send_message" ? [{ ...first, args: { message: "[private]" } }] : calls;
+      messages.push(buildAssistantMessage("", history), buildToolResultMessage([
         { toolId: first.id, toolName: first.toolName, result: JSON.stringify(result) },
       ]));
       continue;

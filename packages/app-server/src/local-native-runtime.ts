@@ -1,6 +1,7 @@
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 import { localWorkerHistory } from "./local-subagent-context.js";
+import { workerSessions } from "./local-worker-sessions.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
 import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
 import { isDeviceChat } from "@repo/platform-protocol";
@@ -377,7 +378,7 @@ export function createLocalNativeRuntime(
           }
           const credentialReference = await readLocalNativeCredentialReference(options.persistence.turnAdmissions, admission);
           signal.throwIfAborted();
-          await resolvePolicy();
+          const initialPolicy = await resolvePolicy();
           signal.throwIfAborted();
           const manifests = new MemoryWorkspaceManifestRepository();
           // These reads share the granted binding but neither depends on
@@ -435,7 +436,12 @@ export function createLocalNativeRuntime(
           // The supervisor copies its configuration into child admissions.
           const { proactiveDelegation, ...childConfiguration } = configuration;
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
+            const history = conversation.value.history;
+            const sessions = bound.workerCheckout && workerSessions(bound, admission,
+              [credentialReference, configuration.productMode, initialPolicy], history[0]!.turn.id, conversation.value.terminalAttempts);
             supervisor = createSubagentSupervisor({
+              sessions, history,
+              policyUnchanged: () => revision === 0,
               admission, configuration: childConfiguration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, modelSnapshot, toolAuthorization, approvals,
               workerHistory: localWorkerHistory(conversation.value.history, admission),
@@ -565,6 +571,12 @@ export function createLocalNativeRuntime(
         respondUserInput: executor.respondUserInput,
         async awaitResourceRelease(turnId) {
           if (!(await proveRelease(turnId))) return false;
+          // Provider and checkout cleanup has settled. Publish while the
+          // original grant is live, outside the writer's release proof.
+          await supervisor?.publishCheckpoints().catch(() => {
+            // The supervisor retains the causes, which can contain host paths.
+            console.error("Local worker checkpoint publication failed. Affected continuations are unavailable.");
+          });
           if (capability.artifactCapture === "omitted_read_only" && !heldCapability) {
             positivelyReleased = true;
             return true;
@@ -815,7 +827,9 @@ async function readConversation(
   current: TurnAdmission,
   signal: AbortSignal,
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
-): Promise<{ messages: NativeMessages; settledCallIds: string[]; history: TurnAdmission[] }> {
+): Promise<{ messages: NativeMessages; settledCallIds: string[]; history: TurnAdmission[];
+  terminalAttempts: Map<TurnId, TurnAdmission["runAttemptId"]> }> {
+  const terminalAttempts = new Map<TurnId, TurnAdmission["runAttemptId"]>();
   let settledCallIds: string[] = [];
   let messages: NativeMessages = [];
   const history = await contextAdmissions(persistence.turnAdmissions,
@@ -842,6 +856,9 @@ async function readConversation(
       if (event.type === "item.started" && event.payload.kind === "assistant_message") assistantIds.add(event.itemId);
       if (event.type === "turn.input.applied") hasAppliedInput = true;
     }
+    const tail = events.at(-1);
+    if (tail?.type === "turn.completed" || tail?.type === "turn.failed" || tail?.type === "turn.interrupted")
+      terminalAttempts.set(admission.turn.id, admission.runAttemptId);
     // Carry only identities across consecutive limited turns, never raw tool outputs.
     const limited = events.some(event => event.type === "turn.failed" &&
       isExecutionLimitCode(event.payload.outcome.failure.code));
@@ -876,7 +893,7 @@ async function readConversation(
       }
     }
   }
-  return { messages, settledCallIds, history };
+  return { messages, settledCallIds, history, terminalAttempts };
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,
