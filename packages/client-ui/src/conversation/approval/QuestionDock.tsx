@@ -347,7 +347,13 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
         setNotice("Another tab already confirmed this proposal. Only the saved choices are available.");
         return;
       }
-      const complete = await reviewedWorkers(currentHost, winner, launch, () => !signal.aborted && active(), admitted.current);
+      const verifyParent = async () => {
+        const current = await client.cloudReview(scope, signal);
+        if (signal.aborted || !active() || JSON.stringify(current.decision) !== JSON.stringify(winner))
+          throw new Error("The local parent review is no longer active.");
+      };
+      const complete = await reviewedWorkers(currentHost, winner, launch, () => !signal.aborted && active(),
+        admitted.current, verifyParent);
       if (signal.aborted || !active()) return;
       if (complete || finish) {
         const receipt = winner.target ? await client.cloudReview(scope, signal) : result;

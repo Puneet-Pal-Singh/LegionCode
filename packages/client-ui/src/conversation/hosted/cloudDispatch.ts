@@ -49,13 +49,16 @@ export interface CloudHost {
   reportLocal?: (text: string, requestId: string) => Promise<void>;
 }
 
-export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob, active: () => boolean) {
+export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob & { verifyParent?: () => Promise<void> }, active: () => boolean) {
   const { client, owner } = host;
   const { dispatch, sessionId, prompt, project } = job;
   const { runId, requestId } = dispatch;
   const guard = () => {
     if (!active() || owner !== dispatch.owner) throw new Error("Reconnect to the original Cloud account to check delivery.");
   };
+  if (dispatch.review && dispatch.source.kind === "local" && !job.verifyParent)
+    throw new Error("Return to the original local review.");
+  await job.verifyParent?.();
   guard();
   const session = await client.createSession({
     sessionId, runId, dispatch, destination: dispatch.destination, mode: "build",
@@ -67,7 +70,7 @@ export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job
     session.workspaceId !== project.workspaceId || session.repository !== project.repository.fullName ||
     JSON.stringify(CloudDispatchSchema.parse(session.dispatch)) !== JSON.stringify(CloudDispatchSchema.parse(dispatch))) throw new Error("The server did not confirm this worker. Refresh before continuing.");
   const scope = await executeCloudTurn({
-    client, session, owner, requestId, runId, prompt, active, selection: job.selection,
+    client, session, owner, requestId, runId, prompt, active, selection: job.selection, verifyParent: job.verifyParent,
     first: { workspaceId: project.workspaceId, repositoryId: project.repository.id,
       providerRepoId: project.repository.providerRepoId, branch: dispatch.destination.branch },
   });

@@ -34,7 +34,7 @@ export function reviewDecision(host: CloudHost, tasks: string[], routes: NonNull
 // Admission reads work even when the session list is stale. Rechecks are
 // read-only unless the user explicitly chose to send the saved decision.
 export async function reviewedWorkers(host: CloudHost | null, decision: CloudReviewDecision,
-  launch: boolean, active: () => boolean, admitted: Set<string>) {
+  launch: boolean, active: () => boolean, admitted: Set<string>, verifyParent: () => Promise<void>) {
   const { slots, target } = decision;
   if (!target) return true;
   const workers = slots.flatMap(slot => "dispatch" in slot ? [slot] : []);
@@ -64,7 +64,7 @@ export async function reviewedWorkers(host: CloudHost | null, decision: CloudRev
   if (!active() || project.workspaceId !== target.workspaceId) return false;
   const choices = planWorkers.destinations(project);
   const jobs = workers.map(({ sessionId, dispatch, text }) => ({
-    sessionId, dispatch, project, prompt: workerPrompt(text, dispatch), selection: target.selection,
+    sessionId, dispatch, project, verifyParent: host.source.kind === "local" ? verifyParent : undefined, prompt: workerPrompt(text, dispatch), selection: target.selection,
   }));
   const missing = jobs.filter(job => retryable.has(job.sessionId));
   if (missing.some(job => !choices.some(choice => {

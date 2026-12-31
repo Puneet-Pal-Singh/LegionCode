@@ -27,6 +27,7 @@ interface CloudExecution {
   first?: HostedTextDraft["firstTurnRepository"];
   selection?: CloudModel;
   active: () => boolean;
+  verifyParent?: () => Promise<void>;
 }
 
 // Desktop, Web and CLI use the same provider resolution, reservation and
@@ -86,11 +87,13 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
       }, firstTurnRepository: first };
     },
     reserveScope: async () => {
+      await input.verifyParent?.();
       guard();
       step = "reserve the worker turn";
       return scopeFor(await client.reserveTurnScope({ sessionId, runId, clientMessageId: requestId }));
     },
     dispatch: async ({ scope, attempt, config }) => {
+      await input.verifyParent?.();
       guard();
       step = "confirm delivery of the assignment";
       await dispatchHostedConversationSubmission({

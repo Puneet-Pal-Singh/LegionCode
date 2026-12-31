@@ -1,6 +1,6 @@
 import type { LifecycleEventStore } from "@repo/event-store";
 import {
-  normalizeUserInputResponse, reviewedAnswer, type PrivateReviewRequest, type PrivateReviewResult,
+  UserInputRequestSchema, normalizeUserInputResponse, reviewedAnswer, type PrivateReviewRequest, type PrivateReviewResult,
   type LifecycleEvent,
   type SubmitUserInputResponseRequest,
   type TurnId,
@@ -25,8 +25,10 @@ export class UserInputResponses {
 
   async activeProposal(store: LifecycleEventStore, scope: Scope, turnId: TurnId, requestId: string) {
     const state = await readQuestion(store, { turnId, requestId }, scope);
-    const refs = state.question?.type === "user_input.requested" && state.question.payload.cloudAssignments;
-    if (!refs || state.closed || state.receipt || this.pending.has(state.question!.eventId)) return;
+    if (state.question?.type !== "user_input.requested" || state.closed || state.receipt ||
+        this.pending.has(state.question.eventId)) return;
+    const refs = UserInputRequestSchema.parse(state.question.payload).cloudAssignments;
+    if (!refs) return;
     return { review: "cloud" as const, refs, turnId, requestId,
       threadId: scope.threadId, runAttemptId: scope.runAttemptId };
   }
@@ -60,7 +62,7 @@ export class UserInputResponses {
       if (!delivery) {
         const owner = resolveOwner();
         if (!owner) return conflict;
-        const refs = question.type === "user_input.requested" && question.payload.cloudAssignments;
+        const refs = question.type === "user_input.requested" && UserInputRequestSchema.parse(question.payload).cloudAssignments;
         delivery = Promise.resolve().then(async () => {
           if (refs) {
             const review = await evidence?.({ review: "cloud", refs, turnId: input.turnId, requestId: input.requestId,
