@@ -1,3 +1,4 @@
+import { subagentState, subagentStates } from "@legioncode/sdk";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { ParentApprovals, useParentTarget, workerPermissions, type WorkerProjection } from "./ParentApproval.js";
 import { useWorkerSelection, workerScope } from "./workerSelection.js";
@@ -169,8 +170,8 @@ export function SubagentWorkspace({ scope, show, children }: {
       }
     }
     return [...unique.values()].sort((a, b) =>
-      Number(b.report.status === "working") - Number(a.report.status === "working") ||
-      (b.report.lastObservedAt ?? "").localeCompare(a.report.lastObservedAt ?? "") || a.id.localeCompare(b.id));
+      subagentStates.indexOf(subagentState(a)) - subagentStates.indexOf(subagentState(b)) ||
+      (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0) || a.id.localeCompare(b.id));
   }, [scope, groups, binding]);
   const { id, request, open } = useWorkerSelection(scope, agents, show);
   const active = owner?.scope === scope && owner.value.scope.workspaceId === binding?.workspaceId &&
