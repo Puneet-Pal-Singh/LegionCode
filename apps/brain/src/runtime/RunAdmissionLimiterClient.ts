@@ -33,6 +33,11 @@ export interface RunAdmissionLease {
   readonly created?: boolean;
 }
 
+export interface StartupLease extends RunAdmissionLease {
+  readonly generation: string;
+  readonly created: true;
+}
+
 export function runAdmissionLeaseForAttempt(runAttemptId: string): RunAdmissionLease {
   return { leaseId: `run-attempt:${runAttemptId}` };
 }
@@ -72,7 +77,7 @@ export class RunAdmissionLimiterClient {
     identity: RunAdmissionIdentity,
     policy: AdmissionPolicy,
     correlationId: string,
-  ): Promise<RunAdmissionLease> {
+  ): Promise<StartupLease> {
     const { leaseId } = runAdmissionLeaseForAttempt(identity.runAttemptId);
     const decision = parseResponse(
       AcquireDecisionSchema,
@@ -111,10 +116,22 @@ export class RunAdmissionLimiterClient {
         },
       );
     }
-    if (decision.leaseId !== undefined && decision.leaseId !== leaseId) {
+    if (decision.leaseId !== leaseId) {
       throw new DomainError("RUN_ADMISSION_LEASE_SCOPE_MISMATCH", "The limiter returned a different attempt lease.", 503, false, correlationId);
     }
-    return Object.freeze({ leaseId, generation: decision.generation, created: decision.created });
+    if (decision.created === false) {
+      // An unconfirmed response makes the SDK reconcile the original scope
+      // against canonical lifecycle evidence and the saved admission.
+      throw new DomainError(
+        "RUN_STARTUP_IN_PROGRESS",
+        "This attempt already has an owner. Check its saved status.",
+        409, true, correlationId,
+      );
+    }
+    if (decision.created !== true || !decision.generation) {
+      throw new DomainError("RUN_ADMISSION_LEASE_OWNERSHIP_UNKNOWN", "Startup ownership could not be confirmed.", 503, true, correlationId);
+    }
+    return Object.freeze({ leaseId, generation: decision.generation, created: true });
   }
 
   async transferToRuntime(lease: RunAdmissionLease, claimId: string, correlationId: string): Promise<void> {

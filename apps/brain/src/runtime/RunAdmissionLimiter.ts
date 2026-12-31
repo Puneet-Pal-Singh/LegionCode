@@ -223,7 +223,7 @@ export class RunAdmissionLimiter extends DurableObject {
 
     const generation = crypto.randomUUID();
     await this.persistConcurrencyLease(payload, bucketKeys, now, generation);
-    return this.createAllowedConcurrencyResponse(payload.leaseId, generation, true);
+    return { allowed: true, retryAfterSeconds: 0, leaseId: payload.leaseId, generation, created: true };
   }
 
   private async checkExistingLease(
@@ -236,7 +236,8 @@ export class RunAdmissionLimiter extends DurableObject {
     }
 
     if (existingLease.expiresAt > now) {
-      return this.createAllowedConcurrencyResponse(payload.leaseId, existingLease.generation, false);
+      // Only the creator receives the capability to hand off or release this attempt.
+      return { allowed: true, retryAfterSeconds: 0, leaseId: payload.leaseId, created: false };
     }
 
     await this.releaseLease(payload.leaseId);
@@ -303,20 +304,6 @@ export class RunAdmissionLimiter extends DurableObject {
         leaseIds: [...state.leaseIds, payload.leaseId],
       });
     }
-  }
-
-  private createAllowedConcurrencyResponse(
-    leaseId: string,
-    generation: string | undefined,
-    created: boolean,
-  ): AcquireConcurrencyResponse {
-    return {
-      allowed: true,
-      retryAfterSeconds: 0,
-      leaseId,
-      ...(generation ? { generation } : {}),
-      created,
-    };
   }
 
   private async releaseConcurrencyLease(

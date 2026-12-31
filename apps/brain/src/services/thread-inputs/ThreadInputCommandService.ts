@@ -9,6 +9,7 @@ import {
   type ResumeTurnReceipt,
 } from "@repo/platform-protocol";
 import { z } from "zod";
+import { DomainError } from "../../domain/errors";
 import type { Env } from "../../types/ai";
 import { ResumeTurnService } from "../turn-admissions/ResumeTurnService";
 import {
@@ -398,6 +399,11 @@ export class ThreadInputCommandService {
         mode: admissionMode(item.configuration.mode),
       }, input.correlationId);
     } catch (error) {
+      if (input.retry && error instanceof DomainError && error.code === "RUN_STARTUP_IN_PROGRESS") {
+        return ThreadInputReceiptSchema.parse({
+          status: "conflict", code: "queue_item_changed", message: "Queue item already has an admission lease.",
+        });
+      }
       // Only an automatic start rejected before acquiring a lease is safe
       // to defer. Reservation or dispatch errors below are never retried.
       if (input.explicitStart !== false || !input.completedRunId || !repositoryContext ||
@@ -409,11 +415,6 @@ export class ThreadInputCommandService {
       return ThreadInputReceiptSchema.parse({
         status: "pending", itemId: item.itemId, clientInputId: item.clientInputId,
         version: item.version, order: item.order, revision: command.expectedThreadRevision,
-      });
-    }
-    if (input.retry && grant.lease.created !== true) {
-      return ThreadInputReceiptSchema.parse({
-        status: "conflict", code: "queue_item_changed", message: "Queue item already has an admission lease.",
       });
     }
     let leaseTransferred = false;

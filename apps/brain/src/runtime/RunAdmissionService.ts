@@ -10,6 +10,7 @@ import {
   RunAdmissionLimiterClient,
   runAdmissionLeaseForAttempt,
   type RunAdmissionLease,
+  type StartupLease,
 } from "./RunAdmissionLimiterClient";
 import { isRunAdmissionBlocked } from "./RunEmergencyShutoffPolicy";
 
@@ -38,7 +39,7 @@ export class RunAdmissionService {
   async enforce(
     input: Partial<RunAdmissionInput>,
     correlationId: string,
-  ): Promise<RunAdmissionGrant> {
+  ): Promise<{ readonly lease: StartupLease }> {
     this.enforceEmergencyShutoff(correlationId);
     const identity = assertCanonicalRunAdmissionIdentity(input, correlationId);
     const admissionInput = { ...input, ...identity };
@@ -57,8 +58,7 @@ export class RunAdmissionService {
     grant: RunAdmissionGrant | undefined,
     correlationId: string,
   ): Promise<void> {
-    // A replay acquisition borrowed an existing submission generation. It
-    // cannot dispose that other request's grant before the runtime handoff.
+    // Only the original submission can dispose its unused generation.
     if (grant?.lease.created !== true || !grant.lease.generation) return;
     try {
       await this.limiterClient.release(grant.lease, correlationId);
