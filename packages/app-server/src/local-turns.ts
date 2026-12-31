@@ -68,6 +68,8 @@ import {
 
 /** Runtime objects and ports only; this host never produces lifecycle events. */
 export type LocalTurnExecutor = {
+  readWorkerApproval?(scope: import("@repo/platform-protocol").WorkerApprovalScope):
+    Promise<import("@repo/platform-protocol").WorkerApprovalReview | undefined>;
   turnPermissions?(change: TurnPermissionsParams["change"]): Promise<TurnPermissionsResult | null>;
   execute(admission: TurnAdmission): Promise<unknown>;
   child?(turnId: TurnId): Pick<LocalTurnExecutor, "interrupt" | "resolveApproval" | "acceptThreadInputAttempt" | "supportsImageInput"> | undefined;
@@ -724,6 +726,11 @@ export class LocalTurnService {
       }
       throw error;
     }
+  }
+
+  readWorkerApproval(scope: import("@repo/platform-protocol").WorkerApprovalScope) {
+    return this.approvals.readWorkerApproval(scope, async () =>
+      this.requireExecutor(scope.turnId).readWorkerApproval?.(scope));
   }
 
   submitLifecycleApproval(

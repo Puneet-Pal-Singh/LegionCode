@@ -384,7 +384,7 @@ export function DesktopHostedConversation({
   }) ?? [])], [approval]);
   const presentation = approval ? projectApprovalPresentation(approval) : null;
 
-  const resolveApproval = (value: ApprovalDecisionKind, grantScope?: ApprovalGrantScope): Promise<void> => {
+  const resolveApproval = (value: ApprovalDecisionKind, grantScope?: ApprovalGrantScope, workerReviewId?: string): Promise<void> => {
     if (!approval || !approvalKey || !current.current.active || current.current.approvalKey !== approvalKey ||
         !current.current.controller.isMutationAllowed()) {
       return Promise.resolve();
@@ -396,6 +396,7 @@ export function DesktopHostedConversation({
     const operation = current.current.controller.decideApproval({
       approvalId: approval.approvalId,
       decision: value === "deny" ? "denied" : value === "abort" ? "cancelled" : "approved",
+      ...(workerReviewId ? { workerReviewId } : {}),
       ...(value === "allow_persistent_rule" ? { grantScope } : {}),
     }).catch((error: unknown) => {
       if (current.current.approvalKey === key) setCommandError({ key,
@@ -486,6 +487,7 @@ export function DesktopHostedConversation({
         busyDecision={decision?.key === approvalKey ? decision.value : null}
         error={commandError?.key === approvalKey ? commandError.message
           : decisions.length === 0 ? "This request has no supported decision option. Stop remains available." : null}
+        workerReview={projection ? { client, projection } : undefined}
         onResolve={resolveApproval}
         onStop={stopFromApproval}
         canStop={mutationsAllowed && controller.canStop}

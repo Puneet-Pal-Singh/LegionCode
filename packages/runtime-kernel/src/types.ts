@@ -113,6 +113,8 @@ export type WorkerToolRuntimeEvent =
     };
 
 export interface ApprovalResolution {
+  /** Returned by a live worker review. Never included in a lifecycle receipt. */
+  readonly workerReviewId?: string;
   readonly decision: ApprovalDecision;
   readonly decidedBy: UserId | null;
   readonly reason: string | null;
@@ -166,11 +168,15 @@ export interface ProviderCallInput {
   /** Build workers may request scoped edits and parent-selected verification through normal tool policy. */
   readonly executeWorkerAction?: (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation,
     options?: {
+      reservedToolCalls?: number;
+      assertLease?: () => Promise<void>;
       onShellOutput?: (output: string) => void;
       observe?: (event: ObservedDelegation) => Promise<void>;
     }) => Promise<boolean>;
   /** A distinct inference completed inside this step, before its final call. */
   readonly onIntermediateUsage?: (usage: UsageCostSnapshot) => Promise<void>;
+  /** Read live, since a private action can finish inside generateNext. */
+  readonly hasPrivateWorkerContext?: () => boolean;
   /** A provider can still choose a tool after sending visible prose. */
   readonly onVisibleDelta?: (delta: string) => Promise<void>;
   readonly discardPreview?: () => Promise<void>;

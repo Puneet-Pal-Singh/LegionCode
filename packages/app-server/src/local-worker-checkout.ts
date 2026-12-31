@@ -1,19 +1,34 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { NativeFilesystemBridge, NativeFilesystemError } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
+import { NativeFileNotFoundError, NativeFilesystemBridge, NativeFilesystemError } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import { requestEdit } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
 import { replaceExactText } from "@legioncode/execution-engine/runtime/tools/ExactTextEdit";
 import { eligibleChildPath, type createChildPolicy } from "./local-subagent-policy.js";
 import { childSourceByteLimit, createChildWorkspace, safeChildSource, type ChildFilesystem } from "./local-subagent-workspace.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
-import { openWorkerShell } from "./local-worker-shell.js";
+import { privateWorkerCommands } from "./local-worker-git.js";
+import { openWorkerShell, workerShellSupported } from "./local-worker-shell.js";
+import { WorkerActionRefused } from "./local-worker-refusal.js";
 import { openWorkerStorage } from "./local-worker-storage.js";
 
 type Permits = ReturnType<typeof createChildPolicy>["permits"];
 type Storage = Awaited<ReturnType<typeof openWorkerStorage>>;
 type WorkerEdit = { path: string; oldText: string; newText: string };
 
+/** Advisory only. The checkout must still probe the launcher and pin storage. */
+export function localWorkerCapabilities(enableShell: boolean) {
+  return Object.freeze({
+    source: "eligible-working-files",
+    commands: enableShell && workerShellSupported() ? privateWorkerCommands : null,
+    verification: false,
+  } as const);
+}
+
 export interface WorkerCheckout {
+  readonly capabilities: ReturnType<typeof localWorkerCapabilities>;
   readonly filesystemRoot: string;
+  /** Host-only comparison against the captured bytes, never the edited copy. */
+  parentMatchesBaseline(path: string, signal: AbortSignal, policy: Permits): Promise<boolean>;
   readonly commandAvailable: boolean;
   /** Host only. Requires independent kernel authorization for this exact command. */
   command(command: string, signal: AbortSignal): Promise<string>;
@@ -28,10 +43,15 @@ function unavailable(): never {
   throw new NativeFilesystemError(5, "Worker checkout source unavailable");
 }
 
+function fingerprint(bytes: Uint8Array) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
 // Capture actual working files, including uncommitted changes. Directory cursors
 // and file contents come only from the native helper on the original grant FD.
 async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFilesystemBridge,
     storage: Storage, permits: Permits, signal: AbortSignal) {
+  const baseline = new Map<string, string>();
   const directories = ["."];
   let remaining = 50_000;
   let bytesLeft = 128 * 1024 * 1024;
@@ -74,11 +94,13 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
           bytesLeft -= content.length;
           if (bytesLeft < 0) throw new Error("Worker checkout byte limit exceeded");
           await storage.create(name, content);
+          baseline.set(name, fingerprint(content));
         }
       }
       cursor = page.nextCursor;
     } while (cursor);
   }
+  return baseline;
 }
 
 /** The binding authorizes host capture. Supply the child's additional policy
@@ -133,7 +155,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     const source = new NativeFilesystemBridge({
       helperPath: host.helperPath, rootDirectory: binding.rootDirectory, observeExecution: binding.observeNativeExecution,
     });
-    await capture(binding, source, storage, policy, lifetime);
+    const baseline = await capture(binding, source, storage, policy, lifetime);
     await assertCurrent();
     const shell = enableShell ? await openWorkerShell(storage, assertCurrent, lifetime, policy) : undefined;
     const retired = new WeakSet<Permits>();
@@ -156,15 +178,35 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       active.throwIfAborted();
       return file;
     }
+    async function matchesParent(path: string, active: AbortSignal, permits: Permits) {
+      const expected = baseline.get(path);
+      if (!expected || permits !== currentPolicy || !await permits(path, false, active)) unavailable();
+      await assertCurrent();
+      // Only confirmed absence at the captured parent path counts as drift.
+      const file = await source.readBytes({ path, signal: active }).catch((error: unknown) => {
+        if (error instanceof NativeFileNotFoundError) return null;
+        throw error;
+      });
+      if ((file && file.path !== path) || !await permits(path, false, active)) unavailable();
+      await assertCurrent();
+      active.throwIfAborted();
+      if (permits !== currentPolicy) unavailable();
+      return file !== null && fingerprint(file.content) === expected;
+    }
+
     lifetime.throwIfAborted();
     lifetime.addEventListener("abort", onAbort, { once: true });
     return {
       filesystemRoot: pin.path, assertCurrent, close,
+      parentMatchesBaseline(path, signal, permits) {
+        return run(AbortSignal.any([signal, generation.signal]), active => matchesParent(path, active, permits));
+      },
+      get capabilities() { return localWorkerCapabilities(!!shell && !lifetime.aborted); },
       get commandAvailable() { return !!shell && !lifetime.aborted; },
       command(command, signal) {
         const permits = currentPolicy;
         return run(AbortSignal.any([signal, generation.signal]), async active => {
-          if (!shell) throw new Error("Private worker command unavailable");
+          if (!shell) throw new WorkerActionRefused("tool_unavailable_in_backend");
           return shell(command, active, permits);
         });
       },
@@ -193,18 +235,21 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       },
       async edit(input, signal, permits) {
         const parsed = requestEdit.parameters.safeParse(input);
-        if (!parsed.success) unavailable();
+        if (!parsed.success) throw new WorkerActionRefused("validation_failed");
         const { path, oldText, newText } = parsed.data;
-        if (oldText === newText || Buffer.from(newText).toString() !== newText) unavailable();
+        if (oldText === newText || Buffer.from(newText).toString() !== newText) throw new WorkerActionRefused("validation_failed");
         if (permits !== currentPolicy) unavailable();
         await run(AbortSignal.any([signal, generation.signal]), async active => {
           const { content } = await read(bind(permits), path, active);
-          if (content.indexOf(oldText) < 0 || content.indexOf(oldText) !== content.lastIndexOf(oldText)) unavailable();
+          if (content.indexOf(oldText) < 0 || content.indexOf(oldText) !== content.lastIndexOf(oldText) ||
+              Buffer.byteLength(content) - Buffer.byteLength(oldText) + Buffer.byteLength(newText) > childSourceByteLimit)
+            throw new WorkerActionRefused("validation_failed");
           const next = replaceExactText(content, parsed.data, { maxOutputBytes: childSourceByteLimit });
-          if (!safeChildSource(next.content, path)) unavailable();
+          if (!safeChildSource(next.content, path)) throw new WorkerActionRefused("policy_denied");
           await storage.replace(path, Buffer.from(next.content), active, async () => {
-            if (!await permits(path, false, active)) unavailable();
-            await assertCurrent();
+            // Recheck the live grant immediately before private publication.
+            // A parent integration still needs a fresh comparison and approval.
+            if (!await matchesParent(path, active, permits)) throw new WorkerActionRefused("conflict");
           });
         });
       },

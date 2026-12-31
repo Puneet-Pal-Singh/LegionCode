@@ -1,3 +1,6 @@
+import { WorkerApprovalReviewSchema, type WorkerApprovalReview, type WorkerApprovalScope } from "@repo/platform-protocol";
+import { CanonicalApprovalDeadlinePort } from "./CanonicalApprovalDeadlinePort.js";
+import { sameWorkerScope } from "./WorkerApproval.js";
 import type {
   ApprovalRequestedPayload,
   ItemId,
@@ -20,6 +23,14 @@ export class ApprovalCoordinator {
     private readonly lifecycle: RuntimeLifecycleCoordinator,
   ) {}
 
+  readWorkerApproval(scope: WorkerApprovalScope): WorkerApprovalReview | undefined {
+    const pending = this.pending.get(scope.approvalId);
+    if (!pending?.review || !pending.published || pending.settlement || pending.signal?.aborted ||
+        pending.childSignal?.aborted || this.lifecycle.isTerminalDecided ||
+        !sameWorkerScope(scope, pending.review.scope)) return;
+    return WorkerApprovalReviewSchema.parse(pending.review);
+  }
+
   async requestAndWait(
     run: Run,
     runAttemptId: RunAttemptId,
@@ -29,6 +40,8 @@ export class ApprovalCoordinator {
     signal?: AbortSignal,
     requestAlreadyCommitted = false,
     childSignal?: AbortSignal,
+    review?: WorkerApprovalReview,
+    invalidated?: AbortSignal,
   ): Promise<ApprovalResolution> {
     if (request.itemId === null || request.itemId === parentItemId) {
       throw new RuntimeKernelError(
@@ -37,6 +50,14 @@ export class ApprovalCoordinator {
       );
     }
     const pending = this.createPending(request, signal);
+    pending.review = review;
+    // The revision signal is never persisted. Both reads and decisions check
+    // this fence, even while cancellation is waiting on lifecycle I/O.
+    if (invalidated) childSignal = childSignal ? AbortSignal.any([childSignal, invalidated]) : invalidated;
+    pending.childSignal = childSignal;
+    // Private decisions arrive only through resolve(). Legacy polling can
+    // consume reusable allowances and cannot prove an informed review.
+    const waiter = review ? new CanonicalApprovalDeadlinePort() : this.approvals;
     const waitController = new AbortController();
     let withdrawn = false;
     const withdraw = () => {
@@ -45,7 +66,7 @@ export class ApprovalCoordinator {
       // owns its own terminal settlement and must not race a second append.
       withdrawn = true;
       void this.settle(request.approvalId, pending, {
-        decision: "cancelled", decidedBy: null, reason: "Worker stopped",
+        decision: "cancelled", decidedBy: null, reason: invalidated?.aborted ? "Worker permissions changed" : "Worker stopped",
       }).then(
         resolution => pending.resolve({ status: "decided", resolution }),
         error => pending.resolve({ status: "failed", error }),
@@ -65,11 +86,12 @@ export class ApprovalCoordinator {
           metadata: request.metadata,
         },
       );
+      pending.published = true;
       childSignal?.addEventListener("abort", withdraw, { once: true });
       if (childSignal?.aborted) withdraw();
       const candidate = await raceApprovalResolution(
         [
-          ...(this.approvals ? [this.approvals.waitForDecision({
+          ...(waiter ? [waiter.waitForDecision({
             runId: run.id,
             runAttemptId,
             turnId: turn.id,
@@ -132,6 +154,17 @@ export class ApprovalCoordinator {
         "approval_not_active",
         `Approval ${approvalId} is not active in this runtime kernel`,
       );
+    }
+    if (pending.review) {
+      if (!pending.published || pending.childSignal?.aborted || this.lifecycle.isTerminalDecided ||
+          resolution.decidedBy !== pending.review.scope.userId || resolution.grantScope ||
+          resolution.reason !== null || resolution.timedOut ||
+          (resolution.decision === "approved" && resolution.workerReviewId !== pending.review.reviewId)) {
+        throw new RuntimeKernelError("approval_not_active", "Active private review required");
+      }
+      resolution = { decision: resolution.decision, decidedBy: resolution.decidedBy, reason: null };
+    } else if (resolution.workerReviewId !== undefined) {
+      throw new RuntimeKernelError("approval_not_active", "Approval identity changed");
     }
     if (
       pending.settlement &&
@@ -274,6 +307,9 @@ type ApprovalOutcome =
   | { readonly status: "failed"; readonly error: unknown };
 
 interface PendingApprovalResolution {
+  published?: boolean;
+  review?: WorkerApprovalReview;
+  childSignal?: AbortSignal;
   readonly resolution: Promise<ApprovalOutcome>;
   readonly resolve: (outcome: ApprovalOutcome) => void;
   readonly request: ApprovalRequestedPayload;

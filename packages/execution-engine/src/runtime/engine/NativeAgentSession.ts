@@ -268,7 +268,7 @@ export class NativeAgentSession {
     if (worker.restored) this.workers.delete(worker.identity.delegationId);
   }
 
-  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox" | "reserve"> & { reserve?: CloudChildControls["reserve"] }; steeringPending?: () => boolean }, target?: string, wake?: WorkerMessageInput): Promise<JsonRecord> {
+  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox" | "reserve"> & { reserve?: CloudChildControls["reserve"] }; settleQuota: () => void; steeringPending?: () => boolean }, target?: string, wake?: WorkerMessageInput): Promise<JsonRecord> {
     this.check();
     await this.restore(batch.gateway);
     this.check();
@@ -420,6 +420,7 @@ export class NativeAgentSession {
     const signal = batch.signal ?? new AbortController().signal;
     const generation = current.generation;
     const cloud = { ...batch.cloud, reserve, deferred, window,
+      assertActionLease: (checkout: ObservedDelegation["delegationId"]) => assertLease(checkout),
       confirmHandoff: async () => {
         if (!store) throw new Error("Worker handoff unavailable");
         await store.confirmHandoff(id, generation, deferred);
@@ -550,7 +551,20 @@ export class NativeAgentSession {
       },
     });
     current.acceptsMessage = () => !deferred.length && !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
-    current.job = job.then(async result => {
+    current.job = job.catch(async (cause: unknown): Promise<JsonRecord> => {
+      const cancelled = current.controller.signal;
+      if (!cancelled.aborted || cause !== cancelled.reason || signal.aborted || this.shutdown.signal.aborted)
+        throw cause;
+      // An individual Stop can interrupt the start or inspection lease check
+      // before runChild returns a result. Only acknowledged starts get events,
+      // but even an unannounced generation must be collectable after drain.
+      await interruptOpen();
+      if (this.workers.get(id) !== current || current.generation !== generation)
+        throw new Error("Stale hosted worker cancellation");
+      if (store && !current.closed && !signal.aborted)
+        await store.retire(id, generation, "stopped");
+      return { agent_id: id, name: current.identity.title, status: "interrupted" };
+    }).then(async result => {
       if (result.status === "completed" && current.exhaustedGeneration !== generation) {
         const confirm = async () => {
           // A stop can win while the private report or public completion is
@@ -580,12 +594,15 @@ export class NativeAgentSession {
     }).catch(async cause => {
       const cancelled = current.controller.signal;
       if (signal.aborted || cancelled.aborted) await interruptOpen();
-      if (cancelled.aborted && cause === cancelled.reason) return;
       // Shutdown also closes admission during a recovery drain. Only the
       // parent signal or an explicit subtree cancellation can suppress work.
       if (!signal.aborted && !(this.shutdown.signal.aborted && cancelled.aborted)) this.failure ??= { cause };
     }).finally(() => {
       if (current.reportPhase === "publishing") current.reportPhase = undefined;
+      // An interrupt can win before even the first start append. Release
+      // this generation's hold on drain, independently of public evidence.
+      try { batch.settleQuota(); }
+      catch (cause) { this.failure ??= { cause }; }
       if (deferred.length && current.idle.length) current.expired = current.idle.splice(0);
       deferred.length = 0;
       this.wake();

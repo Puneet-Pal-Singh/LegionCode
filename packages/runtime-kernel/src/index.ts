@@ -3,6 +3,7 @@ export { CanonicalApprovalDeadlinePort } from "./CanonicalApprovalDeadlinePort.j
 export {
   RUNTIME_KERNEL_ERROR_CODES,
   RuntimeKernelError,
+  WorkerAuthorityLost,
   RuntimeLifecycleSettlementError,
   toProtocolError,
   type RuntimeKernelErrorCode,

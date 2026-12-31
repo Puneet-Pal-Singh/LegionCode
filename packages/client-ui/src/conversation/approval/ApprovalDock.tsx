@@ -7,6 +7,8 @@ import { shouldIgnoreGlobalKeyDown } from "../../hooks/global-keydown.js";
 import { ApprovalActions } from "./ApprovalActions.js";
 import { ICON_BUTTON, REQUEST_PANEL } from "./approvalStyles.js";
 
+import { useWorkerReview, type WorkerReviewSource } from "./WorkerApprovalReview.js";
+
 interface ApprovalDockProps {
   question: string;
   categoryLabel: string;
@@ -16,15 +18,19 @@ interface ApprovalDockProps {
   decisions: ApprovalDecisionKind[];
   busyDecision: ApprovalDecisionKind | null;
   error: string | null;
-  onResolve: (decision: ApprovalDecisionKind, scope?: ApprovalGrantScope) => Promise<void>;
+  workerReview?: WorkerReviewSource;
+  onResolve: (decision: ApprovalDecisionKind, scope?: ApprovalGrantScope, workerReviewId?: string) => Promise<void>;
   onStop: () => void;
   canStop: boolean;
 }
 
 export function ApprovalDock({
   question, categoryLabel, title, command, grantOptions, decisions,
-  busyDecision, error, onResolve, onStop, canStop,
+  busyDecision, error, onResolve, onStop, canStop, workerReview,
 }: ApprovalDockProps) {
+  const { privateAction, review, details } = useWorkerReview(workerReview);
+  const offered = privateAction ? decisions.filter(id =>
+    id === "deny" || id === "abort" || (id === "allow_once" && review)) : decisions;
   const panel = useRef<HTMLElement>(null);
   const label = useId();
   const Icon = categoryLabel === "Terminal" ? SquareTerminal : categoryLabel === "File change" ? FilePenLine : Hand;
@@ -42,8 +48,8 @@ export function ApprovalDock({
             event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
             busyDecision || !event.currentTarget.contains(event.target as Node)) return;
         const decision = event.key === "Escape" ? "deny" :
-          event.key === "Enter" && event.currentTarget === event.target ? "allow_once" : null;
-        if (!decision || !decisions.includes(decision)) return;
+          !privateAction && event.key === "Enter" && event.currentTarget === event.target ? "allow_once" : null;
+        if (!decision || !offered.includes(decision)) return;
         event.stopPropagation();
         event.preventDefault();
         if (!event.repeat) void onResolve(decision);
@@ -58,15 +64,17 @@ export function ApprovalDock({
       </header>
       <div className="min-h-6 overflow-y-auto overscroll-contain [overflow-wrap:anywhere]">
         <p id={label} className="whitespace-pre-wrap leading-relaxed text-zinc-50">{question}</p>
-        {title && title !== question ? <p className="mt-1 text-[length:var(--lc-text-body)] text-zinc-400">{title}</p> : null}
-        {command ? (
+        {privateAction && details}
+        {!privateAction && title && title !== question ? <p className="mt-1 text-[length:var(--lc-text-body)] text-zinc-400">{title}</p> : null}
+        {!privateAction && command ? (
           <pre dir="ltr" className="mt-2 whitespace-pre-wrap rounded-lg border border-white/5 bg-black/40 px-3 py-2.5 font-mono text-[length:var(--lc-text-meta)] leading-relaxed text-zinc-300">
             <code>{command}</code>
           </pre>
         ) : null}
       </div>
       {error && <p role="alert" className="max-h-16 shrink-0 overflow-y-auto break-words text-[length:var(--lc-text-meta)] text-red-300">{error}</p>}
-      <ApprovalActions decisions={decisions} busyDecision={busyDecision} onResolve={onResolve}
+      <ApprovalActions decisions={offered} busyDecision={busyDecision}
+        onResolve={(decision, scope) => onResolve(decision, scope, decision === "allow_once" ? review?.reviewId : undefined)}
         grantOptions={grantOptions} />
     </section>
   );

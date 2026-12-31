@@ -40,7 +40,8 @@ interface ChatComposerControlsProps {
     decisions: ApprovalDecisionKind[];
     busyDecision: ApprovalDecisionKind | null;
     error: string | null;
-    onResolve: (decision: ApprovalDecisionKind, scope?: SubmitLifecycleApprovalRequest["grantScope"]) => Promise<void>;
+    workerReview?: import("react").ComponentProps<typeof ApprovalDock>["workerReview"];
+    onResolve: (decision: ApprovalDecisionKind, scope?: SubmitLifecycleApprovalRequest["grantScope"], workerReviewId?: string) => Promise<void>;
   };
   input: string;
   onInputChange: (value: string) => void;
@@ -125,6 +126,7 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
             decisions={props.approval.decisions}
             busyDecision={props.approval.busyDecision}
             error={props.approval.error}
+            workerReview={props.approval.workerReview}
             onResolve={props.approval.onResolve}
             onStop={props.onStop}
             canStop={props.canStop}

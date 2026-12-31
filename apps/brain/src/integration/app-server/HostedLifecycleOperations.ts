@@ -14,6 +14,7 @@ import type {
   SubmitUserInputResponseRequest,
 } from "@repo/platform-protocol";
 import {
+  WorkerApprovalReviewSchema,
   InterruptSubagentResultSchema,
   type InterruptSubagentParams,
   MessageSubagentResultSchema,
@@ -73,6 +74,23 @@ export function composeHostedLifecycleOperations(
   }
 
   return {
+    async readWorkerApproval(scope) {
+      const runId = runIdFromTurnId(scope.turnId);
+      if (scope.userId !== userIdFromExternalId(userId) || !(await verifyRunOwnership(env, runId, userId)))
+        throw notFound("Worker review unavailable");
+      const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+        method: "POST", path: "/worker-approval",
+        body: JSON.stringify({ scope, ownerUserId: userId }),
+        headers: { "Content-Type": "application/json" }, signal: request.signal,
+      });
+      // Never include the body in an error preview, including malformed responses.
+      if (!response.ok) throw new AppServerOperationError(response.status, statusCategory(response.status),
+        "Worker review unavailable", "API_ERROR", false);
+      const review = WorkerApprovalReviewSchema.safeParse(await response.json().catch(() => null));
+      if (!review.success || JSON.stringify(review.data.scope) !== JSON.stringify(scope))
+        throw new AppServerOperationError(502, "server_unavailable", "Invalid worker review", "INVALID_RESPONSE_CONTRACT", false);
+      return review.data;
+    },
     async readWorkerReplies(params) {
       try {
         return await readWorkerReplies(request, env, userId, params);
@@ -221,7 +239,7 @@ async function submitApproval(
     const response = await fetchRunRuntimeRoute(env, runId, backend ?? "execution-engine-v1", {
       method: "POST",
       path: `/lifecycle-approval?${query.toString()}`,
-      body: JSON.stringify(approvalPayload),
+      body: JSON.stringify({ ...approvalPayload, ownerUserId: userId }),
       headers: { "Content-Type": "application/json" },
       signal: request.signal,
     });
