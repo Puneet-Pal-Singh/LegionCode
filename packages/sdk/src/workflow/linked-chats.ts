@@ -1,4 +1,4 @@
-import { runIdFromTurnId, type ActivityContext, type HostedSession, type Thread } from "@repo/platform-protocol";
+import { TurnBlockingStateSchema, runIdFromTurnId, type ActivityContext, type HostedSession, type LifecycleEvent, type Thread } from "@repo/platform-protocol";
 import type { ConversationScope } from "../platform/conversation-scope.js";
 
 const labels = {
@@ -92,3 +92,42 @@ export function cloudLinkedChat(session: HostedSession, evidence?: { state: Link
 }
 
 export type LinkedChat = NonNullable<ReturnType<typeof localLinkedChat> | ReturnType<typeof cloudLinkedChat>>;
+
+// Replay and live delivery use the same ordered events. Deltas cannot
+// release a blocker, and an interrupted tool does not settle its turn.
+export function advanceLinkedChat(state: LinkedChatState, event: LifecycleEvent): LinkedChatState {
+  if (state === "completed" || state === "failed" || state === "interrupted" || state === "stopped") return state;
+  switch (event.type) {
+    case "turn.completed": return "completed";
+    case "turn.failed": return "failed";
+    case "turn.interrupted": return "interrupted";
+    case "approval.requested": return "waiting_for_approval";
+    case "user_input.requested": return "waiting_for_user_input";
+    case "approval.decided": return state === "waiting_for_approval" ? "working" : state;
+    case "user_input.responded": return state === "waiting_for_user_input" ? "working" : state;
+    case "turn.blocking_changed": {
+      const { kind } = TurnBlockingStateSchema.parse(event.payload.blockingState);
+      return kind === "none" ? "working" : kind;
+    }
+    case "turn.queued":
+    case "turn.started":
+    case "run_attempt.started": return "queued";
+    case "assistant_message.delta":
+    case "reasoning.summary_delta":
+    case "plan.updated":
+    case "tool_call.started":
+    case "tool_call.completed":
+    case "tool_call.failed":
+    case "tool_call.declined":
+    case "tool_call.interrupted":
+    case "tool_call.input_delta":
+    case "tool_call.output_delta":
+    case "command_execution.output_delta":
+    case "file_change.patch_updated":
+    case "delegation.observed":
+    case "harness.activity_measured":
+    case "context_compaction.started":
+    case "context_compaction.completed": return state === "queued" || state === "unknown" ? "working" : state;
+    default: return state;
+  }
+}

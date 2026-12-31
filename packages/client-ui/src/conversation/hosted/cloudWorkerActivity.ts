@@ -1,4 +1,5 @@
-import { approvalOutcomes, TurnBlockingStateSchema, TurnDiffPayloadSchema, type LifecycleEvent, type ProtocolError } from "@repo/platform-protocol";
+import { advanceLinkedChat, linkedChatPresentation, type LinkedChatState } from "@legioncode/sdk";
+import { approvalOutcomes, TurnDiffPayloadSchema, type LifecycleEvent, type ProtocolError } from "@repo/platform-protocol";
 
 const activity: Partial<Record<LifecycleEvent["type"], string>> = {
   "assistant_message.delta": "Writing a response",
@@ -36,20 +37,27 @@ export class CloudWorkerActivity {
   private finalItem?: string;
   private answer?: string;
   private updatedAt = "";
-  private working = false;
+  private state: LinkedChatState = "unknown";
   private browserCalls = new Set<string>();
   private browser: readonly string[] = [];
   private shellCalls = new Set<string>();
   private command: string | null = null;
   private issue: string | null = null;
-  private blocked: string | null = null;
   private approvalFailure: keyof typeof approvalOutcomes | null = null;
-  terminal: string | null = null;
+  get terminal() {
+    switch (this.state) {
+      case "completed": return "Completed";
+      case "failed": return "Failed";
+      case "interrupted": return "Stopped";
+      default: return null;
+    }
+  }
 
   snapshot() {
     return {
-      answer: this.terminal === "Completed" ? this.answer : undefined,
-      phase: this.terminal ?? this.blocked ?? (this.working ? "Working" : "Queued"),
+      answer: this.state === "completed" ? this.answer : undefined,
+      state: this.state,
+      phase: linkedChatPresentation(this.state).phase,
       latest: this.history.at(-1) ?? "Waiting for runtime activity",
       history: this.history,
       command: this.command,
@@ -64,6 +72,7 @@ export class CloudWorkerActivity {
     if (event.type === "item.started" && event.payload.kind === "assistant_message") this.finalItem = event.itemId;
     if (event.type === "item.completed" && event.itemId === this.finalItem &&
         typeof event.payload.result.output === "string") this.answer = event.payload.result.output.slice(0, 4096);
+    this.state = advanceLinkedChat(this.state, event);
     const summary = this.describe(event);
     if (!summary) return;
     this.updatedAt = event.createdAt;
@@ -88,7 +97,6 @@ export class CloudWorkerActivity {
   private describe(event: LifecycleEvent): string | null {
     if (event.type === "tool_call.started") {
       this.approvalFailure = null;
-      this.working = true;
       const family = event.payload.display?.family ?? event.payload.toolFamily;
       if (family === "browser") {
         this.browserCalls.add(event.toolCallId);
@@ -99,7 +107,6 @@ export class CloudWorkerActivity {
     }
     if (event.type === "tool_call.completed" || event.type === "tool_call.failed" ||
         event.type === "tool_call.declined" || event.type === "tool_call.interrupted") {
-      this.working = true;
       const browser = this.browserCalls.delete(event.toolCallId);
       const shell = this.shellCalls.delete(event.toolCallId);
       if (event.type === "tool_call.failed") this.issue = this.describeFailure(event.payload.failure, "Tool failed");
@@ -137,26 +144,20 @@ export class CloudWorkerActivity {
         return !count ? "No file changes" : count === 1 ? "1 file changed" : count + " files changed";
       }
       case "turn.completed":
-        this.terminal = "Completed";
         return "Worker completed";
       case "turn.interrupted":
         // Tool errors remain in history. They are not the reason this turn stopped.
         this.issue = null;
-        this.terminal = "Stopped";
         return "Worker stopped";
       case "turn.failed":
-        this.terminal = "Failed";
         this.issue = this.describeFailure(event.payload.outcome.failure, this.issue ?? "Worker failed");
         return this.issue;
       case "tool_call.failed":
-        this.working = true;
         return this.issue;
       case "approval.requested":
         this.approvalFailure = null;
-        this.blocked = "Waiting for approval";
-        return this.blocked;
+        return linkedChatPresentation(this.state).phase;
       case "approval.decided":
-        this.blocked = null;
         this.approvalFailure = event.payload.status === "timed_out" ? "approval_timed_out"
           : event.payload.status === "denied" ? "approval_denied" : null;
         return {
@@ -164,23 +165,12 @@ export class CloudWorkerActivity {
           timed_out: "Approval timed out", cancelled: "Approval cancelled",
         }[event.payload.status];
       case "user_input.requested":
-        this.blocked = "Waiting for input";
-        return this.blocked;
+        return linkedChatPresentation(this.state).phase;
       case "user_input.responded":
-        this.blocked = null;
         return "Input received";
-      case "turn.blocking_changed": {
-        const state = TurnBlockingStateSchema.parse(event.payload.blockingState);
-        this.blocked = state.kind === "waiting_for_approval" ? "Waiting for approval"
-          : state.kind === "waiting_for_user_input" ? "Waiting for input"
-          : state.kind === "retry_scheduled" ? "Retry scheduled" : null;
-        return this.blocked;
-      }
-      default: {
-        const label = activity[event.type];
-        if (label) this.working = true;
-        return label ?? null;
-      }
+      case "turn.blocking_changed":
+        return this.state === "working" ? null : linkedChatPresentation(this.state).phase;
+      default: return activity[event.type] ?? null;
     }
   }
 }
