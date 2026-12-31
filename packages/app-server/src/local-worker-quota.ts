@@ -58,12 +58,12 @@ export function localWorkerQuota(signal: AbortSignal) {
   function free(launches: number) {
     if (!host || signal.aborted) return;
     const room = host.available(launches);
-    if (!validWindow(room)) return;
+    if (!room || !validWindow(room)) return;
     const used = usage();
     const result = {
       steps: room.steps - used.steps, tools: room.tools - used.tools,
       output_tokens: room.output_tokens - used.output_tokens,
-      delegations: MAX_NESTED_WORKERS - used.delegations,
+      delegations: Math.min(MAX_NESTED_WORKERS, host.ceiling.max_delegations ?? 0) - used.delegations,
     };
     if (validWindow(result) && result.delegations >= 0) return result;
   }
@@ -124,22 +124,22 @@ export function localWorkerQuota(signal: AbortSignal) {
       cancellation.throwIfAborted();
       const proposal = pending.get(id);
       const room = free(0);
-      if (!proposal || !room || room.steps < coordination.steps || room.tools < coordination.tools ||
+      if (!host || !proposal || !room || room.steps < coordination.steps || room.tools < coordination.tools ||
           room.output_tokens < coordination.output_tokens) throw new Error("Worker quota unavailable");
       const { grant, previous, hold } = proposal;
       if (!!previous !== !!lifetime) throw new Error("Worker quota mismatch");
       let budget: WorkerBudget;
-      if (previous) {
-        const current = lifetime?.snapshot();
+      if (previous && lifetime) {
+        const current = lifetime.snapshot();
         if (!current || !isDeepStrictEqual(current, previous) ||
             started >= MAX_DIRECT_WORKERS) throw new Error("Worker generation unavailable");
         // A smaller root window restricts this generation only. Keep the
         // unoffered lifetime balance outside the dispatchable budget.
-        budget = WorkerBudget.restore({
+        budget = isDeepStrictEqual(hold, lifetime.remaining) ? lifetime : WorkerBudget.restore({
           ...current, ...hold, depth: Math.min(current.depth, hold.delegations),
           fanout: Math.min(current.fanout, hold.delegations),
         }, grant);
-      } else budget = new WorkerBudget(grant, host!.ceiling);
+      } else budget = new WorkerBudget(grant, host.ceiling);
       return () => {
         cancellation.throwIfAborted();
         signal.throwIfAborted();
@@ -151,6 +151,9 @@ export function localWorkerQuota(signal: AbortSignal) {
             startedThisAttempt: started, window: hold, signal: cancellation,
           });
           if (!taken.ok) throw new Error("Worker continuation denied");
+          // Fence the old snapshot even if worker setup fails after SQLite
+          // registration and the live route has yet to be replaced.
+          if (lifetime !== budget) lifetime?.stop();
           started++;
         }
         pending.delete(id);
@@ -164,7 +167,8 @@ export function localWorkerQuota(signal: AbortSignal) {
             delegations: hold.delegations - unused.delegations,
           };
           charges.set(id, spent);
-          if (!previous || !completed || !unused.followups || budget.partition.stopped) return budget;
+          if (!previous || lifetime === budget || !completed || !unused.followups || budget.partition.stopped)
+            return budget;
           const steps = previous.steps - spent.steps;
           const output_tokens = previous.output_tokens - spent.output_tokens;
           if (!steps || !output_tokens) return budget;

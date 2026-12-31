@@ -569,7 +569,8 @@ export function createSubagentSupervisor(options: Options) {
         if (!worker.channel.history || stopping) worker.channel.privateContext.length = 0;
         worker.released = released;
         if (!released) failedRelease = true;
-        else if (!worker.channel.history || !worker.channel.budget.snapshot()) discardReleased(worker);
+        else if (!worker.channel.history || !worker.channel.budget.available ||
+            !worker.channel.budget.partition.followups) discardReleased(worker);
       });
     } else quota.withdraw(callId);
     return { name: title, agent_id: live.get(agentId)?.lease?.id ?? agentId, delegationId: receipt.binding.delegationId,
