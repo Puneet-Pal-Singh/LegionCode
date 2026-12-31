@@ -1,5 +1,5 @@
 import { LOCAL_SUBAGENT_ROLES, SteerTurnCommandSchema } from "@repo/platform-protocol";
-import { useCallback, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
 import {
   applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection,
   createLocalSubagentGraphReadOwner, followLocalSubagentGraph, projectLocalSubagentRoster, type AppServerClient, type LifecycleProjection,
@@ -425,7 +425,15 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
   const accepted = useRef(projection);
   const attempted = useRef({ hint: 0, afterSequence: 0 });
 
-  const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  // Each settlement must reach the load effect even if React batches loading and failure.
+  const [result, setResult] = useState<{ state: "idle" | "loading" | "ready" | "unavailable" }>({ state: "idle" });
+  const { state } = result;
+  // Browser notifications can arrive before React commits the latest read state.
+  const readState = useRef(state);
+  const publishState = useCallback((next: typeof state) => {
+    readState.current = next;
+    setResult({ state: next });
+  }, []);
   const active = useRef<AbortController | null>(null);
   const reconnectPending = useRef(false);
 
@@ -437,7 +445,7 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
     if (hint !== undefined && hint >= attempted.current.hint) {
       attempted.current = { hint, afterSequence: accepted.current.lastSequence };
     }
-    setState("loading");
+    publishState("loading");
     // The SDK fences replay and chunk consumption, while the shared slot also
     // waits for a previously selected child's outstanding transport to drain.
     const operation = Promise.resolve(drain.current).then(async () => {
@@ -487,15 +495,18 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
         // sequence without replaying or duplicating earlier replies.
         outcome = "unavailable";
       } finally {
-        if (active.current === request) active.current = null;
-        if (!request.signal.aborted) setState(outcome);
+        if (active.current === request && !request.signal.aborted) {
+          active.current = null;
+          if (outcome === "ready") reconnectPending.current = false;
+          publishState(outcome);
+        }
       }
     }).finally(() => {
       if (active.current === request) active.current = null;
       if (drain.current === operation) drain.current = null;
     });
     drain.current = operation;
-  }, [client, transcript, drain, drafts, latestEventId]);
+  }, [client, transcript, drain, drafts, latestEventId, publishState]);
 
   useLayoutEffect(() => {
     return () => {
@@ -505,28 +516,32 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
     };
   }, []);
 
-  useLayoutEffect(() => observeInspector(online => {
+  const onVisibilityChange = useEffectEvent((online: boolean) => {
+    if (online) reconnectPending.current = true;
     if (!visible()) {
-      if (online) reconnectPending.current = true;
       active.current?.abort();
       active.current = null;
       return;
     }
-    const reconnected = online || reconnectPending.current;
+    if (active.current) return;
+    const state = readState.current;
+    const reconnected = reconnectPending.current;
     reconnectPending.current = false;
     if (state === "idle" || state === "loading" || (state === "unavailable" &&
         (reconnected || (sequenceHint !== undefined && sequenceHint > attempted.current.hint))) ||
         (state === "ready" && sequenceHint !== undefined && sequenceHint > accepted.current.lastSequence)) {
       load(sequenceHint);
     }
-  }), [state, load, sequenceHint]);
+  });
+  useLayoutEffect(() => observeInspector(online => onVisibilityChange(online)), []);
 
   useLayoutEffect(() => {
-    if (state === "idle" || (state === "unavailable" && sequenceHint !== undefined && sequenceHint > attempted.current.hint)) {
+    if (result.state === "idle" || (result.state === "unavailable" &&
+        (reconnectPending.current || (sequenceHint !== undefined && sequenceHint > attempted.current.hint)))) {
       load(sequenceHint);
       return;
     }
-    if (state !== "ready" || sequenceHint === undefined || sequenceHint <= projection.lastSequence) return;
+    if (result.state !== "ready" || sequenceHint === undefined || sequenceHint <= projection.lastSequence) return;
 
     const { hint, afterSequence } = attempted.current;
     const advancedOnSameHint = sequenceHint === hint && projection.lastSequence > afterSequence;
@@ -535,7 +550,7 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
     // Yield between bounded batches and cancel when the confirmed view changes.
     const tick = setTimeout(() => load(sequenceHint), 0);
     return () => clearTimeout(tick);
-  }, [load, projection.lastSequence, sequenceHint, state]);
+  }, [load, projection.lastSequence, sequenceHint, result]);
 
   useLayoutEffect(() => {
     if (projection.terminal) onSettled?.(child.scope.turnId, projection.terminal);
