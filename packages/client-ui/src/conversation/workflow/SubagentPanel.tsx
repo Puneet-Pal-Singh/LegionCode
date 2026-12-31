@@ -226,15 +226,26 @@ function LastActivity({ at, now }: { at?: string; now: number }) {
     className="ml-auto shrink-0 text-[length:var(--lc-text-meta)] text-zinc-500 tabular-nums">{label}</time>;
 }
 
-function owns(parent: Subagent, child: Subagent) {
-  const id = child.report.parentDelegationId;
-  if (!child.turnId || parent === child) return false;
-  if (child.localRoot || parent.localRoot) return child.parentId === parent.id;
-  if (parent.turnId !== child.turnId || parent.attemptId !== child.attemptId) return false;
-  if (id) return parent.delegationId === id;
-  const path = child.report.reportedAgentPath;
-  return child.report.provider === "codex" && parent.report.provider === "codex" &&
-    !!path && parent.report.reportedAgentPath === path.slice(0, path.lastIndexOf("/"));
+function parentOf(agents: readonly Subagent[], child: Subagent) {
+  if (child.localRoot) return agents.find(row => row.id === child.parentId &&
+    row.localRoot?.turnId === child.localRoot?.turnId && row.localRoot?.runAttemptId === child.localRoot?.runAttemptId);
+  const { parentDelegationId, reportedAgentPath, provider } = child.report;
+  const path = provider === "codex" && reportedAgentPath?.slice(0, reportedAgentPath.lastIndexOf("/"));
+  if (!parentDelegationId && !path) return;
+  const matches = agents.filter(row => row !== child && !row.localRoot && row.turnId === child.turnId &&
+    row.attemptId === child.attemptId && row.report.provider === provider &&
+    (parentDelegationId ? row.delegationId === parentDelegationId : row.report.reportedAgentPath === path));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function ancestry(agents: readonly Subagent[], child: Subagent) {
+  const parent = parentOf(agents, child);
+  const seen = new Set([child.id]);
+  for (let row = parent; row; row = parentOf(agents, row)) {
+    if (seen.has(row.id)) return;
+    seen.add(row.id);
+  }
+  return parent;
 }
 
 export function SubagentPanel({ visible }: { visible: boolean }) {
@@ -272,7 +283,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         return [
           <h4 key={group} className="mb-2 mt-2 px-2 text-base font-normal text-zinc-500">{group} · {agents.length}</h4>,
           ...agents.sort((a, b) => (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0)).map(agent => {
-            const parent = agent.parentId && workspace.agents.find(row => row.id === agent.parentId);
+            const parent = ancestry(workspace.agents, agent);
             const preview = group === "Done" && latestPreview(agent);
             return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
               onClick={() => workspace.open(agent.id)}
@@ -301,8 +312,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   );
 
   const { report } = current;
-  const parent = workspace?.agents.find(agent => owns(agent, current));
-  const children = workspace?.agents.filter(agent => owns(current, agent));
+  const parent = workspace && ancestry(workspace.agents, current);
+  const children = workspace?.agents.filter(agent => ancestry(workspace.agents, agent) === current);
   const goBack = () => parent ? workspace?.open(parent.id) : workspace?.back();
   const effort = report.reportedReasoningEffort?.replace(/^./, char => char.toUpperCase());
   const modelName = report.reportedModel && formatModelDisplayName({ id: report.reportedModel, name: "" });

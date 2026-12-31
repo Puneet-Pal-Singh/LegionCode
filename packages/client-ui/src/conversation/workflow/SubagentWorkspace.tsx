@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { useWorkerSelection } from "./workerSelection.js";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
 import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
@@ -118,8 +119,6 @@ export function SubagentWorkspace({ scope, show, children }: {
     return () => setOwner(last => last === next ? undefined : last);
   }, []);
   const [groups, setGroups] = useState(new Map<readonly Subagent[], string>());
-  const [selection, setSelection] = useState({ scope, id: null as string | null, request: 0 });
-  if (selection.scope !== scope) setSelection({ scope, id: null, request: 0 });
   const register = useCallback<Register>(agents => {
     setGroups(previous => new Map(previous).set(agents, scope));
     return () => setGroups(previous => {
@@ -138,25 +137,18 @@ export function SubagentWorkspace({ scope, show, children }: {
       Number(b.report.status === "working") - Number(a.report.status === "working") ||
       (b.report.lastObservedAt ?? "").localeCompare(a.report.lastObservedAt ?? "") || a.id.localeCompare(b.id));
   }, [scope, groups]);
-  const commands = useCloudChildCommands(scope, owner, agents.find(agent => agent.id === selection.id));
-  const showPanel = useRef(show);
-  useLayoutEffect(() => { showPanel.current = show; }, [show]);
-  const open = useCallback<Directory["open"]>(id => {
-    setSelection(last => ({ scope, id, request: last.request + 1 }));
-    showPanel.current();
-  }, [scope]);
+  const { id, request, open } = useWorkerSelection(scope, agents, show);
+  const commands = useCloudChildCommands(scope, owner, agents.find(agent => agent.id === id));
   const value = useMemo<Directory>(() => ({
-    open,
-    agents, selected: selection.id, request: selection.request,
-    back() { setSelection(last => ({ ...last, id: null })); },
-  }), [agents, selection, open]);
+    open, agents, selected: id, request, back: () => open(null),
+  }), [agents, id, request, open]);
   return (
     <Registrations.Provider value={register}>
       <ChildCommands.Provider value={registerOwner}>
         <ReplyReaders.Provider value={registerReader}>
           <ReplyReader.Provider value={reader}>
             <Commands.Provider value={commands}>
-              <TabRequest.Provider value={selection.request}>
+              <TabRequest.Provider value={request}>
                 <OpenWorker.Provider value={open}>
                   <Workspace.Provider value={value}>
                     <StartedChatDirectory scope={scope}>
