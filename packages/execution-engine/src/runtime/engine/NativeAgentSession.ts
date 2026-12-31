@@ -25,7 +25,8 @@ export interface HostedWorkerStore {
   list(): Promise<(SavedWorker & { resumable: boolean; idle: IdleHeader[] })[]>;
   queue(id: string, generation: number, entry: IdleMessage): Promise<"queued" | "full" | "conflict" | "offline">;
   create(identity: ObservedDelegation, remaining: Remaining): Promise<boolean>;
-  resume(id: string, previous: number, wakeId?: string): Promise<ResumeOutcome>;
+  resume(id: string, previous: number, wake?: IdleMessage): Promise<ResumeOutcome>;
+  confirmHandoff(id: string, generation: number, entries: readonly IdleMessage[]): Promise<void>;
   check(id: string, generation: number): Promise<void>;
   assertLease(id: string, generation: number, checkoutId: string): Promise<void>;
   finish(id: string, generation: number, remaining: Remaining, assignment: string, writable: boolean): Promise<boolean>;
@@ -268,7 +269,7 @@ export class NativeAgentSession {
           if (current.checkpointUnavailable || current.exhaustedGeneration === current.generation)
             return { error: "Worker report unavailable. This generation cannot resume." };
           if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
-          const outcome = await store.resume(id, current.generation, update?.id);
+          const outcome = await store.resume(id, current.generation, update);
           if (outcome.kind === "full") return { full: true, error: "Inbox full. Use followup_task." };
           if (outcome.kind === "conflict") return { error: "Conflicting queued identity." };
           if (outcome.kind !== "resumed") {
@@ -288,7 +289,9 @@ export class NativeAgentSession {
               saved.remaining.delegations !== remaining.delegations)
             throw new Error("Worker checkpoint changed during admission");
           deferred = saved.idle;
-          if (update) deferred.push(update);
+          const last = deferred.at(-1);
+          if (update && (last?.id !== update.id || last.kind !== update.kind || last.message !== update.message))
+            throw new Error("Missing worker wake receipt");
           current.idle = deferred.map(({ id, kind }) => ({ id, kind }));
           if (current.restored) current.history = saved.messages;
           current.restored = false;
@@ -320,7 +323,11 @@ export class NativeAgentSession {
     const signal = batch.signal ?? new AbortController().signal;
     const generation = current.generation;
     const cloud = { ...batch.cloud, reserve, deferred,
-      onTransferred: () => { current.idle.shift(); },
+      confirmHandoff: async () => {
+        if (!store) throw new Error("Worker handoff unavailable");
+        await store.confirmHandoff(id, generation, deferred);
+        current.idle.length = 0;
+      },
       messagingCurrent: () => !current.closed && !current.controller.signal.aborted && store?.permissionsCurrent() !== false && !signal.aborted &&
         current.generation === generation,
       budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };

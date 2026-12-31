@@ -133,41 +133,56 @@ export class PostgresHostedWorkers {
     });
   }
 
-  resume(id: string, previous: number, wakeId?: string) {
+  resume(id: string, previous: number, update?: z.infer<typeof idleEntry>) {
+    const wake = idleEntry.optional().parse(update);
     return this.run(async (tx, scope) => {
       // A lost queue receipt can leave the caller's header count stale.
       // Reserve the wake slot under the same lock as the generation claim.
-      if (wakeId) {
+      if (wake) {
         const pending = await tx.query(`SELECT idle_messages FROM hosted_workers
           WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
             AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))
           FOR UPDATE`, [...scope, DelegationIdSchema.parse(id), generation.parse(previous)]);
         if (!pending.rows.length) return;
         const entries = idleQueue.parse(pending.rows[0]!.idle_messages);
-        if (entries.some(entry => entry.id === wakeId)) return "conflict" as const;
+        if (entries.some(entry => entry.id === wake.id)) return "conflict" as const;
         if (entries.length >= 4) return "full" as const;
       }
       const { rows } = await tx.query(`UPDATE hosted_workers SET turn_id=$6, attempt_id=$7, claim_id=$8,
-        generation=generation+1, state='running', updated_at=now()
+        generation=generation+1, state='running', idle_messages=idle_messages || $11::jsonb, updated_at=now()
         WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
         AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))
         RETURNING worker_id, identity_json, generation, remaining, checkpoint, idle_messages`,
-        [...scope, DelegationIdSchema.parse(id), generation.parse(previous)]);
+        [...scope, DelegationIdSchema.parse(id), generation.parse(previous), JSON.stringify(wake ? [wake] : [])]);
       const row = rows[0];
       if (!row) return;
       const saved = header(row);
       const messages = history.parse(row.checkpoint);
       if (messages.length !== previous * 2 || messages.some((m, i) => m.role !== (i % 2 ? "assistant" : "user")) ||
           !saved.remaining.steps || !saved.remaining.output_tokens) throw new Error("Invalid worker checkpoint");
-      // Consume under the exact generation claim. An uncertain commit
-      // cannot let a later claimant replay the predecessor's queue.
-      const idle = idleQueue.parse(row.idle_messages);
-      if (idle.length) {
-        const cleared = await tx.query(`UPDATE hosted_workers SET idle_messages='[]'
-          WHERE worker_id=$1 AND generation=$2 AND state='running'`, [id, saved.generation]);
-        if (cleared.rowCount !== 1) throw new Error("Worker inbox claim lost");
-      }
-      return { ...saved, messages, idle };
+      // The running generation owns the entire batch, including its wake.
+      // A lost claim receipt must never make the predecessor resumable.
+      return { ...saved, messages, idle: idleQueue.parse(row.idle_messages) };
+    });
+  }
+
+  confirmHandoff(id: string, current: number, batch: readonly z.infer<typeof idleEntry>[]) {
+    const expected = idleQueue.min(1).parse(batch);
+    return this.run(async (tx, scope) => {
+      // Enqueue already checks exact content on duplicate identities. Verify
+      // every ordered receipt in the durable journal before provider claim.
+      // A lost clear receipt is retryable only against that same journal.
+      const result = await tx.query(`UPDATE hosted_workers SET idle_messages='[]'
+        WHERE ${authorized} AND ${leased} AND worker_id=$9 AND generation=$10 AND state='running'
+          AND (idle_messages=$11::jsonb OR idle_messages='[]'::jsonb)
+          AND (SELECT jsonb_agg(entry->>'messageId' ORDER BY position)
+            FROM private_worker_deliveries d, jsonb_array_elements(d.entries) WITH ORDINALITY AS inbox(entry, position)
+            WHERE d.turn_id=$6 AND d.run_attempt_id=$7 AND entry->>'kind'='inbox'
+              AND entry->>'workerId'=$9 AND entry->>'childTurnId'=$12 AND entry->>'state'='pending'
+              AND $13::jsonb ? (entry->>'messageId'))=$13::jsonb`,
+        [...scope, DelegationIdSchema.parse(id), generation.parse(current), JSON.stringify(expected),
+          id + "_" + current, JSON.stringify(expected.map(entry => entry.id))]);
+      if (result.rowCount !== 1) throw new Error("Worker inbox handoff unconfirmed");
     });
   }
 
@@ -200,7 +215,7 @@ export class PostgresHostedWorkers {
       const result = await tx.query(`UPDATE hosted_workers SET state=$11,
         checkpoint=CASE WHEN $12::jsonb IS NULL THEN '[]'::jsonb ELSE checkpoint || $12::jsonb END,
         remaining=$13::jsonb, updated_at=now() WHERE ${authorized} AND ${leased}
-        AND worker_id=$9 AND generation=$10 AND state='running'`, [...scope, id, current,
+        AND worker_id=$9 AND generation=$10 AND state='running' AND idle_messages='[]'::jsonb`, [...scope, id, current,
         !pair ? "non_resumable" : writable ? "checkout_required" : "ready",
         pair ? JSON.stringify(pair) : null, JSON.stringify(after)]);
       if (!result.rowCount) throw new Error("Hosted worker completion fenced");

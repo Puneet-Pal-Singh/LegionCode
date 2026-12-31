@@ -33,7 +33,7 @@ export interface CloudChildControls {
   inbox: (string | { peer: string })[];
   generation?: number;
   deferred?: IdleMessage[];
-  onTransferred?: () => void;
+  confirmHandoff?: () => Promise<void>;
   messagingCurrent?: () => boolean;
   sealed?: boolean;
 }
@@ -133,8 +133,17 @@ export async function inspectIndependently(
   controls.contact?.activate(child.childTurnId ?? child.delegationId, signal, controls.directed,
     controls.messagingCurrent, () => !controls.deferred?.length && !controls.sealed);
   if (controls.deferred?.length) {
+    const current = () => !signal.aborted && controls.messagingCurrent?.() === true;
+    if (!controls.confirmHandoff) throw new Error("Worker handoff unavailable");
     await deliverIdle(controls.workspace.mailbox, child.delegationId, child.childTurnId ?? child.delegationId,
-      controls.deferred, () => !signal.aborted && controls.messagingCurrent?.() === true, undefined, controls.onTransferred);
+      controls.deferred, current);
+    try {
+      await controls.confirmHandoff();
+    } catch (error) {
+      if (!current()) throw error;
+      await controls.confirmHandoff();
+    }
+    if (!current()) throw new Error("Worker handoff expired");
     controls.deferred.length = 0;
   }
   const workers = new HostedNestedWorkers(signal);

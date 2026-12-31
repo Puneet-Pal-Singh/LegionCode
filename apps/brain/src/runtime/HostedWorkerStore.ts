@@ -70,14 +70,19 @@ export async function hostedWorkerStore(
       if (!permissionsCurrent()) throw new Error("Worker permission changed during admission");
       return result;
     },
-    resume: async (id, previous, wakeId) => {
+    resume: async (id, previous, wake) => {
       if (!permissionsCurrent()) return { kind: "rejected" };
-      const saved = await run(store => store.resume(id, previous, wakeId));
+      const saved = await run(store => store.resume(id, previous, wake));
       if (saved === "full" || saved === "conflict") return { kind: saved };
       if (!saved) return { kind: "rejected" };
       if (!await retain(id, saved.generation))
         return { kind: "retired", generation: saved.generation };
       return { kind: "resumed", saved };
+    },
+    confirmHandoff: async (id, generation, entries) => {
+      if (!permissionsCurrent()) throw new Error("Worker handoff unavailable");
+      await run(store => store.confirmHandoff(id, generation, entries));
+      if (!permissionsCurrent()) throw new Error("Worker handoff expired");
     },
     check: (id, generation) => run(store => store.check(id, generation)),
     assertLease: async (id, generation, checkoutId) => {
