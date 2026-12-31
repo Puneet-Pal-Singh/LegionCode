@@ -518,7 +518,12 @@ export class LocalTurnService {
           : params.queuedSource ? this.options.queuedInputs!.admitSideChat(candidate, params.queuedSource, credentialReference)
           : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
       published();
-      if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
+      if (newlyAdmitted) {
+        this.resources.ownExecution(preparation, admission, executor);
+      } else {
+        // A concurrent start can return the winning receipt instead of our candidate.
+        validateSavedAdmission(admission, params, thread, preparedMedia?.fingerprint ?? queued?.item.mediaFingerprint);
+      }
       // The initial preview can only be created at version one. A title
       // already present before this admission belongs to an earlier turn or
       // the user, so this turn cannot claim initial title generation either.
@@ -775,6 +780,8 @@ function validateSavedAdmission(
     : undefined;
   const savedConfiguration = saved === undefined ? undefined : LocalTurnConfigurationSchema.parse(saved);
   if (
+    admission.clientRequestId !== params.clientRequestId ||
+    admission.run.threadId !== params.threadId ||
     admission.run.workspaceId !== params.workspaceId ||
     admission.run.userId !== thread.userId ||
     admission.userMessage.type !== "user_message" ||
