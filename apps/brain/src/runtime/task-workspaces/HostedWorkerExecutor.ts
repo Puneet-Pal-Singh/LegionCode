@@ -56,6 +56,16 @@ function privateFailure(result: unknown, command: boolean) {
   };
 }
 
+// Only known refusals before dispatch are recoverable. Never catch lease,
+// transport or settlement errors here.
+function refused(code: "validation_failed" | "tool_unavailable_in_backend") {
+  const runtimeFailure = toPublicProtocolError({ code, retryable: false });
+  return {
+    success: false, title: "Private worker", output: runtimeFailure.message, truncated: false,
+    metadata: { success: false, runtimeFailure },
+  };
+}
+
 function relative(value: unknown): boolean {
   return typeof value === "string" && !restrictedInspectionPath(value);
 }
@@ -104,10 +114,12 @@ export function hostedWorkerExecutor(
       const payload = { ...input };
       if (plugin === "filesystem" && (action === "list_files" || action === "glob") && payload.path === undefined)
         payload.path = ".";
-      if (!options?.scope || !sameWorkspaceScope(options.scope, parent) ||
-          !permitted(plugin, action, payload, writable) || (plugin === "bash" && verificationRequested)) throw new Error("WORKER_EXECUTION_DENIED");
+      if (!options?.scope || !sameWorkspaceScope(options.scope, parent))
+        throw new Error("WORKER_SCOPE_MISMATCH");
+      if (!permitted(plugin, action, payload, writable) || (plugin === "bash" && verificationRequested))
+        return refused("tool_unavailable_in_backend");
       if (action === "edit_file" && (typeof payload.path !== "string" || !reads.delete(payload.path)))
-        throw new Error("WORKER_READ_REQUIRED");
+        return refused("validation_failed");
       if (plugin === "bash") {
         verificationRequested = true;
         reads.clear();
