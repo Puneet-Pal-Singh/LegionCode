@@ -1117,7 +1117,12 @@ class KernelToolWorker implements WorkerProtocolPort {
         "recoverable",
       );
     }
-    this.options.tracker.recordToolStarted(input.toolCall);
+    // The kernel owns private settlement and quotas. Parent mutation tracking
+    // and the legacy run recorder must never see private calls or their output.
+    const privateCheckout = input.workerCheckout !== undefined;
+    const tracker = privateCheckout ? undefined : this.options.tracker;
+    const recorder = privateCheckout ? undefined : this.options.runEventRecorder;
+    tracker?.recordToolStarted(input.toolCall);
     console.log(
       formatRuntimeDiagnosticLogLine("runtime-kernel/native", "tool-started", {
         runId: input.runId,
@@ -1125,7 +1130,7 @@ class KernelToolWorker implements WorkerProtocolPort {
         toolName,
       }),
     );
-    await this.options.runEventRecorder.recordToolStarted({
+    await recorder?.recordToolStarted({
       id: input.toolCall.toolCallId,
       type: toolName,
     });
@@ -1140,9 +1145,9 @@ class KernelToolWorker implements WorkerProtocolPort {
             description: `Execute ${toolName}`,
             ...input.toolCall.input,
           },
-          onOutput: async (chunk) => {
+          onOutput: privateCheckout ? undefined : async (chunk) => {
             assertSignalNotAborted(input.signal);
-            await this.options.runEventRecorder.recordToolOutputAppended(
+            await recorder?.recordToolOutputAppended(
               { id: input.toolCall.toolCallId, type: toolName },
               {
                 stdoutDelta:
@@ -1168,12 +1173,12 @@ class KernelToolWorker implements WorkerProtocolPort {
         const rejected = classifyToolFailure(gatewayResult);
         const { disposition } = rejected;
         const message = toPublicProtocolError(rejected.failure).message;
-        this.options.tracker.recordToolFailed(
+        tracker?.recordToolFailed(
           input.toolCall,
           message,
           disposition === "terminal",
         );
-        await this.options.runEventRecorder.recordToolFailed(
+        await recorder?.recordToolFailed(
           { id: input.toolCall.toolCallId, type: toolName },
           message,
           0,
@@ -1183,14 +1188,13 @@ class KernelToolWorker implements WorkerProtocolPort {
       result = gatewayResult.result;
     } catch (error) {
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
-      const message =
-        error instanceof Error ? error.message : "Tool execution failed";
-      this.options.tracker.recordToolFailed(
+      const message = !privateCheckout && error instanceof Error ? error.message : "Tool execution failed";
+      tracker?.recordToolFailed(
         input.toolCall,
         message,
         true,
       );
-      await this.options.runEventRecorder.recordToolFailed(
+      await recorder?.recordToolFailed(
         { id: input.toolCall.toolCallId, type: toolName },
         message,
         0,
@@ -1207,8 +1211,8 @@ class KernelToolWorker implements WorkerProtocolPort {
     }
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (result.status === "DONE") {
-      this.options.tracker.recordToolCompleted(input.toolCall, result);
-      await this.options.runEventRecorder.recordToolCompleted(
+      tracker?.recordToolCompleted(input.toolCall, result);
+      await recorder?.recordToolCompleted(
         { id: input.toolCall.toolCallId, type: toolName },
         result.output ?? null,
         0,
@@ -1235,13 +1239,13 @@ class KernelToolWorker implements WorkerProtocolPort {
         }),
       };
     }
-    const message = result.error?.message ?? "Tool execution failed";
-    this.options.tracker.recordToolFailed(
+    const message = privateCheckout ? "Private operation failed" : result.error?.message ?? "Tool execution failed";
+    tracker?.recordToolFailed(
       input.toolCall,
       message,
       true,
     );
-    await this.options.runEventRecorder.recordToolFailed(
+    await recorder?.recordToolFailed(
       { id: input.toolCall.toolCallId, type: toolName },
       message,
       0,
