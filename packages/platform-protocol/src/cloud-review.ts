@@ -77,3 +77,15 @@ export function cloudWorkerPrompt(text: string, dispatch?: HostedSession["dispat
     "Do not push, publish, merge, deploy or delegate. Report the revision, changes, command results and any blockers.",
   ].join("\n");
 }
+
+// A device can only close a specific reviewed slot. This carries no prompt,
+// supplies no execution authority and never interrupts an admitted worker.
+export const CloseDeviceSlotSchema = z.object({
+  review: z.literal("close-device-slot"),
+  workspaceId: z.string().uuid(), sessionId: z.string().uuid(), dispatch: CloudDispatchSchema,
+}).strict().refine(({ dispatch, sessionId }) => {
+  const slot = dispatch.review?.[dispatch.worker - 1];
+  return dispatch.source.kind === "local" && isReviewedCloudRun(dispatch.runId) &&
+    !!slot && "sessionId" in slot && slot.sessionId === sessionId;
+});
+export type CloseDeviceSlot = z.infer<typeof CloseDeviceSlotSchema>;

@@ -87,6 +87,24 @@ export function composeHostedLifecycleOperations(
     replayLifecycleEvents: (params) => replay(request, env, userId, params),
     getTurnDiff: (params) => getDiff(request, env, userId, params),
     submitLifecycleApproval: (params) => submitApproval(request, env, userId, params),
+    async closeDeviceSlot(params) {
+      const { workspaceId, sessionId, dispatch } = params;
+      if (dispatch.owner !== userId || dispatch.source.kind !== "local") throw notFound("Worker unavailable");
+      const owned = await withWorkspaceRepository(env, async store =>
+        (await store.listWorkspaces(userId, workspaceId)).some(({ workspace }) =>
+          workspace.id === workspaceId && workspace.userId === userId));
+      if (!owned) throw notFound("Workspace unavailable");
+      // Closure may beat creation. The worker object scopes it to this
+      // account, workspace and immutable slot even before SQL reservation.
+      const response = await fetchRunRuntimeRoute(env, dispatch.runId, "execution-engine-v1", {
+        method: "POST", path: "/lifecycle-user-input", signal: request.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ verifyDispatch: dispatch, workspaceId, sessionId, close: true }),
+      });
+      if (!response.ok || await response.json() !== true)
+        throw new AppServerOperationError(409, "conflict", "Worker publication closure unconfirmed.");
+      return params;
+    },
     async cloudReview(params) {
       try {
         const runId = runIdFromTurnId(params.turnId);

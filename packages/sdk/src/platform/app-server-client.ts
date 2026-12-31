@@ -1,4 +1,4 @@
-import { PrivateReviewResultSchema, type PrivateReviewRequest, type PrivateReviewResult } from "@repo/platform-protocol";
+import { CloseDeviceSlotSchema, type CloseDeviceSlot, PrivateReviewResultSchema, type PrivateReviewRequest, type PrivateReviewResult } from "@repo/platform-protocol";
 import { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 import { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema,
   type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "@legioncode/app-server/protocol";
@@ -297,6 +297,7 @@ export type AppServerClient = {
   readLocalSubagentLifecycleEventChunk(params: LocalSubagentLifecycleEventChunkParams, options?: { readonly signal?: AbortSignal }): Promise<ReadLifecycleEventChunkResponse>;
   replayLifecycleEvents(params: ReplayLifecycleEventsRequest, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
+  closeDeviceSlot(params: CloseDeviceSlot, signal?: AbortSignal): Promise<void>;
   cloudReview(params: PrivateReviewRequest, signal?: AbortSignal): Promise<PrivateReviewResult>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
@@ -683,6 +684,12 @@ export function createAppServerClient(
     getTurnDiff: async (params) => request(options, {
       method: "turn/diff", params,
     }, AppServerResultSchemas["turn/diff"]),
+    closeDeviceSlot: async (input, signal) => {
+      const params = CloseDeviceSlotSchema.parse(input);
+      const result = await request(options, { method: "turn/userInput", params }, CloseDeviceSlotSchema, signal);
+      if (JSON.stringify(result) !== JSON.stringify(params))
+        throw invalidResponse("turn/userInput", "Publication closure scope changed");
+    },
     cloudReview: async (params, signal) => {
       const result = await request(options, { method: "turn/userInput", params }, PrivateReviewResultSchema, signal);
       if (result.turnId !== params.turnId || result.threadId !== params.threadId || result.runAttemptId !== params.runAttemptId ||
