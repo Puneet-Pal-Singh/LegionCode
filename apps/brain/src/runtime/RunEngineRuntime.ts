@@ -91,7 +91,10 @@ export class RunEngineRuntime extends DurableObject {
     // One handler owns the existing durable scope codec throughout this DO
     // activation, including interleaved Stop and execute requests.
     this.requestHandler = this.createRequestHandler();
-    this.threadInputs = new ThreadInputCommandService(env, new QueueCapacityWakeup(ctx.storage));
+    this.threadInputs = new ThreadInputCommandService(env, new QueueCapacityWakeup(ctx.storage), {
+      id: ctx.id.toString(),
+      settle: command => this.requestHandler.settleStartup(command),
+    });
     this.ready = ctx.blockConcurrencyWhile(() => this.requestHandler.reconcileRuntimeClaims());
   }
 

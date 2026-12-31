@@ -4,17 +4,14 @@ import type {
   TurnScopeBootstrap,
 } from "@repo/platform-protocol";
 import {
-  EnqueueThreadInputCommandSchema, workspaceIdFromExternalId,
+  EnqueueThreadInputCommandSchema, TurnIdSchema, runIdFromTurnId, workspaceIdFromExternalId,
   type ProtocolError,
 } from "@repo/platform-protocol";
 import { HandleChatRequest } from "../../application/chat/HandleChatRequest";
 import type { Env } from "../../types/ai";
 import { RunAdmissionService } from "../../runtime/RunAdmissionService";
 import type { RunAdmissionLease } from "../../runtime/RunAdmissionLimiterClient";
-import {
-  executeViaRunEngineDurableObject,
-  fetchRunRuntimeRoute,
-} from "../../controllers/chat-runtime-helpers";
+import { executeViaRunEngineDurableObject } from "../../controllers/chat-runtime-helpers";
 import { mapAgentIdToType } from "../../controllers/chat-request-helpers";
 import { resolveAdmissionChatModelMetadata } from "../chat/ChatModelMetadataResolution";
 import { validateChatReasoningEffort } from "../chat/ChatReasoningEffortPolicy";
@@ -54,7 +51,7 @@ export interface AdmittedTurnExecution {
   readonly modelMetadata?: ChatModelMetadata;
   readonly resumeSnapshotRef?: ResumeWorkspaceSnapshotRef;
   readonly repository: AuthorizedWorkspaceRepositoryContext | null;
-  readonly onStartupFailure: (error: unknown) => Promise<boolean>;
+  readonly onStartupFailure: () => Promise<boolean>;
   readonly onDispatchSettled: () => Promise<void>;
 }
 
@@ -143,7 +140,7 @@ export async function dispatchAdmittedTurn(
       executionPayload = result.executionPayload;
     } catch (error) {
       try {
-        const settled = await input.onStartupFailure(error);
+        const settled = await input.onStartupFailure();
         if (settled) await input.onDispatchSettled();
       } catch {
         console.error(
@@ -203,7 +200,6 @@ export async function settleUnclaimedStartupFailure(input: {
   readonly correlationId: string;
 } & (
   | { readonly admissionLease: RunAdmissionLease; readonly replay?: never; readonly publication: PromptPublication | "thread" }
-  | { readonly admissionLease: RunAdmissionLease; readonly replay?: never; readonly error: unknown }
   | { readonly admissionLease?: never; readonly replay: "timeout" | "confirm" }
 )): Promise<boolean> {
   const { turnId, runAttemptId, threadId } = input.identity;
@@ -310,44 +306,21 @@ export async function readRunTerminal(
   expected?: { readonly threadId: string; readonly runAttemptId: string },
 ): Promise<"turn.completed" | "turn.failed" | "turn.interrupted" | null> {
   let afterSequence: number | null = null;
-  while (true) {
-    const query = new URLSearchParams({ turnId, limit: "1000" });
-    if (afterSequence !== null)
-      query.set("afterSequence", String(afterSequence));
-    const response = await fetchRunRuntimeRoute(
-      env,
-      runId,
-      "execution-engine-v1",
-      {
-        method: "GET",
-        path: `/lifecycle-events?${query.toString()}`,
-        headers: { Accept: "application/json" },
-      },
-    );
-    if (!response.ok) return null;
-    const body = (await response.json()) as {
-      events?: unknown;
-      nextSequence?: unknown;
-    };
-    if (!Array.isArray(body.events)) return null;
-    for (const event of body.events) {
-      if (typeof event !== "object" || event === null || !("type" in event))
-        continue;
-      if (expected && (!("turnId" in event) || event.turnId !== turnId ||
-          !("threadId" in event) || event.threadId !== expected.threadId ||
-          !("runAttemptId" in event) || event.runAttemptId !== expected.runAttemptId)) continue;
-      const type = (event as { type?: unknown }).type;
-      if (
-        type === "turn.completed" ||
-        type === "turn.failed" ||
-        type === "turn.interrupted"
-      )
-        return type;
+  // Retained Native completion runs inside this turn's Durable Object.
+  // Read the committed receipt without fetching or reconciling ourselves.
+  const id = TurnIdSchema.parse(turnId);
+  if (runIdFromTurnId(id) !== runId) return null;
+  const store = new BrainLifecycleEventStore(env);
+  for (;;) {
+    const page = await store.replay({ turnId: id, afterSequence, limit: 1_000 });
+    for (const event of page.events) {
+      if (event.turnId !== id || (expected && (event.threadId !== expected.threadId ||
+          event.runAttemptId !== expected.runAttemptId))) continue;
+      if (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted")
+        return event.type;
     }
-    if (body.events.length < 1_000 || typeof body.nextSequence !== "number")
-      return null;
-    if (body.nextSequence === afterSequence)
-      throw new Error(`Lifecycle cursor did not advance for turn ${turnId}`);
-    afterSequence = body.nextSequence;
+    if (page.events.length < 1_000 || page.nextSequence === null ||
+        page.nextSequence <= (afterSequence ?? -1)) return null;
+    afterSequence = page.nextSequence;
   }
 }
