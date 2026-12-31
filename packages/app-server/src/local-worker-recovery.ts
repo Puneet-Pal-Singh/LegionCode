@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, opendir, realpath, unlink } from "node:fs/promises";
+import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 
@@ -100,8 +100,13 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         await assertGit();
         const changes: string[] = [];
         const prefix = basename(scratch);
+        let empty: BigIntStats | undefined;
         await visit(scratch, ".", parent.dev, { remaining: 8192 }, (name, stat) => {
-          if (name !== ".") changes.push("scratch " + receipt(join(prefix, name), stat));
+          if (name === ".") empty = stat;
+          else {
+            empty = undefined;
+            changes.push("scratch " + receipt(join(prefix, name), stat));
+          }
         }, 0, true);
         for (const token of metadata) if (!next.has(token)) changes.push("-" + token);
         for (const token of next) if (!metadata.has(token)) changes.push(token);
@@ -110,14 +115,12 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         await append("idle\n");
         await file.sync();
         metadata = next;
+        return empty;
       },
-      async close(removed: boolean) {
-        try {
-          if (!removed) return;
-          const current = await inspect(path, parent.dev);
-          if (identity(current) !== identity(original)) throw invalid();
-          await unlink(path);
-        } finally { await file.close(); }
+      // Only restart recovery may retire the journal, after proving expiry.
+      async close() {
+        try { await file.sync(); }
+        finally { await file.close(); }
       },
     };
   } catch (error) {
@@ -245,6 +248,14 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
       if (claim && !busy) {
         busy = true;
         closed = false;
+        // The native manifest supports one scratch tree. Keep the entire
+        // journal if an earlier allocation could still need its receipts.
+        if (scratch && scratch !== claim[1]) {
+          const earlier = await lstat(join(dirname(root), scratch)).catch(error => {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          });
+          if (earlier) throw invalid();
+        }
         scratch = claim[1]!;
         temporary.clear();
         temporary.add(claim[2]!);
