@@ -955,7 +955,8 @@ export class KernelAgenticProvider implements ProviderPort {
         } else {
           if (!this.agents.reserve) this.agents.setReserve(childReservations(estimate.synthesis, new Map(), allowed));
           const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
-          const hold = this.hostedQuota.hold(continuation?.window ?? plan.window, input.signal);
+          const budget = continuation?.budget ?? new WorkerBudget(plan.grant, this.hostedQuota.ceiling);
+          const hold = this.hostedQuota.hold(continuation?.window ?? plan.window, input.signal, budget);
           output = await this.agents.start({
             ...batch, steeringPending: input.steeringPending,
             observe: async event => {
@@ -968,7 +969,7 @@ export class KernelAgenticProvider implements ProviderPort {
             },
             cloud: {
               workspace, editor, reserve: this.agents.reserve, ...hold.controls, generation: continuation?.generation,
-              budget: continuation?.budget ?? new WorkerBudget(plan.grant, this.hostedQuota.ceiling),
+              budget,
             },
           }, continuation?.id, wake);
           if (output.cancelled || output.error) {
