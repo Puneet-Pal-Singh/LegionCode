@@ -12,7 +12,7 @@ import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
-  createThreadId, DelegationIdSchema, WorkerShellCommandSchema, MAX_DIRECT_WORKERS, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
+  createThreadId, toPublicProtocolError, DelegationIdSchema, WorkerShellCommandSchema, MAX_DIRECT_WORKERS, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
   ThreadSchema, ToolCallIdSchema, type LocalSubagentAssignment, type ToolCallId, type LocalTurnConfiguration,
   type JsonRecord, type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
@@ -172,7 +172,10 @@ export function createSubagentSupervisor(options: Options) {
   const waits = new Set<ToolCallId>();
   const proposed = new Map<ToolCallId, ToolCallId>();
 
+  const launchDenied = "Worker launches are disabled for this turn because permissions changed.";
+
   function assignmentIssue(input: unknown, continuing: boolean) {
+    if (!options.policyUnchanged()) return launchDenied;
     const schema = continuing ? LocalSubagentAssignmentSchema : LocalSubagentAssignmentSchema.forAdmission;
     const parsed = schema.safeParse(input);
     if (!parsed.success) return "Invalid worker options.";
@@ -220,6 +223,7 @@ export function createSubagentSupervisor(options: Options) {
   }
 
   function directCapacity() {
+    if (!options.policyUnchanged()) return 0;
     let free = options.sessions?.capacity ?? MAX_DIRECT_WORKERS;
     for (const id of proposed.keys()) if (!continuations.has(id)) free--;
     const admitted = MAX_DIRECT_WORKERS - turnCapacity();
@@ -230,6 +234,7 @@ export function createSubagentSupervisor(options: Options) {
   }
 
   function capacityIssue(count: number) {
+    if (!options.policyUnchanged()) return launchDenied;
     if (count > turnCapacity()) return "Direct worker limit reached for this turn.";
     if (options.sessions?.unavailable) return "Local worker session storage is unavailable.";
     if (!quota.direct(MAX_DIRECT_WORKERS - turnCapacity(), Array.from({ length: count }, () => undefined)))
@@ -321,9 +326,11 @@ export function createSubagentSupervisor(options: Options) {
       callId: ToolCallId, cancellation: AbortSignal) {
     cancellation.throwIfAborted();
     childLifetime.throwIfAborted();
+    if (!options.policyUnchanged()) return;
     await results.openRoot(scope);
     opened = true;
     assertAccepting();
+    if (!options.policyUnchanged()) return;
     const agent = LOCAL_SUBAGENT_ROLES[role];
     const resume = continuations.get(callId);
     const previous = resume ? live.get(resume) : undefined;
@@ -337,11 +344,13 @@ export function createSubagentSupervisor(options: Options) {
           !acknowledged.has(previous.binding.bindingId) || previous.name !== title || previous.role !== role))
       throw new Error("The original worker is no longer available.");
     const wake = update?.wake && await prepareIdle(admission.runAttemptId, callId, update.wake);
+    if (!options.policyUnchanged()) return;
     const restored = prior && await workerContinuation(prior, priorRoots.get(prior.root)!, results);
     assertAccepting();
     childLifetime.throwIfAborted();
-    if (resume && (!options.policyUnchanged() || (prior ? saved.get(prior.id) !== prior :
-        !previous || live.get(resume) !== previous || !eligible(previous)))) throw new Error("Worker authority changed");
+    if (!options.policyUnchanged()) return;
+    if (resume && (prior ? saved.get(prior.id) !== prior :
+        !previous || live.get(resume) !== previous || !eligible(previous))) throw new Error("Worker authority changed");
     const source = previous?.lease ?? prior;
     const queued = source && update && options.sessions ? options.sessions.idle(source, update.bindingId) : undefined;
     const deferred = queued?.entries ?? [];
@@ -703,8 +712,13 @@ export function createSubagentSupervisor(options: Options) {
         JSON.stringify(input.toolCall.input.owned_paths) === JSON.stringify(call.owned_paths) &&
         input.toolCall.input.task === call.task && input.toolCall.input.title === call.title) {
       if (!proposed.has(toolCallId)) throw new Error("Assignment already attached.");
-      return { kind: "completed", output: await spawn(call, toolCallId,
-        input.signal ? AbortSignal.any([input.signal, childLifetime]) : childLifetime) };
+      const output = await spawn(call, toolCallId,
+        input.signal ? AbortSignal.any([input.signal, childLifetime]) : childLifetime);
+      // The provider withdraws failed proposals with their original wait IDs,
+      // releasing quota and editors without creating a child or a wait.
+      if (!output) return { kind: "failed", disposition: "recoverable",
+        failure: toPublicProtocolError({ code: "policy_denied" }) };
+      return { kind: "completed", output };
     }
     if (toolName !== "subagent_wait" || !waits.has(toolCallId) || jobs.length !== calls.size)
       throw new Error("Wait requires every assigned child to be attached.");
@@ -730,7 +744,7 @@ export function createSubagentSupervisor(options: Options) {
       // Provider tool discovery must also work before a new root spawns
       // and after its only assignment was a restored continuation.
       bindWorkerQuota, directCapacity, capacityIssue,
-      hasContinuations: () => live.size > 0 || (options.policyUnchanged() && saved.size > 0),
+      hasContinuations: () => options.policyUnchanged() && (live.size > 0 || saved.size > 0),
       gateway, custody: bindCustody(results, scope, acknowledge), schedule, assignmentIssue, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {
         const waitId = proposed.get(id);
