@@ -28,6 +28,10 @@ export const WorkerBudgetSchema = z.object({
   max_tools: z.number().int().min(0).max(48).optional(),
   max_output_tokens: z.number().int().min(256).max(65536).optional(),
   max_delegations: z.number().int().min(0).max(MAX_NESTED_WORKERS).optional(),
+  // Remaining workspace hops and concurrent children are ceilings, never grants.
+  max_depth: z.number().int().min(0).max(2).optional(),
+  max_fanout: z.number().int().min(0).max(MAX_NESTED_WORKERS).optional(),
+  max_followups: z.number().int().min(0).max(MAX_DIRECT_WORKERS).optional(),
 }).strict();
 
 export const WorkerShellCommandSchema = z.object({
