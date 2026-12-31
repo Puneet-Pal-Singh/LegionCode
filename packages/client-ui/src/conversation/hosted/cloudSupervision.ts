@@ -112,7 +112,11 @@ export function reportSessions(host: CloudHost, sessions: readonly HostedSession
 
 // Recover a lost ACK or an older full-batch intent. No model text, task text
 // or worker result is needed to determine the final membership.
-export async function reconcileReview(host: CloudHost, parent: HostedSession | undefined, worker: HostedSession) {
+export async function reconcileReview(
+  host: CloudHost, parent: HostedSession | undefined, worker: HostedSession,
+  cancel?: AbortSignal,
+  progress: { afterSequence: EventSequence | null; admitted?: ReadonlySet<string> } = { afterSequence: null },
+) {
   const d = worker.dispatch;
   const local = host.source.kind === "local" ? host.reportParent : undefined;
   const threadId = local?.thread.id ?? parent?.threadId;
@@ -129,27 +133,58 @@ export async function reconcileReview(host: CloudHost, parent: HostedSession | u
     throw new Error("Local report intent changed.");
   const manifest = d.review;
   const requests = new Set(manifest.flatMap(slot => "requestId" in slot ? [slot.requestId] : []));
-  let afterSequence: EventSequence | null = null;
-  for (;;) {
-    const page = await (local?.client ?? host.client).replayLifecycleEvents({ turnId: d.turnId, afterSequence, limit: 128 },
-      { signal: AbortSignal.timeout(10_000) });
+  const timeout = AbortSignal.timeout(20_000);
+  const budget = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+  // Some transports (including listSessions) cannot cancel an outstanding read.
+  // Stop awaiting them too, and never let a late result advance the cursor.
+  async function read<T>(start: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    budget.throwIfAborted();
+    const signal = AbortSignal.any([budget, AbortSignal.timeout(10_000)]);
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      const result = await Promise.race([start(signal), cancelled]);
+      signal.throwIfAborted();
+      return result;
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  const limit = 128;
+  for (let pageIndex = 0; pageIndex < 8; pageIndex++) {
+    const { afterSequence } = progress;
+    const page = await read(signal => (local?.client ?? host.client).replayLifecycleEvents(
+      { turnId: d.turnId, afterSequence, limit }, { signal }));
+    if (page.events.length > limit || (page.nextSequence !== null && page.nextSequence !== page.events.at(-1)?.sequence))
+      throw new Error("Invalid parent replay cursor.");
+    let sequence: number = afterSequence ?? 0;
+    let admitted = progress.admitted;
     for (const event of page.events) {
-      if (event.threadId !== threadId || event.turnId !== d.turnId || event.runAttemptId !== d.attemptId)
-        throw new Error("Parent scope changed.");
-      const terminal = event.type === "turn.failed" || event.type === "turn.interrupted" || event.type === "turn.completed";
-      if (!terminal && !(event.type === "user_input.responded" && event.requestId === d.proposalId)) continue;
-      const value = event.type === "user_input.responded" && event.payload.respondedBy === actor
-        ? UserInputResponseSchema.parse(event.payload.response).answers.cloudDispatch?.answers[0] : undefined;
-      const rows = value ? startedChats.reviewReceipt(value, manifest.length) : undefined;
-      if (!terminal && (!rows || manifest.some((slot, i) => {
-        const row = rows[i];
-        return !row || row.route !== slot.route || ("sessionId" in slot &&
-          (!("sessionId" in row) || row.sessionId !== slot.sessionId));
-      }))) throw new Error("Parent receipt mismatch.");
+      sequence += 1;
+      if (event.threadId !== threadId || event.turnId !== d.turnId || event.runAttemptId !== d.attemptId ||
+          event.sequence !== sequence) throw new Error("Parent scope changed.");
+      if (event.type === "user_input.responded" && event.requestId === d.proposalId) {
+        const value = event.payload.respondedBy === actor
+          ? UserInputResponseSchema.parse(event.payload.response).answers.cloudDispatch?.answers[0] : undefined;
+        const rows = value ? startedChats.reviewReceipt(value, manifest.length) : undefined;
+        if (admitted || !rows || manifest.some((slot, i) => {
+          const row = rows[i];
+          return !row || row.route !== slot.route || ("sessionId" in slot &&
+            (!("sessionId" in row) || row.sessionId !== slot.sessionId));
+        })) throw new Error("Parent receipt mismatch.");
+        admitted = new Set(rows.flatMap(row => row.status === "admitted" ? [row.sessionId] : []));
+      }
+      // A response may precede Stop, even across page boundaries.
+      if (event.type === "turn.interrupted") admitted = undefined;
+      else if (event.type !== "turn.failed" && event.type !== "turn.completed") continue;
       const next: z.infer<typeof receipt>[] = [];
-      const fresh = local && rows ? await host.client.listSessions({ includeActivity: true }) : [];
+      const fresh = local && admitted ? await read(() => host.client.listSessions({ includeActivity: true })) : [];
       for (const [i, slot] of manifest.entries()) {
-        if (!rows || !("sessionId" in slot)) continue;
+        if (!admitted || !("sessionId" in slot)) continue;
         if (local) {
           // Local history deliberately leaves remote launches unconfirmed.
           // Require a fresh owned dispatch and its original SQL-backed scope.
@@ -159,14 +194,15 @@ export async function reconcileReview(host: CloudHost, parent: HostedSession | u
           if (!session || !child || child.turnId !== d.turnId || child.attemptId !== d.attemptId ||
               child.proposalId !== d.proposalId || child.worker !== i + 1 || child.requestId !== slot.requestId ||
               JSON.stringify(child.review) !== JSON.stringify(manifest)) throw new Error("Worker scope changed.");
-          const scope = await host.client.getTurnScope({ sessionId: session.id, runId: child.runId }, AbortSignal.timeout(10_000));
+          const scope = await read(signal => host.client.getTurnScope({ sessionId: session.id, runId: child.runId }, signal));
           if (!scope || scope.workspaceId !== host.workspaceId || scope.threadId !== session.threadId ||
               scope.turnId !== turnIdFromRunId(child.runId, child.requestId)) throw new Error("Worker admission unconfirmed.");
-        } else if (rows[i]?.status !== "admitted") continue;
+        } else if (!admitted.has(slot.sessionId)) continue;
         next.push({ id: slot.sessionId, request: slot.requestId, settled: true,
           parent: local ? ticket[0]?.parent : undefined });
       }
       const matches = (batch: z.infer<typeof receipt>[]) => batch.some(row => requests.has(row.request));
+      budget.throwIfAborted();
       const saved = cloudBatches(host);
       if (!saved.some(batch => JSON.stringify(batch) === JSON.stringify(ticket)) ||
           saved.some(batch => matches(batch) && batch[0]?.settled)) return;
@@ -175,7 +211,11 @@ export async function reconcileReview(host: CloudHost, parent: HostedSession | u
       store(host, remaining);
       return;
     }
-    if (page.nextSequence === null || page.nextSequence <= (afterSequence ?? 0)) throw new Error("Parent receipt unavailable.");
-    afterSequence = page.nextSequence;
+    budget.throwIfAborted();
+    if (!page.events.length) throw new Error("Parent receipt unavailable.");
+    progress.afterSequence = sequence;
+    if (admitted) progress.admitted = admitted;
+    if (page.nextSequence === null) throw new Error("Parent receipt unavailable.");
   }
+  throw new Error("Parent replay requires another batch.");
 }
