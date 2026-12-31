@@ -65,6 +65,7 @@ export class HostedWorkerLeases {
     private readonly attemptSignal: AbortSignal,
     private readonly selection: CloudCheckoutPin,
     private readonly authority: "signed" | "workspace",
+    private readonly permissionsCurrent: () => boolean,
   ) {}
 
   get capabilities() {
@@ -298,7 +299,7 @@ export class HostedWorkerLeases {
       const capabilities = this.capabilities;
       const executor = hostedWorkerExecutor(service, parent.workspaceScope, workspaceScope,
         AbortSignal.any([lifetime, stop.signal]), capabilities.edit,
-        assertLease);
+        assertLease, this.permissionsCurrent);
       check();
       ready = true;
       lifetime.addEventListener("abort", onAbort, { once: true });

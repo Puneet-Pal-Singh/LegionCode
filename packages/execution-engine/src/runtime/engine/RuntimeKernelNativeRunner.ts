@@ -1115,6 +1115,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     toolCall: ToolCallItemContent;
     approval: WorkerToolApproval | null;
     workerCheckout?: string;
+    workerPolicy?: Parameters<WorkerProtocolPort["executeTool"]>[0]["workerPolicy"];
     signal?: AbortSignal;
   }): Promise<WorkerToolResult> {
     const toolName = input.toolCall.toolName;
@@ -1148,6 +1149,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     try {
       const operation = this.options.toolGateway.execute({
           workerCheckout: input.workerCheckout,
+          workerPolicy: input.workerPolicy,
           taskId: input.toolCall.toolCallId,
           toolName,
           approval: input.approval,

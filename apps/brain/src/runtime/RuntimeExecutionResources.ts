@@ -273,10 +273,11 @@ async function prepareOwnedRuntimeResources(
     checkout: Object.freeze({ ...checkout }),
     workspaceScope: Object.freeze({ ...issued.workspaceScope }),
   });
+  let permissionsCurrent: () => boolean = () => false;
   const workers = attemptSignal ? new HostedWorkerLeases(env, Object.freeze({
     ...payload, identity: Object.freeze({ ...identity }),
     input: Object.freeze({ ...payload.input, repositoryContext: Object.freeze({ ...selected }) }),
-  }), claimedCheckout, issuer, orchestrator, attemptSignal, selection, authority) : undefined;
+  }), claimedCheckout, issuer, orchestrator, attemptSignal, selection, authority, () => permissionsCurrent()) : undefined;
   const checkoutLifecycle = new TaskCheckoutRunLifecycle(
     checkout.checkoutId,
     orchestrator,
@@ -295,8 +296,10 @@ async function prepareOwnedRuntimeResources(
     if (workers) {
       const gateway = dependencies.runEngineDeps.llmGateway;
       if (!gateway || !workerClaim || !attemptSignal) throw new Error("Hosted worker owner unavailable");
-      bindHostedWorkerStore(gateway, await hostedWorkerStore(env, binding, workerClaim, payload,
-        selection, authority, attemptSignal, workers));
+      const store = await hostedWorkerStore(env, binding, workerClaim, payload,
+        selection, authority, attemptSignal, workers);
+      permissionsCurrent = store.permissionsCurrent;
+      bindHostedWorkerStore(gateway, store);
     }
     const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
     // The lease, GitHub grant and immutable revision are already verified. Only

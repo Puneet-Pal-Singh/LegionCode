@@ -100,6 +100,7 @@ export function hostedWorkerExecutor(
   lifetime: AbortSignal,
   writable: boolean,
   assertLease: () => Promise<void>,
+  permissionsCurrent: () => boolean,
 ): RuntimeExecutionService {
   if (parent.runId !== physical.runId || parent.workspaceId !== physical.workspaceId ||
       parent.threadId !== physical.threadId || parent.turnId !== physical.turnId ||
@@ -126,6 +127,14 @@ export function hostedWorkerExecutor(
       }
       await assertLease();
       signal.throwIfAborted();
+      if (plugin === "bash" || action === "edit_file") {
+        const policy = options.workerPolicy;
+        if (!policy || !await policy.reauthorize()) return refused("tool_unavailable_in_backend");
+        signal.throwIfAborted();
+        // Authorization can yield too. Recheck both original owners without
+        // another await between this fence and physical dispatch.
+        if (!permissionsCurrent() || !policy.current()) return refused("tool_unavailable_in_backend");
+      }
       // Never stream a private source window or verification log to observers.
       const result = await service.execute(plugin, action, plugin === "bash" ? { command: payload.command } : payload,
         { scope: physical, signal });
