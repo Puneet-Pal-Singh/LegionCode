@@ -242,23 +242,17 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     await batch.observe({ ...child, status: "failed", ...undelivered() });
     return { ...handle, status: "failed", ...undelivered() };
   }
-  // Persist before publishing completion so reconnecting readers cannot
-  // observe a successful worker whose report is still only in memory.
+  // Completion describes the work. Only private storage is recoverable here.
+  // Observation errors still belong to the lifecycle owner and must propagate.
   const mailbox = worker ? batch.cloud?.workspace.mailbox : batch.resultMailbox;
-  if (mailbox || batch.nestedArchive) {
-    try {
-      if (mailbox) await mailbox.enqueue({ workerId: child.delegationId, childTurnId: receipt,
-        kind: "result", messageId: "final", content: reply.text, truncated: reply.truncated });
-      else await batch.nestedArchive?.retain(child.delegationId, receipt, reply.text, reply.truncated);
-    } finally {
-      // A report write failure must fail the handoff, not the child work.
-      await batch.observe({ ...child, status: "completed" });
-    }
-  } else {
-    await batch.observe({ ...child, status: "completed" });
-  }
+  const destination = batch.nestedArchive ?? mailbox;
+  const saved = !destination || await destination.saveReport(child.delegationId, receipt,
+    reply.text, reply.truncated, !batch.nestedArchive, signal, batch.signal);
+  await batch.observe({ ...child, status: "completed" });
   batch.cloud?.history?.push({ role: "assistant", content: reply.text });
-  return { ...handle, status: "completed", ...(!mailbox ? { reply: reply.text } : {}), truncated: reply.truncated };
+  return { ...handle, status: "completed", truncated: reply.truncated,
+    ...(!mailbox ? { reply: reply.text } : {}),
+    ...(!saved ? { reportUnconfirmed: true } : {}) };
 }
 
 export async function runNativeAgentBatch(batch: Batch) {
