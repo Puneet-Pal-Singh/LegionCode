@@ -89,7 +89,7 @@ async function reserve(
     }
     const review = await initialReview(env, { sessionId: params.sessionId, userId, workspaceId: scope.workspaceId },
       params.runId, params.clientMessageId, params.revisionOfTurnId);
-    if (review?.source.kind === "hosted") await checkParent(env, params.sessionId, scope.workspaceId, review);
+    if (review) await checkParent(env, params.sessionId, scope.workspaceId, review);
     const reserved = await withTurnAdmissionRepository(env, (repository) =>
       repository.reserve({
         sessionId: params.sessionId,

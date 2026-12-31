@@ -315,7 +315,7 @@ export class PersistenceService {
         typeof input.message.content !== "string" || input.branch !== review.destination.branch ||
         input.mode !== (isCloudExploreRun(review.runId) ? "plan" : "build")))
       throw new DomainError("CLOUD_REVIEW_CONFLICT", "Cloud worker permissions changed.", 409);
-    if (review?.source.kind === "hosted")
+    if (review)
       return publishWorker(this.env, review, input.identity, publication);
     const result = await withTurnAdmissionRepository(this.env, store => store.admitWithPrompt(publication));
     return { id: result.promptMessageId, run: result.run, admission: result.admission };

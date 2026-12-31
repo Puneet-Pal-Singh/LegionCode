@@ -46,7 +46,8 @@ export async function initialReview(env: Env, child: Child, runId: string, reque
 
 export async function checkParent(env: Env, sessionId: string, workspaceId: string, dispatch: Dispatch,
   admission?: AdmitTurnWithPromptInput) {
-  const response = await fetchRunRuntimeRoute(env, runIdFromTurnId(dispatch.turnId), "execution-engine-v1", {
+  const gate = dispatch.source.kind === "local" ? dispatch.runId : runIdFromTurnId(dispatch.turnId);
+  const response = await fetchRunRuntimeRoute(env, gate, "execution-engine-v1", {
     method: "POST", path: "/lifecycle-user-input", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ verifyDispatch: dispatch, sessionId, workspaceId, admission }),
   });

@@ -1,4 +1,4 @@
-import { publishReviewedPrompt, VerifyWorker } from "./ReviewedPromptAdmission";
+import { devicePublication, publishReviewedPrompt, VerifyWorker } from "./ReviewedPromptAdmission";
 import { withAdmissionEvidence } from "../services/turn-admissions/ReviewedWorker";
 import { NativeUserInput } from "@repo/runtime-kernel";
 import { PrivateReviewRequestSchema } from "@repo/platform-protocol";
@@ -990,6 +990,11 @@ export class RunEngineRequestHandler {
       if (body && typeof body === "object" && "verifyDispatch" in body) {
         const worker = VerifyWorker.parse(body);
         const { verifyDispatch: dispatch, sessionId, workspaceId } = worker;
+        if (dispatch.source.kind === "local") {
+          const result = await this.ctx.blockConcurrencyWhile(() =>
+            devicePublication(this.env, this.ctx.storage, worker).catch(() => false));
+          return runEngineJsonResponse(request, this.env, result, result ? 200 : 409);
+        }
         await this.ensureTurnToRunMapLoaded();
         const verify = async () => {
           const identity = this.turnRuntimeIdentities.get(dispatch.turnId);
