@@ -58,26 +58,40 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
     }
     await append(process.pid + " " + binding(root, parent, checkout, original, process.pid) + "\n");
     await file.sync();
-    let initialized = false;
+    let metadata = new Set<string>();
+    async function inventory() {
+      await checkRoot();
+      const records = new Set<string>();
+      await visit(root, ".git", parent.dev, { remaining: maxEntries }, (name, stat) => {
+        records.add(receipt(name, stat));
+      });
+      await checkRoot();
+      return records;
+    }
     return {
       record: (name: string, stat: BigIntStats) => append(receipt(name, stat) + "\n"),
       async busy() {
         // A detached child may survive the writer. Never infer its death
         // from the writer PID or the age of the directory.
+        if (metadata.size) {
+          const before = await inventory();
+          if (before.size !== metadata.size || [...before].some(token => !metadata.has(token))) throw invalid();
+        }
         await append("busy\n");
         await file.sync();
       },
       async settled() {
-        if (!initialized) {
-          await checkRoot();
-          const records: string[] = [];
-          await visit(root, ".git", parent.dev, { remaining: maxEntries }, (name, stat) => {
-            records.push(receipt(name, stat));
-          });
-          await append(records.join("\n") + "\n");
-          initialized = true;
-        }
+        // Even status can refresh the index. Journal only the verified delta
+        // so repeated operations do not multiply the baseline object count.
+        const next = await inventory();
+        const changes: string[] = [];
+        for (const token of metadata) if (!next.has(token)) changes.push("-" + token);
+        for (const token of next) if (!metadata.has(token)) changes.push(token);
+        if (changes.length) await append(changes.join("\n") + "\n");
+        await file.sync();
         await append("idle\n");
+        await file.sync();
+        metadata = next;
       },
       async close(removed: boolean) {
         try {
@@ -144,6 +158,9 @@ async function recover(root: string, parent: BigIntStats, budget: Budget) {
       if (index % 256 === 0) await budget.checkpoint?.();
       if (line === "busy" && !busy) busy = true;
       else if (line === "idle" && busy) busy = false;
+      else if (busy && /^-[a-f0-9]{64}$/u.test(line)) {
+        if (!owned.delete(line.slice(1))) throw invalid();
+      }
       else if (/^[a-f0-9]{64}$/u.test(line)) owned.add(line);
       else throw invalid();
     }
