@@ -12,7 +12,7 @@ export class NestedScheduler {
   private readonly jobs = new Map<Promise<void>, WorkerBudget>();
   private readonly reports: unknown[] = [];
   private readonly paused = new Set<() => void>();
-  private wake?: () => void;
+  private readonly waiting = new Set<() => void>();
   private failure?: { cause: unknown };
   private admitted = 0;
   private collecting = false;
@@ -28,6 +28,12 @@ export class NestedScheduler {
     let steps = 0;
     for (const budget of this.jobs.values()) steps += budget.heldSteps;
     return steps;
+  }
+
+  // An inbox arrival can wake an owner even before the sender has
+  // received confirmation and parked at its next model boundary.
+  notify() {
+    for (const wake of this.waiting) wake();
   }
 
   get running() { return this.jobs.size > 0; }
@@ -46,25 +52,23 @@ export class NestedScheduler {
     const finish = lease.budget.beginJob(this.signal);
     dispatched.add(lease.budget);
     this.admitted++;
+    // Publish only after physical release. A failed editor/checkout release
+    // must never race a successful report into the owner's next request.
     const job = Promise.resolve().then(() => {
       this.signal.throwIfAborted();
       if (!lease.budget.available) throw new Error("Nested reservation released");
       return run(lease.budget, this.signal);
+    }).finally(() => {
+      finish();
+      lease.settle();
     }).then(report => {
       if (!this.signal.aborted) this.reports.push(report);
     }, cause => {
       this.failure ??= { cause };
       this.stop.abort(cause);
     }).finally(() => {
-      try {
-        finish();
-        lease.settle();
-      } catch (cause) {
-        this.failure ??= { cause };
-        this.stop.abort(cause);
-      }
       this.jobs.delete(job);
-      this.wake?.();
+      this.notify();
     });
     this.jobs.set(job, lease.budget);
   }
@@ -83,7 +87,7 @@ export class NestedScheduler {
       this.paused.add(resume);
       signal.addEventListener("abort", resume, { once: true });
       this.signal.addEventListener("abort", resume, { once: true });
-      this.wake?.();
+      this.notify();
     });
   }
 
@@ -97,10 +101,10 @@ export class NestedScheduler {
     await new Promise<void>(resolve => {
       const wake = () => {
         this.signal.removeEventListener("abort", wake);
-        this.wake = undefined;
+        this.waiting.delete(wake);
         resolve();
       };
-      this.wake = wake;
+      this.waiting.add(wake);
       this.signal.addEventListener("abort", wake, { once: true });
     });
   }

@@ -45,7 +45,7 @@ type Estimate = { input: number; output: number };
 export function childReservations(parent: Usage, initial: Map<object, Estimate>,
   allowed: (usage: Usage) => Promise<boolean>) {
   const holds = new Map(initial);
-  const settling = new Set<object>();
+  const settling = new Map<object, Promise<void>>();
   let queue = Promise.resolve();
   let notifyRelease: (() => void) | undefined;
   return {
@@ -96,12 +96,16 @@ export function childReservations(parent: Usage, initial: Map<object, Estimate>,
       return admission;
     },
     track(task: object, transport: Promise<unknown>) {
-      settling.add(task);
-      const done = () => {
+      const prior = settling.get(task);
+      const done = Promise.allSettled([prior, transport]).then(() => {
+        if (settling.get(task) !== done) return;
         settling.delete(task);
         if (holds.delete(task)) notifyRelease?.();
-      };
-      void transport.then(done, done);
+      });
+      settling.set(task, done);
+    },
+    async join(task: object) {
+      while (settling.has(task)) await settling.get(task);
     },
     release(task: object) {
       if (settling.has(task)) return;
@@ -152,7 +156,11 @@ export async function inspectIndependently(
   } finally {
     // runInspection releases its provider reservation before we join the jobs.
     // Their linked signal still interrupts the whole subtree on explicit Stop.
-    await workers.drain(!controls.lostTransport || signal.aborted);
+    try {
+      await workers.drain(!controls.lostTransport || signal.aborted);
+    } finally {
+      await controls.reserve.join(task);
+    }
   }
 }
 
@@ -201,7 +209,7 @@ async function runInspection(workers: HostedNestedWorkers,
       if (controls.directed) {
         // A directed arrival is progress too. The scheduler releases the
         // wake-up at the same model boundary as paused nested senders.
-        await controls.directed.waitWhileEmpty(() => workers.wait(), () => { void workers.progress(signal); });
+        await controls.directed.waitWhileEmpty(() => workers.wait(), () => workers.notify());
       } else {
         await workers.wait();
       }
