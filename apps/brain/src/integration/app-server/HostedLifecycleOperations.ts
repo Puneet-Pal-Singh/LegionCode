@@ -236,17 +236,19 @@ async function replay(
     if (!run || run.sessionId !== admission.sessionId || !run.workspaceId ||
         workspaceIdFromExternalId(run.workspaceId) !== workspaceIdFromExternalId(admission.workspaceId) ||
         replay.events.some(event => event.threadId !== admission.threadId || event.turnId !== admission.turnId || event.runAttemptId !== admission.runAttemptId)) return replay;
-    if (admission.executionState === "pending") {
-      const settled = await settleUnclaimedStartupFailure({
-        env, userId, sessionId: admission.sessionId, workspaceId: admission.workspaceId,
-        run, identity: admissionIdentity(admission.workspaceId, admission),
-        correlationId: crypto.randomUUID(),
-        error: new Error("The Cloud task timed out before an agent started. Start a new task to try again."),
-      });
-      if (!settled) return replay;
+    // Only timeout recovery may acquire a pending attempt. For an existing
+    // fence require the private settlement receipt, never an executor or Stop.
+    const settled = await settleUnclaimedStartupFailure({
+      env, userId, sessionId: admission.sessionId, workspaceId: admission.workspaceId,
+      run, identity: admissionIdentity(admission.workspaceId, admission),
+      correlationId: crypto.randomUUID(),
+      replay: admission.executionState === "pending" ? "timeout" : "confirm",
+    });
+    if (settled) {
       query.delete("waitForChange");
       return await readPage();
     }
+    if (admission.executionState === "pending") return replay;
     return { ...replay, recovery: NativeExecutionRecoveryProjectionSchema.parse({
       state: "recovery_required", reason: "execution_owner_lost",
       userId: userIdFromExternalId(admission.userId), workspaceId: workspaceIdFromExternalId(admission.workspaceId),

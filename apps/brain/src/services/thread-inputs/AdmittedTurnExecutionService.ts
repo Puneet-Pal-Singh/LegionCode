@@ -22,7 +22,7 @@ import type { ChatModelMetadata } from "../chat/ChatModelMetadataResolver";
 import { withTurnAdmissionRepository } from "../turn-admissions/TurnAdmissionPersistenceFactory";
 import { BrainLifecycleEventStore } from "../lifecycle/BrainLifecycleEventStore";
 import { settleOwnedStartupFailure } from "../../runtime/RuntimeLifecycleSettlement";
-import { sanitizeUnknownError } from "../../core/security/LogSanitizer";
+import type { PromptPublication } from "../PersistenceService";
 import { ExecuteRunPayloadSchema } from "../../runtime/parsing/ExecuteRunPayloadSchema";
 import { toRuntimeRunMode } from "../chat/RuntimeRunMode";
 import type { AuthorizedWorkspaceRepositoryContext } from "../workspaces/AuthorizedWorkspaceRepositoryContext";
@@ -145,13 +145,12 @@ export async function dispatchAdmittedTurn(
       try {
         const settled = await input.onStartupFailure(error);
         if (settled) await input.onDispatchSettled();
-      } catch (settlementError) {
+      } catch {
         console.error(
           "[thread-input/startup] failed to settle pre-dispatch failure",
           {
             correlationId: input.correlationId,
             turnId: input.identity.turnId,
-            error: sanitizeUnknownError(settlementError),
           },
         );
       }
@@ -185,7 +184,6 @@ export async function dispatchAdmittedTurn(
     console.error("[thread-input/dispatch] admitted turn execution failed", {
       correlationId: input.correlationId,
       runId: input.run.id,
-      error: error instanceof Error ? error.message : String(error),
     });
     throw error;
   });
@@ -196,8 +194,6 @@ export async function dispatchAdmittedTurn(
 }
 
 export async function settleUnclaimedStartupFailure(input: {
-  /** Absent only for timed-out replay recovery, which requires an idle limiter. */
-  readonly admissionLease?: RunAdmissionLease;
   readonly env: Env;
   readonly userId: string;
   readonly sessionId: string;
@@ -205,52 +201,53 @@ export async function settleUnclaimedStartupFailure(input: {
   readonly workspaceId: string;
   readonly identity: TurnScopeBootstrap;
   readonly correlationId: string;
-  readonly error: unknown;
-}): Promise<boolean> {
-  const claimId = crypto.randomUUID();
-  let claim;
-  try {
-    claim = await withTurnAdmissionRepository(input.env, (repository) =>
-      repository.claimExecution({
-        turnId: input.identity.turnId,
-        runAttemptId: input.identity.runAttemptId,
-        runId: input.run.id,
-        sessionId: input.sessionId,
-        userId: input.userId,
-        workspaceId: input.workspaceId,
-        threadId: input.identity.threadId,
-        claimId,
-        purpose: "no_exposure_settlement",
-      }, () => new RunAdmissionService(input.env).confirmStartupSettlement(
-        input.identity.runAttemptId, input.admissionLease, input.correlationId,
-      )),
-    );
-  } catch (error) {
-    console.error(
-      "[thread-input/startup] could not claim pre-dispatch failure",
-      {
-        correlationId: input.correlationId,
-        turnId: input.identity.turnId,
-        error: sanitizeUnknownError(error),
-      },
-    );
-    return false;
-  }
-  if (claim.status !== "claimed") {
-    console.warn(
-      "[thread-input/startup] pre-dispatch failure could not claim admitted turn",
-      {
-        correlationId: input.correlationId,
-        turnId: input.identity.turnId,
-        claimStatus: claim.status,
-      },
-    );
-    return false;
+} & (
+  | { readonly admissionLease: RunAdmissionLease; readonly replay?: never; readonly publication: PromptPublication }
+  | { readonly admissionLease: RunAdmissionLease; readonly replay?: never; readonly error: unknown }
+  | { readonly admissionLease?: never; readonly replay: "timeout" | "confirm" }
+)): Promise<boolean> {
+  const { turnId, runAttemptId, threadId } = input.identity;
+  const claimId = `settlement:${runAttemptId}`;
+  const scope = {
+    turnId, runAttemptId, threadId, claimId,
+    runId: input.run.id, sessionId: input.sessionId,
+    userId: input.userId, workspaceId: input.workspaceId,
+  };
+  const confirm = () => withTurnAdmissionRepository(input.env, repository =>
+    repository.claimExecution({ ...scope, purpose: "confirm_no_exposure_settlement" }, async () => {
+      throw new Error("Settlement confirmation cannot acquire an attempt.");
+    }),
+  );
+  if (input.replay !== "confirm") {
+    try {
+      const claim = await withTurnAdmissionRepository(input.env, repository =>
+        repository.claimExecution({ ...scope, purpose: "no_exposure_settlement" }, () =>
+          new RunAdmissionService(input.env).confirmStartupSettlement(
+            runAttemptId, input.admissionLease, input.correlationId,
+          )),
+      );
+      if (claim.status !== "claimed") return false;
+    } catch {
+      // The transaction may have committed. Never retry the write or infer
+      // ownership from the admission state alone.
+      console.warn("[thread-input/startup] checking unconfirmed settlement claim", { turnId });
+    }
   }
 
+  // A fresh locked read also covers process loss between claim and append.
+  const receipt = await confirm().catch(() => {
+    console.warn("[thread-input/startup] settlement confirmation unavailable", { turnId });
+    return null;
+  });
+  if (receipt?.status === "settled") return true;
+  if (receipt?.status !== "committed") return false;
   const failure: ProtocolError = {
     code: "workspace_prepare_failed",
-    message: sanitizeStartupFailure(input.error),
+    message: input.replay === "timeout"
+      ? "The Cloud task timed out before an agent started. Start a new task to try again."
+      : "publication" in input
+        ? input.publication === "worker" ? "The admitted Cloud worker could not start." : "The admitted chat could not start."
+        : "Runtime setup failed before execution began.",
     retryable: true,
     correlationId: input.correlationId || null,
     details: null,
@@ -282,9 +279,10 @@ export async function settleUnclaimedStartupFailure(input: {
           ? { originalPromptId: input.identity.originalPromptId }
           : {}),
       },
+      // The claim transaction already installed the fence.
       markRecoveryRequired: (executionClaim) =>
         withTurnAdmissionRepository(input.env, (repository) =>
-          repository.markRecoveryRequired(executionClaim),
+          repository.hasRecoveryClaim({ ...executionClaim, runAttemptId }),
         ),
       readAdmission: () =>
         withTurnAdmissionRepository(input.env, (repository) =>
@@ -293,33 +291,16 @@ export async function settleUnclaimedStartupFailure(input: {
       interruptReason: null,
       failure,
     });
-  } catch (error) {
-    console.error("[thread-input/startup] admitted turn settlement failed", {
-      correlationId: input.correlationId,
-      turnId: input.identity.turnId,
-      error: sanitizeUnknownError(error),
-    });
-    return false;
+  } catch {
+    console.warn("[thread-input/startup] checking unconfirmed terminal append", { turnId });
   }
-  if (result.status !== "settled" && result.status !== "terminal_exists") {
-    console.error(
-      "[thread-input/startup] admitted turn settlement requires recovery",
-      {
-        correlationId: input.correlationId,
-        turnId: input.identity.turnId,
-        settlementStatus: result.status,
-      },
-    );
-    return false;
+  if (result?.status === "settled" || result?.status === "terminal_exists") {
+    const terminal = result.terminalEvent;
+    return terminal.turnId === turnId && terminal.runAttemptId === runAttemptId && terminal.threadId === threadId;
   }
-  return true;
-}
-
-function sanitizeStartupFailure(error: unknown): string {
-  return (
-    sanitizeUnknownError(error).slice(0, 10_000) ||
-    "Runtime setup failed before execution began."
-  );
+  // Stop or a lost append ACK may have settled this exact fence. Never
+  // re-append on an uncertain result or release quota for a different owner.
+  return (await confirm().catch(() => null))?.status === "settled";
 }
 
 export async function readRunTerminal(

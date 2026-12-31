@@ -804,7 +804,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     workspaceId: string;
     threadId: string;
     claimId: string;
-    purpose?: "execute" | "no_exposure_settlement" | "reconcile_handoff" | "retire_handoff";
+    purpose?: "execute" | "no_exposure_settlement" | "confirm_no_exposure_settlement" | "reconcile_handoff" | "retire_handoff";
   }, confirmOwnership: (state: "pending" | "committed") => Promise<void>): Promise<{
     status: "claimed" | "committed" | "rolled_back" | "already_claimed" | "recovery_required" | "settled" | "conflict";
     admission: TurnAdmissionRecord | null;
@@ -830,6 +830,32 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         admission.workspaceId !== input.workspaceId ||
         admission.threadId !== input.threadId
       ) return { status: "conflict", admission };
+      // Runtime handoffs use UUIDs. Reserve a disjoint, reproducible identity
+      // for provider-free settlement, including after a lost COMMIT response.
+      const settlement = input.purpose === "no_exposure_settlement";
+      const confirming = input.purpose === "confirm_no_exposure_settlement";
+      if (settlement || confirming) {
+        if (input.claimId !== `settlement:${input.runAttemptId}`) return { status: "conflict", admission };
+        if (confirming) {
+          if (row.execution_claim_id !== input.claimId || row.execution_claimed_at == null)
+            return { status: "conflict", admission };
+          // Canonical terminal append settles the admission in the same transaction.
+          if (admission.executionState === "settled") {
+            const terminal = await tx.query(
+              `SELECT 1 FROM canonical_lifecycle_events
+               WHERE turn_id = $1 AND run_attempt_id = $2 AND thread_id = $3
+                 AND event_type IN ('turn.completed', 'turn.failed', 'turn.interrupted') LIMIT 1`,
+              [input.turnId, input.runAttemptId, input.threadId],
+            );
+            return { status: terminal.rows.length ? "settled" : "conflict", admission };
+          }
+          return { status: admission.executionState === "recovery_required" ? "committed" : "conflict", admission };
+        }
+        if (row.execution_claim_id != null || row.execution_claimed_at != null)
+          return { status: "conflict", admission };
+      } else if (input.claimId.startsWith("settlement:")) {
+        return { status: "conflict", admission };
+      }
       const reconcile = input.purpose === "reconcile_handoff";
       const retire = input.purpose === "retire_handoff";
       if (admission.executionState === "settled" || admission.executionState === "recovery_required") {
@@ -857,7 +883,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       // A frozen delegated receipt must never fall through into Native capture.
       // The separate provider-free failure owner may still settle an unstarted
       // attempt, using this sole claim authority without projecting a secret.
-      if (admission.harnessSelection?.selection != null && input.purpose !== "no_exposure_settlement") {
+      if (admission.harnessSelection?.selection != null && !settlement) {
         throw new TurnAdmissionConflictError(
           "The selected hosted harness execution is unavailable",
           "hosted_harness_execution_unavailable",
@@ -873,6 +899,8 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       const claimed = await tx.query<AdmissionRow>(CLAIM_EXECUTION_SQL, [
         input.turnId,
         input.claimId,
+        // A settlement owner must never appear to be a running executor.
+        settlement ? "recovery_required" : "running",
       ]);
       const receipt = mapAdmission(requiredRow(claimed.rows[0]));
       // The update is provisional. A failed generation check or transfer rolls
@@ -1119,7 +1147,7 @@ async function lockStartup(tx: SqlClient, runAttemptId: string): Promise<void> {
 
 const LOCK_ADMISSION_BY_TURN_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id WHERE a.turn_id = $1 FOR UPDATE OF a`;
 const LOCK_CLAIM_SESSION_SQL = `SELECT id FROM sessions WHERE id = $1 AND user_id = $2 FOR UPDATE`;
-const CLAIM_EXECUTION_SQL = `UPDATE canonical_turn_admissions SET execution_state = 'running', execution_claim_id = $2, execution_claimed_at = now() WHERE turn_id = $1 AND admission_state = 'admitted' AND execution_state = 'pending' RETURNING *, (SELECT user_id FROM sessions WHERE id = canonical_turn_admissions.session_id) AS owner_user_id`;
+const CLAIM_EXECUTION_SQL = `UPDATE canonical_turn_admissions SET execution_state = $3, execution_claim_id = $2, execution_claimed_at = now() WHERE turn_id = $1 AND admission_state = 'admitted' AND execution_state = 'pending' RETURNING *, (SELECT user_id FROM sessions WHERE id = canonical_turn_admissions.session_id) AS owner_user_id`;
 const MARK_RECOVERY_REQUIRED_SQL = `UPDATE canonical_turn_admissions SET execution_state = 'recovery_required' WHERE turn_id = $1 AND execution_claim_id = $2 AND execution_state = 'running' RETURNING turn_id`;
 const MARK_UNOWNED_STOP_RECOVERY_SQL = `UPDATE canonical_turn_admissions a SET execution_state = 'recovery_required' WHERE a.session_id = $2 AND a.workspace_id = $3 AND a.run_id = $4 AND a.thread_id = $5 AND a.turn_id = $6 AND a.run_attempt_id = $7 AND a.admission_state = 'admitted' AND a.execution_state IN ('pending', 'running', 'recovery_required') AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = a.session_id AND s.user_id = $1) RETURNING a.turn_id`;
 const SET_CURRENT_SESSION_TURN_SQL = `UPDATE sessions SET current_turn_id = $3, updated_at = now() WHERE id = $1 AND active_run_id = $2`;

@@ -186,8 +186,8 @@ export interface TurnAdmissionRepository {
     workspaceId: string;
     threadId: string;
     claimId: string;
-    /** Server-owned purpose. Settlement claims cannot authorize provider dispatch. */
-    purpose?: "execute" | "no_exposure_settlement" | "reconcile_handoff" | "retire_handoff";
+    /** Server-owned purpose. Confirmation only reads the exact settlement fence under the attempt lock. */
+    purpose?: "execute" | "no_exposure_settlement" | "confirm_no_exposure_settlement" | "reconcile_handoff" | "retire_handoff";
   }, confirmOwnership: (state: "pending" | "committed") => Promise<void>): Promise<{
     status: "claimed" | "committed" | "rolled_back" | "already_claimed" | "recovery_required" | "settled" | "conflict";
     admission: TurnAdmissionRecord | null;
