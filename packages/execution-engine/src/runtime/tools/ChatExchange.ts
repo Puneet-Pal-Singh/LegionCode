@@ -2,7 +2,7 @@ import type { CoreMessage, CoreTool } from "ai";
 import { chatLaunchForm, childChatRequest, UserInputRequestSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 
-const target = z.string().trim().min(1).max(160).describe("Exact chat title or ID supplied by the user, or Worker 1 or Worker 2.");
+const target = z.string().trim().min(1).max(160).describe("Copy the exact user-supplied chat title, ID, or worker label (Worker 1 through Worker 4, including Agent and Cloud variants).");
 const reference = z.object({ target }).strict();
 const message = reference.extend({ message: z.string().trim().min(1).max(2000) });
 const operations = {
@@ -39,9 +39,9 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   const target = text.slice(command?.[0].length ?? 0).trimStart();
   const destination = intent === "send"
     ? /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(.+)/iu.exec(target)?.[1] : undefined;
-  if (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|[12])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
-      (destination && /^(?:the\s+|(?:a|one|two|[12])\s+)?(?:new\s+)?cloud\b/iu.test(destination) &&
-        !/^(?:the\s+)?cloud (?:worker|agent) [12]\b/iu.test(destination)))
+  if (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
+      (destination && /^(?:the\s+|(?:a|one|two|three|four|[1-4])\s+)?(?:new\s+)?cloud\b/iu.test(destination) &&
+        !/^(?:the\s+)?cloud (?:worker|agent) [1-4]\b/iu.test(destination)))
     return { tools, text };
   if (!intent || /^Work only in this Cloud checkout\./mu.test(text) ||
       !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return { tools, text };
@@ -68,7 +68,12 @@ export function chatForm(access: ReturnType<typeof chatAccess>, name: string, ar
   const value = operations[action].parameters.safeParse(args);
   if (!value.success) return;
   const to = value.data.target;
-  const mentioned = access.text.toLowerCase().includes(to.toLowerCase());
+  // A partial label such as Worker 3 in Worker 30 cannot authorize a slot.
+  const targetLabel = to.toLowerCase();
+  const mentioned = /^(?:cloud )?(?:worker|agent) [1-4]$/iu.test(targetLabel)
+    ? Array.from(access.text.matchAll(/\b(?:cloud )?(?:worker|agent) [1-4]\b/giu))
+      .some(match => match[0].toLowerCase() === targetLabel)
+    : access.text.toLowerCase().includes(targetLabel);
   if (!mentioned || to.length < 3) return;
   const label = { read_chat: "Read chat", wait_for_chat: "Wait for chat", send_message_to_chat: "Send message to chat" }[action];
   return UserInputRequestSchema.parse({
