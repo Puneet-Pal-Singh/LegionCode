@@ -24,7 +24,8 @@ function requestingWorker(projection: TurnWorkflowProjection, event: LifecycleEv
   const origin = "metadata" in event.payload && readRecord(event.payload.metadata)?.externalSessionId;
   const matches = projection.delegations?.filter(report =>
     report.runAttemptId === event.runAttemptId && !report.attemptEnded && !report.parentEnded &&
-    (report.provider === "opencode" ? report.providerChildId === origin :
+    (report.provider === "opencode" ? !report.reviewChild && report.reportedAgentRole !== "reviewer" &&
+      report.status === "working" && report.childTurnId && report.providerChildId === origin :
       report.provider === "native" && call && report.inspections?.some(action =>
         action.id === call && action.state === "running" && "checkout" in action)));
   const worker = matches?.length === 1 && matches[0];
