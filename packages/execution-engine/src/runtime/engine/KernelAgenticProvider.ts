@@ -1,3 +1,4 @@
+import { queuedAssignment } from "./IdleWorkerMessages.js";
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { nestedCoordination } from "./AgenticLoopSystemPrompt.js";
@@ -7,7 +8,7 @@ import { WorkerMailbox, WorkerReportRecovery, workerMessageGuidance, workerMessa
 import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
-import { agentControls, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
+import { type WorkerMessageInput, agentControls, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, identify, runChild, runNativeAgentBatch, type Batch } from "./NativeAgentBatch.js";
 import { chatAccess, chatForm } from "../tools/ChatExchange.js";
 import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
@@ -159,7 +160,7 @@ export interface LocalChildChannel {
   inbox: {
     readonly length: number;
     snapshot(): {
-      entries: readonly { kind: "parent" | "peer" | "report"; text: string }[];
+      entries: readonly { id: string; kind: "parent" | "peer" | "report"; text: string }[];
       dispatch(): void;
       accept(): void;
     };
@@ -315,12 +316,12 @@ export class KernelAgenticProvider implements ProviderPort {
       childResultInference?: {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
-        control?: (name: string, target: string | undefined, message: string | undefined,
-          observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2], id: ToolResult["toolCallId"]) => Promise<ToolResult["output"]>;
+        control?: (name: string, target: string | undefined, message: WorkerMessageInput | undefined,
+          id: ToolResult["toolCallId"]) => Promise<ToolResult["output"]>;
         hasContinuations?: () => boolean;
         directCapacity?: () => number;
         capacityIssue?: (count: number) => string | undefined;
-        followup?: (target: string, message: string, registeredId: string) => Record<string, unknown> | undefined;
+        followup?: (target: string, message: string, registeredId: string, wake?: WorkerMessageInput) => Record<string, unknown> | undefined;
         finish?: (recoverTransport: boolean) => Promise<void>;
         withdraw?: (id: ToolResult["toolCallId"], waitId: string) => void;
         ready?: (all: boolean) => Promise<void>;
@@ -526,7 +527,7 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.options.childResultInference?.control &&
         (this.localAssignments.length || this.options.childResultInference.hasContinuations?.())) {
       tools.list_agents = agentControls.list_agents;
-      if (this.localWaits.length) tools.send_message = agentControls.send_message;
+      tools.send_message = agentControls.send_message;
       if (this.options.childResultInference.followup && this.localFollowups < MAX_DIRECT_WORKERS &&
           this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(this.localWaits.length + 2)) {
         tools.followup_task = {
@@ -637,8 +638,9 @@ export class KernelAgenticProvider implements ProviderPort {
         local.custody.turnId === input.turn.id &&
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
       const name = call.toolName as "list_agents" | "send_message" | "interrupt_agent" | "close_agent";
-      const control: { target?: string; message?: string } = agentControls[name].parameters.parse(call.input);
-      return local.control(call.toolName, control.target, control.message, observe, call.toolCallId);
+      const message = name === "send_message" ? agentControls.send_message.parameters.parse(call.input) : undefined;
+      const control: { target?: string } = message ?? agentControls[name].parameters.parse(call.input);
+      return local.control(name, control.target, message, call.toolCallId);
     }
     const workspace = this.options.cloudChildren;
     const channel = this.options.childChannel;
@@ -651,6 +653,7 @@ export class KernelAgenticProvider implements ProviderPort {
       throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
     }
     let target: string | undefined;
+    let wake: WorkerMessageInput | undefined;
     let workerArgs: Record<string, unknown> | undefined;
     let tasks;
     if (localTask) {
@@ -671,6 +674,17 @@ export class KernelAgenticProvider implements ProviderPort {
         tasks = [{ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" }];
       } else {
         if (!this.agents) return { error: "No agents started." };
+        if (call.toolName === "send_message") {
+          const send = agentControls.send_message.parameters.parse(call.input);
+          if ((send.mode === "wake_idle" || send.mode === "new_turn") && send.kind !== "answer") {
+            const task = this.agents.followup(send.target, queuedAssignment);
+            if (task) {
+              target = send.target;
+              wake = send;
+              tasks = [task];
+            }
+          }
+        }
         if (call.toolName === "followup_task") {
           const follow = agentControls.followup_task.parameters.parse(call.input);
           const task = this.agents.followup(follow.target, follow.message);
@@ -684,7 +698,7 @@ export class KernelAgenticProvider implements ProviderPort {
           this.collectingLastReports = waiting && (!this.execution.hasToolCapacity(1) ||
             !this.execution.canRequestModel(this.spent + 1));
           try {
-            const result = this.agents.control(call, input.signal, this.options.isRunCancelled,
+            const result = this.agents.control(call, input.runAttemptId, input.signal, this.options.isRunCancelled,
               () => this.threadInputBuffer.hasPending(), this.collectingLastReports);
             return waiting ? await this.edits.duringWait(result, input, 1) : await result;
           } finally {
@@ -797,7 +811,7 @@ export class KernelAgenticProvider implements ProviderPort {
               throw new Error("Child step limit reached");
             this.childSteps++;
           },
-        } }, target, typeof call.input.role === "string" ? call.input.role : undefined);
+        } }, target, typeof call.input.role === "string" ? call.input.role : undefined, wake);
         if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
       } else {
         this.childSteps += tasks.length;
@@ -881,6 +895,7 @@ export class KernelAgenticProvider implements ProviderPort {
       if (!channel || !delivery) return;
       assertSignalNotAborted(input.signal);
       delivery.accept();
+      for (const item of delivery.entries) if (item.kind !== "report") channel.contact?.applied(item.id);
       const count = delivery.entries.filter(entry => entry.kind === "parent").length;
       delivery = undefined;
       channel.privateContext.push(...fresh);
@@ -1166,13 +1181,21 @@ export class KernelAgenticProvider implements ProviderPort {
       // A local continuation needs a fresh admission, binding and verified wait.
       // Resolve the worker before scheduling, never from model-supplied history.
       const follow = schedule && toolCalls.find(call => call.toolName === "followup_task");
+      const single = toolCalls.length === 1 ? toolCalls[0] : undefined;
+      const send = !invalidControl && schedule && offered?.followup_task && single?.toolName === "send_message"
+        ? agentControls.send_message.parameters.parse(single.args) : undefined;
+      const wake = send && send.kind !== "answer" && (send.mode === "wake_idle" || send.mode === "new_turn")
+        ? send : undefined;
+      const continuation = follow || (wake && single);
       let resume: string | undefined;
-      if (follow && !invalidControl && toolCalls.length === 1) {
-        const { target, message } = agentControls.followup_task.parameters.parse(follow.args);
-        const args = this.options.childResultInference?.followup?.(target, message, toProtocolId("toolcall", follow.id));
+      if (continuation && !invalidControl && toolCalls.length === 1) {
+        const { target, message } = wake ? { target: wake.target, message: queuedAssignment }
+          : agentControls.followup_task.parameters.parse(continuation.args);
+        const args = this.options.childResultInference?.followup?.(target, message,
+          toProtocolId("toolcall", continuation.id), wake);
         if (args) {
           resume = target;
-          assignments = [{ ...follow, toolName: "subagent_spawn", args }];
+          assignments = [{ id: continuation.id, toolName: "subagent_spawn", args }];
         }
       }
       const capacityIssue = assignments.length && !resume
@@ -1523,7 +1546,7 @@ export class KernelAgenticProvider implements ProviderPort {
 
   private redactLocalMessages(calls: AgenticLoopToolCall[]) {
     return calls.map(call => call.toolName === "send_message" || call.toolName === "followup_task"
-      ? { ...call, args: { target: call.args.target, message: "[private]" } } : call);
+      ? { id: call.id, toolName: call.toolName, args: {} } : call);
   }
 
   private async requestGeneratedText(

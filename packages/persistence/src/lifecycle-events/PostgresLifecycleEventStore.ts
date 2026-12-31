@@ -135,7 +135,7 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
           if (isTerminalLifecycleEventType(appended.type)) {
             // Fence unfinished generations in the same transaction as terminal replay.
             // A transient parent failure leaves independent read-only checkpoints intact.
-            await tx.query(`UPDATE hosted_workers SET state=$3, checkpoint='[]', updated_at=now()
+            await tx.query(`UPDATE hosted_workers SET state=$3, checkpoint='[]', idle_messages='[]', updated_at=now()
               WHERE turn_id=$1 AND attempt_id=$2 AND (state IN ('running','checkout_required')
                 OR (state='ready' AND ($3='stopped' OR NOT EXISTS (
                   SELECT 1 FROM canonical_lifecycle_events e WHERE e.turn_id=$1 AND e.run_attempt_id=$2
