@@ -460,7 +460,7 @@ export class WorkerMailbox {
   // SQLite binding. This operation never opens a checkout or starts a turn.
   async sendFromRoot(id: Id, turn: string, callId: string, args: unknown, active: () => boolean,
     local?: (content: string, reconcile: boolean, messageId: string) => boolean, nestedOwner?: string,
-    deferredQuestion?: string): Promise<JsonRecord> {
+    deferred?: { id: string; questionId?: string }): Promise<JsonRecord> {
     const parsed = agentControls.send_message.parameters.safeParse(args);
     if (!parsed.success || !callId || callId.length > 512) return { error: "Invalid worker message." };
     if (parsed.data.mode === "new_turn") return { error: "Unsupported mode for active queue: new_turn." };
@@ -476,10 +476,10 @@ export class WorkerMailbox {
           target.toLowerCase() !== worker.name.toLowerCase())))
       return { error: "Inactive or mismatched worker." };
     const current = () => this.active.get(id) === worker && active();
-    const messageId = await workerMessageId("root", "root", callId);
+    const messageId = deferred?.id ?? await workerMessageId("root", "root", callId);
     return this.questions.send({
       sender: this.questions.root, recipient: worker.endpoint, target: id, input: parsed.data, messageId,
-      active: current, deferredQuestion, enqueue: (content, reconcile) => local ? local(content, reconcile, messageId) :
+      active: current, deferredQuestion: deferred?.questionId, enqueue: (content, reconcile) => local ? local(content, reconcile, messageId) :
         worker.directed?.enqueue(messageId, content, current, reconcile) ?? false,
     });
   }

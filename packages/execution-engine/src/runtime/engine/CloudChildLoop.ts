@@ -1,3 +1,4 @@
+import { deliverIdle, type IdleMessage } from "./IdleWorkerMessages.js";
 import { accountForWorkers, nestedCoordination, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
 import { workerMessageGuidance, workerMessageTools, type WorkerContact, type WorkerInbox } from "./WorkerMailbox.js";
 import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
@@ -31,6 +32,8 @@ export interface CloudChildControls {
   directed?: WorkerInbox;
   inbox: (string | { peer: string })[];
   generation?: number;
+  deferred?: IdleMessage[];
+  messagingCurrent?: () => boolean;
   sealed?: boolean;
 }
 
@@ -127,6 +130,11 @@ export async function inspectIndependently(
   delegate: (task: NativeAssignment, id: string, nested?: CloudChildControls) => Promise<unknown>,
 ): Promise<LLMTextResponse> {
   controls.contact?.activate(child.childTurnId ?? child.delegationId, signal, controls.directed);
+  if (controls.deferred?.length) {
+    await deliverIdle(controls.workspace.mailbox, child.delegationId, child.childTurnId ?? child.delegationId,
+      controls.deferred, () => !signal.aborted && controls.messagingCurrent?.() === true);
+    controls.deferred.length = 0;
+  }
   const workers = new HostedNestedWorkers(signal);
   try {
     return await runInspection(workers, controls, child, task, base, workers.signal, observe, generate, delegate);

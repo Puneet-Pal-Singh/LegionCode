@@ -1,3 +1,4 @@
+import { queuedAssignment } from "./IdleWorkerMessages.js";
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { nestedCoordination } from "./AgenticLoopSystemPrompt.js";
@@ -641,6 +642,7 @@ export class KernelAgenticProvider implements ProviderPort {
       throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
     }
     let target: string | undefined;
+    let wake: WorkerMessageInput | undefined;
     let workerArgs: Record<string, unknown> | undefined;
     let tasks;
     if (localTask) {
@@ -661,6 +663,17 @@ export class KernelAgenticProvider implements ProviderPort {
         tasks = [{ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" }];
       } else {
         if (!this.agents) return { error: "No agents started." };
+        if (call.toolName === "send_message") {
+          const send = agentControls.send_message.parameters.parse(call.input);
+          if ((send.mode === "wake_idle" || send.mode === "new_turn") && send.kind !== "answer") {
+            const task = this.agents.followup(send.target, queuedAssignment);
+            if (task) {
+              target = send.target;
+              wake = send;
+              tasks = [task];
+            }
+          }
+        }
         if (call.toolName === "followup_task") {
           const follow = agentControls.followup_task.parameters.parse(call.input);
           const task = this.agents.followup(follow.target, follow.message);
@@ -674,7 +687,7 @@ export class KernelAgenticProvider implements ProviderPort {
           this.collectingLastReports = waiting && (!this.execution.hasToolCapacity(1) ||
             !this.execution.canRequestModel(this.spent + 1));
           try {
-            const result = this.agents.control(call, input.signal, this.options.isRunCancelled,
+            const result = this.agents.control(call, input.runAttemptId, input.signal, this.options.isRunCancelled,
               () => this.threadInputBuffer.hasPending(), this.collectingLastReports);
             return waiting ? await this.edits.duringWait(result, input, this.execution, 1) : await result;
           } finally {
@@ -787,7 +800,7 @@ export class KernelAgenticProvider implements ProviderPort {
               throw new Error("Child step limit reached");
             this.childSteps++;
           },
-        } }, target, typeof call.input.role === "string" ? call.input.role : undefined);
+        } }, target, typeof call.input.role === "string" ? call.input.role : undefined, wake);
         if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
       } else {
         this.childSteps += tasks.length;

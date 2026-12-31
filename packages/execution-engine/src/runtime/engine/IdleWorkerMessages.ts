@@ -1,7 +1,7 @@
 import { z } from "zod";
-import type { JsonRecord } from "@repo/platform-protocol";
+import type { JsonRecord, ObservedDelegation } from "@repo/platform-protocol";
 import type { WorkerMessageInput } from "../tools/NativeAgentTool.js";
-import { workerMessageId } from "./WorkerMailbox.js";
+import { workerMessageId, type WorkerMailbox } from "./WorkerMailbox.js";
 
 // An idle recipient has no live reply route. Only a new message or
 // question can be addressed to the next authorized generation.
@@ -35,3 +35,16 @@ export function idleReceipt(target: string, entry: IdleHeader): JsonRecord {
 }
 
 export const queuedAssignment = "Process the private parent updates in order within the existing assignment and permissions.";
+
+// Called only after claiming the successor. Abort before provider dispatch
+// on any failed handoff, including a partially admitted batch.
+export async function deliverIdle(mailbox: WorkerMailbox, id: ObservedDelegation["delegationId"], turn: string,
+  entries: readonly IdleMessage[], current: () => boolean, local?: Parameters<WorkerMailbox["sendFromRoot"]>[5]) {
+  for (const entry of entries) {
+    const result = await mailbox.sendFromRoot(id, turn, entry.id,
+      { target: id, message: entry.message, kind: entry.kind }, current, local, undefined,
+      { id: entry.id, questionId: idleQuestion(entry) });
+    if (!current() || !result.queued || result.message_id !== entry.id)
+      throw new Error("Private worker inbox transfer unconfirmed");
+  }
+}
