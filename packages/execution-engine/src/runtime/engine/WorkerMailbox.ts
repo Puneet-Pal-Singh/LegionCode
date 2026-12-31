@@ -10,6 +10,22 @@ import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 
 type Delivery = NonNullable<ProviderCallInput["workerDelivery"]>;
 type Message = Awaited<ReturnType<Delivery>>[number];
+// Only call after validating the provider response. A storage error can
+// mean the acknowledgement committed but its reply was lost. Reconcile the
+// same claim and ordered identities without another provider request.
+async function acknowledge(delivery: Delivery, claim: string, batch: readonly Message[], signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  try {
+    await delivery({ type: "accept", claim });
+  } catch {
+    signal?.throwIfAborted();
+    await delivery({ type: "reconcile", claim,
+      receipt: batch.map(({ workerId, childTurnId, kind, messageId }) =>
+        ({ workerId, childTurnId, kind, messageId })),
+    });
+  }
+}
+
 type Id = ObservedDelegation["delegationId"];
 type Destination = NonNullable<ObservedDelegation["messageTarget"]>;
 type Contact = {
@@ -144,7 +160,7 @@ export class WorkerInbox {
         accept: async () => {
           this.signal.throwIfAborted();
           if (!dispatched) throw new Error("Missing worker dispatch");
-          await this.delivery({ type: "accept", claim });
+          await acknowledge(this.delivery, claim, batch, this.signal);
           for (const { messageId } of batch) await this.record({ messageId, state: "applied" });
         },
       };
@@ -227,12 +243,14 @@ export class WorkerMailbox {
       return send({ ...request, messages });
     }
     let dispatched = false;
+    let confirmed = false;
     try {
       const response = await send({ ...request, messages, onVisibleDelta: undefined, beforeWorkerDispatch: async () => {
         request.signal?.throwIfAborted();
         if (dispatched) throw new Error("Worker dispatch already attempted");
         await delivery({ type: "dispatch", claim });
         dispatched = true;
+        request.signal?.throwIfAborted();
       } });
       request.signal?.throwIfAborted();
       const calls = response.toolCalls?.length ?? 0;
@@ -240,7 +258,8 @@ export class WorkerMailbox {
           !dispatched || invalidChildFinish(response.finishReason, calls) || reachedModelOutputLimit(response.finishReason) ||
           (!calls && !projectVisibleTranscriptText(response.parts ?? []).trim()))
         throw new Error("Worker delivery was not confirmed");
-      await delivery({ type: "accept", claim });
+      await acknowledge(delivery, claim, batch, request.signal);
+      confirmed = true;
       this.accepted = revision;
       this.restored = true;
       this.history.push(...fresh);
@@ -257,7 +276,7 @@ export class WorkerMailbox {
       return response;
     } catch (error) {
       this.restored = false;
-      if (!request.signal?.aborted) await delivery({ type: dispatched ? "uncertain" : "release", claim });
+      if (!confirmed && !request.signal?.aborted) await delivery({ type: dispatched ? "uncertain" : "release", claim });
       throw error;
     }
   }
