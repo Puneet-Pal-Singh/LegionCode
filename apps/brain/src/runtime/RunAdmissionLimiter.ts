@@ -45,7 +45,7 @@ const ClaimConcurrencyRequestSchema = StartupOwnerRequestSchema.extend({
 });
 
 const ReconcileHandoffSchema = ClaimConcurrencyRequestSchema.extend({
-  state: z.enum(["pending", "committed"]),
+  state: z.enum(["pending", "committed", "disposed"]),
 }).strict();
 
 type AcquireConcurrencyRequest = z.infer<typeof AcquireConcurrencyRequestSchema>;
@@ -167,14 +167,15 @@ export class RunAdmissionLimiter extends DurableObject {
         if (url.pathname === "/reconcile-handoff") {
           const payload = ReconcileHandoffSchema.parse(await request.json());
           const lease = await this.readLease(payload.leaseId);
-          if (!lease && payload.state === "pending") {
+          if (!lease && payload.state !== "committed") {
             const proof = DisposalSchema.safeParse(await this.ctx.storage.get(DISPOSAL_PREFIX + payload.leaseId));
             const confirmed = proof.success && proof.data.expiresAt > Date.now() &&
               proof.data.leaseId === payload.leaseId && proof.data.claimId === payload.claimId &&
               proof.data.expectedGeneration === payload.expectedGeneration;
             return jsonResponse({ confirmed }, 200);
           }
-          if (!lease || lease.generation !== payload.expectedGeneration || lease.expiresAt <= Date.now())
+          // Readback of a settlement commit must never dispose a live grant.
+          if (payload.state === "disposed" || !lease || lease.generation !== payload.expectedGeneration || lease.expiresAt <= Date.now())
             return jsonResponse({ confirmed: false }, 200);
           const transferred = lease.ownerClaimId === payload.claimId;
           if (payload.state === "committed") {

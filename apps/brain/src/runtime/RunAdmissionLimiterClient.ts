@@ -139,7 +139,7 @@ export class RunAdmissionLimiterClient {
     return parseResponse(z.object({ allowed: z.boolean() }), result, correlationId).allowed;
   }
 
-  async reconcileHandoff(lease: StartupLease, claimId: string, state: "pending" | "committed", correlationId: string): Promise<void> {
+  async reconcileHandoff(lease: StartupLease, claimId: string, state: "pending" | "committed" | "disposed", correlationId: string): Promise<void> {
     const response = await this.post("/reconcile-handoff", {
       leaseId: lease.leaseId, expectedGeneration: lease.generation, claimId, state,
     }, correlationId);
