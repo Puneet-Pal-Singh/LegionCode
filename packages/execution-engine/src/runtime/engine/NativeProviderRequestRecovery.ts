@@ -1,4 +1,4 @@
-import { ProviderError } from "../provider/base/ProviderAdapter.js";
+import { ProviderError, UnconfirmedWorkerTransportError } from "../provider/base/ProviderAdapter.js";
 import { classifyProviderRejection, providerRetryDelay } from "../provider/ProviderRequestPolicy.js";
 
 const DEFAULT_RATE_LIMIT_DELAY_MS = 60_000;
@@ -77,7 +77,8 @@ export async function runWithProviderRequestRecovery<T>(
 /** Keep admitted children running only for a transport failure. A cooldown
  * forbids replaying this request but does not revoke another job's lease. */
 export function canDrainOnProviderLoss(error: unknown): boolean {
-  return (error instanceof ProviderError && error.code === "PROVIDER_COOLDOWN") ||
+  return error instanceof UnconfirmedWorkerTransportError ||
+    (error instanceof ProviderError && error.code === "PROVIDER_COOLDOWN") ||
     diagnoseProviderFailure(error).retryable;
 }
 

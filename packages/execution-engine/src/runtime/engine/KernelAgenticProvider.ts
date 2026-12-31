@@ -234,6 +234,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private get parentMailbox() {
     return this.options.childResultInference?.mailbox ?? this.options.cloudChildren?.mailbox ?? this.batchMailbox;
   }
+  private lostTransport?: { cause: unknown };
   private childSteps = 0;
   private collectingLastReports = false;
   private skippedForCollection = 0;
@@ -244,7 +245,7 @@ export class KernelAgenticProvider implements ProviderPort {
 
   async stopAgents(exit: Parameters<NonNullable<ProviderPort["stopAgents"]>>[0]) {
     this.edits.close();
-    const drain = exit.kind === "provider_failed" && canDrainOnProviderLoss(exit.cause);
+    const drain = exit.kind === "provider_failed" && this.lostTransport !== undefined && this.lostTransport.cause === exit.cause;
     try {
       await this.nestedWorkers?.drain(!drain);
       if (drain) await this.options.childResultInference?.ready?.(true);
@@ -1464,7 +1465,11 @@ export class KernelAgenticProvider implements ProviderPort {
     request: LLMTextRequest,
   ): Promise<LLMTextResponse> {
     const mailbox = this.parentMailbox;
-    const send = (payload: LLMTextRequest) => this.sendGeneratedText(input, context, payload);
+    this.lostTransport = undefined;
+    const send = (payload: LLMTextRequest) => this.sendGeneratedText(input, context, payload).catch((error: unknown) => {
+      if (canDrainOnProviderLoss(error)) this.lostTransport = { cause: error };
+      throw error;
+    });
     return mailbox ? mailbox.generate(request, send, message => {
       this.hasPrivateWorkerContext = true;
       if (message.kind === "result") this.agents?.acceptResult(message.workerId, message.childTurnId);
