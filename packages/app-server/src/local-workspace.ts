@@ -5,6 +5,7 @@ import {
   type NativeGitMetadataIdentity,
   type NativeGitMetadataLayout,
 } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
+import type { RetireWorkerStorage } from "./local-worker-recovery.js";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
@@ -36,7 +37,11 @@ import { workspaceGrantFailure, type LocalWorkspaceGrantStage } from "./local-wo
 
 export type LocalWorkspaceServiceOptions = {
   profileAnchor?: LocalFilesystemWorkspaceIdentity;
-  workerCheckout?: Readonly<{ storageDirectory: string; helperPath: string }>;
+  workerCheckout?: Readonly<{
+    storageDirectory: string;
+    helperPath: string;
+    retireWorkerStorage: RetireWorkerStorage;
+  }>;
   workspaceGrants: LocalPersistence["workspaceGrants"];
   /** Trusted host storage/app/helper locations; never workspace request fields. */
   protectedHostRoots?: readonly string[];

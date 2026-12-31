@@ -106,7 +106,8 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     const profileAnchor = await readProfileAnchor(config.storageDirectory);
     const workspaceService = new LocalWorkspaceService({
       profileAnchor,
-      workerCheckout: config.nativeFilesystemHelperPath ? {
+      workerCheckout: config.nativeFilesystemHelperPath && options?.retireWorkerStorage ? {
+        retireWorkerStorage: options.retireWorkerStorage,
         storageDirectory: config.storageDirectory, helperPath: config.nativeFilesystemHelperPath,
       } : undefined,
       workspaceGrants: persistence.workspaceGrants,
