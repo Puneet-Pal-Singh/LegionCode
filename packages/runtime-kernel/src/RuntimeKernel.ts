@@ -770,6 +770,8 @@ export class RuntimeKernel {
                   id: call.toolCallId, tool: shell ? "request_shell" : verification ? "request_verification" : "request_edit", state,
                 },
               }));
+            // Approval and refusal can expose private context before execution succeeds.
+            privateWorkerContext = true;
             await record("running");
             let result: ToolResult;
             try {
@@ -799,15 +801,13 @@ export class RuntimeKernel {
               "sessionId" in metadata && metadata.status !== "exited";
             const completed = !result.failure && !unfinished;
             await record(completed ? "completed" : result.failure?.code === "command_cancelled" ? "interrupted" : "failed");
-            // Later model steps can receive replacements or command results.
-            // Keep speculative text off the durable stream for this turn.
-            if (completed && (shell || call.toolName === "edit_file")) privateWorkerContext = true;
             if (completed && shell && typeof result.output.content === "string")
               options?.onShellOutput?.(result.output.content.slice(0, 16384));
             return completed;
           } : undefined,
         onLocalWorkerMessage: async ({ delegationId, title, childTurnId, messageTarget, messagesApplied }) => {
           prepared.executionSignal.throwIfAborted();
+          privateWorkerContext = true;
           await prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse({
             provider: "native", status: "working", reportedModel: null, providerChildId: delegationId,
             delegationId, title, childTurnId,
@@ -1019,6 +1019,9 @@ export class RuntimeKernel {
           } });
           continue;
         }
+        // Inspections, mailbox reports and proposal reviews can all supply
+        // private evidence without ever performing a mutation.
+        privateWorkerContext = true;
         const output = await provider.spawnAgents(providerInput, step.content, event => {
           const payload = ObservedDelegationSchema.parse(event);
           const read = payload.inspection;

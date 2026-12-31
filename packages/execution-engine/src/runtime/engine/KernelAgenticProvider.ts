@@ -422,6 +422,10 @@ export class KernelAgenticProvider implements ProviderPort {
 
   cancelQueuedWorkerReview(id: string) { return this.execution.cancelQueuedReview(id); }
 
+  private suppressWorkerProse(input: ProviderCallInput) {
+    return Boolean(this.options.childChannel || this.hasPrivateWorkerContext || input.hasPrivateWorkerContext?.());
+  }
+
   private reviewSlots(calls: readonly AgenticLoopToolCall[]) {
     return calls.map(call => call.toolName === "review_worker_edit"
       ? agentControls.review_worker_edit.parameters.safeParse(call.args).data?.edit : undefined);
@@ -978,7 +982,7 @@ export class KernelAgenticProvider implements ProviderPort {
       // A staged steering input isn't canonical until provider acknowledgement.
       // Worker requests and later requests carrying accepted private evidence
       // must stay off the public preview stream.
-      const onVisibleDelta = channel || this.hasPrivateWorkerContext || this.threadInputBuffer.hasStaged() ||
+      const onVisibleDelta = this.suppressWorkerProse(input) || this.threadInputBuffer.hasStaged() ||
         this.localWaits.length || this.agents?.pending
         ? undefined : input.onVisibleDelta;
       const context = {
@@ -1332,7 +1336,7 @@ export class KernelAgenticProvider implements ProviderPort {
           toProtocolId("itm", `${input.run.id}-final`),
         ),
         output: terminal.text,
-        ...(responseReasoningSummary
+        ...(responseReasoningSummary && !this.suppressWorkerProse(input)
           ? { reasoning: responseReasoningSummary }
           : {}),
         usage: this.recordUsage(input, responseUsage),
@@ -1351,7 +1355,7 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     await acknowledgeUpdates();
     // The legacy observer writes before the kernel receives this step.
-    const commentary = this.options.childChannel || this.hasPrivateWorkerContext || input.hasPrivateWorkerContext?.()
+    const commentary = this.suppressWorkerProse(input)
       ? null : resolveModelCommentary(visibleText);
     if (commentary) {
       await this.options.legacyObserver?.recordMessageEmitted(
@@ -1375,8 +1379,9 @@ export class KernelAgenticProvider implements ProviderPort {
     this.pendingToolCallBatchId = ToolCallBatchIdSchema.parse(
       toProtocolId("batch", `${this.options.runId}-${this.stepsExecuted}`),
     );
-    this.pendingCommentary = commentary;
-    this.pendingReasoningSummary = responseReasoningSummary;
+    const suppress = this.suppressWorkerProse(input);
+    this.pendingCommentary = suppress ? null : commentary;
+    this.pendingReasoningSummary = suppress ? undefined : responseReasoningSummary;
     this.pendingUsage = this.recordUsage(input, responseUsage);
     return this.shiftQueuedToolCallOrThrow();
   }
@@ -1712,6 +1717,7 @@ export class KernelAgenticProvider implements ProviderPort {
         }
       }
       if (toolName === "subagent_wait" && !result.failure && result.output.status !== "timeout") {
+        this.hasPrivateWorkerContext = true;
         this.receivedLocalResult = true;
       }
       const excerpt = (toolName === "run_executable" || toolName === "bash" || toolName === "shell_session") &&
