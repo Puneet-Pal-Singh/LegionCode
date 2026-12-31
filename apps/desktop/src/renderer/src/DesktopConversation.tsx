@@ -10,6 +10,7 @@ import {
   QuestionDock,
   hasPendingChatExchange,
   hasPendingQuestion,
+  useChatExchangeLifecycle,
   ConversationContinuationNotice,
   ChatInterfaceView,
   LocalSubagentInspector,
@@ -269,6 +270,7 @@ function SelectedConversation({
   const reportIds = useMemo(() => new Map(conversation.admissions.map(item =>
     [item.userMessage.id, item.clientRequestId])), [conversation.admissions]);
   const workerHost = cloud && { ...cloud, reportIds, localPeer };
+  useChatExchangeLifecycle(projection);
   const questionVisible = active && execution.available && !conversation.loading &&
     !conversation.hasNewerPages && hasPendingQuestion(projection);
   const composerHidden = isApprovalVisible || (questionVisible && !hasPendingChatExchange(projection));

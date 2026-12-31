@@ -6,6 +6,7 @@ import {
   QuestionDock, CloudWorkerHost,
   hasPendingChatExchange,
   hasPendingQuestion,
+  useChatExchangeLifecycle,
   ChatErrorNotice,
   ChatInterfaceView,
   ConversationContinuationNotice,
@@ -200,6 +201,7 @@ export function DesktopHostedConversation({
   const approval = projection?.terminal || controller.recoveryRequired ? null : projection?.pendingApproval ?? null;
   const approvalVisible = Boolean(active && mutationsAllowed && controller.historyReady && !controller.loading && approval);
   const workerHost = useDesktopWorkerHost("cloud", session.workspaceId, null, active);
+  useChatExchangeLifecycle(projection);
   const questionVisible = active && mutationsAllowed && controller.historyReady && !controller.loading &&
     !controller.recoveryRequired && hasPendingQuestion(projection);
   const composerHidden = approvalVisible || (questionVisible && !hasPendingChatExchange(projection));
