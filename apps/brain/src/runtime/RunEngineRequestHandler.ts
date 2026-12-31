@@ -311,6 +311,7 @@ export class RunEngineRequestHandler {
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
   async reconcileRuntimeClaims(replayTurnId?: TurnId): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
+    let retired = 0;
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
       if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
@@ -323,6 +324,19 @@ export class RunEngineRequestHandler {
             this.nativeTurnOwners.has(identity.turnId)) return;
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
         if (!sameRuntimeAdmission(identity, admission) || admission.harnessSelection?.selection != null) return;
+        if (admission.executionState === "settled") {
+          // The terminal append and settled projection commit together. Retire
+          // completed markers in bounded batches without losing a concurrent Stop.
+          if (retired < 32 && this.turnRuntimeIdentities.get(identity.turnId) === identity) {
+            await new StartupHandoff(this.env, this.ctx.storage).forget(identity);
+            if (this.turnRuntimeIdentities.get(identity.turnId) !== identity) return;
+            this.turnRuntimeIdentities.set(identity.turnId, {
+              ...identity, plannedExecutionClaimId: undefined, pendingInterruptReason: undefined, preparing: undefined,
+            });
+            retired++;
+          }
+          return;
+        }
         if (admission.executionState === "pending") {
           if (!identity.preparing || !admission.workspaceId) return;
           // A wake may complete rollback settlement, never resume execution.
@@ -345,7 +359,13 @@ export class RunEngineRequestHandler {
             repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
           if (!fenced) return;
           await this.recordRuntimeFailure(identity, "reconciliation", "owner_missing");
-        } else if (admission.executionState !== "recovery_required" || identity.preparing) return;
+        } else if (admission.executionState === "recovery_required" && identity.preparing) {
+          // A previous wake may have fenced this claim and stopped before
+          // append. Never infer ownership from the recovery state alone.
+          const exact = await withTurnAdmissionRepository(this.env, repository =>
+            repository.hasRecoveryClaim({ turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId }));
+          if (!exact) return;
+        }
 
         if (!identity.preparing) {
           // A Stop may itself have woken this DO. Let its handler persist the
@@ -367,20 +387,29 @@ export class RunEngineRequestHandler {
           }
           return;
         }
-        // Preserve a Stop that arrived while the locked readback was in flight.
-        const stopReason = this.turnRuntimeIdentities.get(identity.turnId)?.pendingInterruptReason;
-        await settleEmptyRuntimeLifecycle({
-          store: this.lifecycleStore,
-          identity: settlementIdentity(identity),
-          outcome: stopReason
-            ? { type: "interrupted", reason: stopReason }
-            : { type: "failed", failure: {
-                code: "workspace_prepare_failed", retryable: false, correlationId: null, details: null,
-                message: "Cloud workspace setup stopped before the agent started. Check the environment and start a new task.",
-              } },
-        });
+        // The persisted preparing marker and exact SQL claim survive an
+        // ambiguous append. Keep both until canonical terminal confirmation.
+        const current = this.turnRuntimeIdentities.get(identity.turnId);
+        if (current?.plannedExecutionClaimId !== claimId || !current.preparing) return;
+        try {
+          const result = await settleEmptyRuntimeLifecycle({
+            store: this.lifecycleStore,
+            identity: settlementIdentity(current),
+            outcome: current.pendingInterruptReason
+              ? { type: "interrupted", reason: current.pendingInterruptReason }
+              : { type: "failed", failure: {
+                  code: "workspace_prepare_failed", retryable: false, correlationId: null, details: null,
+                  message: "Cloud workspace setup stopped before the agent started. Check the environment and start a new task.",
+                } },
+          });
+          if (result.status !== "settled" && result.status !== "terminal_exists")
+            console.warn("[run/runtime] Preparation settlement remains unconfirmed");
+        } catch {
+          console.warn("[run/runtime] Preparation settlement will retry on wake");
+        }
       });
     }
+    if (retired) await this.persistTurnToRunMap();
   }
 
   async handleLifecycleEventsRequest(request: Request): Promise<Response> {
