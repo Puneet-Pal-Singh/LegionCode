@@ -351,30 +351,53 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
         setNotice("Another tab already confirmed this proposal. Only the saved choices are available.");
         return;
       }
+      const workers = winner.slots.flatMap(slot => "dispatch" in slot ? [slot] : []);
+      const inScope = () => !winner.target || (currentHost && currentHost.owner === winner.target.owner &&
+        currentHost.workspaceId === winner.target.workspaceId && workers.every(({ dispatch }) =>
+          dispatch.owner === currentHost.owner && dispatch.source.kind === currentHost.source.kind &&
+          dispatch.source.id === currentHost.source.id && dispatch.turnId === scope.turnId &&
+          dispatch.attemptId === scope.runAttemptId && dispatch.proposalId === scope.requestId));
+      if (!inScope()) {
+        setNotice("Return to the original account, project and parent turn to finish this review.");
+        return;
+      }
+      const device = winner.target && currentHost?.source.kind === "local";
       const verifyParent = async () => {
         const current = await client.cloudReview(scope, signal);
-        if (signal.aborted || !active() || JSON.stringify(current.decision) !== JSON.stringify(winner))
+        if (signal.aborted || !active() || current.deviceClosure || JSON.stringify(current.decision) !== JSON.stringify(winner))
           throw new Error("The local parent review is no longer active.");
       };
-      const complete = await reviewedWorkers(currentHost, winner, launch, () => !signal.aborted && active(),
-        admitted.current, verifyParent);
-      if (signal.aborted || !active()) return;
-      if (complete || finish) {
-        const receipt = winner.target ? await client.cloudReview(scope, signal) : result;
-        if (signal.aborted || !active() || receipt.decision?.id !== winner.id) return;
-        const verified = new Set(receipt.admitted);
-        setSaved(receipt);
-        if (!finish && winner.slots.some(slot => "dispatch" in slot && !verified.has(slot.sessionId))) {
-          setNotice("The parent cannot verify every Cloud admission. Return unconfirmed status or recheck the original requests.");
+      // Once closure starts, retry only the original closure. Another view
+      // may already have published a worker or closed an unadmitted slot.
+      if (!finish && !result.deviceClosure) {
+        const complete = await reviewedWorkers(currentHost, winner, launch, () => !signal.aborted && active(),
+          admitted.current, verifyParent);
+        if (signal.aborted || !active()) return;
+        if (!complete) {
+          setNotice("Some launches are unconfirmed. Retry the original requests or return their current status.");
           return;
         }
-        // The device cannot attest a remote admission in its own history.
-        // Its scoped Cloud client can still supervise independently verified workers.
-        const confirmed = currentHost?.source.kind === "local" ? new Set(admitted.current) : verified;
-        if (currentHost && winner.target?.report)
-          settleReviewBatch(currentHost, winner, confirmed);
-        await answer(cloudReviewReceipt(result.assignments, winner, verified));
-      } else setNotice("Some launches are unconfirmed. Retry the original requests or return their current status.");
+      }
+      if (device && !result.deviceClosure) setSaved({ ...result, deviceClosure: "closing" });
+      const receipt = device ? await client.cloudReview({ ...scope, finalizeDeviceReview: winner.id }, signal)
+        : winner.target ? await client.cloudReview(scope, signal) : result;
+      if (signal.aborted || !active()) return;
+      if (!inScope() || JSON.stringify(receipt.decision) !== JSON.stringify(winner) ||
+          JSON.stringify(receipt.assignments) !== JSON.stringify(result.assignments) ||
+          (device && (receipt.deviceClosure !== "closed" || !receipt.admitted)))
+        throw new Error("Review closure unconfirmed");
+      const verified = new Set(receipt.admitted);
+      if (verified.size !== (receipt.admitted?.length ?? 0) ||
+          receipt.admitted?.some(id => !workers.some(slot => slot.sessionId === id)))
+        throw new Error("Admission membership changed");
+      admitted.current = verified;
+      setSaved(receipt);
+      if (!finish && workers.some(slot => !verified.has(slot.sessionId))) {
+        setNotice("The parent cannot verify every Cloud admission. Return the saved status to keep those requests unconfirmed.");
+        return;
+      }
+      if (currentHost && winner.target?.report) settleReviewBatch(currentHost, winner, verified);
+      await answer(cloudReviewReceipt(receipt.assignments, winner, verified));
     } catch {
       if (!signal.aborted) setNotice("Could not confirm this review. Check the original account, checkout and worker status.");
     } finally {
@@ -410,9 +433,12 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       {"dispatch" in slot && (saved.admitted?.includes(slot.sessionId) ? " · Admitted" :
         admitted.current.has(slot.sessionId) ? " · Cloud receipt seen, unconfirmed by parent" : " · Unconfirmed")}
     </p>)}
-    {decision.target && <button type="button" disabled={busy || !currentHost} className={PRIMARY_BUTTON}
+    {saved.deviceClosure === "closing" && <p>Closing worker requests. Reconnect to confirm their status or stop the parent.</p>}
+    {decision.target && !saved.deviceClosure && <button type="button" disabled={busy || !currentHost} className={PRIMARY_BUTTON}
       onClick={() => void submit(decision, true)}>Retry original unconfirmed requests</button>}
-    <button type="button" disabled={busy} onClick={() => void submit(decision, false, true)}>Return saved choices and status</button>
+    <button type="button" disabled={busy} onClick={() => void submit(decision, false, true)}>
+      {saved.deviceClosure === "closing" ? "Retry closure and return status" : "Return saved choices and status"}
+    </button>
     {stopButton}
   </div>;
   if (busy || proposed.current) return <div className={REQUEST_PANEL}>
