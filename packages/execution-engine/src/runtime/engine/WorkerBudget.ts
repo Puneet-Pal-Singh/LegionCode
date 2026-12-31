@@ -1,7 +1,8 @@
 import { MAX_DIRECT_WORKERS } from "@repo/platform-protocol";
 import {
-  coordination, limitsSchema, normalizeWorkerGrant, replyTokens as reply, validWindow, WorkerBudgetSnapshotSchema,
-  type WorkerBudgetSnapshot, type WorkerLimits, type WorkerWindow,
+  coordination, limitsSchema, normalizeWorkerGrant, replyTokens as reply, validWindow,
+  WorkerBudgetBalanceSchema, WorkerBudgetSnapshotSchema,
+  type WorkerBudgetBalance, type WorkerBudgetSnapshot, type WorkerLimits, type WorkerWindow,
 } from "./WorkerGrants.js";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 
@@ -42,6 +43,7 @@ export class WorkerBudget {
   private readonly fanout: number;
   private readonly children = new Set<WorkerBudget>();
   private admissions = { workspace: 0, evidence: 0 };
+  private dispatched = false;
   private inspecting = false;
   private busy = false;
   private stopped = false;
@@ -72,28 +74,35 @@ export class WorkerBudget {
     }, ceiling);
     budget.output = Math.min(saved.output_tokens, budget.output);
     budget.generation = saved.lifetimeGeneration;
+    budget.dispatched = true;
     budget.admissions = saved.admitted;
     return budget;
   }
 
   // Call only after physical drain and verification of terminal evidence.
   snapshot(): WorkerBudgetSnapshot | undefined {
-    if (!this.available || this.children.size || !this.followups || this.steps > 31) return;
-    return WorkerBudgetSnapshotSchema.parse(this.balance);
+    if (!this.available || !this.dispatched || this.children.size || !this.followups) return;
+    return WorkerBudgetSnapshotSchema.parse(this.current);
+  }
+
+  // Never persist the temporarily reduced balance of an outstanding lease.
+  get balance(): WorkerBudgetBalance {
+    if (this.busy || this.leased || this.children.size) throw new Error("Worker budget still in use");
+    return WorkerBudgetBalanceSchema.parse(this.current);
   }
 
   get remaining() {
     return { steps: this.steps, tools: this.tools, output_tokens: this.output, delegations: this.delegations };
   }
 
-  private get balance(): WorkerBudgetSnapshot {
+  private get current(): WorkerBudgetBalance {
     return { ...this.remaining, depth: Math.min(this.depth, this.delegations),
       fanout: Math.min(this.fanout, this.delegations), followups: this.followups,
       lifetimeGeneration: this.generation, admitted: { ...this.admissions } };
   }
 
   get partition() {
-    return { ...this.balance, active: this.children.size, stopped: this.stopped, closed: this.closed };
+    return { ...this.current, active: this.children.size, stopped: this.stopped, closed: this.closed };
   }
 
   get heldSteps(): number {
@@ -156,6 +165,7 @@ export class WorkerBudget {
   takeFollowup(input: FollowupAdmission): WorkerWindow | undefined {
     if (!this.canFollowup(input)) return;
     const window = this.capacity(input.window);
+    this.dispatched = false;
     this.generation++;
     this.followups--;
     return window;
@@ -260,6 +270,7 @@ export class WorkerBudget {
         throw new Error("Worker tool budget exhausted");
       }
       this.tools -= count;
+      this.dispatched = true;
       return response;
     } finally {
       this.busy = false;

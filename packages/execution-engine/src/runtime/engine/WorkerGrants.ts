@@ -1,33 +1,15 @@
 import {
   LocalSubagentAssignmentSchema, MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, type LocalSubagentAssignment,
 } from "@repo/platform-protocol";
-import { z } from "zod";
+export {
+  WorkerBudgetBalanceSchema, WorkerBudgetSnapshotSchema, type WorkerBudgetBalance, type WorkerBudgetSnapshot,
+} from "@repo/platform-protocol";
 
 export type WorkerLimits = NonNullable<LocalSubagentAssignment["budget"]>;
 export type WorkerWindow = Readonly<{ steps: number; tools: number; output_tokens: number }>;
 export const replyTokens = 256;
 export const coordination = { steps: 3, tools: 2, output_tokens: 3 * replyTokens } as const;
 export const limitsSchema = LocalSubagentAssignmentSchema.shape.budget;
-
-const nested = z.number().int().min(0).max(MAX_NESTED_WORKERS);
-// A checkpoint follows at least one dispatch. Residual tokens may be less
-// than the minimum initial grant. Missing restrictions must never default up.
-export const WorkerBudgetSnapshotSchema = z.object({
-  steps: z.number().int().min(1).max(31),
-  tools: z.number().int().min(0).max(48),
-  output_tokens: z.number().int().min(1).max(65536),
-  delegations: nested,
-  depth: z.number().int().min(0).max(1),
-  fanout: nested,
-  followups: z.number().int().min(0).max(MAX_DIRECT_WORKERS),
-  lifetimeGeneration: z.number().int().min(1).max(MAX_DIRECT_WORKERS + 1),
-  admitted: z.object({ workspace: nested, evidence: nested }).strict(),
-}).strict().refine(value =>
-  value.admitted.workspace + value.admitted.evidence + value.delegations <= MAX_NESTED_WORKERS &&
-  value.lifetimeGeneration - 1 + value.followups <= MAX_DIRECT_WORKERS &&
-  value.fanout <= value.delegations && Boolean(value.depth) === Boolean(value.delegations) &&
-  Boolean(value.fanout) === Boolean(value.delegations));
-export type WorkerBudgetSnapshot = z.infer<typeof WorkerBudgetSnapshotSchema>;
 
 // Depth stays at one until both hosts can register and replay immediate parents.
 export function normalizeWorkerGrant(request?: WorkerLimits, owner?: WorkerLimits): Required<WorkerLimits> {
