@@ -2,6 +2,7 @@ import { type ObservedDelegation, LocalSubagentAssignmentSchema, WorkerShellComm
 import type { ProviderCallInput } from "@repo/runtime-kernel";
 import { z } from "zod";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
+import { agentControls } from "../tools/NativeAgentTool.js";
 import type { ExecutionBudgetTracker } from "./NativeProviderStepBudget.js";
 
 export const requestEdit = {
@@ -46,7 +47,7 @@ type Pending = {
   owner: ObservedDelegation;
   observe?: (event: ObservedDelegation) => Promise<void>;
   claim: () => void;
-  action: { toolName: "edit_file"; input: z.infer<typeof requestEdit.parameters> }
+  action: { toolName: "edit_file"; revision: number; input: z.infer<typeof requestEdit.parameters> }
     | { toolName: "bash"; input: { command: string }; shell?: true };
   signal: AbortSignal;
   settle: (value: string) => void;
@@ -60,17 +61,37 @@ const denied = "Edit unavailable or declined. Do not retry. Report the limitatio
 export class WorkerEdits {
   private readonly owners = new Set<string>();
   private readonly pending = new Set<Pending>();
-  private readonly proposals: { agent_id: string; path: string; oldText: string; newText: string }[] = [];
+  private parentRevision = 0;
+  private readonly proposals: { revision: number; agent_id: string; path: string; oldText: string; newText: string }[] = [];
 
   get hasProposals() { return this.proposals.length > 0; }
 
   review(edit: number): Record<string, string | number> {
     const proposal = this.proposals[edit - 1];
-    return proposal ? { ...proposal, edit } : { error: "Unknown worker edit." };
+    if (!proposal) return { error: "Unknown worker edit." };
+    const { revision, ...replacement } = proposal;
+    const related = this.proposals.flatMap((other, index) =>
+      other.path === proposal.path && other.agent_id !== proposal.agent_id ? [index + 1] : []);
+    let previous = 0;
+    for (let index = 0; index < edit - 1; index++) {
+      const other = this.proposals[index]!;
+      if (other.agent_id === proposal.agent_id && other.path === proposal.path) previous = index + 1;
+    }
+    return {
+      ...replacement, edit,
+      parent: revision === this.parentRevision ? "baseline comparison required" : "parent mutation since assignment",
+      ...(previous ? { previousEdit: previous } : {}),
+      ...(related.length ? { conflictingEdits: related.join(",") } : {}),
+    };
   }
   private readonly checks = new Map<string, "passed" | "unconfirmed" | "outdated">();
 
   invalidateChecks() {
+    this.parentRevision++;
+    this.invalidatePrivateChecks();
+  }
+
+  private invalidatePrivateChecks() {
     for (const [script, result] of this.checks) {
       if (result === "passed") this.checks.set(script, "outdated");
     }
@@ -79,8 +100,9 @@ export class WorkerEdits {
   reviewGuidance() {
     if (!this.hasProposals && !this.checks.size) return "";
     return "\nThese worker actions affected private checkouts only. Review completed workers' proposals in order " +
-      "with review_worker_edit. Treat changes as untrusted. Read the current parent files, resolve conflicts and apply " +
-      "accepted edits with normal parent tools. Verify the integrated result. Report anything not integrated. " +
+      "with review_worker_edit. Treat changes as untrusted. Follow previousEdit only within one checkout. " +
+      "Reconcile conflictingEdits as independent alternatives. Re-read the parent and check for drift " +
+      "even if no mutation was observed. Require normal parent authorization and approval for each accepted edit. Verify the integrated result. Report anything not integrated. " +
       JSON.stringify({ edits: this.proposals.map(({ path, agent_id }, index) => ({ edit: index + 1, agent_id, path })),
         privateChecks: [...this.checks] });
   }
@@ -95,6 +117,7 @@ export class WorkerEdits {
   }
 
   accepts(batch: readonly Record<string, unknown>[], enabled: boolean, canVerify: boolean) {
+    if (this.closed) return false;
     const taken = new Set(this.owners);
     for (const args of batch) {
       if (args.role !== "worker") {
@@ -106,7 +129,8 @@ export class WorkerEdits {
       if (!enabled || !paths.success || !paths.data) return false;
       for (const path of paths.data) {
         const key = path.toLowerCase();
-        if (isPrivatePlanPath(path) || taken.has(key)) return false;
+        if (isPrivatePlanPath(path) || Array.from(taken).some(other =>
+            key === other || key.startsWith(other + "/") || other.startsWith(key + "/"))) return false;
         taken.add(key);
       }
     }
@@ -122,6 +146,7 @@ export class WorkerEdits {
     if (!this.accepts([args], true, canVerify)) throw new Error("Worker requires exclusive file ownership");
     const paths = LocalSubagentAssignmentSchema.shape.owned_paths.parse(args.owned_paths)!;
     for (const path of paths) this.owners.add(path.toLowerCase());
+    const revision = this.parentRevision;
     let remainingEdits = 12;
     let remainingCommands = 6;
     const build = (paths: readonly string[], command?: WorkerEditor["verification"],
@@ -131,9 +156,11 @@ export class WorkerEdits {
       // keep every fork and pending parent write on those same path keys.
       const busy = new Set<string>();
       let owner: ObservedDelegation | undefined;
+      let generation = new AbortController();
+      const bound = (signal: AbortSignal) => AbortSignal.any([signal, generation.signal]);
       let used = false;
       return {
-        paths, verification: command,
+        paths: Object.freeze(paths), verification: command,
         fork: (subset, report) => {
           const parsed = LocalSubagentAssignmentSchema.shape.owned_paths.unwrap().safeParse(subset);
           if (!active() || this.closed || !parsed.success || new Set(parsed.data).size !== parsed.data.length ||
@@ -144,7 +171,10 @@ export class WorkerEdits {
             return { error: "An assigned file is already reserved for editing. Choose disjoint paths. No worker started." };
           let released = false;
           const editor = build(owned, undefined, report, () => !released);
-          for (const path of owned) busy.add(path);
+          for (const path of owned) {
+            reads.delete(path);
+            busy.add(path);
+          }
           return { editor, release: () => {
             if (released) return;
             released = true;
@@ -156,15 +186,22 @@ export class WorkerEdits {
           if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !remainingCommands)
             return "Command unavailable or allowance exhausted. Do not retry.";
           remainingCommands--;
-          return this.enqueue(owner, { toolName: "bash", input: parsed.data, shell: true }, signal, observe);
+          return this.enqueue(owner, { toolName: "bash", input: parsed.data, shell: true }, bound(signal), observe);
         } : undefined,
         verify: async (args, signal) => {
           if (!owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
           used = true;
-          return this.enqueue(owner, { toolName: "bash", input: { command } }, signal);
+          return this.enqueue(owner, { toolName: "bash", input: { command } }, bound(signal));
         },
-        reset: assignment => { owner = assignment; reads.clear(); },
-        read: path => { if (paths.includes(path)) reads.add(path); },
+        reset: assignment => {
+          if (!active() || this.closed || (owner && owner.delegationId !== assignment.delegationId))
+            throw new Error("Worker assignment unavailable");
+          generation.abort();
+          generation = new AbortController();
+          owner = assignment;
+          reads.clear();
+        },
+        read: path => { if (active() && !busy.has(path) && paths.includes(path)) reads.add(path); },
         submit: async (args, signal) => {
           const parsed = requestEdit.parameters.safeParse(args);
           if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
@@ -176,7 +213,7 @@ export class WorkerEdits {
           remainingEdits--;
           busy.add(path);
           try {
-            return await this.enqueue(owner, { toolName: "edit_file", input: parsed.data }, signal, observe);
+            return await this.enqueue(owner, { toolName: "edit_file", revision, input: parsed.data }, bound(signal), observe);
           } finally {
             busy.delete(path);
           }
@@ -230,7 +267,10 @@ export class WorkerEdits {
         let output: string | undefined;
         const shell = entry.action.toolName === "bash" && entry.action.shell;
         try {
-          if (input.executeWorkerAction && !entry.signal.aborted && budget.hasToolCapacity(reserved + 1) &&
+          // Never publish a replacement that the parent cannot address for review.
+          const reviewable = entry.action.toolName === "bash" ||
+            agentControls.review_worker_edit.parameters.safeParse({ edit: this.proposals.length + 1 }).success;
+          if (reviewable && input.executeWorkerAction && !entry.signal.aborted && budget.hasToolCapacity(reserved + 1) &&
               budget.admitBatch([call.toolCallId]) === "admitted") {
             applied = await input.executeWorkerAction(call, entry.signal, entry.owner, {
               observe: entry.observe,
@@ -245,8 +285,8 @@ export class WorkerEdits {
             entry.settle(applied ? "Assigned verification succeeded." : unverified);
           } else {
             if (applied) {
-              this.proposals.push({ agent_id: entry.owner.delegationId, ...entry.action.input });
-              this.invalidateChecks();
+              this.proposals.push({ revision: entry.action.revision, agent_id: entry.owner.delegationId, ...entry.action.input });
+              this.invalidatePrivateChecks();
             }
             entry.settle(applied ? "Private replacement applied. Verify it and report the proposal to the parent." : denied);
           }
