@@ -303,7 +303,7 @@ export function createSubagentSupervisor(options: Options) {
         parentDelegationId: DelegationIdSchema.parse(agentId),
         workspace: (tools, editor) => localNestedWorkspace({
           owner: receipt.binding, deliver: results.workerDeliveryForNested,
-          ownerActive: () => !stopping && live.get(agentId) === worker && worker.active && !worker.closed,
+          ownerActive: () => !stopping && live.get(agentId) === worker && worker.active && !worker.interrupted && !worker.closed,
           tools, editor, child, policy, binding, lifetime: childLifetime, checkouts, active: nested, commands,
         }),
       };
@@ -405,7 +405,11 @@ export function createSubagentSupervisor(options: Options) {
 
   function interruptActive(reason: string) {
     return [...live.values()].filter(worker => worker.active)
-      .map(({ turnId }) => children.get(turnId)!.interrupt(turnId, reason));
+      .map(worker => {
+        worker.interrupted = true;
+        worker.channel.accepting = false;
+        return children.get(worker.turnId)!.interrupt(worker.turnId, reason);
+      });
   }
 
   async function stop(reason: string) {
@@ -441,7 +445,7 @@ export function createSubagentSupervisor(options: Options) {
       throw new Error("Delegation requires the original parent attempt.");
     if (input.workerCheckout !== undefined) {
       const worker = live.get(input.workerCheckout);
-      const target = worker?.active && !worker.closed && worker.checkout
+      const target = worker?.active && !worker.interrupted && !worker.closed && worker.checkout
         ? { checkout: worker.checkout, editor: worker.channel.editor, permits: worker.permits }
         : nested.get(input.workerCheckout);
       if (!target?.editor) throw new Error("Worker checkout unavailable");
@@ -593,12 +597,13 @@ export function createSubagentSupervisor(options: Options) {
         }
         return { name: worker.name, status: worker.closed ? "closed" : worker.active ? "stop_requested" : "settled" };
       },
-      async finish() {
-        if (!opened || stopping || signal.aborted) return;
-        // Kernel cleanup also runs on provider failure. Keep the root open
-        // for existing inboxes and private settlement until children release.
-        // Stop and grant revocation remain effective throughout the drain.
+      async finish(recoverTransport = false) {
         finishing = true;
+        if (!opened || stopping || signal.aborted) return;
+        // Only the kernel can authorize more work after transport loss.
+        // Both paths await physical settlement, with Stop still authoritative.
+        if (recoverTransport !== true)
+          await Promise.all(interruptActive("Parent execution ended"));
         await drain();
         if (!stopping && !signal.aborted) await results.sealRoot({ ...scope, reason: "finalizing" });
       },
