@@ -69,7 +69,10 @@ function WorkerCard({ host, session, report }: {
         void owner.refresh(id).catch(() => undefined);
       }
     }
-    return { runId: activeRunId, interrupt: () => pending ??= interrupt(stop) };
+    // Share only the in-flight command. A rejected receipt must not be
+    // reused when the user explicitly confirms another Stop.
+    return { runId: activeRunId, interrupt: () =>
+      pending ??= interrupt(stop).finally(() => { pending = undefined; }) };
   }, [id, activeRunId, session.dispatch?.runId, stop]);
   useLayoutEffect(() => report(id, { binding, client: host.client, phase: display, result, retry, stop: action }),
     [report, id, binding, host.client, display, result, retry, action]);

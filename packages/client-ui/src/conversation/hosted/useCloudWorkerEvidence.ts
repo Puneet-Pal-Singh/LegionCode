@@ -126,18 +126,19 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
         answer: view.answer, issue: view.issue } : undefined,
       phase: display,
       error,
-      stop: enabled ? stop : null,
+      stop: enabled ? owner => stop(owner, generation.signal) : null,
     }, scope);
   }
 
-  async function stop(owner: AbortSignal) {
+  async function stop(owner: AbortSignal, generation: AbortSignal) {
     owner.throwIfAborted();
+    generation.throwIfAborted();
     if (activity.terminal) return;
     if (!scope || !canStop || stopping || signal.aborted) throw new Error("Worker is no longer active.");
     stopping = true;
     show();
     try {
-      const command = AbortSignal.any([owner, signal]);
+      const command = AbortSignal.any([owner, generation, signal]);
       const current = await readWorkerScope(client, worker, command);
       command.throwIfAborted();
       if (activity.terminal) return;
@@ -229,6 +230,9 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
           if (tail.aborted) return;
           recovery = true;
           canStop = false;
+          // Stop future tail reads, but consume any terminal already
+          // validated in this recovery page.
+          following.abort();
           show("Worker recovery required.", "Recovery required");
         },
         onLifecycleContinuationStatus(status) {
@@ -242,7 +246,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
         },
       });
       for await (const event of events) {
-        if (tail.aborted) return;
+        if (signal.aborted || tail !== following.signal || (tail.aborted && !recovery)) return;
         activity.accept(event);
         cursor = event.sequence;
         if (activity.terminal) return show();
