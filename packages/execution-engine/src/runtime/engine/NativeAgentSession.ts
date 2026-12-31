@@ -527,7 +527,20 @@ export class NativeAgentSession {
       },
     }, task, 0, signal, current);
     current.acceptsMessage = () => !deferred.length && !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
-    current.job = job.then(async result => {
+    current.job = job.catch(async (cause: unknown): Promise<JsonRecord> => {
+      const cancelled = current.controller.signal;
+      if (!cancelled.aborted || cause !== cancelled.reason || signal.aborted || this.shutdown.signal.aborted)
+        throw cause;
+      // An individual Stop can interrupt the start or inspection lease check
+      // before runChild returns a result. Only acknowledged starts get events,
+      // but even an unannounced generation must be collectable after drain.
+      await interruptOpen();
+      if (this.workers.get(id) !== current || current.generation !== generation)
+        throw new Error("Stale hosted worker cancellation");
+      if (store && !current.closed && !signal.aborted)
+        await store.retire(id, generation, "stopped");
+      return { agent_id: id, name: current.identity.title, status: "interrupted" };
+    }).then(async result => {
       if (result.status === "completed" && current.exhaustedGeneration !== generation) {
         const confirm = async () => {
           // A stop can win while the private report or public completion is
@@ -555,7 +568,6 @@ export class NativeAgentSession {
     }).catch(async cause => {
       const cancelled = current.controller.signal;
       if (signal.aborted || cancelled.aborted) await interruptOpen();
-      if (cancelled.aborted && cause === cancelled.reason) return;
       // Shutdown also closes admission during a recovery drain. Only the
       // parent signal or an explicit subtree cancellation can suppress work.
       if (!signal.aborted && !(this.shutdown.signal.aborted && cancelled.aborted)) this.failure ??= { cause };
