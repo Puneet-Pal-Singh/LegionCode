@@ -211,16 +211,25 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     return schema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readBytes(name))));
   }
 
+  const revocation = (root: WorkerLease["root"], attempt: WorkerLease["attempt"]) =>
+    digest([root, attempt]) + ".revoked";
+
   function inventory() {
     check();
     const latest = new Map<string, number>();
     const ready = new Set<string>();
+    const revoked = new Set<string>();
     const entries = new Map<string, string[]>();
     const folder = opendirSync(path);
     const scratch: string[] = [];
     let count = 0;
     try {
       for (let item = folder.readSync(); item; item = folder.readSync()) {
+        if (/^[a-f0-9]{64}\.revoked$/u.test(item.name)) {
+          if (++count > MAX_ENTRIES) throw new Error("Worker session directory limit exceeded");
+          revoked.add(item.name);
+          continue;
+        }
         const writing = item.name.endsWith(".writing");
         const name = writing ? item.name.slice(0, -".writing".length) : item.name;
         const match = /^([a-f0-9]{64})\.([1-9]\d?)\.(lease|pending|sealing|seal|ready|[a-f0-9]{64}\.(?:[0-3]\.mail|done))$/u.exec(name);
@@ -244,7 +253,9 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     // Never modify the directory during enumeration or recover authority
     // from an incomplete scan. A linked final record survives this cleanup.
     for (const name of scratch) clearScratch(name, entries.get(name.slice(0, 64))?.includes(name) ?? false);
-    return { latest, ready, count, entries };
+    return { latest, ready, count, entries,
+      revoked: (root: WorkerLease["root"], attempt: WorkerLease["attempt"]) => revoked.has(revocation(root, attempt)),
+    };
   }
 
   const key = (owner: WorkerLease) => digest(owner.id) + "." + owner.generation;
@@ -282,9 +293,9 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   const sent = new Map<string, { owner: WorkerLease; bindingId: string; fingerprint: string }>();
   let stopped = false;
 
-  function senderPosition(name: string, saved: z.infer<typeof mail>, first: number) {
+  function senderPosition(name: string, saved: z.infer<typeof mail>, first: number, files: ReturnType<typeof inventory>) {
     const from = saved.sender;
-    if (!from || from.scope !== scope) return;
+    if (!from || from.scope !== scope || files.revoked(from.turn, from.attempt)) return;
     if (from.turn === turn.id) {
       if (!stopped && from.attempt === runAttemptId && from.run === run.id &&
           sent.get(name)?.fingerprint === digest(saved)) return history.length - 1;
@@ -309,7 +320,8 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     if (files.latest.get(hash) !== owner.generation || key(held) !== prefix || held.token !== owner.token ||
         held.root !== owner.root || held.attempt !== owner.attempt) throw new Error("Expired worker inbox");
     const first = owned.has(owner.token) ? history.length - 1 : ancestors.get(owner.root);
-    if (first === undefined) throw new Error("Superseded worker inbox");
+    if (first === undefined || files.revoked(owner.root, owner.attempt) || files.revoked(turn.id, runAttemptId))
+      throw new Error("Superseded worker inbox");
     if (!owned.has(owner.token)) {
       const terminal = terminalAttempts.get(owner.root);
       if (!files.ready.has(prefix + ".ready") || terminal?.attempt !== owner.attempt)
@@ -328,7 +340,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     const batch = names.flatMap(name => {
       const saved = read(name, mail);
       if (saved.token !== owner.token || saved.bindingId !== bindingId) throw new Error("Invalid worker inbox binding");
-      const position = senderPosition(name, saved, first);
+      const position = senderPosition(name, saved, first, files);
       if (position === undefined) {
         expired.push(name);
         return [];
@@ -362,8 +374,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     };
   }
 
-  function stopMail() {
-    stopped = true;
+  function clearSent() {
     if (!sent.size) return;
     const files = inventory();
     for (const [name, { owner, bindingId, fingerprint }] of sent) {
@@ -374,11 +385,51 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         continue;
       const saved = read(name, mail);
       if (saved.sender?.turn !== turn.id || saved.sender.attempt !== runAttemptId ||
-          saved.token !== owner.token || saved.bindingId !== bindingId || digest(saved) !== fingerprint) continue;
+          saved.token !== owner.token || saved.bindingId !== bindingId || digest(saved) !== fingerprint)
+        throw new Error("Stale worker mail");
       unlinkSync(join(path, name));
     }
     syncDirectory(path);
     sent.clear();
+  }
+
+  function clearStaged() {
+    if (!staged.size) return;
+    const files = inventory();
+    for (const [name, owner] of staged) {
+      const hash = digest(owner.id);
+      if (!files.entries.get(hash)?.includes(name)) continue;
+      if (!owned.has(owner.token) || files.latest.get(hash) !== owner.generation ||
+          read(key(owner) + ".lease", lease).token !== owner.token)
+        throw new Error("Stale worker preparation");
+      unlinkSync(join(path, name));
+    }
+    syncDirectory(path);
+    staged.clear();
+  }
+
+  // Stop and permission changes invalidate the attempt before touching any
+  // individual record. A crash or failed cleanup leaves the denial in place.
+  let revocationUnconfirmed = false;
+  function stopMail() {
+    stopped = true;
+    if (!sent.size && !staged.size) return;
+    revocationUnconfirmed = true;
+    check();
+    const marker = join(path, revocation(turn.id, runAttemptId));
+    mkdirSync(marker, { mode: 0o700, recursive: true });
+    directory(marker);
+    syncDirectory(path);
+    revocationUnconfirmed = false;
+    try {
+      clearStaged();
+      clearSent();
+      check();
+      rmdirSync(marker);
+      syncDirectory(path);
+    } catch {
+      console.error("Local worker revocation cleanup incomplete.");
+    }
   }
 
   // SQLite owns delivery. A durable, body-free receipt fences the source
@@ -499,7 +550,9 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   }
 
   function claim(id: WorkerLease["id"], prior?: WorkerCheckpoint) {
-    const { latest, ready, count } = inventory();
+    const { latest, ready, count, revoked } = inventory();
+    if (stopped || revoked(turn.id, runAttemptId) || (prior && revoked(prior.root, prior.attempt)))
+      throw new Error("Revoked worker claim");
     if (!prior && latest.has(digest(id))) throw new Error("Worker identity already claimed");
     if (count + 4 > MAX_ENTRIES || (!prior && latest.size >= MAX_SESSIONS))
       throw new Error("Worker session storage full");
@@ -635,6 +688,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         const terminal = terminalAttempts.get(owner.root);
         const parent = roots.get(owner.root);
         if (!terminal || terminal.attempt !== owner.attempt || !parent || !sameWorkerAuthority(parent, admission)) continue;
+        if (files.revoked(owner.root, owner.attempt)) continue;
         const draft = readPreparation(owner);
         if (!draft) continue;
         if (key(draft) !== prefix || draft.token !== owner.token || draft.root !== owner.root ||
@@ -647,6 +701,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         if (current.latest.get(hash) !== generation || current.ready.has(prefix + ".ready") ||
             publishing.has(owner.token) || digest(read(prefix + ".lease", lease)) !== digest(owner) ||
             digest(read(name, pending)) !== digest(draft)) continue;
+        if (current.revoked(owner.root, owner.attempt)) continue;
         if (member) {
           if (member.binding.worker?.generation !== saved.rootGeneration)
             throw new Error("Worker checkpoint generation changed");
@@ -682,6 +737,10 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         if (key(owner) !== prefix) throw new Error("Worker lease mismatch");
         if (publishing.has(owner.token)) continue;
         const settled = terminalAttempts.get(owner.root)?.attempt === owner.attempt;
+        if (files.revoked(owner.root, owner.attempt)) {
+          if (settled) retire(owner, files);
+          continue;
+        }
         if (!ready.has(prefix + ".ready")) {
           if (settled && !files.entries.get(hash)!.includes(prefix + ".pending")) retire(owner, files);
           continue;
@@ -738,24 +797,9 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     close(prior: WorkerCheckpoint) {
       discard(claim(prior.id, prior));
     },
-    // A policy revision can race the gap between finish and terminal append.
-    // Include uncertain insertions and keep the fence until unlink is durable.
-    revokePending() {
-      stopMail();
-      if (!staged.size) return;
-      const files = inventory();
-      for (const [name, owner] of staged) {
-        const hash = digest(owner.id);
-        if (!files.entries.get(hash)?.includes(name)) continue;
-        if (!owned.has(owner.token) || files.latest.get(hash) !== owner.generation ||
-            read(key(owner) + ".lease", lease).token !== owner.token)
-          throw new Error("Stale worker preparation");
-        unlinkSync(join(path, name));
-      }
-      syncDirectory(path);
-      staged.clear();
-    },
+    revokePending: stopMail,
     release() {
+      if (revocationUnconfirmed) stopMail();
       for (const token of owned) publishing.delete(token);
       stopped = true;
       sent.clear();
@@ -764,10 +808,12 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       cleanup.clear();
     },
     stage(record: z.infer<typeof pending>) {
+      if (stopped) throw new Error("Worker preparation revoked");
       const saved = pending.parse(record);
       checkLineage(saved);
       const owner = read(key(saved) + ".lease", lease);
-      if (key(owner) !== key(saved) || inventory().latest.get(digest(saved.id)) !== saved.generation ||
+      const files = inventory();
+      if (files.revoked(turn.id, runAttemptId) || key(owner) !== key(saved) || files.latest.get(digest(saved.id)) !== saved.generation ||
           !owned.has(owner.token) || owner.token !== saved.token || owner.root !== turn.id || owner.attempt !== runAttemptId ||
           saved.root !== turn.id || saved.attempt !== runAttemptId) throw new Error("Stale worker lease");
       for (const { source, receipt } of cleanup.values()) {

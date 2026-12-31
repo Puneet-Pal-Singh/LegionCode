@@ -224,6 +224,7 @@ export function createLocalNativeRuntime(
       let permissionPolicy: Promise<PermissionPolicy> | undefined;
       let liveMode = configuration.productMode;
       let revision = 0;
+      let revocationFailed = false;
       let running = false;
       const readPolicy = (mode: ProductMode) => Promise.resolve()
         .then(() => options.resolvePermissionPolicy(mode))
@@ -233,6 +234,7 @@ export function createLocalNativeRuntime(
       const toolAuthorization = new RegistryToolAuthorization({
         revision: () => revision,
         async resolve(profileId) {
+          if (revocationFailed) throw new Error("Worker permission revocation unconfirmed");
           if (profileId !== selectedProfileId) throw new Error("Unknown native permission profile");
           return resolvePolicy();
         },
@@ -574,17 +576,25 @@ export function createLocalNativeRuntime(
           return executor.execute(admission).finally(() => { running = false; });
         },
         async turnPermissions(change) {
-          if (!running || configuration.mode !== "build") return null;
+          if (!running || revocationFailed || configuration.mode !== "build") return null;
           binding.assertCurrent();
           if (change) {
             if (change.expectedRevision !== revision) return null;
             const policy = await readPolicy(change.mode);
             binding.assertCurrent();
             if (!running || change.expectedRevision !== revision) return null;
-            supervisor?.revokePending();
+            // Invalidate live authorizations even if the durable fence fails.
+            revision++;
+            try {
+              supervisor?.revokePending();
+            } catch {
+              revocationFailed = true;
+              const reason = "Worker permission revocation could not be confirmed.";
+              await Promise.allSettled([supervisor?.stop(reason), executor.interrupt(preparedAdmission.turn.id, reason)]);
+              throw new Error(reason);
+            }
             permissionPolicy = Promise.resolve(policy);
             liveMode = change.mode;
-            revision++;
           }
           return { mode: liveMode, revision };
         },
@@ -601,7 +611,9 @@ export function createLocalNativeRuntime(
         async awaitResourceRelease(turnId) {
           if (!(await proveRelease(turnId))) return false;
           // A successor may reconcile only after the live writer has drained.
-          supervisor?.releaseSessions();
+          // Keep the writer fence until an uncertain denial is durable.
+          try { supervisor?.releaseSessions(); }
+          catch { return false; }
           if (capability.artifactCapture === "omitted_read_only" && !heldCapability) {
             positivelyReleased = true;
             return true;
