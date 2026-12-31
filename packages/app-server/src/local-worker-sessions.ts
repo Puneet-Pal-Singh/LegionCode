@@ -73,7 +73,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   const owned = new Set<string>();
   // Discovery uses the last complete inventory. Claims always recheck it
   // synchronously on the same exclusive writer before creating a lease.
-  let available = 0;
+  let available: number | undefined;
   const scope = digest([run.userId, run.workspaceId, run.threadId, contextStart, run.workerId,
     run.providerId, run.modelId, run.permissionProfileId, run.mode, binding.workspace.grantedAt,
     binding.workspace.repositoryIdentity, binding.metadataIdentity, authority]);
@@ -185,6 +185,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
 
   function claim(id: WorkerLease["id"], prior?: WorkerCheckpoint) {
     const { latest, ready, count } = inventory();
+    if (!prior && latest.has(digest(id))) throw new Error("Worker identity already claimed");
     if (count + 3 > MAX_ENTRIES || (!prior && latest.size >= MAX_SESSIONS))
       throw new Error("Worker session storage full");
     if (prior && (prior.id !== id || prior.root === turn.id || latest.get(digest(id)) !== prior.generation ||
@@ -193,7 +194,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       throw new Error("Invalid worker predecessor");
     const owner = lease.parse({ id, generation: (prior?.generation ?? 0) + 1, token: randomUUID(),
       root: turn.id, attempt: runAttemptId });
-    available = 0;
+    available = undefined;
     insert(key(owner) + ".lease", owner);
     if (prior) {
       // Consume the predecessor exactly once. A delayed claimant cannot
@@ -220,31 +221,39 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     // Re-establish durability before exposing any observed checkpoint.
     syncDirectory(path);
     const saved: WorkerCheckpoint[] = [];
+    let unavailable = false;
     for (const [hash, generation] of latest) {
       const prefix = hash + "." + generation;
-      const owner = read(prefix + ".lease", lease);
-      if (key(owner) !== prefix) throw new Error("Worker lease mismatch");
-      if (publishing.has(owner.token)) continue;
-      const settled = terminalAttempts.get(owner.root) === owner.attempt;
-      if (!ready.has(prefix + ".ready")) {
-        if (settled) retire(owner, files);
-        continue;
+      try {
+        const owner = read(prefix + ".lease", lease);
+        if (key(owner) !== prefix) throw new Error("Worker lease mismatch");
+        if (publishing.has(owner.token)) continue;
+        const settled = terminalAttempts.get(owner.root) === owner.attempt;
+        if (!ready.has(prefix + ".ready")) {
+          if (settled) retire(owner, files);
+          continue;
+        }
+        directory(join(path, prefix + ".ready"));
+        const record = read(prefix + ".seal", checkpoint);
+        if (key(owner) !== prefix || key(record) !== prefix || record.token !== owner.token ||
+            record.root !== owner.root || record.attempt !== owner.attempt) throw new Error("Worker lease mismatch");
+        if (record.remaining.steps && record.remaining.output_tokens && generation < MAX_GENERATIONS)
+          saved.push(record);
+        else if (settled) retire(owner, files);
+      } catch {
+        // A torn or unreadable latest generation still occupies a slot.
+        // Never fall back to an older generation of this identity.
+        unavailable = true;
       }
-      directory(join(path, prefix + ".ready"));
-      const record = read(prefix + ".seal", checkpoint);
-      if (key(owner) !== prefix || key(record) !== prefix || record.token !== owner.token ||
-          record.root !== owner.root || record.attempt !== owner.attempt) throw new Error("Worker lease mismatch");
-      if (record.remaining.steps && record.remaining.output_tokens && generation < MAX_GENERATIONS)
-        saved.push(record);
-      else if (settled) retire(owner, files);
     }
+    if (unavailable) console.error("Some local worker sessions could not be recovered.");
     available = MAX_SESSIONS - inventory().latest.size;
     return saved;
   }
 
   function discard(owner: WorkerLease) {
     if (!owned.has(owner.token)) return;
-    available = 0;
+    available = undefined;
     try {
       const files = inventory();
       retire(owner, files);
@@ -258,12 +267,13 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     list() {
       try { return list(); }
       catch {
-        // Damage or overflow disables restoration, not unrelated parent turns.
+        available = undefined;
         console.error("Local worker session inventory unavailable. Continuations disabled.");
         return [];
       }
     },
-    get capacity() { return available; },
+    get capacity() { return available ?? 0; },
+    get unavailable() { return available === undefined; },
     claim, discard,
     close(prior: WorkerCheckpoint) {
       discard(claim(prior.id, prior));

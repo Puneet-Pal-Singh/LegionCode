@@ -187,10 +187,11 @@ export function createSubagentSupervisor(options: Options) {
 
   function capacityIssue(count: number) {
     if (count > turnCapacity()) return "Direct worker limit reached for this turn.";
+    if (options.sessions?.unavailable) return "Local worker session storage is unavailable.";
     const free = directCapacity();
     if (count > free) return free
       ? "Only " + free + " new local worker sessions available. Reduce the batch."
-      : "Local worker session storage is full or unavailable. Continue existing work or close an unused saved session.";
+      : "Local worker session storage is full. Existing workers can continue. Close a saved session only when authorized.";
   }
 
   function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[], resume?: string,
