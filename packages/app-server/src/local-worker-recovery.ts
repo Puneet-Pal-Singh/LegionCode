@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { maxWorkerTreeDepth } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
 import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 
 const suffix = ".checkout-v1";
@@ -113,7 +114,7 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       const records = new Set<string>();
       await visit(root, ".git", parent.dev, { remaining: maxEntries }, (name, stat) => {
         records.add(receipt(name, stat));
-      });
+      }, 1); // .git is a child of the checkout root.
       await checkRoot();
       return records;
     }
@@ -245,7 +246,7 @@ type Budget = { remaining: number; checkpoint?: () => Promise<void> };
 async function visit(root: string, path: string, device: bigint, budget: Budget,
     accept: (name: string, stat: BigIntStats) => void, depth = 0, scratch = false): Promise<void> {
   await budget.checkpoint?.();
-  if (--budget.remaining < 0 || depth > 64) throw invalid();
+  if (--budget.remaining < 0 || depth > maxWorkerTreeDepth) throw invalid();
   const name = join(root, path);
   const git = path.startsWith(".git/");
   const stat = await inspect(name, device, !git && (!scratch || path === "."));

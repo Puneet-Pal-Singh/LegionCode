@@ -2,6 +2,7 @@ import type { CheckoutReservation } from "./local-worker-capacity.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { NativeFileNotFoundError, NativeFilesystemBridge, NativeFilesystemError } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
+import { maxWorkerTreeDepth } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
 import { requestEdit } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
 import { replaceExactText } from "@legioncode/execution-engine/runtime/tools/ExactTextEdit";
 import { eligibleChildPath, type createChildPolicy } from "./local-subagent-policy.js";
@@ -72,6 +73,9 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
         const directory = entry.kind === "directory";
         if (entry.unavailableReason || (!directory && entry.kind !== "file")) continue;
         if (entry.name.includes("/") || join(path, entry.name) !== entry.path) unavailable();
+        // Relative paths omit the checkout root. Skip both files and
+        // directories beyond the manifest limit before reading or copying.
+        if (entry.path.split("/").length > maxWorkerTreeDepth) continue;
         if (!eligibleChildPath(entry.path, directory) || !await permits(entry.path, directory, signal)) continue;
         if (directory) {
           await storage.create(entry.path);

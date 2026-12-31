@@ -4,6 +4,10 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 
+// LCWR/2 worker_walk starts each checkout and scratch root at zero.
+// Each child component, including a file leaf, consumes one level.
+export const maxWorkerTreeDepth = 64;
+
 type Entry = Readonly<{ name: string; stat: BigIntStats }>;
 type Request = Readonly<{
   profile: string;
@@ -59,7 +63,7 @@ async function manifest(request: Request) {
       if (index % 256 === 0) await yieldTurn(undefined, { signal });
       const parts = entry.name.split("/");
       const leaf = parts.pop()!;
-      if (parts.length > 64 || (index === 0) !== (parts.length === 0) ||
+      if (parts.length > maxWorkerTreeDepth || (index === 0) !== (parts.length === 0) ||
           parts.some((part, i) => part !== parents[i]) || leaf === "." || leaf === "..") throw unavailable();
       encode(leaf, parts.length, entry.stat);
       parents.length = parts.length;
