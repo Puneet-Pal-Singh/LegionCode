@@ -1,6 +1,6 @@
 import { LocalReviewClosures } from "./local-review-closures.js";
 import { NativeUserInput } from "@repo/runtime-kernel";
-import type { CloseDeviceSlot, PrivateReviewRequest } from "@repo/platform-protocol";
+import type { CloseDeviceSlot, PrivateChatRequest, PrivateReviewRequest } from "@repo/platform-protocol";
 import { deviceChatExecutor, type DeviceChatRunner } from "./device-chat.js";
 import { deviceReportResponse } from "./device-reports.js";
 import { contextAdmissions } from "./local-context-history.js";
@@ -758,6 +758,21 @@ export class LocalTurnService {
     const owner = this.reviews.get(turnId) ?? new LocalReviewClosures(this.options.deviceSlots);
     this.reviews.set(turnId, owner);
     return owner;
+  }
+
+  async claimChat(params: PrivateChatRequest) {
+    const { run, runAttemptId } = await this.getTurn(params.turnId);
+    const thread = await this.options.threads.get(run.threadId);
+    if (thread.archivedAt || thread.status !== "active" || thread.userId !== run.userId ||
+        thread.workspaceId !== run.workspaceId || (thread.parentThreadId && params.action === "start_child_chats"))
+      throw new AppServerOperationError(403, "forbidden", "Parent unavailable.");
+    if (!this.resources.getExecutor(params.turnId) || this.reviews.get(params.turnId)?.stopped)
+      throw new AppServerOperationError(409, "conflict", "Chat unavailable.");
+    const result = NativeUserInput.claimChat({
+      userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId, turnId: params.turnId, runAttemptId,
+    }, params);
+    if (!result) throw new AppServerOperationError(409, "conflict", "Chat unavailable.");
+    return result;
   }
 
   async cloudReview(params: PrivateReviewRequest) {
