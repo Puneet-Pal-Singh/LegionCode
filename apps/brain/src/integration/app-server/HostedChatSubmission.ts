@@ -193,6 +193,8 @@ export async function submitHostedChat(
         clientMessageId: body.clientMessageId ?? null,
       }),
     );
+    // The runtime fences the SQL claim. No separate limiter read can strand
+    // a committed ordinary prompt between publication and dispatch.
     // Transfer before transport: a lost ACK can still leave a claimed attempt.
     nativeOwnershipTransferred = true;
     const doResponse = await executeViaRunEngineDurableObject(
@@ -236,10 +238,9 @@ export async function submitHostedChat(
 
     return withEngineHeaders(req, env, doResponse, runId, runtimeTarget);
   } catch (error) {
-    if (workerCommitted && !nativeOwnershipTransferred) {
-      // The same SQL claim arbitrates against any concurrent execution owner.
-      // Do not issue a second dispatch, or settle after handing off the lease.
+    if (workerCommitted && admissionGrant && !nativeOwnershipTransferred) {
       await settleUnclaimedStartupFailure({
+        admissionLease: admissionGrant.lease,
         env, userId, sessionId, workspaceId, identity, run: { id: runId }, correlationId,
         error: new Error("The admitted Cloud worker could not start."),
       });

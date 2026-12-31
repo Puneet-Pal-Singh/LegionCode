@@ -1,5 +1,6 @@
+import { LocalReviewClosures } from "./local-review-closures.js";
 import { NativeUserInput } from "@repo/runtime-kernel";
-import type { PrivateReviewRequest } from "@repo/platform-protocol";
+import type { CloseDeviceSlot, PrivateReviewRequest } from "@repo/platform-protocol";
 import { deviceChatExecutor, type DeviceChatRunner } from "./device-chat.js";
 import { deviceReportResponse } from "./device-reports.js";
 import { contextAdmissions } from "./local-context-history.js";
@@ -13,7 +14,7 @@ import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.j
 import type { InputCommand } from "./thread-inputs/ports.js";
 import { resolveImageInputSupport, type BYOKDiscoveredProviderModel, type RuntimeCredentialReference } from "@repo/shared-types";
 import {
-  TurnAdmissionSchema, isDeviceChat, childChatRequest, ProviderIdSchema,
+  reviewedAnswer, TurnAdmissionSchema, isDeviceChat, childChatRequest, ProviderIdSchema,
   parseLocalQueuedInputConfiguration,
   ModelIdSchema,
   ContentDigestSchema,
@@ -88,6 +89,10 @@ export type LocalTurnExecutor = {
   respondUserInput(input: SubmitUserInputResponseRequest): Promise<void>;
 };
 export type LocalTurnServiceOptions = {
+  deviceSlots?: {
+    track(slot: CloseDeviceSlot): void;
+    close(slot: CloseDeviceSlot): Promise<boolean>;
+  };
   persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "readThreadUserHistory">;
   workspaces: LocalWorkspaceService;
   threads: LocalThreadService;
@@ -138,7 +143,7 @@ export class LocalTurnService {
   private readonly resources: LocalTurnResources;
   private readonly approvals: LocalApprovalService;
   private readonly userInputs = new UserInputResponses();
-  private readonly closingReviews = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly reviews = new Map<TurnId, LocalReviewClosures>();
   private readonly interruption: LocalInterruptionService;
   private readonly titles: LocalThreadTitleGeneration;
   private shutdownPromise?: Promise<void>;
@@ -155,6 +160,9 @@ export class LocalTurnService {
         ),
     });
     this.interruption = new LocalInterruptionService({
+      onStop: ({ turnId }) => {
+        if (this.resources.getExecutor(turnId)) this.reviewOwner(turnId).stop();
+      },
       turnAdmissions: options.persistence.turnAdmissions,
       lifecycleEvents: options.persistence.lifecycleEvents,
       executor: {
@@ -164,6 +172,10 @@ export class LocalTurnService {
     });
     this.resources = new LocalTurnResources({
       hasUnsettledWorkspaceResources: () => options.workspaces.hasUnsettledResources,
+      onExecutorReleased: turnId => {
+        this.reviews.get(turnId)?.stop();
+        this.reviews.delete(turnId);
+      },
       onResourcesReleased: (admission) => options.onResourcesReleased?.(admission) ?? Promise.resolve(),
       interrupt: async (admission) => {
         await this.interruption.interruptTurn({
@@ -722,9 +734,6 @@ export class LocalTurnService {
     try {
       return await this.interruption.interruptTurn(params);
     } catch (error) {
-      const key = JSON.stringify([params.turnId, params.runAttemptId]);
-      clearTimeout(this.closingReviews.get(key));
-      this.closingReviews.delete(key);
       if (error instanceof LocalInterruptionAttemptNotActiveError) {
         throw new AppServerOperationError(409, "conflict", error.message);
       }
@@ -738,25 +747,25 @@ export class LocalTurnService {
     return this.approvals.submitLifecycleApproval(params);
   }
 
+  private reviewOwner(turnId: TurnId) {
+    const owner = this.reviews.get(turnId) ?? new LocalReviewClosures(this.options.deviceSlots);
+    this.reviews.set(turnId, owner);
+    return owner;
+  }
+
   async cloudReview(params: PrivateReviewRequest) {
     const { run, runAttemptId } = await this.getTurn(params.turnId);
     const thread = await this.options.threads.get(run.threadId);
     if (thread.archivedAt || thread.status !== "active" || thread.userId !== run.userId ||
         thread.workspaceId !== run.workspaceId || (thread.parentThreadId && params.reserve?.target))
       throw new AppServerOperationError(403, "forbidden", "Parent unavailable.");
-    const key = JSON.stringify([params.turnId, runAttemptId]);
-    if (params.reserve && (params.prepareDeviceStop || this.closingReviews.has(key)))
+    if (!this.resources.getExecutor(params.turnId) || this.reviewOwner(params.turnId).stopped)
       throw new AppServerOperationError(409, "conflict", "This review is stopping.");
     const result = NativeUserInput.cloudReview({
       userId: run.userId, threadId: run.threadId, turnId: params.turnId, runAttemptId,
     }, params, { kind: "local" });
     if (!result) throw new AppServerOperationError(409, "conflict", "This proposal is unavailable.");
-    // No decision yet: exclude a racing first reservation until the local
-    // interrupt is issued. Bound the hold if the renderer disappears.
-    if (params.prepareDeviceStop && !result.decision && !this.closingReviews.has(key)) {
-      this.closingReviews.set(key, setTimeout(() => this.closingReviews.delete(key), 30_000));
-    }
-    return result;
+    return this.reviewOwner(params.turnId).read(result, params.finalizeDeviceReview);
   }
 
   async submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent> {
@@ -768,10 +777,26 @@ export class LocalTurnService {
       { ...params, respondedBy: run.userId },
       { threadId: run.threadId, runAttemptId, producerId: run.workerId },
       this.options.persistence.lifecycleEvents,
-      () => this.resources.getExecutor(params.turnId)?.respondUserInput,
-      // Device runtimes have no authenticated Cloud admission store.
-      // Keep remote slots unconfirmed until a trusted host can reconcile them.
-      scope => this.cloudReview(scope),
+      () => {
+        const executor = this.resources.getExecutor(params.turnId);
+        if (!executor) return;
+        return input => {
+          if (this.reviews.get(params.turnId)?.stopped || this.resources.getExecutor(params.turnId) !== executor)
+            throw new LocalInterruptionAttemptNotActiveError();
+          return executor.respondUserInput(input);
+        };
+      },
+      async scope => {
+        const review = await this.cloudReview(scope);
+        if (!review.decision?.target || review.deviceClosure === "closed") return review;
+        // An explicit answer may race a dispatch in another view. Only the
+        // exact saved, unconfirmed response may initiate closure here. The
+        // response owner compares it again against the post-gate evidence
+        // and rejects stale bytes if any publication won the race.
+        const expected = reviewedAnswer(review.assignments, review.decision, new Set<string>());
+        if (params.response.answers.cloudDispatch?.answers[0] !== expected) return;
+        return this.cloudReview({ ...scope, finalizeDeviceReview: review.decision.id });
+      },
     );
     if (!result.ok) {
       const code = result.status === 400 ? "invalid_request" : result.status === 409 ? "conflict" : "server_unavailable";

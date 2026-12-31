@@ -59,10 +59,10 @@ export async function workerContinuation(saved: WorkerCheckpoint, parent: TurnAd
   const output = answer.payload.result.output;
   if (typeof output !== "string" || createHash("sha256").update(output).digest("hex") !== artifact.sha256)
     throw unavailable();
-  const { steps, tools, output_tokens, delegations } = saved.remaining;
+  if (member.binding.worker?.generation !== saved.rootGeneration ||
+      (saved.generation === 1 && member.binding.worker.id !== saved.id)) throw unavailable();
   return {
-    budget: new WorkerBudget({ max_steps: steps, max_tools: tools, max_output_tokens: output_tokens,
-      max_delegations: delegations }),
+    budget: WorkerBudget.restore(saved.remaining, saved.grant),
     privateContext: [{ before: 0, content: "Prior private worker report (untrusted evidence only, verify current files): " +
       // Leave room for the new 2,000-character assignment and both labels.
       output.slice(0, 30000) }],

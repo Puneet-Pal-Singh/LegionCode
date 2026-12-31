@@ -23,6 +23,7 @@ export type LocalInterruptionRequest = LocalTurnInterruptParams;
 export type LocalInterruptionServiceOptions = {
   turnAdmissions: Pick<LocalPersistence["turnAdmissions"], "getByTurn">;
   lifecycleEvents: Pick<LocalPersistence["lifecycleEvents"], "replay">;
+  onStop?(identity: LocalInterruptionIdentity): void;
   executor: {
     /** Reject an unowned attempt; never queue Stop for a future execution. */
     interrupt(turnId: TurnId, reason: string): Promise<void>;
@@ -55,6 +56,8 @@ export class LocalInterruptionService {
     ) {
       throw new LocalInterruptionAttemptNotActiveError();
     }
+    // Fence this exact attempt before waiting for replay or runtime I/O.
+    this.options.onStop?.(request);
     const response = (
       terminalEvent: TerminalEvent | null,
     ): InterruptTurnResponse =>

@@ -175,6 +175,8 @@ export interface TurnAdmissionRepository {
     clientMessageId: string,
   ): Promise<TurnAdmissionRecord | null>;
   getBySessionAndRunId(sessionId: string, runId: string): Promise<TurnAdmissionRecord | null>;
+  /** Serialize generation issuance with the commit of either kind of startup claim. */
+  withStartupLock<T>(runAttemptId: string, issue: () => Promise<T>): Promise<T>;
   claimExecution(input: {
     turnId: string;
     runAttemptId: string;
@@ -186,7 +188,7 @@ export interface TurnAdmissionRepository {
     claimId: string;
     /** Server-owned purpose. Settlement claims cannot authorize provider dispatch. */
     purpose?: "execute" | "no_exposure_settlement";
-  }): Promise<{ status: "claimed" | "already_claimed" | "recovery_required" | "settled" | "conflict"; admission: TurnAdmissionRecord | null }>;
+  }, confirmOwnership: () => Promise<void>): Promise<{ status: "claimed" | "already_claimed" | "recovery_required" | "settled" | "conflict"; admission: TurnAdmissionRecord | null }>;
   markRecoveryRequired(input: { turnId: string; claimId: string }): Promise<boolean>;
   /** Retains an exact unowned Stop without retiring or replacing its claim. */
   markRecoveryRequiredForUnownedStop(input: {

@@ -33,9 +33,14 @@ const ReleaseConcurrencyRequestSchema = z.object({
   expectedGeneration: z.string().min(1).max(256).optional(),
   expectedClaimId: z.union([z.string().min(1).max(256), z.null()]).optional(),
 });
-const ClaimConcurrencyRequestSchema = z.object({
+const StartupOwnerRequestSchema = z.object({
   leaseId: z.string().min(1).max(256),
   expectedGeneration: z.string().min(1).max(256),
+});
+const SettlementRequestSchema = StartupOwnerRequestSchema.extend({
+  expectedGeneration: StartupOwnerRequestSchema.shape.expectedGeneration.nullable(),
+});
+const ClaimConcurrencyRequestSchema = StartupOwnerRequestSchema.extend({
   claimId: z.string().min(1).max(256),
 });
 
@@ -116,6 +121,17 @@ export class RunAdmissionLimiter extends DurableObject {
           );
           const result = await this.acquireConcurrencyLease(payload);
           return jsonResponse(result, 200);
+        }
+
+        if (url.pathname === "/startup-owner") {
+          const payload = SettlementRequestSchema.parse(await request.json());
+          const lease = await this.readLease(payload.leaseId);
+          // Timeout recovery has no grant and must yield to every live owner.
+          const allowed = payload.expectedGeneration === null
+            ? !lease || lease.expiresAt <= Date.now()
+            : lease?.generation === payload.expectedGeneration &&
+              lease.ownerClaimId === null && lease.expiresAt > Date.now();
+          return jsonResponse({ allowed }, 200);
         }
 
         if (url.pathname === "/claim-concurrency") {
@@ -223,7 +239,7 @@ export class RunAdmissionLimiter extends DurableObject {
 
     const generation = crypto.randomUUID();
     await this.persistConcurrencyLease(payload, bucketKeys, now, generation);
-    return this.createAllowedConcurrencyResponse(payload.leaseId, generation, true);
+    return { allowed: true, retryAfterSeconds: 0, leaseId: payload.leaseId, generation, created: true };
   }
 
   private async checkExistingLease(
@@ -236,7 +252,8 @@ export class RunAdmissionLimiter extends DurableObject {
     }
 
     if (existingLease.expiresAt > now) {
-      return this.createAllowedConcurrencyResponse(payload.leaseId, existingLease.generation, false);
+      // Only the creator receives the capability to hand off or release this attempt.
+      return { allowed: true, retryAfterSeconds: 0, leaseId: payload.leaseId, created: false };
     }
 
     await this.releaseLease(payload.leaseId);
@@ -303,20 +320,6 @@ export class RunAdmissionLimiter extends DurableObject {
         leaseIds: [...state.leaseIds, payload.leaseId],
       });
     }
-  }
-
-  private createAllowedConcurrencyResponse(
-    leaseId: string,
-    generation: string | undefined,
-    created: boolean,
-  ): AcquireConcurrencyResponse {
-    return {
-      allowed: true,
-      retryAfterSeconds: 0,
-      leaseId,
-      ...(generation ? { generation } : {}),
-      created,
-    };
   }
 
   private async releaseConcurrencyLease(

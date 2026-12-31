@@ -29,11 +29,8 @@ export function cloudBatches(host: CloudHost) {
   if (saved) return saved;
   try {
     const restored = batches.parse(JSON.parse(sessionStorage.getItem(id) ?? "[]"));
-    // Storage preserves intent only. Reauthenticate the parent and worker
-    // admissions on a new renderer before any automatic local delivery.
-    if (host.source.kind === "local") {
-      for (const batch of restored) for (const row of batch) delete row.settled;
-    }
+    // Only replay can establish settlement in this renderer.
+    for (const batch of restored) for (const row of batch) delete row.settled;
     return restored;
   } catch { return []; }
 }
@@ -43,7 +40,7 @@ function store(host: CloudHost, value: z.infer<typeof batches>) {
   memory.set(id, value);
   listeners.forEach(listener => listener());
   try {
-    if (value.length) sessionStorage.setItem(id, JSON.stringify(value));
+    if (value.length) sessionStorage.setItem(id, JSON.stringify(value, (field, item) => field === "settled" ? undefined : item));
     else sessionStorage.removeItem(id);
   } catch { /* Web storage may be disabled. In-memory supervision lasts until reload. */ }
 }
@@ -54,18 +51,19 @@ export function rememberCloudBatch(host: CloudHost, jobs: Pick<CloudJob, "sessio
   store(host, batches.parse([...cloudBatches(host), next].slice(-20)));
 }
 
-// A reviewed intent survives a lost response but cannot send until the parent
-// acknowledges the exact answer or its durable receipt is replayed.
-export function settleReviewBatch(host: CloudHost, decision: CloudReviewDecision, confirmed: ReadonlySet<string>, settled = true) {
+// Freeze membership before answering. Only reconcileReview may mark a
+// reviewed ticket settled after checking the original parent attempt.
+export function settleReviewBatch(host: CloudHost, decision: CloudReviewDecision, confirmed: ReadonlySet<string>) {
   const { target } = decision;
   if (!target?.report || target.owner !== host.owner || target.workspaceId !== host.workspaceId) return;
   const workers = decision.slots.flatMap(slot => "dispatch" in slot ? [slot] : []);
   if (workers.some(({ dispatch }) => dispatch.source.kind !== host.source.kind || dispatch.source.id !== host.source.id)) return;
   const requests = new Set(workers.map(slot => slot.dispatch.requestId));
-  const remaining = cloudBatches(host).filter(batch => !batch.some(row => requests.has(row.request)));
-  if (!settled && cloudBatches(host).some(batch => batch.some(row => requests.has(row.request) && row.settled))) return;
+  const saved = cloudBatches(host);
+  if (saved.some(batch => batch.some(row => requests.has(row.request) && row.settled))) return;
+  const remaining = saved.filter(batch => !batch.some(row => requests.has(row.request)));
   const next = workers.flatMap(slot => slot.dispatch.proposalId && confirmed.has(slot.sessionId)
-    ? [{ id: slot.sessionId, request: slot.dispatch.requestId, settled: settled ? true as const : undefined,
+    ? [{ id: slot.sessionId, request: slot.dispatch.requestId,
         parent: { turn: slot.dispatch.turnId, attempt: slot.dispatch.attemptId, proposal: slot.dispatch.proposalId } }] : []);
   if (next.length) remaining.push(next);
   store(host, batches.parse(remaining.slice(-20)));
