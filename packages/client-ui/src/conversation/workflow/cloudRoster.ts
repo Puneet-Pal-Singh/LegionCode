@@ -5,7 +5,8 @@ import { z } from "zod";
 import type { ChatInterfaceEntry } from "../chat-interface/chatEntries.js";
 import { cloudChildren, type CloudHost } from "../hosted/cloudDispatch.js";
 
-export const CloudRoster = createContext<ReadonlyMap<string, HostedSession>>(new Map());
+const empty: ReadonlyMap<string, HostedSession> = new Map();
+export const CloudRoster = createContext(empty);
 export const useCloudSessions = () => useContext(CloudRoster);
 
 // A related repository is insufficient. The saved dispatch must name this
@@ -57,19 +58,22 @@ export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterf
   active: LifecycleProjection | null) {
   const candidates = new Map(linkedSessions(host).map(session => [session.id, session]));
   const admitted = new Map<string, HostedSession>();
-  if (!host || !candidates.size) return admitted;
+  if (!host || !candidates.size) return empty;
   // Direct launches have no proposal answer. A reserved session alone is
   // insufficient until the host has an execution thread and run.
   for (const session of candidates.values()) {
     if (!session.dispatch?.proposalId && session.threadId && (session.activeRunId || session.latestRunId))
       admitted.set(session.id, session);
   }
-  const projections = new Set<LifecycleProjection>();
-  for (const entry of entries) if (entry.projection) projections.add(entry.projection);
-  if (active) projections.add(active);
+  const projections = new Map<string, LifecycleProjection>();
+  for (const { projection } of entries) {
+    if (projection && projection.lastSequence > (projections.get(projection.turnId)?.lastSequence ?? -1))
+      projections.set(projection.turnId, projection);
+  }
+  if (active) projections.set(active.turnId, active);
   const thread = host.source.kind === "local" ? host.source.id :
     host.sessions.find(row => row.id === host.source.id)?.threadId;
-  for (const projection of projections) {
+  for (const projection of projections.values()) {
     const attempt = projection.runtimeAttempt;
     if (!attempt || attempt.threadId !== thread) continue;
     for (const { request } of projection.items) {
@@ -83,5 +87,5 @@ export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterf
       });
     }
   }
-  return admitted;
+  return admitted.size ? admitted : empty;
 }

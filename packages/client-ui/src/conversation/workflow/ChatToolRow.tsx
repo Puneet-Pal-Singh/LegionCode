@@ -10,7 +10,14 @@ type Directory = ReturnType<typeof useChatDirectory>;
 
 // Only the receipt header may identify a destination. Never scan the echoed
 // prompt, an agent's answer or a history entry for links.
-function destination({ byId, related, origin, local, host }: Directory, request: WorkflowRequest) {
+function destination({ byId: lookup, related, origin, local, host }: Directory, request: WorkflowRequest,
+  eligible: ReturnType<typeof useCloudSessions>) {
+  function byId(id: string) {
+    const dispatch = related.find(row => row.id === id)?.dispatch;
+    if (dispatch && dispatch.source.kind === host?.source.kind && dispatch.source.id === host.source.id &&
+        !eligible.has(id)) return null;
+    return lookup(id);
+  }
   const chat = request.form?.chatExchange;
   if (!chat) return null;
   const result = request.answers[0]?.value ?? "";
@@ -29,7 +36,7 @@ function destination({ byId, related, origin, local, host }: Directory, request:
   const label = chat.target.trim().toLowerCase();
   const matches = (row: { id: string; title: string }) =>
     row.id === chat.target || row.title.trim().toLowerCase() === label;
-  const worker = /^(?:cloud )?(?:worker|agent) ([12])$/u.exec(label);
+  const worker = /^(?:cloud )?(?:worker|agent) ([1-9]\d*)$/u.exec(label);
   const cloud = related.filter(s => {
     if (worker) return s.dispatch?.worker === Number(worker[1]) &&
       s.dispatch.source.id === host?.source.id && s.dispatch.source.kind === host.source.kind;
@@ -66,7 +73,7 @@ export function ChatToolRow({ item, className }: { item: WorkflowItem; className
       })}
     </div>;
   }
-  const chat = destination(directory, item.request);
+  const chat = destination(directory, item.request, sessions);
   const Icon = chatToolIcon(item);
   return <div data-item-id={item.itemId} data-item-status={item.status} className="flex min-w-0">
     {chat ? <ChatLink chat={chat} icon={Icon} action={action} className={className} /> :

@@ -1,4 +1,4 @@
-import { projectConversationHistoryMessages, startedChats, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
+import { startedChats, type LifecycleProjection } from "@legioncode/sdk";
 import { useEffect, useRef, useState } from "react";
 import { chatAnswerPreview } from "../hosted/chatExchange.js";
 import { savedWorkerPhase } from "../hosted/useCloudWorkerEvidence.js";
@@ -14,21 +14,9 @@ import type { ChatInterfaceEntry } from "../chat-interface/chatEntries.js";
 type Row = StartedChatInfo & {
   id: string;
   open: () => void;
-  reader?: LocalPeer | AppServerClient;
+  reader?: LocalPeer;
   preview?: string;
 };
-
-async function latestAnswer(reader: NonNullable<Row["reader"]>, id: string, signal: AbortSignal) {
-  if ("read" in reader) {
-    const messages = await reader.read(id);
-    return messages.reverse().find(message => message.role === "assistant")?.text;
-  }
-  const page = await reader.getConversationHistoryPage({ session: id, limit: 24 }, signal);
-  // Don't load a long transcript, or present an earlier answer as the latest.
-  if (page.nextCursor) return;
-  const last = projectConversationHistoryMessages(page.messages).reverse().find(m => m.source.role === "assistant");
-  return last?.parts.flatMap(part => part.kind === "text" && part.text ? [part.text] : []).join(" ");
-}
 
 function ChatRow({ id, reader, title, location, phase, open, preview: savedPreview }: Row) {
   const inspect = useWorkerLinks()(location, id);
@@ -40,7 +28,8 @@ function ChatRow({ id, reader, title, location, phase, open, preview: savedPrevi
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
-      void latestAnswer(reader, id, controller.signal).then(answer => {
+      void reader.read(id).then(messages => {
+        const answer = messages.reverse().find(message => message.role === "assistant")?.text;
         const text = chatAnswerPreview(answer);
         if (!controller.signal.aborted && text) setPreview({ id, reader, text });
       }).catch(() => { /* Keep the authoritative status if history is unavailable. */ });
@@ -97,8 +86,7 @@ function launchRows(projection: LifecycleProjection, { host, local, byId }: Retu
           row.client === host.client && row.binding === workerBinding(session));
         const phase = live?.phase ?? savedWorkerPhase(session);
         const preview = live?.preview;
-        rows.set(id, { ...chat, id, location: "Cloud", phase, preview,
-          reader: !preview && session.status === "completed" ? host.client : undefined });
+        rows.set(id, { ...chat, id, location: "Cloud", phase, preview });
       }
     }
   }
