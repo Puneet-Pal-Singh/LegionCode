@@ -13,6 +13,7 @@ export class DeviceSlotJournal {
   private readonly unresolved = new Map<string, CloseDeviceSlot>();
   private readonly sending = new Map<string, Promise<boolean>>();
   private draining = false;
+  private retryPending = false;
 
   constructor(root: string, private readonly channel: DeviceSlotChannel) {
     this.directory = join(root, "pending-device-closures");
@@ -61,13 +62,26 @@ export class DeviceSlotJournal {
   }
 
   retry() {
-    if (this.draining) return;
+    if (this.draining) {
+      this.retryPending = true;
+      return;
+    }
     this.draining = true;
     const drain = async () => {
       for (const [id, slot] of [...this.unresolved]) {
+        // A send started before reconnect may still be failing. Give the
+        // notification its own attempt only if that send leaves work behind.
+        const active = this.sending.get(id);
+        if (active) await active.catch(() => undefined);
         if (this.unresolved.has(id)) await this.close(slot).catch(() => undefined);
       }
     };
-    void drain().finally(() => { this.draining = false; });
+    void drain().finally(() => {
+      this.draining = false;
+      if (this.retryPending) {
+        this.retryPending = false;
+        this.retry();
+      }
+    });
   }
 }

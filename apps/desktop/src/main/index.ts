@@ -148,9 +148,9 @@ const localAppServer = new LocalAppServerSupervisor(
     return new LocalPublicationCredentials(hostedAccount).pullRequest(command, signal);
   },
   async slot => {
-    const scope = hostedAccount?.currentScope();
-    if (!scope || !hostedAppServer || isQuitting || shutdownPromise) throw new Error("Cloud unavailable");
     try {
+      const scope = hostedAccount?.currentScope();
+      if (!scope || !hostedAppServer || isQuitting || shutdownPromise) throw new Error("Cloud unavailable");
       return await hostedAppServer.closeSlot(slot, scope, app.getVersion());
     } catch (error) {
       retryClosuresOnReconnect = true;
@@ -395,8 +395,8 @@ handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
     recordRunDiagnostics(directory, "cloud", response.ok ? response.payload : undefined);
     if (retryClosuresOnReconnect && response.ok && response.payload.ok &&
         response.scope.accountId === activeProfile?.owner) {
-      retryClosuresOnReconnect = false;
       localAppServer.retryDeviceClosures();
+      retryClosuresOnReconnect = false;
     }
     if (response.ok && response.payload.ok && response.payload.method === "session/pullRequests" &&
         response.payload.result.status === "available") {
