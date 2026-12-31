@@ -120,6 +120,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
   const { pin } = storage;
   async function assertCurrent() {
     lifetime.throwIfAborted();
+    if (storage.editFailed) unavailable();
     await binding.assertReadCurrent();
     await pin.assertPathCurrent();
   }
@@ -161,6 +162,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     const baseline = await capture(binding, source, storage, policy, lifetime);
     await assertCurrent();
     const shell = enableShell ? await openWorkerShell(storage, assertCurrent, lifetime, policy) : undefined;
+    const commandAvailable = () => !!shell && !lifetime.aborted && !storage.editFailed;
     const retired = new WeakSet<Permits>();
     let currentPolicy = policy;
     let generation = new AbortController();
@@ -205,8 +207,8 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       parentMatchesBaseline(path, signal, permits) {
         return run(AbortSignal.any([signal, generation.signal]), active => matchesParent(path, active, permits));
       },
-      get capabilities() { return localWorkerCapabilities(!!shell && !lifetime.aborted); },
-      get commandAvailable() { return !!shell && !lifetime.aborted; },
+      get capabilities() { return localWorkerCapabilities(commandAvailable()); },
+      get commandAvailable() { return commandAvailable(); },
       command(command, signal) {
         const permits = currentPolicy;
         return run(AbortSignal.any([signal, generation.signal]), async active => {
@@ -250,10 +252,12 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
             throw new WorkerActionRefused("validation_failed");
           const next = replaceExactText(content, parsed.data, { maxOutputBytes: childSourceByteLimit });
           if (!safeChildSource(next.content, path)) throw new WorkerActionRefused("policy_denied");
+          // A recoverable conflict must leave the captured tree and journal untouched.
+          if (!await matchesParent(path, active, permits)) throw new WorkerActionRefused("conflict");
           await storage.replace(path, Buffer.from(next.content), active, async () => {
-            // Recheck the live grant immediately before private publication.
-            // A parent integration still needs a fresh comparison and approval.
-            if (!await matchesParent(path, active, permits)) throw new WorkerActionRefused("conflict");
+            // Staging can outlive the grant. Revalidate before private publication.
+            if (permits !== currentPolicy || !await permits(path, false, active)) unavailable();
+            await assertCurrent();
           });
         });
       },

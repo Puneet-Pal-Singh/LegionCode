@@ -64,6 +64,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
   type Scratch = Awaited<ReturnType<typeof createWorkerScratch>>;
   let scratch: Scratch | undefined;
   let scratchFailure = false;
+  let editFailed = false;
 
   async function prepareRepository() {
     signal.throwIfAborted();
@@ -132,7 +133,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       receipt = await journal?.close();
     }
     if (scratchFailure) throw changed();
-    if (captured && receipt) {
+    if (captured && receipt && !editFailed) {
       try { reservation.detached(await journal.retained(entries, receipt)); }
       catch { console.error("Private worker reservation retained for safety."); }
     }
@@ -174,6 +175,8 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
   async function replace(path: string, content: Uint8Array, active: AbortSignal, authorize: () => Promise<void>) {
     await check(path, false);
     await check(".", true);
+    active.throwIfAborted();
+    assertWorkerPermission();
     const stage = ".worker-" + randomUUID();
     const name = join(root, stage);
     try {
@@ -190,9 +193,12 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       entries.set(path, installed);
       await check(path, false);
       await journal.record(path, installed);
+    } catch (error) {
+      // Only verified restart recovery can retire an uncertain stage. Fence
+      // further operations and retain the full reservation until then.
+      editFailed = true;
+      throw error;
     } finally {
-      // A cancelled stage stays private and unlisted in the source manifest.
-      // Repository verification rejects extra entries before command dispatch.
       entries.delete(stage);
     }
   }
@@ -205,8 +211,11 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       retained => quarantined.add(retained));
     await pin.assertPathCurrent();
     await checkParent();
-    return { pin, create, check, cleanup, replace, prepareRepository, contains: (path: string, directory: boolean) =>
-      entries.get(path)?.isDirectory() === directory };
+    return {
+      pin, create, check, cleanup, replace, prepareRepository,
+      get editFailed() { return editFailed; },
+      contains: (path: string, directory: boolean) => entries.get(path)?.isDirectory() === directory,
+    };
   } catch (error) {
     await pin?.close();
     await cleanup();
