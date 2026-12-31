@@ -157,7 +157,7 @@ function visibleReply(response: LLMTextResponse, id: string) {
 
 export async function runChild(batch: Batch, task: WorkerAssignment, index: number, parent: AbortSignal,
   worker?: { identity: ObservedDelegation; controller: AbortController },
-  prepareReport?: () => Promise<void>): Promise<JsonRecord> {
+  report?: { prepare(): Promise<void>; beginPublication(): void }): Promise<JsonRecord> {
   const checked = checkAssignment(batch, task);
   const route = { ...batch.route };
   if (!("error" in checked)) route.reasoningEffort = checked.reasoningEffort;
@@ -307,11 +307,15 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
     reply = visibleReply(response, receipt);
     // Keep the direct worker registered for Stop until preparation settles.
     // Nested calls share its mailbox but never inherit the preparation callback.
-    if (reply && prepareReport) {
-      await prepareReport();
+    if (reply && report) {
+      if (!worker || !workspace?.mailbox || batch.nestedArchive || parentDelegationId || batch.inlineNestedReport)
+        throw new Error("Invalid hosted report destination");
+      await report.prepare();
       assertSignalNotAborted(signal);
       await assertNativeRunNotCancelled(batch.isRunCancelled);
       assertSignalNotAborted(signal);
+      // No yield between the last permission/Stop fence and the first write.
+      report.beginPublication();
     }
   } catch (error) {
     if (batch.cloud) batch.cloud.sealed = true;
@@ -343,14 +347,10 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
   // Observation errors still belong to the lifecycle owner and must propagate.
   const mailbox = worker ? batch.cloud?.workspace.mailbox : batch.resultMailbox;
   const destination = batch.nestedArchive ?? mailbox;
-  const cancelled = () => prepareReport && signal.aborted;
-  const saved = !destination || (!cancelled() && await destination.saveReport(child.delegationId, receipt,
-    reply.text, reply.truncated, !batch.nestedArchive, signal, batch.signal));
-  if (cancelled()) {
-    await batch.observe({ ...child, status: "interrupted", ...undelivered() });
-    parent.throwIfAborted();
-    return { ...handle, status: "interrupted", ...undelivered() };
-  }
+  // The journal may commit even when every write receipt is lost. Once
+  // publication starts, preserve completion and the mailbox's recovery path.
+  const saved = !destination || await destination.saveReport(child.delegationId, receipt,
+    reply.text, reply.truncated, !batch.nestedArchive, signal, batch.signal);
   await batch.observe({ ...child, status: "completed" });
   batch.cloud?.history?.push({ role: "assistant", content: reply.text });
   return { ...handle, status: "completed", truncated: reply.truncated,

@@ -82,7 +82,7 @@ type Worker = {
   predecessor?: WorkerBudgetBalance;
   permissionsCurrent?: HostedWorkerStore["permissionsCurrent"];
   checkpointUnavailable?: boolean;
-  reportPhase?: "preparing" | "confirming";
+  reportPhase?: "preparing" | "publishing" | "confirming";
   claiming?: boolean;
   identity: ObservedDelegation;
   budget: CloudChildControls["budget"];
@@ -542,7 +542,13 @@ export class NativeAgentSession {
         }
         return gatewayFor(checkout);
       },
-    }, task, 0, signal, current, prepareReport);
+    }, task, 0, signal, current, prepareReport && {
+      prepare: prepareReport,
+      beginPublication: () => {
+        assertCurrent();
+        current.reportPhase = "publishing";
+      },
+    });
     current.acceptsMessage = () => !deferred.length && !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
     current.job = job.then(async result => {
       if (result.status === "completed" && current.exhaustedGeneration !== generation) {
@@ -558,7 +564,9 @@ export class NativeAgentSession {
             }
             if (!current.closed) current.history = cloud.history;
           } finally {
-            current.reportPhase = undefined;
+            // Immediate confirmation returns to the publishing job until
+            // it installs the result. Deferred confirmation already has one.
+            current.reportPhase = store && !current.result ? "publishing" : undefined;
           }
         };
         // Leave deferred delivery to the mailbox. Until it succeeds the
@@ -577,6 +585,7 @@ export class NativeAgentSession {
       // parent signal or an explicit subtree cancellation can suppress work.
       if (!signal.aborted && !(this.shutdown.signal.aborted && cancelled.aborted)) this.failure ??= { cause };
     }).finally(() => {
+      if (current.reportPhase === "publishing") current.reportPhase = undefined;
       if (deferred.length && current.idle.length) current.expired = current.idle.splice(0);
       deferred.length = 0;
       this.wake();
@@ -691,12 +700,13 @@ export class NativeAgentSession {
     }
     if (call.toolName !== "close_agent" && call.toolName !== "interrupt_agent")
       return { error: "Unknown agent control." };
-    const active = !worker.result || worker.reportPhase === "confirming";
-    const retire = call.toolName === "close_agent" || (active && this.store);
-    // Block follow-ups and late recovery before reading the job barrier.
-    // During confirmation the work is complete and still owns its lease.
+    // An in-flight final may already be durable and visible to the parent.
+    // Interrupt joins that publication. Close may still retire the handle
+    // after delivery, without changing the completed generation's outcome.
+    const interruptible = !worker.result && worker.reportPhase !== "publishing" && worker.reportPhase !== "confirming";
+    const retire = call.toolName === "close_agent" || (interruptible && this.store);
     if (retire) worker.closed = true;
-    if (active && worker.reportPhase !== "confirming") worker.controller.abort();
+    if (interruptible) worker.controller.abort();
     await worker.job;
     // A failed terminal append must not strand a closed generation.
     if (retire) {
