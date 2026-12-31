@@ -11,6 +11,8 @@ type Remaining = WorkerBudget["remaining"];
 type SavedWorker = { identity: ObservedDelegation; generation: number; remaining: Remaining };
 
 type ResumeOutcome =
+  | { kind: "full" }
+  | { kind: "conflict" }
   | { kind: "rejected" }
   | { kind: "retired"; generation: number }
   | { kind: "resumed"; saved: SavedWorker & {
@@ -23,7 +25,7 @@ export interface HostedWorkerStore {
   list(): Promise<(SavedWorker & { resumable: boolean; idle: IdleHeader[] })[]>;
   queue(id: string, generation: number, entry: IdleMessage): Promise<"queued" | "full" | "conflict" | "offline">;
   create(identity: ObservedDelegation, remaining: Remaining): Promise<boolean>;
-  resume(id: string, previous: number): Promise<ResumeOutcome>;
+  resume(id: string, previous: number, wakeId?: string): Promise<ResumeOutcome>;
   check(id: string, generation: number): Promise<void>;
   assertLease(id: string, generation: number, checkoutId: string): Promise<void>;
   finish(id: string, generation: number, remaining: Remaining, assignment: string, writable: boolean): Promise<boolean>;
@@ -41,6 +43,7 @@ export function bindHostedWorkerStore(gateway: Batch["gateway"], store: HostedWo
 type Worker = {
   idle: IdleHeader[];
   queueing?: boolean;
+  expired?: IdleHeader[];
   restored?: boolean;
   permissionsCurrent?: HostedWorkerStore["permissionsCurrent"];
   checkpointUnavailable?: boolean;
@@ -75,6 +78,7 @@ function describe(worker: Worker): JsonRecord {
     status: worker.closed ? "closed" : worker.result?.status ?? "working",
     unread: worker.unread, generation: worker.generation, remaining: worker.budget.remaining,
     queued_messages: worker.idle.length,
+    ...(worker.expired?.length ? { expired_messages: worker.expired.map(entry => entry.id) } : {}),
     can_follow_up: canFollowUp(worker),
   };
 }
@@ -196,7 +200,7 @@ export class NativeAgentSession {
     worker.confirmReport = undefined;
     worker.history.length = 0;
     worker.inbox.length = 0;
-    worker.idle.length = 0;
+    if (worker.idle.length) worker.expired = worker.idle.splice(0);
     worker.acceptsMessage = undefined;
     worker.job = undefined;
     worker.unread = false;
@@ -222,6 +226,7 @@ export class NativeAgentSession {
     const update = wake && await prepareIdle(batch.attempt, batch.callId, wake);
     this.check();
     batch.signal?.throwIfAborted();
+    if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
     const task = batch.tasks[0]!;
     let worker = target ? this.lookup(target) : undefined;
     if (target && (!worker || !canFollowUp(worker)))
@@ -262,7 +267,10 @@ export class NativeAgentSession {
           batch.signal?.throwIfAborted();
           if (current.checkpointUnavailable || current.exhaustedGeneration === current.generation)
             return { error: "Worker report unavailable. This generation cannot resume." };
-          const outcome = await store.resume(id, current.generation);
+          if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
+          const outcome = await store.resume(id, current.generation, update?.id);
+          if (outcome.kind === "full") return { full: true, error: "Inbox full. Use followup_task." };
+          if (outcome.kind === "conflict") return { error: "Conflicting queued identity." };
           if (outcome.kind !== "resumed") {
             // Neither a lost claim nor an already retired generation gives
             // this handle authority to issue a later close against its old ID.
@@ -281,7 +289,7 @@ export class NativeAgentSession {
             throw new Error("Worker checkpoint changed during admission");
           deferred = saved.idle;
           if (update) deferred.push(update);
-          current.idle = [];
+          current.idle = deferred.map(({ id, kind }) => ({ id, kind }));
           if (current.restored) current.history = saved.messages;
           current.restored = false;
         }
@@ -312,8 +320,9 @@ export class NativeAgentSession {
     const signal = batch.signal ?? new AbortController().signal;
     const generation = current.generation;
     const cloud = { ...batch.cloud, reserve, deferred,
+      onTransferred: () => { current.idle.shift(); },
       messagingCurrent: () => !current.closed && !current.controller.signal.aborted && store?.permissionsCurrent() !== false && !signal.aborted &&
-        !this.shutdown.signal.aborted && current.generation === generation,
+        current.generation === generation,
       budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
     const gatewayFor = (checkout: string): Batch["gateway"] => store ? {
       generateText: async request => {
@@ -416,7 +425,11 @@ export class NativeAgentSession {
       if (signal.aborted || cancelled.aborted) await interruptOpen();
       if (cancelled.aborted && cause === cancelled.reason) return;
       if (!signal.aborted && !this.shutdown.signal.aborted) this.failure ??= { cause };
-    }).finally(() => this.wake());
+    }).finally(() => {
+      if (deferred.length && current.idle.length) current.expired = current.idle.splice(0);
+      deferred.length = 0;
+      this.wake();
+    });
     return update ? { ...describe(current), scheduled: true, message_id: update.id,
       ...(update.kind === "question" ? { question_id: idleReceipt(id, update).question_id! } : {}) } : describe(current);
   }
@@ -497,7 +510,7 @@ export class NativeAgentSession {
           if (result === "full") return { full: true, error: "Worker inbox full." };
           if (result !== "queued") return { offline: true, error: "Worker unavailable or conflicting identity." };
           if (!worker.idle.some(item => item.id === entry.id)) worker.idle.push({ id: entry.id, kind: entry.kind });
-          return idleReceipt(id, entry);
+          return { ...idleReceipt(id, entry), ...(worker.editor ? { expires_at_parent_end: true } : {}) };
         } catch {
           signal?.throwIfAborted();
           this.check();

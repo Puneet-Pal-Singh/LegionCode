@@ -39,12 +39,14 @@ export const queuedAssignment = "Process the private parent updates in order wit
 // Called only after claiming the successor. Abort before provider dispatch
 // on any failed handoff, including a partially admitted batch.
 export async function deliverIdle(mailbox: WorkerMailbox, id: ObservedDelegation["delegationId"], turn: string,
-  entries: readonly IdleMessage[], current: () => boolean, local?: Parameters<WorkerMailbox["sendFromRoot"]>[5]) {
+  entries: readonly IdleMessage[], current: () => boolean, local?: Parameters<WorkerMailbox["sendFromRoot"]>[5],
+  onTransferred?: () => void) {
   for (const entry of entries) {
     const result = await mailbox.sendFromRoot(id, turn, entry.id,
       { target: id, message: entry.message, kind: entry.kind }, current, local, undefined,
       { id: entry.id, questionId: idleQuestion(entry) });
     if (!current() || !result.queued || result.message_id !== entry.id)
       throw new Error("Private worker inbox transfer unconfirmed");
+    onTransferred?.();
   }
 }

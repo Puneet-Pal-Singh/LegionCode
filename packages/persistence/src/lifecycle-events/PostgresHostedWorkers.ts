@@ -133,8 +133,20 @@ export class PostgresHostedWorkers {
     });
   }
 
-  resume(id: string, previous: number) {
+  resume(id: string, previous: number, wakeId?: string) {
     return this.run(async (tx, scope) => {
+      // A lost queue receipt can leave the caller's header count stale.
+      // Reserve the wake slot under the same lock as the generation claim.
+      if (wakeId) {
+        const pending = await tx.query(`SELECT idle_messages FROM hosted_workers
+          WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
+            AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))
+          FOR UPDATE`, [...scope, DelegationIdSchema.parse(id), generation.parse(previous)]);
+        if (!pending.rows.length) return;
+        const entries = idleQueue.parse(pending.rows[0]!.idle_messages);
+        if (entries.some(entry => entry.id === wakeId)) return "conflict" as const;
+        if (entries.length >= 4) return "full" as const;
+      }
       const { rows } = await tx.query(`UPDATE hosted_workers SET turn_id=$6, attempt_id=$7, claim_id=$8,
         generation=generation+1, state='running', updated_at=now()
         WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32

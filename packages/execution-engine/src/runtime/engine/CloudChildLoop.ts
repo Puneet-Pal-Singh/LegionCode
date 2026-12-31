@@ -33,6 +33,7 @@ export interface CloudChildControls {
   inbox: (string | { peer: string })[];
   generation?: number;
   deferred?: IdleMessage[];
+  onTransferred?: () => void;
   messagingCurrent?: () => boolean;
   sealed?: boolean;
 }
@@ -130,10 +131,10 @@ export async function inspectIndependently(
   delegate: (task: NativeAssignment, id: string, nested?: CloudChildControls) => Promise<unknown>,
 ): Promise<LLMTextResponse> {
   controls.contact?.activate(child.childTurnId ?? child.delegationId, signal, controls.directed,
-    controls.messagingCurrent, () => !controls.deferred?.length);
+    controls.messagingCurrent, () => !controls.deferred?.length && !controls.sealed);
   if (controls.deferred?.length) {
     await deliverIdle(controls.workspace.mailbox, child.delegationId, child.childTurnId ?? child.delegationId,
-      controls.deferred, () => !signal.aborted && controls.messagingCurrent?.() === true);
+      controls.deferred, () => !signal.aborted && controls.messagingCurrent?.() === true, undefined, controls.onTransferred);
     controls.deferred.length = 0;
   }
   const workers = new HostedNestedWorkers(signal);

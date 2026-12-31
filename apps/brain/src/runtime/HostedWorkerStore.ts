@@ -70,9 +70,10 @@ export async function hostedWorkerStore(
       if (!permissionsCurrent()) throw new Error("Worker permission changed during admission");
       return result;
     },
-    resume: async (id, previous) => {
+    resume: async (id, previous, wakeId) => {
       if (!permissionsCurrent()) return { kind: "rejected" };
-      const saved = await run(store => store.resume(id, previous));
+      const saved = await run(store => store.resume(id, previous, wakeId));
+      if (saved === "full" || saved === "conflict") return { kind: saved };
       if (!saved) return { kind: "rejected" };
       if (!await retain(id, saved.generation))
         return { kind: "retired", generation: saved.generation };
