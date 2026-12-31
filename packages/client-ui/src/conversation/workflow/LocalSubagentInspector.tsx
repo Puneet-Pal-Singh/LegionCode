@@ -463,12 +463,12 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
               event.turnId !== turnId || event.threadId !== threadId || event.runAttemptId !== runAttemptId ||
               event.sequence !== afterSequence + index + 1 ||
               (event.sequence === hint && latestEventId !== null && event.eventId !== latestEventId)) ||
-              (page.nextSequence === null ? page.events.length === limit : page.nextSequence !== tail) ||
+              (page.nextSequence !== null && page.nextSequence !== tail) ||
               (page.recovery && (page.recovery.turnId !== turnId || page.recovery.threadId !== threadId ||
                 page.recovery.runAttemptId !== runAttemptId))) {
             throw new Error("Child transcript page does not match its scope");
           }
-          // Local endAtTail can return a nonempty final page with no continuation.
+          // A null cursor must cover the confirmed graph tail regardless of page length.
           if (page.nextSequence === null && (hint ?? 0) > (tail ?? afterSequence))
             throw new Error("Child transcript is behind the confirmed graph");
           const next = applyConversationLifecycleRecovery(
