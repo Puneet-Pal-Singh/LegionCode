@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { ParentApprovals, useParentTarget, workerPermissions, type WorkerProjection } from "./ParentApproval.js";
 import { useWorkerSelection } from "./workerSelection.js";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
@@ -16,6 +17,7 @@ export interface Subagent {
     lastObservedAt?: string;
   };
   chat?: { id: string; location: "Local" | "Cloud"; phase: string };
+  permissions?: ReturnType<typeof workerPermissions>;
   activeRequest?: "approval" | "user_input";
   threadId?: string;
   attemptId?: string;
@@ -82,7 +84,11 @@ export function usePublishSubagents(agents?: readonly Subagent[]) {
 // Transcript replay can display the roster but cannot register a second directory.
 export const NestedReports = createContext<readonly Subagent[] | null>(null);
 
-export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[], threadId?: string) {
+export function useSubagents(projection: WorkerProjection, show: boolean, live: boolean) {
+  const target = useParentTarget();
+  const { turnId, runtimeAttempt } = projection;
+  const reports = show ? projection.delegations : undefined;
+  const threadId = runtimeAttempt?.threadId;
   const agents = useMemo(() => {
     const counts = new Map<string, number>();
     return reports?.map(report => {
@@ -90,14 +96,16 @@ export function useSubagents(turnId: string, reports?: readonly WorkflowDelegati
       const title = report.reportedAgentNickname ?? (path ? path.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()) : report.title);
       const count = (counts.get(title) ?? 0) + 1;
       counts.set(title, count);
+      const permissions = workerPermissions(projection, report, live ? target : undefined);
       return {
+        permissions, activeRequest: permissions.some(item => item.review) ? "approval" as const : undefined,
         threadId, turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
         id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
         name: count === 1 ? title : title + " " + count,
         report,
       };
     });
-  }, [reports, threadId, turnId]);
+  }, [reports, threadId, turnId, live, projection, target]);
   const nested = useContext(NestedReports);
   usePublishSubagents(nested ? undefined : agents);
   return nested ?? agents;
@@ -156,7 +164,9 @@ export function SubagentWorkspace({ scope, show, children }: {
                 <OpenWorker.Provider value={open}>
                   <Workspace.Provider value={value}>
                     <StartedChatDirectory scope={scope}>
-                      <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+                      <ParentApprovals scope={scope}>
+                        <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+                      </ParentApprovals>
                     </StartedChatDirectory>
                   </Workspace.Provider>
                 </OpenWorker.Provider>

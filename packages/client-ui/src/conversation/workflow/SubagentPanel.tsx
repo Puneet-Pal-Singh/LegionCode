@@ -314,6 +314,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   );
 
   const { report } = current;
+  const approval = current.permissions?.find(permission => permission.review);
+  const history = current.permissions?.filter(permission => !permission.review);
   const parent = workspace && ancestry(workspace.agents, current);
   const children = workspace?.agents.filter(agent => ancestry(workspace.agents, agent) === current);
   const goBack = () => parent ? workspace?.open(parent.id) : workspace?.back();
@@ -349,6 +351,14 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           {current.reportUnconfirmed && <span className="text-amber-200">Report delivery unconfirmed</span>}
         </div>
       </header>
+      {approval && <button type="button" onClick={approval.review}
+        className="mx-4 my-2 self-start text-sm text-amber-200 underline">Review approval in parent</button>}
+      {history?.length ? <details className="mx-4 mt-1 max-h-24 overflow-y-auto text-xs text-zinc-400">
+        <summary className="cursor-pointer">Permission history · {history.length}</summary>
+        {history.map(permission => <p key={permission.id}>
+          {permission.state === "pending" ? "Last reported pending" : permission.state.replaceAll("_", " ")}
+        </p>)}
+      </details> : null}
       {current.detail && visible && <div className="min-h-0 flex-1 overflow-auto px-[16px] pb-4 pt-3">{current.detail}</div>}
       {!current.detail && <Replies key={current.id} agent={current} nested={children} />}
       <CloudChildComposer agent={current} />

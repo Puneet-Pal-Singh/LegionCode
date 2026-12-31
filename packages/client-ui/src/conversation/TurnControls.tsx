@@ -1,4 +1,5 @@
 import type { AppServerClient, ConversationScope, LifecycleProjection } from "@legioncode/sdk";
+import { useParentControls } from "./workflow/ParentApproval.js";
 import { useCloudChildOwner } from "./workflow/SubagentWorkspace.js";
 import {
   TurnPermissionsParamsSchema, workspaceIdFromExternalId,
@@ -25,12 +26,13 @@ export function TurnControls({ client, scope, projection, cloudScope, children }
     projection.turnId === cloudScope.turnId && attempt?.threadId === cloudScope.threadId &&
     attempt.runAttemptId === cloudScope.runAttemptId;
   useCloudChildOwner(client, verified ? cloudScope : cloudScope === undefined ? undefined : null);
+  const parent = useParentControls(verified ? projection : cloudScope === undefined ? undefined : null, children);
   // Cloud replay can expose the reservation before the kernel accepts live
   // permission reads. Keep the locked composer mode until execution begins.
   const ready = projection === undefined || (projection && projection.turnId === scope?.turnId &&
     !projection.terminal && (projection.items.length > 0 || projection.pendingApproval));
   return <Controls.Provider value={scope && ready ? { client, scope } : null}>
-    {children}
+    <div className="contents" ref={parent}>{children}</div>
   </Controls.Provider>;
 }
 
