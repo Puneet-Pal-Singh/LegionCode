@@ -72,8 +72,16 @@ export class PostgresHostedWorkers {
     });
   }
 
+  // The partial unique index reserves open names even for hidden handles.
+  // Release only this authority's settled, superseded checkpoints.
+  private async retireSuperseded(tx: SqlClient, scope: string[]) {
+    await tx.query(`UPDATE hosted_workers SET state='non_resumable', checkpoint='[]', idle_messages='[]'
+      WHERE ${authorized} AND state='ready' AND ${settledOwner} AND ${superseded}`, scope.slice(0, 5));
+  }
+
   list() {
     return this.run(async (tx, scope) => {
+      await this.retireSuperseded(tx, scope);
       // Retire spent handles before selecting the bounded page so they
       // cannot hide usable workers or reserve names in the next attempt.
       await tx.query(`UPDATE hosted_workers SET state='non_resumable', checkpoint='[]', idle_messages='[]'
@@ -99,6 +107,7 @@ export class PostgresHostedWorkers {
     const direct = ObservedDelegationSchema.parse({ delegationId, providerChildId, title, reportedModel,
       reportedAgentRole, reportedAgentNickname: title, provider: "native", status: "working" });
     return this.run(async (tx, scope) => {
+      await this.retireSuperseded(tx, scope);
       const { rows } = await tx.query(`SELECT 1 FROM hosted_workers WHERE session_id=$1
         AND (attempt_id=$2 OR state='running' OR (state IN ('ready','checkout_required') AND authority=$3))
         LIMIT $4`,
@@ -244,8 +253,31 @@ export class PostgresHostedWorkers {
 const authorized = "session_id=$1 AND user_id=$2 AND workspace_id=$3 AND thread_id=$4 AND authority=$5";
 const leased = "turn_id=$6 AND attempt_id=$7 AND claim_id=$8";
 
-const settled = `EXISTS (SELECT 1 FROM canonical_turn_admissions prior
+const settledOwner = `EXISTS (SELECT 1 FROM canonical_turn_admissions prior
   WHERE prior.turn_id=hosted_workers.turn_id AND prior.run_attempt_id=hosted_workers.attempt_id
     AND prior.execution_claim_id=hosted_workers.claim_id AND prior.session_id=hosted_workers.session_id
     AND prior.thread_id=hosted_workers.thread_id AND prior.workspace_id=hosted_workers.workspace_id
-    AND prior.execution_state='settled')`;
+    AND prior.admission_state='admitted' AND prior.execution_state='settled')`;
+
+// Match transcript projection across the entire continuation chain. Include
+// admitted revisions even before the replacement prompt has been projected.
+// UNION deduplicates visits in both directions, including malformed cycles.
+const superseded = `EXISTS (
+  WITH RECURSIVE revisions(turn_id) AS (
+    SELECT revision_of_turn_id FROM canonical_turn_admissions
+      WHERE session_id=$1 AND admission_state='admitted' AND revision_of_turn_id IS NOT NULL
+    UNION
+    SELECT content_json #>> '{metadata,canonicalIdentity,revisionOfTurnId}' FROM message_parts
+      WHERE session_id=$1 AND content_json #>> '{metadata,canonicalIdentity,revisionOfTurnId}' IS NOT NULL
+  ), hidden(turn_id) AS (
+    SELECT turn_id FROM revisions
+    UNION
+    SELECT CASE WHEN a.turn_id=h.turn_id THEN a.continuation_of_turn_id ELSE a.turn_id END
+    FROM hidden h JOIN canonical_turn_admissions a
+      ON a.session_id=$1 AND a.admission_state='admitted' AND a.continuation_of_turn_id IS NOT NULL
+      AND (a.turn_id=h.turn_id OR a.continuation_of_turn_id=h.turn_id)
+  )
+  SELECT 1 FROM hidden WHERE hidden.turn_id=hosted_workers.turn_id
+)`;
+
+const settled = `(${settledOwner} AND NOT ${superseded})`;
