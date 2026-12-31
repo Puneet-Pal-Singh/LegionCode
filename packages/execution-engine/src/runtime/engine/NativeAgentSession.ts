@@ -267,7 +267,7 @@ export class NativeAgentSession {
     if (worker.restored) this.workers.delete(worker.identity.delegationId);
   }
 
-  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox" | "reserve"> & { reserve?: CloudChildControls["reserve"] }; steeringPending?: () => boolean }, target?: string, wake?: WorkerMessageInput): Promise<JsonRecord> {
+  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox" | "reserve"> & { reserve?: CloudChildControls["reserve"] }; settleQuota: () => void; steeringPending?: () => boolean }, target?: string, wake?: WorkerMessageInput): Promise<JsonRecord> {
     this.check();
     await this.restore(batch.gateway);
     this.check();
@@ -560,6 +560,10 @@ export class NativeAgentSession {
       // parent signal or an explicit subtree cancellation can suppress work.
       if (!signal.aborted && !(this.shutdown.signal.aborted && cancelled.aborted)) this.failure ??= { cause };
     }).finally(() => {
+      // An interrupt can win before even the first start append. Release
+      // this generation's hold on drain, independently of public evidence.
+      try { batch.settleQuota(); }
+      catch (cause) { this.failure ??= { cause }; }
       if (deferred.length && current.idle.length) current.expired = current.idle.splice(0);
       deferred.length = 0;
       this.wake();

@@ -959,10 +959,7 @@ export class KernelAgenticProvider implements ProviderPort {
           const hold = this.hostedQuota.hold(continuation?.window ?? plan.window, input.signal, budget);
           output = await this.agents.start({
             ...batch, steeringPending: input.steeringPending,
-            observe: async event => {
-              await observe(event);
-              hold.observe(event);
-            },
+            settleQuota: hold.settle,
             account: async usage => {
               hold.account(usage.completionTokens);
               await batch.account(usage);
