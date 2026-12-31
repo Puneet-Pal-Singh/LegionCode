@@ -1,7 +1,7 @@
 import {
   executeCloudTurn, type CloudModel, type AppServerClient, type ConversationScope, type CloudWorkerJob,
 } from "@legioncode/sdk";
-import { runIdFromTurnId, type HostedSession } from "@repo/platform-protocol";
+import { CloudDispatchSchema, runIdFromTurnId, turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
 export {
   planCloudWorkers as planWorkers, cloudWorkerPrompt as workerPrompt, type CloudProposal as Proposal, type CloudWorkerJob as CloudJob,
 } from "@legioncode/sdk";
@@ -64,13 +64,31 @@ export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job
   });
   guard();
   if (session.id !== sessionId || session.userId !== owner || session.archivedAt ||
-    session.workspaceId !== project.workspaceId || session.dispatch?.requestId !== requestId ||
-    session.dispatch.runId !== runId) throw new Error("The server did not confirm this worker. Refresh before continuing.");
-  return executeCloudTurn({
+    session.workspaceId !== project.workspaceId || session.repository !== project.repository.fullName ||
+    JSON.stringify(CloudDispatchSchema.parse(session.dispatch)) !== JSON.stringify(CloudDispatchSchema.parse(dispatch))) throw new Error("The server did not confirm this worker. Refresh before continuing.");
+  const scope = await executeCloudTurn({
     client, session, owner, requestId, runId, prompt, active, selection: job.selection,
     first: { workspaceId: project.workspaceId, repositoryId: project.repository.id,
       providerRepoId: project.repository.providerRepoId, branch: dispatch.destination.branch },
   });
+  if (scope.turnId !== turnIdFromRunId(runId, requestId))
+    throw new Error("The worker receipt belongs to another turn.");
+  return scope;
+}
+
+// Recovery is read-only. A reserved session can exist without a persisted prompt.
+export async function confirmedWorkers(host: CloudHost, sessions: readonly HostedSession[]) {
+  const ids = new Set<string>();
+  await Promise.allSettled(sessions.map(async session => {
+    const dispatch = session.dispatch;
+    if (!dispatch || session.userId !== host.owner || dispatch.owner !== host.owner ||
+        session.workspaceId !== host.workspaceId || dispatch.source.kind !== host.source.kind ||
+        dispatch.source.id !== host.source.id) return;
+    const scope = await host.client.getTurnScope({ sessionId: session.id, runId: dispatch.runId });
+    if (scope && scope.workspaceId === host.workspaceId && (!session.threadId || scope.threadId === session.threadId) &&
+        scope.turnId === turnIdFromRunId(dispatch.runId, dispatch.requestId)) ids.add(session.id);
+  }));
+  return ids;
 }
 
 export async function launchWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob, active: () => boolean) {

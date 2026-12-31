@@ -6,7 +6,7 @@ import type { CloudHost, CloudJob } from "./cloudDispatch.js";
 const receipt = z.object({
   id: z.string().uuid(), request: z.string().uuid(),
 }).strict();
-const batches = z.array(z.array(receipt).min(1).max(2)).max(20);
+const batches = z.array(z.array(receipt).min(1).max(4)).max(20);
 const memory = new Map<string, z.infer<typeof batches>>();
 const key = (host: CloudHost) => JSON.stringify(["worker-reports.v1", host.owner,
   host.source.kind, host.source.id, host.workspaceId]);

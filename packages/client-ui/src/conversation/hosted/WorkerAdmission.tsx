@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Cloud } from "lucide-react";
 import { cloudDestination, ConversationScopeHttpError, RunIdSchema, type AppServerClient } from "@legioncode/sdk";
-import type { HostedSession } from "@repo/platform-protocol";
+import { turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
 import { launchWorker, workerPrompt } from "./cloudDispatch.js";
 
@@ -49,7 +49,8 @@ function AdmissionCheck({ client, owner, session, workspaceId, dispatch, refresh
         const scope = await client.getTurnScope({ sessionId, runId: RunIdSchema.parse(runId) }, signal);
         if (signal.aborted) return;
         if (scope) {
-          setStatus(scope.workspaceId === workspaceId && (!threadId || scope.threadId === threadId) ? "ready" : "unknown");
+          setStatus(scope.turnId === turnIdFromRunId(runId, dispatch.requestId) &&
+            scope.workspaceId === workspaceId && (!threadId || scope.threadId === threadId) ? "ready" : "unknown");
           return;
         }
       } catch (reason) {
@@ -64,11 +65,11 @@ function AdmissionCheck({ client, owner, session, workspaceId, dispatch, refresh
     };
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [client, sessionId, runId, threadId, workspaceId, revision]);
+  }, [client, sessionId, runId, threadId, workspaceId, revision, dispatch.requestId]);
 
   async function resume() {
     const signal = lifetime.current?.signal;
-    if (sending || !assignment.trim() || !signal || signal.aborted) return;
+    if (dispatch.review || sending || !assignment.trim() || !signal || signal.aborted) return;
     setSending(true);
     setError("");
     try {
@@ -102,7 +103,8 @@ function AdmissionCheck({ client, owner, session, workspaceId, dispatch, refresh
     <p className="mb-4 truncate text-xs text-zinc-400">{session.repository} · {dispatch.destination.branch}</p>
     <p role="status">{status === "checking" ? "Checking assignment…" : status === "unknown" ?
       "Couldn’t verify this worker’s status." : "This worker hasn’t received its assignment yet."}</p>
-    {status === "missing" && <label className="mt-3 block">
+    {status === "missing" && dispatch.review && <p>Check the original review. This worker cannot accept a replacement assignment.</p>}
+    {status === "missing" && !dispatch.review && <label className="mt-3 block">
       Recheck the original request or enter the assignment again for this checkout. Actions require approval.
       <textarea aria-label="Worker assignment" value={assignment} disabled={sending}
         onChange={event => setAssignment(event.target.value)} placeholder="Enter the original assignment"
@@ -112,7 +114,7 @@ function AdmissionCheck({ client, owner, session, workspaceId, dispatch, refresh
     {status !== "checking" && <div className="mt-4 flex flex-wrap justify-end gap-2">
       <button type="button" className={SECONDARY_BUTTON} disabled={sending}
         onClick={() => { setError(""); setRevision(n => n + 1); }}>Check status</button>
-      {status === "missing" && <button type="button" className={PRIMARY_BUTTON}
+      {status === "missing" && !dispatch.review && <button type="button" className={PRIMARY_BUTTON}
         disabled={sending || !assignment.trim()} onClick={() => void resume()}>{sending ? "Sending…" : "Send assignment"}</button>}
     </div>}
   </section>;
