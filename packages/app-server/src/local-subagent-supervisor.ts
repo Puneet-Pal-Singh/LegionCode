@@ -421,21 +421,26 @@ export function createSubagentSupervisor(options: Options) {
   }
 
   const drain = async () => (await Promise.all(jobs)).every(Boolean);
-  const published = new Set<string>();
-  function publish() {
+  let publication: Promise<void> | undefined;
+  async function publish() {
     if (!options.sessions || !options.policyUnchanged() || stopping || childLifetime.aborted) return;
+    const failures: unknown[] = [];
     for (const worker of live.values()) {
       const { lease, binding, channel } = worker;
-      if (!lease || published.has(lease.token) || worker.interrupted || worker.closed ||
+      if (!lease || worker.interrupted || worker.closed ||
           worker.active || !channel.history || !channel.budget.available) continue;
       const { turnId, threadId, runId, runAttemptId } = binding.child;
-      options.sessions.seal({
-        ...lease, turnId, threadId, runId, runAttemptId, bindingId: binding.bindingId,
-        delegationId: binding.delegationId, name: worker.name, role: worker.role,
-        effort: worker.reasoningEffort, remaining: channel.budget.remaining,
-      });
-      published.add(lease.token);
+      try {
+        options.sessions.seal({
+          ...lease, turnId, threadId, runId, runAttemptId, bindingId: binding.bindingId,
+          delegationId: binding.delegationId, name: worker.name, role: worker.role,
+          effort: worker.reasoningEffort, remaining: channel.budget.remaining,
+        });
+      } catch (error) {
+        failures.push(error);
+      }
     }
+    if (failures.length) throw new AggregateError(failures, "Worker checkpoint publication failed");
   }
   const delegate: LocalDelegationOperation = async (input) => {
     assertActive();
@@ -499,10 +504,11 @@ export function createSubagentSupervisor(options: Options) {
         await checkout.close();
         checkouts.delete(checkout);
       }));
-      if (!results.every(result => result.status === "fulfilled")) return false;
-      publish();
-      return true;
+      return results.every(result => result.status === "fulfilled");
     },
+    // Retain the original failure across repeated release checks. Never
+    // retry an exclusive write after an uncertain filesystem outcome.
+    publishCheckpoints: () => publication ??= publish(),
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
       // Provider tool discovery must also work before a new root spawns

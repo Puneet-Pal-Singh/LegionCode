@@ -121,6 +121,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     for (const [hash, generation] of latest) {
       const prefix = hash + "." + generation;
       if (!files.has(prefix + ".ready")) continue;
+      directory(join(path, prefix + ".ready"));
       const owner = read(prefix + ".lease", lease);
       const record = read(prefix + ".seal", checkpoint);
       if (key(owner) !== prefix || key(record) !== prefix || record.token !== owner.token ||
@@ -139,7 +140,10 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       insert(key(saved) + ".seal", saved);
       // Publish only after both the seal and its directory entry are
       // durable. A torn write must never resurrect an earlier generation.
-      insert(key(saved) + ".ready", true);
+      // Make readiness the final exclusive operation. A failed write or
+      // sync must not leave a visible marker for an incomplete publication.
+      check();
+      mkdirSync(join(path, key(saved) + ".ready"), { mode: 0o700 });
     },
   };
 }

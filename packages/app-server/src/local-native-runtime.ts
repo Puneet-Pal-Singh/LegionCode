@@ -571,6 +571,12 @@ export function createLocalNativeRuntime(
         respondUserInput: executor.respondUserInput,
         async awaitResourceRelease(turnId) {
           if (!(await proveRelease(turnId))) return false;
+          // Provider and checkout cleanup has settled. Publish while the
+          // original grant is live, outside the writer's release proof.
+          await supervisor?.publishCheckpoints().catch(() => {
+            // The supervisor retains the causes, which can contain host paths.
+            console.error("Local worker checkpoint publication failed. Affected continuations are unavailable.");
+          });
           if (capability.artifactCapture === "omitted_read_only" && !heldCapability) {
             positivelyReleased = true;
             return true;
