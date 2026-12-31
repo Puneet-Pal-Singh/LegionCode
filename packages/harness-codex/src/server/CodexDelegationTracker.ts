@@ -145,6 +145,7 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
     if (!child) {
       const prior = deferred.get(id);
       if ((!prior && deferred.size < 256) ||
+          (prior?.event.status === "working" && event.status !== "working") ||
           (prior && prior.event.status === event.status && !prior.event.reportedReply && event.reportedReply))
         deferred.set(id, result);
       return;
@@ -205,6 +206,12 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       const result = deferred.get(id);
       deferred.delete(id);
       if (result) await acceptResult(result);
+      // A spawn snapshot belongs to the original assignment. An early
+      // start or message may already have scoped it, and an early terminal
+      // or follow-up must still win over the snapshot.
+      if (event.status !== "unknown") {
+        await acceptResult({ event, generation: 0, wait: false });
+      }
     },
     observeResult(event: ObservedDelegation) {
       // Unscoped activity cannot establish which follow-up completed.
