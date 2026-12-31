@@ -128,7 +128,7 @@ export function createSubagentSupervisor(options: Options) {
   const remember = (bindingId: string, entries: IdleMessage[]) =>
     waiting.set(bindingId, entries.map(({ id, kind }) => ({ id, kind })));
   for (const prior of saved.values()) {
-    try { remember(prior.bindingId, options.sessions!.idle(prior, prior.bindingId)); }
+    try { remember(prior.bindingId, options.sessions!.idle(prior, prior.bindingId).entries); }
     catch { unavailable.add(prior.bindingId); }
   }
   const unconfirmed = new Set<ToolCallId>();
@@ -302,8 +302,8 @@ export function createSubagentSupervisor(options: Options) {
     if (resume && (!options.policyUnchanged() || (prior ? saved.get(prior.id) !== prior :
         !previous || live.get(resume) !== previous || !eligible(previous)))) throw new Error("Worker authority changed");
     const source = previous?.lease ?? prior;
-    const deferred = source && update && options.sessions ? options.sessions.idle(source, update.bindingId) : [];
-    const persistedCount = deferred.length;
+    const queued = source && update && options.sessions ? options.sessions.idle(source, update.bindingId) : undefined;
+    const deferred = queued?.entries ?? [];
     if (wake) {
       if (deferred.some(entry => entry.id === wake.id)) throw new Error("Conflicting queued identity");
       if (deferred.length >= 4) throw new Error("Private worker inbox full");
@@ -420,22 +420,26 @@ export function createSubagentSupervisor(options: Options) {
           // child terminal through forBinding before releasing the wait carrier.
           if (deferred.length) {
             try {
+              const admitted = new Map<string, string>();
               await deliverIdle(commands.mailbox, DelegationIdSchema.parse(agentId), child.turn.id, deferred,
                 () => !lifetime.aborted && !stopping && !worker.interrupted &&
                   !worker.closed && live.get(agentId) === worker && options.policyUnchanged(),
-                (content, reconcile, messageId) =>
-                  inbox.parent(ToolCallIdSchema.parse(messageId), content, reconcile));
+                (content, reconcile, messageId) => {
+                  if (!inbox.parent(ToolCallIdSchema.parse(messageId), content, reconcile)) return false;
+                  admitted.set(messageId, content);
+                  return true;
+                });
               lifetime.throwIfAborted();
-              if (persistedCount && source && update && lease && options.sessions) {
-                // Confirm the exact ordered SQLite batch, including any wake.
-                // Only the persisted prefix belongs to the predecessor.
-                const pending = inbox.snapshot().entries;
-                if (pending.length !== deferred.length || pending.some((entry, index) =>
-                    entry.kind !== "parent" || entry.id !== deferred[index]!.id))
-                  throw new Error("Unexpected worker inbox handoff");
+              // The snapshot belongs to this exact successor binding. Include
+              // the wake in validation, but retire only the persisted prefix.
+              const pending = inbox.snapshot().entries;
+              if (pending.length !== deferred.length || pending.some((entry, index) =>
+                  entry.kind !== "parent" || entry.id !== deferred[index]!.id || entry.text !== admitted.get(entry.id)))
+                throw new Error("Unexpected worker inbox handoff");
+              if (queued?.proof.length && source && update && lease && options.sessions) {
                 try {
                   options.sessions.confirmIdle(source, update.bindingId, lease, receipt.binding.bindingId,
-                    deferred.slice(0, persistedCount));
+                    queued.proof);
                 } catch {
                   // Cleanup cannot revoke an already committed SQLite delivery.
                   console.error("Local worker inbox cleanup could not be confirmed.");
@@ -568,6 +572,8 @@ export function createSubagentSupervisor(options: Options) {
   async function stop(reason: string) {
     stopping = true;
     privateTasks.clear();
+    try { options.sessions?.stopMail(); }
+    catch { console.error("Local worker mail cleanup incomplete. Sender validation remains required."); }
     await Promise.all([
       opened ? results.sealRoot({ ...scope, reason: "stopped" }) : undefined,
       ...interruptActive(reason),
@@ -762,7 +768,7 @@ export function createSubagentSupervisor(options: Options) {
           if (!active() || (worker ? live.get(id) !== worker || !eligible(worker) : saved.get(id) !== prior))
             return { offline: true, error: "Worker authority changed." };
           try {
-            const entries = options.sessions.idle(owner, bindingId, entry);
+            const { entries } = options.sessions.idle(owner, bindingId, entry);
             remember(bindingId, entries);
             return entries.some(item => item.id === entry.id) ? idleReceipt(owner.id, entry)
               : { full: true, error: "Worker inbox full." };

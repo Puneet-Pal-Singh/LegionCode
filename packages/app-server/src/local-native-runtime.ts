@@ -459,9 +459,9 @@ export function createLocalNativeRuntime(
             const sessions = bound.workerCheckout && workerSessions(bound, admission,
               [credentialReference, configuration.productMode, initialPolicy,
                 shareParentHistory === true, proactiveDelegation === true],
-              history[0]!.turn.id, conversation.value.terminalAttempts);
+              history, conversation.value.terminalAttempts);
             if (sessions) {
-              await sessions.reconcile(history, childResults);
+              await sessions.reconcile(childResults);
               bound.assertCurrent();
               signal.throwIfAborted();
             }
@@ -859,6 +859,7 @@ async function readConversation(
   const approved = new Map<TurnAdmission, LocalWorkerTerminal>();
   const sharing = readConfiguration(current).shareParentHistory === true;
   const terminalAttempts = new Map<TurnId, WorkerTerminal>();
+  const superseded = new Set<TurnId>();
   let settledCallIds: string[] = [];
   let messages: NativeMessages = [];
   const history = await contextAdmissions(persistence.turnAdmissions,
@@ -878,10 +879,17 @@ async function readConversation(
     );
     const assistantIds = new Set<string>();
     let hasAppliedInput = false;
-    for (const event of events) {
+    let canonical = events[0]?.type === "turn.queued" && events[1]?.type === "turn.started" &&
+      events[2]?.type === "run_attempt.started";
+    for (const [index, event] of events.entries()) {
       if (event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
           event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId)
         throw new Error("Native history lifecycle crosses canonical admission scope");
+      if (event.type === "turn.started" && event.payload.revisionOfTurnId) superseded.add(event.payload.revisionOfTurnId);
+      if (event.sequence !== index + 1 || event.producer.kind !== "runtime_kernel" ||
+          (index < events.length - 2 && (event.type === "turn.completed" || event.type === "turn.failed" ||
+            event.type === "turn.interrupted" || event.type === "run_attempt.succeeded" ||
+            event.type === "run_attempt.failed" || event.type === "run_attempt.interrupted"))) canonical = false;
       if (event.type === "item.started" && event.payload.kind === "assistant_message") assistantIds.add(event.itemId);
       if (event.type === "turn.input.applied") hasAppliedInput = true;
     }
@@ -892,7 +900,10 @@ async function readConversation(
     }
     const tail = events.at(-1);
     if (tail?.type === "turn.completed" || tail?.type === "turn.failed" || tail?.type === "turn.interrupted")
-      terminalAttempts.set(admission.turn.id, { attempt: admission.runAttemptId, terminal: tail.eventId });
+      terminalAttempts.set(admission.turn.id, {
+        attempt: admission.runAttemptId, terminal: tail.eventId,
+        completed: canonical && tail.type === "turn.completed" && events.at(-2)?.type === "run_attempt.succeeded",
+      });
     // Carry only identities across consecutive limited turns, never raw tool outputs.
     const limited = events.some(event => event.type === "turn.failed" &&
       isExecutionLimitCode(event.payload.outcome.failure.code));
@@ -926,6 +937,10 @@ async function readConversation(
         });
       }
     }
+  }
+  for (const id of superseded) {
+    const sender = terminalAttempts.get(id);
+    if (sender) sender.completed = false;
   }
   return { messages, settledCallIds, history, approved, terminalAttempts };
 }

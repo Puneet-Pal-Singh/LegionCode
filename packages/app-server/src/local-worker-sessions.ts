@@ -20,7 +20,14 @@ const MAX_SESSIONS = 64;
 const MAX_GENERATIONS = 32;
 const MAX_ENTRIES = MAX_SESSIONS * MAX_GENERATIONS * (4 + 5 * (1 + MAX_DIRECT_WORKERS));
 const MAX_RECORD_BYTES = 8192;
-const mail = z.object({ token: z.string().uuid(), bindingId: z.string().uuid(), entry: idleMessage }).strict();
+const sender = z.object({
+  turn: TurnIdSchema, attempt: RunAttemptIdSchema, run: RunIdSchema, scope: z.string().regex(/^[a-f0-9]{64}$/u),
+}).strict();
+const mail = z.object({
+  token: z.string().uuid(), bindingId: z.string().uuid(), entry: idleMessage,
+  // Senderless records can be identified for removal but never delivered.
+  sender: sender.optional(),
+}).strict();
 const recordLimit = (name: string) => name.endsWith(".mail") ? 16384 : MAX_RECORD_BYTES;
 // The exclusive local writer may be releasing a terminal attempt while its
 // successor reads history. Keep those publications protected until settled.
@@ -34,7 +41,7 @@ const handoff = z.object({
   token: z.string().uuid(), bindingId: z.string().uuid(),
   successor: z.string().uuid(), successorBindingId: z.string().uuid(),
   entries: z.array(idleMessage.pick({ id: true, kind: true }).extend({
-    fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+    slot: z.number().int().min(0).max(3), fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
   })).min(1).max(4),
 }).strict();
 const checkpoint = lease.extend({
@@ -55,7 +62,7 @@ const checkpoint = lease.extend({
 const pending = checkpoint.extend({
   delivery: checkpoint.shape.delivery.omit({ parentTerminal: true }),
 });
-export type WorkerTerminal = { attempt: TurnAdmission["runAttemptId"]; terminal: z.infer<typeof EventIdSchema> };
+export type WorkerTerminal = { attempt: TurnAdmission["runAttemptId"]; terminal: z.infer<typeof EventIdSchema>; completed: boolean };
 export type WorkerCheckpoint = z.infer<typeof checkpoint>;
 export type WorkerLease = z.infer<typeof lease>;
 
@@ -80,7 +87,7 @@ function directory(path: string) {
 // A crash with an outstanding claim fences the old checkpoint permanently.
 // Seals reference canonical child outcomes. Private updates use separate binding-scoped records.
 export function workerSessions(binding: LocalWorkspaceExecutionBinding, admission: TurnAdmission,
-    authority: unknown, contextStart: TurnAdmission["turn"]["id"],
+    authority: unknown, history: readonly TurnAdmission[],
     terminalAttempts: ReadonlyMap<TurnAdmission["turn"]["id"], WorkerTerminal>) {
   const host = binding.workerCheckout;
   if (!host) throw new Error("Worker profile unavailable");
@@ -91,9 +98,19 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   // Discovery uses the last complete inventory. Claims always recheck it
   // synchronously on the same exclusive writer before creating a lease.
   let available: number | undefined;
-  const scope = digest([run.userId, run.workspaceId, run.threadId, contextStart, run.workerId,
+  const scope = digest([run.userId, run.workspaceId, run.threadId, history[0]!.turn.id, run.workerId,
     run.providerId, run.modelId, run.permissionProfileId, run.mode, binding.workspace.grantedAt,
     binding.workspace.repositoryIdentity, binding.metadataIdentity, authority]);
+  const roots = new Map(history.slice(0, -1).map(item => [item.turn.id, item] as const));
+  const ancestors = new Map<WorkerLease["root"], number>();
+  let ancestor = turn.parentTurnId;
+  for (let index = history.length - 2; index >= 0 && ancestor; index--) {
+    const prior = history[index]!;
+    if (prior.turn.id !== ancestor) continue;
+    if (prior.userMessage.branchId !== admission.userMessage.branchId) break;
+    ancestors.set(ancestor, index);
+    ancestor = prior.turn.parentTurnId;
+  }
   const path = join(parent, "worker-sessions-v2-" + scope);
   function checkParent() {
     binding.assertCurrent();
@@ -171,51 +188,117 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   const mailPrefix = (owner: WorkerLease, bindingId: string) =>
     key(owner) + "." + digest([owner.token, bindingId]) + ".";
 
-  // A lease can host several in-turn continuations. Only the exact
-  // completed binding can supply the successor's ordered private updates.
+  const currentSender = { turn: turn.id, attempt: runAttemptId, run: run.id, scope };
+  // Only this live writer may authorize its own still-unsettled entries.
+  const sent = new Map<string, { owner: WorkerLease; bindingId: string; fingerprint: string }>();
+  let stopped = false;
+
+  function senderPosition(name: string, saved: z.infer<typeof mail>, first: number) {
+    const from = saved.sender;
+    if (!from || from.scope !== scope) return;
+    if (from.turn === turn.id) {
+      if (!stopped && from.attempt === runAttemptId && from.run === run.id &&
+          sent.get(name)?.fingerprint === digest(saved)) return history.length - 1;
+      return;
+    }
+    const position = ancestors.get(from.turn);
+    const prior = roots.get(from.turn);
+    const terminal = terminalAttempts.get(from.turn);
+    if (position !== undefined && position >= first && prior && sameWorkerAuthority(prior, admission) &&
+        prior.run.id === from.run && prior.runAttemptId === from.attempt &&
+        terminal?.attempt === from.attempt && terminal.completed) return position;
+  }
+
+  // Each binding keeps four stable slots. Reusing a hole after cancellation
+  // must not move a later sender ahead of surviving earlier mail.
   function idle(owner: WorkerLease, bindingId: string, append?: IdleMessage) {
+    if (stopped) throw new Error("Worker sender stopped");
     const files = inventory();
     const prefix = key(owner);
     const hash = digest(owner.id);
     const held = read(prefix + ".lease", lease);
-    if (files.latest.get(hash) !== owner.generation || held.token !== owner.token ||
+    if (files.latest.get(hash) !== owner.generation || key(held) !== prefix || held.token !== owner.token ||
         held.root !== owner.root || held.attempt !== owner.attempt) throw new Error("Expired worker inbox");
+    const first = owned.has(owner.token) ? history.length - 1 : ancestors.get(owner.root);
+    if (first === undefined) throw new Error("Superseded worker inbox");
     if (!owned.has(owner.token)) {
-      if (!files.ready.has(prefix + ".ready") || terminalAttempts.get(owner.root)?.attempt !== owner.attempt)
+      const terminal = terminalAttempts.get(owner.root);
+      if (!files.ready.has(prefix + ".ready") || terminal?.attempt !== owner.attempt)
         throw new Error("Unsettled worker inbox");
       const saved = read(prefix + ".seal", checkpoint);
-      if (saved.token !== owner.token || saved.bindingId !== bindingId || saved.id !== owner.id)
+      if (saved.token !== owner.token || saved.bindingId !== bindingId || saved.id !== owner.id ||
+          saved.generation !== owner.generation || saved.root !== owner.root || saved.attempt !== owner.attempt ||
+          saved.delivery.parentTerminal !== terminal.terminal)
         throw new Error("Worker inbox binding changed");
     } else if (held.root !== turn.id || held.attempt !== runAttemptId) throw new Error("Stale inbox owner");
 
     const base = mailPrefix(owner, bindingId);
-    const names = files.entries.get(hash)!.filter(name => name.startsWith(base)).sort();
+    const names = files.entries.get(hash)!.filter(name => name.startsWith(base));
     if (names.includes(base + "done")) throw new Error("Worker inbox already transferred");
-    const entries = names.map((name, index) => {
+    const expired: string[] = [];
+    const batch = names.flatMap(name => {
       const saved = read(name, mail);
-      if (name !== base + index + ".mail" || saved.token !== owner.token || saved.bindingId !== bindingId)
-        throw new Error("Invalid worker inbox order");
-      return saved.entry;
-    });
+      if (saved.token !== owner.token || saved.bindingId !== bindingId) throw new Error("Invalid worker inbox binding");
+      const position = senderPosition(name, saved, first);
+      if (position === undefined) {
+        expired.push(name);
+        return [];
+      }
+      return [{ position, slot: Number(name[base.length]), entry: saved.entry, fingerprint: digest(saved) }];
+    }).sort((a, b) => a.position - b.position || a.slot - b.slot);
+    if (new Set(batch.map(item => item.entry.id)).size !== batch.length)
+      throw new Error("Ambiguous worker mail identity");
+    if (expired.length) {
+      check();
+      for (const name of expired) unlinkSync(join(path, name));
+      syncDirectory(path);
+    }
     if (append) {
-      const prior = entries.find(item => item.id === append.id);
-      if (prior && (prior.message !== append.message || prior.kind !== append.kind))
+      const prior = batch.find(item => item.entry.id === append.id);
+      if (prior && (prior.position !== history.length - 1 || digest(prior.entry) !== digest(append)))
         throw new Error("Conflicting idle message");
-      if (!prior && entries.length < 4) {
-        insert(base + entries.length + ".mail", mail.parse({ token: owner.token, bindingId, entry: append }));
-        entries.push(append);
+      if (!prior && batch.length < 4) {
+        const slot = [0, 1, 2, 3].find(index => !batch.some(item => item.slot === index))!;
+        const name = base + slot + ".mail";
+        const record = mail.parse({ token: owner.token, bindingId, entry: append, sender: currentSender });
+        const fingerprint = digest(record);
+        sent.set(name, { owner, bindingId, fingerprint });
+        insert(name, record);
+        batch.push({ position: history.length - 1, slot, entry: append, fingerprint });
       }
       if (inventory().latest.get(hash) !== owner.generation) throw new Error("Worker inbox claim changed");
     }
-    return entries;
+    return {
+      entries: batch.map(item => item.entry),
+      proof: batch.map(({ slot, entry: { id, kind }, fingerprint }) => ({ slot, id, kind, fingerprint })),
+    };
+  }
+
+  function stopMail() {
+    stopped = true;
+    if (!sent.size) return;
+    const files = inventory();
+    for (const [name, { owner, bindingId, fingerprint }] of sent) {
+      const hash = digest(owner.id);
+      const names = files.entries.get(hash);
+      if (!names?.includes(name) || names.includes(mailPrefix(owner, bindingId) + "done") ||
+          files.latest.get(hash) !== owner.generation || read(key(owner) + ".lease", lease).token !== owner.token)
+        continue;
+      const saved = read(name, mail);
+      if (saved.sender?.turn !== turn.id || saved.sender.attempt !== runAttemptId ||
+          saved.token !== owner.token || saved.bindingId !== bindingId || digest(saved) !== fingerprint) continue;
+      unlinkSync(join(path, name));
+    }
+    syncDirectory(path);
+    sent.clear();
   }
 
   // SQLite owns delivery. A durable, body-free receipt fences the source
   // before any unlink, even if cleanup stops midway through the batch.
   function clearDelivered(base: string, receipt: z.infer<typeof handoff>, names: readonly string[]) {
     const remove: string[] = [];
-    for (const [index, entry] of receipt.entries.entries()) {
-      const name = base + index + ".mail";
+    for (const entry of receipt.entries) {
+      const name = base + entry.slot + ".mail";
       if (!names.includes(name)) continue;
       const saved = read(name, mail);
       if (saved.token !== receipt.token || saved.bindingId !== receipt.bindingId ||
@@ -232,12 +315,12 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   // Retry only the text-free proof before publishing a resumable checkpoint.
   const cleanup = new Map<string, { source: WorkerLease; receipt: z.infer<typeof handoff> }>();
   function confirmIdle(source: WorkerLease, bindingId: string, successor: WorkerLease,
-      successorBindingId: string, entries: readonly IdleMessage[]) {
+      successorBindingId: string, entries: z.infer<typeof handoff>["entries"]) {
     const receipt = handoff.parse({
       token: source.token, bindingId, successor: successor.token, successorBindingId,
-      entries: entries.map(entry => ({ id: entry.id, kind: entry.kind,
-        fingerprint: digest({ token: source.token, bindingId, entry }) })),
+      entries,
     });
+    for (const entry of entries) sent.delete(mailPrefix(source, bindingId) + entry.slot + ".mail");
     cleanup.set(successorBindingId, { source, receipt });
     finishCleanup(source, successor, receipt);
   }
@@ -273,9 +356,11 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       if (digest(read(marker, handoff)) !== digest(receipt)) throw new Error("Conflicting worker handoff");
       syncDirectory(path);
     } else {
-      const pending = names.filter(name => name.startsWith(base)).sort();
-      if (pending.length !== receipt.entries.length || pending.some((name, index) =>
-        name !== base + index + ".mail" || digest(read(name, mail)) !== receipt.entries[index]!.fingerprint))
+      const pending = names.filter(name => name.startsWith(base));
+      if (pending.length !== receipt.entries.length || receipt.entries.some(entry => {
+        const name = base + entry.slot + ".mail";
+        return !pending.includes(name) || digest(read(name, mail)) !== entry.fingerprint;
+      }))
         throw new Error("Worker inbox changed during transfer");
       insert(marker, receipt);
     }
@@ -375,9 +460,8 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     }
   }
 
-  async function reconcile(history: readonly TurnAdmission[], results: LocalPersistence["childResults"]) {
+  async function reconcile(results: LocalPersistence["childResults"]) {
     if (!existsSync(path)) return;
-    const roots = new Map(history.slice(0, -1).map(item => [item.turn.id, item] as const));
     const files = inventory();
     let unavailable = false;
     for (const [hash, generation] of files.latest) {
@@ -468,8 +552,8 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     }
   }
   return {
-    async reconcile(history: readonly TurnAdmission[], results: LocalPersistence["childResults"]) {
-      try { await reconcile(history, results); }
+    async reconcile(results: LocalPersistence["childResults"]) {
+      try { await reconcile(results); }
       catch { console.error("Local worker checkpoint inventory unavailable."); }
     },
     list() {
@@ -482,13 +566,14 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     },
     get capacity() { return available ?? 0; },
     get unavailable() { return available === undefined; },
-    claim, discard, idle, confirmIdle,
+    claim, discard, idle, confirmIdle, stopMail,
     close(prior: WorkerCheckpoint) {
       discard(claim(prior.id, prior));
     },
     // A policy revision can race the gap between finish and terminal append.
     // Include uncertain insertions and keep the fence until unlink is durable.
     revokePending() {
+      stopMail();
       if (!staged.size) return;
       const files = inventory();
       for (const [name, owner] of staged) {
@@ -504,6 +589,8 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     },
     release() {
       for (const token of owned) publishing.delete(token);
+      stopped = true;
+      sent.clear();
       owned.clear();
       staged.clear();
       cleanup.clear();
