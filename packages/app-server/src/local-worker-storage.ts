@@ -80,6 +80,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       },
       withScratch: async <T>(operation: Parameters<typeof withWorkerScratch<T>>[2]) => {
         if (scratchFailure) throw changed();
+        await journal.beforeCommand();
         return withWorkerScratch<T>(parent, checkRoot, async scratch => {
           // No second dispatch until the first has a durable idle receipt.
           scratchFailure = true;

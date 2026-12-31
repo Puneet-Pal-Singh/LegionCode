@@ -70,19 +70,26 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
     }
     return {
       record: (name: string, stat: BigIntStats) => append(receipt(name, stat) + "\n"),
-      async busy(scratch: string) {
+      async beforeCommand() {
         // A detached child may survive the writer. Never infer its death
         // from the writer PID or the age of the directory.
         if (metadata.size) {
           const before = await inventory();
           if (before.size !== metadata.size || [...before].some(token => !metadata.has(token))) throw invalid();
         }
+      },
+      async busy(scratch: string) {
         const name = basename(scratch);
         if (!/^worker-tmp-[A-Za-z0-9]{6}$/u.test(name) || dirname(scratch) !== dirname(root)) throw invalid();
         const stat = await inspect(scratch, parent.dev);
         if (!stat.isDirectory()) throw invalid();
         await append("busy " + name + " " + receipt(name, stat) + "\n");
         await file.sync();
+        const profile = await open(dirname(root), constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
+        try {
+          if (identity(await profile.stat({ bigint: true })) !== identity(parent)) throw invalid();
+          await profile.sync();
+        } finally { await profile.close(); }
       },
       async settled(scratch: string, assertGit: () => Promise<void>) {
         await append("closed\n");
@@ -162,7 +169,7 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
   const path = root + suffix;
   const journal = await inspect(path, parent.dev);
   if (!journal.isFile() || journal.size < 67n || journal.size > BigInt(maxBytes)) throw invalid();
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const file = await open(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const checkJournal = async () => {
       const current = await inspect(path, parent.dev);
@@ -179,6 +186,21 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
     const pid = Number(header[1]);
     const checkout = await inspect(root, parent.dev);
     if (!checkout.isDirectory() || header[2] !== binding(root, parent, checkout, journal, pid) || !expired(pid)) return;
+    // Append at most one private review disposition to the original, expired
+    // journal. It never counts as closure or authority to retire anything.
+    const disposition = lines.at(-1)?.startsWith("review ") ? lines.pop() : undefined;
+    async function escalate(reason: "closure" | "native") {
+      if (disposition === "review " + reason) return;
+      const note = "review " + reason + "\n";
+      if (disposition || journal.size + BigInt(note.length) > BigInt(maxBytes)) throw invalid();
+      if (identity(await inspect(dirname(root), parent.dev)) !== identity(parent)) throw invalid();
+      await checkJournal();
+      signal.throwIfAborted();
+      await file.writeFile(note, "ascii");
+      await file.sync();
+      console.error(reason === "closure" ? "WORKER_COMMAND_CLOSURE_REQUIRES_REVIEW" :
+        "WORKER_NATIVE_RETIREMENT_REQUIRES_REVIEW");
+    }
     let busy = false;
     let closed = false;
     let scratch: string | undefined;
@@ -204,16 +226,15 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
       else throw invalid();
     }
     if (busy && !closed) {
-      // No surviving child handle. Escalate once per bounded startup pass,
-      // without signalling a reused PID or claiming physical retirement.
-      console.error("WORKER_COMMAND_CLOSURE_REQUIRES_REVIEW");
+      await escalate("closure");
       return;
     }
 
+    if (disposition && disposition !== "review native") throw invalid();
     // The SQLite lock excludes another server, not external path swaps.
     // Node has no conditional unlink. Never fall back to lstat + unlink.
     if (!retire) {
-      console.error("WORKER_NATIVE_RETIREMENT_REQUIRES_REVIEW");
+      await escalate("native");
       return;
     }
     const entries: Entry[] = [];
