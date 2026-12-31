@@ -296,7 +296,7 @@ async function prepareOwnedRuntimeResources(
       const gateway = dependencies.runEngineDeps.llmGateway;
       if (!gateway || !claimId || !attemptSignal) throw new Error("Hosted worker owner unavailable");
       bindHostedWorkerStore(gateway, await hostedWorkerStore(env, binding, claimId, payload,
-        selection, authority, attemptSignal));
+        selection, authority, attemptSignal, workers));
     }
     const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
     // The lease, GitHub grant and immutable revision are already verified. Only

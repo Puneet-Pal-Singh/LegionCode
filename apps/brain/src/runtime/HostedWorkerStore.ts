@@ -4,11 +4,13 @@ import { DEFAULT_PRODUCT_MODE } from "@repo/shared-types";
 import { withBrainPersistenceRepository } from "../services/persistence/BrainPersistenceRepositoryFactory";
 import type { Env } from "../types/ai";
 import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
+import type { HostedWorkerLeases } from "./task-workspaces/HostedWorkerLeases";
 import type { CloudCheckoutPin } from "./task-workspaces/CloudCheckout";
 
 export async function hostedWorkerStore(
   env: Env, binding: NativeProviderBinding, claimId: string, payload: ExecuteRunPayload,
   selection: CloudCheckoutPin, checkoutAuthority: "signed" | "workspace", signal: AbortSignal,
+  leases: HostedWorkerLeases,
 ): Promise<HostedWorkerStore> {
   const { input } = payload;
   // The validated provider binding contains private references. Persist only
@@ -35,8 +37,14 @@ export async function hostedWorkerStore(
     list: () => run(store => store.list()),
     create: (identity, remaining) => run(store => store.create(identity, remaining)),
     resume: (id, previous) => run(store => store.resume(id, previous)),
-    check: (id, generation) => run(store => store.check(id, generation)),
-    finish: (...args) => run(store => store.finish(...args)),
+    check: async (id, generation, dispatch) => {
+      if (dispatch) await leases.assertWorkerLease(id);
+      await run(store => store.check(id, generation));
+    },
+    finish: async (...args) => {
+      await leases.assertWorkerLease(args[0]);
+      await run(store => store.finish(...args));
+    },
     retire: (...args) => run(store => store.retire(...args)),
   };
 }

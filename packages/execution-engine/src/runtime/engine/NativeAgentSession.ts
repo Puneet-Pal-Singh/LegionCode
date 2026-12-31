@@ -16,7 +16,7 @@ export interface HostedWorkerStore {
   resume(id: string, previous: number): Promise<(SavedWorker & {
     messages: { role: "user" | "assistant"; content: string }[];
   }) | undefined>;
-  check(id: string, generation: number): Promise<void>;
+  check(id: string, generation: number, dispatch?: boolean): Promise<void>;
   finish(id: string, generation: number, remaining: Remaining, assignment: string, writable: boolean): Promise<void>;
   retire(id: string, generation: number, state: "closed" | "stopped" | "non_resumable"): Promise<void>;
 }
@@ -133,6 +133,7 @@ export class NativeAgentSession {
     await this.restore(batch.gateway);
     this.check();
     batch.signal?.throwIfAborted();
+    if (!batch.cloud.local && (!this.store || !batch.signal)) throw new Error("Hosted worker custody unavailable");
     if (batch.cloud.parentDelegationId || batch.cloud.workspace !== this.commands || batch.tasks.length !== 1)
       throw new Error("Invalid direct worker scope");
     if (this.launches.has(batch.callId)) return { error: "Assignment already started. Use list_agents." };
@@ -172,6 +173,12 @@ export class NativeAgentSession {
           const saved = await store.resume(id, current.generation);
           if (!saved || saved.generation !== current.generation + 1 || saved.identity.delegationId !== id)
             return { error: "Worker checkpoint is no longer resumable." };
+          const remaining = current.budget.remaining;
+          if (saved.identity.providerChildId !== current.identity.providerChildId ||
+              saved.identity.title !== current.identity.title || saved.remaining.steps !== remaining.steps ||
+              saved.remaining.tools !== remaining.tools || saved.remaining.output_tokens !== remaining.output_tokens ||
+              saved.remaining.delegations !== remaining.delegations)
+            throw new Error("Worker checkpoint changed during admission");
           if (current.restored) current.history = saved.messages;
           current.restored = false;
         }
@@ -196,7 +203,7 @@ export class NativeAgentSession {
         return batch.gateway.generateText({
           ...request,
           beforeWorkerDispatch: async () => {
-            await store.check(id, generation);
+            await store.check(id, generation, true);
             request.signal?.throwIfAborted();
             await request.beforeWorkerDispatch?.();
           },
