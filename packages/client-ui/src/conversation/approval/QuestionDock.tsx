@@ -15,7 +15,7 @@ import type { CloudHost, LocalPeer } from "../hosted/cloudDispatch.js";
 interface Props {
   localPeer?: LocalPeer;
   workerHost?: CloudHost | null;
-  client: Pick<AppServerClient, "submitUserInputResponse" | "cloudReview">;
+  client: Pick<AppServerClient, "submitUserInputResponse" | "cloudReview" | "claimChat">;
   projection: LifecycleProjection | null | undefined;
   canRespond: () => boolean;
   onStop?: () => void | Promise<void>;
@@ -43,7 +43,7 @@ export function QuestionDock({ projection, client, canRespond, onStop, workerHos
   if (request.form.chatExchange) return <ChatExchangeRequest
     key={JSON.stringify([projection.turnId, pending.itemId, request.requestId, workerHost?.source, localPeer?.sourceId])}
     client={client} projection={projection} host={workerHost ?? context} peer={localPeer} itemId={pending.itemId}
-    exchange={request.form.chatExchange} requestId={request.requestId} canRespond={canRespond} />;
+    form={request.form} onStop={onStop} exchange={request.form.chatExchange} requestId={request.requestId} canRespond={canRespond} />;
   if (request.form.cloudAssignments) return <CloudQuestion
     key={JSON.stringify([projection.turnId, projection.runtimeAttempt, pending.itemId, request.requestId])}
     client={client} projection={projection} workerHost={workerHost === undefined ? context : workerHost} itemId={pending.itemId}

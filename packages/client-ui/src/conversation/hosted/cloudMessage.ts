@@ -40,6 +40,7 @@ async function verifyRecipient(host: CloudHost, target: HostedSession, requestId
 /** A tool-free turn on an existing run. Keep the request ID and text together until confirmed. */
 export async function sendCloudMessage(
   host: CloudHost, target: HostedSession, text: string, requestId: string, active: (() => boolean) & {
+    resolved?: (id: string) => void;
     beforeWrite?: () => void;
     admitted?: () => void;
   },
@@ -49,6 +50,7 @@ export async function sendCloudMessage(
     if (!active()) throw new Error("Cloud chat changed before delivery.");
   };
   guard();
+  active.resolved?.(target.id);
   const prompt = text.trim();
   if (!prompt) throw new Error("Enter a message.");
   const session = await verifyRecipient(host, target, requestId);
