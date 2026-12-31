@@ -21,7 +21,7 @@ export function workerTools(editor: WorkerEditor) {
   return {
     request_edit: requestEdit,
     ...(editor.shell ? { request_shell: {
-      description: "Request a single isolated command in your private checkout. Git history and index are private. No network. Change sources only via request_edit.",
+      description: "Request a single isolated command in your private checkout. Use cat, head/tail (-n N), wc (-l), diff or literal grep on named captured files. No shell expressions. Private Git supports status, diff, show, log, add named files and commit -m. History starts at capture. Change sources only via request_edit.",
       parameters: WorkerShellCommandSchema,
     } } : {}),
     ...(editor.verification ? { request_verification: {

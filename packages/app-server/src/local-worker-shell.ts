@@ -7,13 +7,22 @@ type Storage = Awaited<ReturnType<typeof openWorkerStorage>>;
 type Repository = Awaited<ReturnType<Storage["prepareRepository"]>>;
 type Permits = Parameters<Repository["verify"]>[0];
 
-export async function openWorkerShell(storage: Storage, assertCurrent: () => Promise<void>,
-    signal: AbortSignal, policy: Permits) {
+function trustedWorkerGit() {
   if (process.platform !== "darwin") return;
   let git: string;
   try { git = resolveTrustedMacGitExecutable(); }
   catch { return; }
-  if (!workerToolsAvailable(git)) return;
+  return workerToolsAvailable(git) ? git : undefined;
+}
+
+export function workerShellSupported() {
+  return Boolean(trustedWorkerGit());
+}
+
+export async function openWorkerShell(storage: Storage, assertCurrent: () => Promise<void>,
+    signal: AbortSignal, policy: Permits) {
+  const git = trustedWorkerGit();
+  if (!git) return;
 
   const root = storage.pin.path;
   const repository = await storage.prepareRepository();
@@ -51,6 +60,7 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
     // before staging, including paths whose grants changed during capture.
     await repository.verify(policy, signal);
     await initializeWorkerGit(root, template, repository.paths, args => run({ kind: "git", args }));
+    await repository.verify(policy, signal);
   });
 
   return async (command: string, active: AbortSignal, permits: Permits) => {

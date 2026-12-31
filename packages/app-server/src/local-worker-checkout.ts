@@ -6,14 +6,25 @@ import { replaceExactText } from "@legioncode/execution-engine/runtime/tools/Exa
 import { eligibleChildPath, type createChildPolicy } from "./local-subagent-policy.js";
 import { childSourceByteLimit, createChildWorkspace, safeChildSource, type ChildFilesystem } from "./local-subagent-workspace.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
-import { openWorkerShell } from "./local-worker-shell.js";
+import { privateWorkerCommands } from "./local-worker-git.js";
+import { openWorkerShell, workerShellSupported } from "./local-worker-shell.js";
 import { openWorkerStorage } from "./local-worker-storage.js";
 
 type Permits = ReturnType<typeof createChildPolicy>["permits"];
 type Storage = Awaited<ReturnType<typeof openWorkerStorage>>;
 type WorkerEdit = { path: string; oldText: string; newText: string };
 
+/** Advisory only. The checkout must still probe the launcher and pin storage. */
+export function localWorkerCapabilities(enableShell: boolean) {
+  return Object.freeze({
+    source: "eligible-working-files",
+    commands: enableShell && workerShellSupported() ? privateWorkerCommands : null,
+    verification: false,
+  } as const);
+}
+
 export interface WorkerCheckout {
+  readonly capabilities: ReturnType<typeof localWorkerCapabilities>;
   readonly filesystemRoot: string;
   /** Host-only comparison against the captured bytes, never the edited copy. */
   parentMatchesBaseline(path: string, signal: AbortSignal, policy: Permits): Promise<boolean>;
@@ -184,6 +195,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       parentMatchesBaseline(path, signal, permits) {
         return run(AbortSignal.any([signal, generation.signal]), active => matchesParent(path, active, permits));
       },
+      get capabilities() { return localWorkerCapabilities(!!shell && !lifetime.aborted); },
       get commandAvailable() { return !!shell && !lifetime.aborted; },
       command(command, signal) {
         const permits = currentPolicy;

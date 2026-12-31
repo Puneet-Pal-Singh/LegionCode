@@ -1,3 +1,4 @@
+import { WorkerShellCommandSchema } from "@repo/platform-protocol";
 import type { GitCommandExecutionResult, GitCommandExecutor } from "@repo/git-service/executor";
 import { provisionGitProject } from "@repo/git-service/project-provision";
 
@@ -42,14 +43,50 @@ const options = new Map([
 // with that capability or forward arbitrary Git flags, revisions or pathspecs.
 type WorkerRequest = { kind: "git"; args: readonly string[] } | { kind: "bash"; command: string };
 
+const readers = Object.freeze({
+  cat: "/bin/cat", head: "/usr/bin/head", tail: "/usr/bin/tail",
+  wc: "/usr/bin/wc", diff: "/usr/bin/diff", grep: "/usr/bin/grep",
+});
+
+export const privateWorkerCommands = Object.freeze({
+  git: Object.freeze([...options.keys(), "add", "stage", "commit"]),
+  readers: Object.freeze(Object.keys(readers)),
+  history: "private-baseline-and-worker-commits",
+} as const);
+
+// The launcher permits Bash for its exec builtin. Construct the entire command
+// from fixed binaries, bounded options and literal captured file names.
+function reader(words: string[], files: ReadonlySet<string>): WorkerRequest {
+  const name = words.shift();
+  if (!name || !Object.hasOwn(readers, name)) throw denied();
+  const binary = readers[name as keyof typeof readers];
+  const args: string[] = [];
+  if ((name === "head" || name === "tail") && words[0] === "-n") {
+    if (!/^[1-9]\d{0,2}$/u.test(words[1] ?? "")) throw denied();
+    args.push(...words.splice(0, 2));
+  } else if (name === "wc" && words[0] === "-l") {
+    args.push(words.shift()!);
+  } else if (name === "grep") {
+    if (words[0] === "-F") words.shift();
+    const pattern = words.shift();
+    if (!pattern || pattern.includes("'")) throw denied();
+    args.push("-F", "-e", "'" + pattern + "'");
+  }
+  if (words[0] === "--") words.shift();
+  if (!words.length || (name === "diff" && words.length !== 2) ||
+      words.some(path => !files.has(path) || !/^[\w./-]+$/u.test(path))) throw denied();
+  return { kind: "bash", command: ["exec", binary, ...args, ...words.map(path => "./" + path)].join(" ") };
+}
+
 export function parseWorkerCommand(command: string, files: ReadonlySet<string>): WorkerRequest {
-  if (typeof command !== "string" || !command.trim() || Buffer.byteLength(command) > 4096 ||
+  if (!WorkerShellCommandSchema.safeParse({ command }).success ||
       command.includes("\0") || Buffer.from(command).toString() !== command) throw denied();
   const text = command.trim();
-  if (!/^git(?:\s|$)/u.test(text)) return { kind: "bash", command };
   const tokens = text.match(/"[^"]*"|'[^']*'|[^\s'"]+/gu);
   if (!tokens || tokens.join(" ") !== text || /[\r\n]/u.test(text)) throw denied();
-  const [, verb, ...values] = tokens.map(word => /^['"]/u.test(word) ? word.slice(1, -1) : word);
+  const words = tokens.map(word => /^['"]/u.test(word) ? word.slice(1, -1) : word);
+  if (words[0] !== "git") return reader(words, files);
+  const [, verb, ...values] = words;
   if (!verb) throw denied();
   if (verb === "commit") {
     if (values.length !== 2 || values[0] !== "-m" || !values[1]?.trim()) throw denied();
@@ -75,7 +112,6 @@ export function parseWorkerCommand(command: string, files: ReadonlySet<string>):
   if (verb === "show" && !revisions.length) revisions.push("HEAD");
   args.push(...revisions);
   if (values[0] === "--") values.shift();
-  if (add && values.length === 1 && values[0] === ".") return { kind: "git", args: ["add", "-u"] };
   if ((add && !values.length) || values.some(path => !files.has(path))) throw denied();
   if (values.length) args.push("--", ...values);
   return { kind: "git", args };
