@@ -1,3 +1,5 @@
+export { cloudLinkedChat, linkedChatKey, linkedChatPresentation, localLinkedChat, savedCloudState,
+  type LinkedChat, type LinkedChatBinding, type LinkedChatProvider, type LinkedChatState } from "./workflow/linked-chats.js";
 export { cloudReviewReceipt, startedChats } from "./workflow/started-chats.js";
 export { integrationOutput, redactIntegrationValue } from "./workflow/integration-output.js";
 export { deleteHostedAccount, type AccountDeletionResult } from "./platform/account-deletion.js";
