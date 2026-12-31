@@ -97,7 +97,7 @@ export class OpenCodePendingRequests {
     return this.knownPermissions.size + this.knownForms.size;
   }
 
-  // Reserve the native identity for Stop immediately. Only ordered delivery
+  // Reserve the native identity for Stop and sibling rejection. Only ordered delivery
   // can install a claim handle and bind it to a canonical commit.
   reserveBufferedPermission(event: Extract<OpenCodeEvent, { type: "permission.asked" }>): void {
     const { id, sessionID } = event.data;
@@ -211,7 +211,9 @@ export class OpenCodePendingRequests {
     if (confirmation && this.confirmed.has(confirmation)) return;
     if (event.type === "permission.asked") {
       if (this.buffered.has(event)) {
-        if (this.stopping) return;
+        // The gap may close before or after native rejection confirmation.
+        // In either order the original buffered event must stay unpublished.
+        if (this.stopping || this.permissionClosures.has(event.data.id)) return;
         const known = this.knownPermissions.get(event.data.id);
         if (!known || known.pending || known.sessionID !== event.data.sessionID ||
             known.generation !== this.transport)
@@ -284,6 +286,19 @@ export class OpenCodePendingRequests {
     return pending?.claimed ? undefined : pending?.sessionID;
   }
 
+  private rejectionSiblings(sessionID: string, requestID: string): Set<KnownPermission> {
+    const siblings = new Set<KnownPermission>();
+    for (const [id, permission] of this.knownPermissions) {
+      if (id === requestID || permission.sessionID !== sessionID || this.permissionClosures.has(id))
+        continue;
+      if (permission.generation !== this.transport || permission.pending?.claimed ||
+          this.permissions.get(id) !== permission.pending)
+        return this.transport.invalidate("reject cascade sibling changed or claimed");
+      siblings.add(permission);
+    }
+    return siblings;
+  }
+
   async replyPermission(
     requestID: string,
     decision: "once" | "reject",
@@ -298,19 +313,11 @@ export class OpenCodePendingRequests {
       this.permissions.get(requestID),
       "canonical_reply",
     );
-    // OpenCode rejects the pending permissions in this native session. Capture
-    // the exact currently observed set; neither descendants nor later requests
-    // gain closure authority from this dispatch.
-    const cascade =
-      decision === "reject"
-        ? [...this.permissions.entries()].filter(
-            ([id, value]) =>
-              id !== requestID && value.sessionID === pending.sessionID,
-          )
-        : [];
-    if (cascade.some(([, value]) => value.claimed))
-      return this.transport.invalidate("reject cascade races a claimed reply");
-    await Promise.all(cascade.map(([, value]) => value.committed));
+    // Capture reservations as well as published siblings. Promotion replaces
+    // the reservation object, so dispatch cannot race a newly published request.
+    const cascade = decision === "reject"
+      ? this.rejectionSiblings(pending.sessionID, requestID) : new Set<KnownPermission>();
+    await Promise.all([...cascade].map(sibling => sibling.pending?.committed));
     await this.transport.mutate(
       "permission.reply",
       (api, signal) =>
@@ -325,21 +332,8 @@ export class OpenCodePendingRequests {
         },
         record: () => {
           if (decision === "reject") {
-            const current = [...this.permissions.entries()].filter(
-              ([id, value]) =>
-                id !== requestID && value.sessionID === pending.sessionID,
-            );
-            if (
-              current.length !== cascade.length ||
-              current.some(
-                ([id, value]) =>
-                  value.claimed ||
-                  !cascade.some(
-                    ([capturedId, captured]) =>
-                      capturedId === id && captured === value,
-                  ),
-              )
-            )
+            const current = this.rejectionSiblings(pending.sessionID, requestID);
+            if (current.size !== cascade.size || [...current].some(sibling => !cascade.has(sibling)))
               return this.transport.invalidate(
                 "reject cascade scope changed before dispatch",
               );
@@ -350,18 +344,9 @@ export class OpenCodePendingRequests {
             requestID,
             decision,
           });
-          for (const [id, value] of cascade) {
-            const known = this.knownPermissions.get(id);
-            if (
-              !known ||
-              known.pending !== value ||
-              known.generation !== this.transport
-            )
-              return this.transport.invalidate(
-                "reject cascade generation changed",
-              );
-            this.armPermissionClosure(known, "native_rejected", requestID);
-            value.claimed = "native_rejection";
+          for (const sibling of cascade) {
+            this.armPermissionClosure(sibling, "native_rejected", requestID);
+            if (sibling.pending) sibling.pending.claimed = "native_rejection";
           }
         },
       },
@@ -452,11 +437,8 @@ export class OpenCodePendingRequests {
       // A sent reply retains its exact receipt. Any other reply lost at the
       // final HTTP fence and cannot start after the host is fenced.
       if (this.dispatched.has(`permission:${id}`)) continue;
-      if (!this.permissionClosures.has(id)) {
+      if (!this.permissionClosures.has(id))
         this.armPermissionClosure(permission, "native_cancelled");
-        // The dispatched interrupt now owns cancellation under the Stop deadline.
-        clearTimeout(permission.gapDeadline);
-      }
     }
     for (const [id, form] of this.knownForms) {
       if (form.sessionID !== sessionID) continue;
@@ -480,6 +462,7 @@ export class OpenCodePendingRequests {
       return this.transport.invalidate(
         "native permission closure bound or generation",
       );
+    clearTimeout(permission.gapDeadline);
     this.permissionClosures.set(
       permission.requestID,
       Object.freeze({
