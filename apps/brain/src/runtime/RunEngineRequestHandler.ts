@@ -1,5 +1,5 @@
 import { NativeUserInput } from "@repo/runtime-kernel";
-import { PrivateReviewRequestSchema } from "@repo/platform-protocol";
+import { CloudDispatchSchema, PrivateReviewRequestSchema } from "@repo/platform-protocol";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
 import { UserInputResponses } from "@legioncode/app-server/server";
@@ -985,6 +985,19 @@ export class RunEngineRequestHandler {
     let runId: string;
     try {
       const body = await parseRequestBody(request, "lifecycle-user-input");
+      if (body && typeof body === "object" && "verifyDispatch" in body) {
+        const { verifyDispatch: dispatch, sessionId, workspaceId } = z.object({
+          verifyDispatch: CloudDispatchSchema, sessionId: z.string().uuid(), workspaceId: BrainWorkspaceIdSchema,
+        }).strict().parse(body);
+        await this.ensureTurnToRunMapLoaded();
+        const identity = this.turnRuntimeIdentities.get(dispatch.turnId);
+        const valid = identity && identity.ownerUserId === dispatch.owner && dispatch.source.kind === "hosted" &&
+          identity.sessionId === dispatch.source.id && identity.runAttemptId === dispatch.attemptId &&
+          workspaceIdFromExternalId(identity.workspaceId) === workspaceIdFromExternalId(workspaceId) &&
+          NativeUserInput.matchesCloudReview({ ...identity, userId: userIdFromExternalId(dispatch.owner) },
+            sessionId, workspaceId, dispatch);
+        return runEngineJsonResponse(request, this.env, !!valid, valid ? 200 : 409);
+      }
       if (body && typeof body === "object" && "privateReview" in body) {
         const { privateReview, account, workspaceId, sessionId } = z.object({
           privateReview: PrivateReviewRequestSchema, account: z.string().min(1),

@@ -1,4 +1,4 @@
-import { openCloudReview, accessCloudReview } from "./PrivateCloudReview.js";
+import { openCloudReview, accessCloudReview, matchesCloudReview } from "./PrivateCloudReview.js";
 import {
   normalizeUserInputResponse,
   UserInputRequestSchema,
@@ -13,6 +13,7 @@ import type { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.
 
 /** One live model question per turn. The lifecycle receipt must precede the next model step. */
 export class NativeUserInput {
+  static readonly matchesCloudReview = matchesCloudReview;
   static readonly cloudReview = accessCloudReview;
   private pending?: {
     requestId: string;

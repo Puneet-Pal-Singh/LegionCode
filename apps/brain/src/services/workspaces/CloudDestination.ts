@@ -13,7 +13,8 @@ function changed(message = "Cloud destination changed. Reload the project and co
 }
 
 /** Desktop creates on Send. Web already owns an idle draft before the user chooses a branch. */
-export async function pinCloudDestination(env: Env, userId: string, body: HostedSessionCreateRequest, draft = false) {
+export async function pinCloudDestination(env: Env, userId: string, body: HostedSessionCreateRequest, draft = false,
+  beforePin?: () => Promise<void>) {
   const { sessionId, workspaceId, destination } = body;
   if (!workspaceId || !destination || !body.repository) throw changed();
   const configuration = await withWorkspaceRepository(env, store => store.findWorkspaceConfiguration(userId, workspaceId));
@@ -82,6 +83,7 @@ export async function pinCloudDestination(env: Env, userId: string, body: Hosted
   if (!primary || snapshot && (primary.commit !== snapshot.repositories[0]?.commit || primary.tree !== snapshot.repositories[0]?.tree))
     throw changed("The selected branch differs from the published checkout. Rebuild it or select the default environment.");
 
+  await beforePin?.();
   const saved = await bucket.put(key, JSON.stringify(snapshot), {
     onlyIf: { etagDoesNotMatch: "*" },
     customMetadata: {

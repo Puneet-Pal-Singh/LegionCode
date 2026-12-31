@@ -1,5 +1,5 @@
 import {
-  PrivateAssignments, PrivateReviewRequestSchema, PrivateReviewResultSchema, reviewedAnswer,
+  type HostedSession, PrivateAssignments, PrivateReviewRequestSchema, PrivateReviewResultSchema, reviewedAnswer,
   type PrivateReviewRequest, type PrivateReviewResult,
 } from "@repo/platform-protocol";
 import { RuntimeKernelError } from "./errors.js";
@@ -62,4 +62,15 @@ export function accessCloudReview(owner: Owner, request: PrivateReviewRequest,
     entry.result.decision = decision;
   }
   return PrivateReviewResultSchema.parse(entry.result);
+}
+
+// Hosted admission checks the exact frozen slot without reading task text.
+export function matchesCloudReview(owner: Owner, sessionId: string, workspaceId: string,
+  dispatch: NonNullable<HostedSession["dispatch"]>) {
+  const entry = dispatch.proposalId && pending.get(key(owner, dispatch.proposalId));
+  if (!entry || entry.signal.aborted) return false;
+  const decision = entry.result.decision;
+  const slot = decision?.slots[dispatch.worker - 1];
+  return decision?.target?.workspaceId === workspaceId && !!slot && "dispatch" in slot &&
+    slot.sessionId === sessionId && JSON.stringify(slot.dispatch) === JSON.stringify(dispatch);
 }
