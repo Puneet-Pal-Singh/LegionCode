@@ -12,6 +12,8 @@ type Request = Readonly<{
   checkout: readonly Entry[];
   scratch: readonly Entry[];
   signal: AbortSignal;
+  pending?: number;
+  mode?: "scratch" | "stage";
 }>;
 
 const unavailable = () => new Error("Private worker retirement unavailable");
@@ -22,19 +24,22 @@ function same(original: BigIntStats, current: BigIntStats) {
     current.uid === BigInt(process.geteuid!()) && !(current.mode & 0o077n);
 }
 
-// LCWR/1 carries no file contents. Components follow the inventory's
+// LCWR/2 carries no file contents. Components follow the inventory's
 // preorder so the native reader never has to resolve a relative path.
 async function manifest(request: Request) {
   const { profile, anchor, journal, checkout, scratch, signal } = request;
   const count = checkout.length + scratch.length;
-  const root = checkout[0]?.name;
-  if (count > 150_000 || !root || !/^worker-[A-Za-z0-9]{6}$/u.test(root) ||
-      journal.name !== root + ".checkout-v1" ||
+  const binding = /^(worker-[A-Za-z0-9]{6})\.checkout-v1(?:\.[0-9a-f]{48})?$/u.exec(journal.name);
+  const pending = request.pending ?? 0;
+  if (!binding || count > 150_000 || !Number.isInteger(pending) || pending < 0 || pending > 2 ||
+      (count ? binding[1] !== checkout[0]?.name : !pending || request.mode) ||
       (scratch.length && !/^worker-tmp-[A-Za-z0-9]{6}$/u.test(scratch[0]!.name))) throw unavailable();
-  const frame = Buffer.alloc(14 + 1060 + 96 + 290 * count);
-  frame.write("LCWR\x01X", 0, "ascii");
+  const frame = Buffer.alloc(16 + 1060 + 128 + 290 * count);
+  frame.write("LCWR\x02X", 0, "ascii");
   frame.writeUInt32BE(count, 10);
-  let offset = 14;
+  frame[14] = (request.mode === "scratch" ? "S" : request.mode === "stage" ? "E" : "X").charCodeAt(0);
+  frame[15] = pending;
+  let offset = 16;
   function encode(name: string, depth: number, stat: BigIntStats, limit = 255) {
     if (!name || name.includes("\0") || Buffer.byteLength(name) > limit ||
         Buffer.from(name).toString() !== name || stat.dev !== anchor.dev || stat.ino <= 0n ||
@@ -120,7 +125,7 @@ export function nativeWorkerRetirement(helper: string, profile: string) {
     try {
       if (!same(request.anchor, await directory.stat({ bigint: true }))) return "unknown";
       const file = await open(join(profile, request.journal.name),
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
         const current = await file.stat({ bigint: true });
         if (!current.isFile() || current.nlink !== 1n || !same(request.journal.stat, current) ||

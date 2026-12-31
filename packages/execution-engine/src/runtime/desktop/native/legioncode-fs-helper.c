@@ -373,7 +373,7 @@ static int send_window(const unsigned char *bytes, uint32_t length, int exists) 
 static int run(void) {
   unsigned char header[6]; uint32_t path_length; char name[MAX_PATH_BYTES + 1];
   if (read_exact(0, header, 6)) return stopped ? cancelled() : fail(1, "Invalid native filesystem protocol");
-  if (!memcmp(header, "LCWR\1X", 6)) return run_worker_retirement();
+  if (!memcmp(header, "LCWR\2X", 6)) return run_worker_retirement();
   if (memcmp(header, "LCFM", 4) ||
       (header[4] != 1 && (header[4] != 2 || header[5] != 'T')) ||
       (header[5] != 'B' && header[5] != 'R' && header[5] != 'W' && header[5] != 'M' && header[5] != 'D' && header[5] != 'T' && header[5] != 'I' && header[5] != 'G' && header[5] != 'K') ||

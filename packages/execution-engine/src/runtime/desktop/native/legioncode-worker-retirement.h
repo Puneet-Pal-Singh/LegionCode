@@ -1,7 +1,7 @@
 #ifndef LEGIONCODE_WORKER_RETIREMENT_H
 #define LEGIONCODE_WORKER_RETIREMENT_H
 
-/* LCWR/1 is host-only. FD3 is the private profile and FD4 its original
+/* LCWR/2 is host-only. FD3 is the private profile and FD4 its original
  * journal. No workspace operation can select this protocol. The bounded
  * manifest is depth-first, with component names only, never absolute targets. */
 #if defined(__APPLE__) && defined(RENAME_EXCL)
@@ -19,6 +19,7 @@ typedef struct {
   worker_item *items;
   uint32_t count, index;
   pid_t owner;
+  unsigned char mode, pending;
 } worker_plan;
 
 static uint64_t worker_ns(struct timespec t) {
@@ -69,20 +70,22 @@ static bool worker_absent(int parent, const char *name) {
   return fstatat(parent, name, &unexpected, AT_SYMLINK_NOFOLLOW) == -1 && errno == ENOENT;
 }
 
+#include "legioncode-worker-claims.h"
+
 /* Never unlink the name that was inspected. Atomically claim into a
  * single-use, unpredictable slot in the pinned private profile. If a name
  * was switched, restore without replacement or leave it for review. */
 static bool worker_claim(worker_plan *plan, int parent, const char *parent_path,
                          const worker_item *item, int fd, bool private_only) {
-  unsigned char nonce[24];
-  char slot[sizeof(".worker-retire-") + 2 * sizeof(nonce)] = ".worker-retire-";
-  arc4random_buf(nonce, sizeof(nonce));
-  for (size_t i = 0; i < sizeof(nonce); ++i)
-    snprintf(slot + sizeof(".worker-retire-") - 1 + 2 * i, 3, "%02x", nonce[i]);
+  worker_intent claim;
+  char slot[96];
+  bool root = item == plan->items;
   struct stat before, held, named;
   if ((item->directory && !worker_empty(fd)) || !worker_current(plan) ||
       !worker_path(parent, parent_path) || fstat(fd, &before) ||
-      !worker_bound(parent, item, fd, private_only) || stopped ||
+      !worker_bound(parent, item, fd, private_only) ||
+      !worker_begin(plan, root ? 'r' : item->directory ? 'd' : 'f', &before, &claim, slot) ||
+      !worker_path(parent, parent_path) || !worker_bound(parent, item, fd, private_only) || stopped ||
       renameatx_np(parent, item->name, 3, slot, RENAME_EXCL)) return false;
 
   /* A rename can change ctime. Check it before the claim and compare the
@@ -91,7 +94,7 @@ static bool worker_claim(worker_plan *plan, int parent, const char *parent_path,
       before.st_mode != held.st_mode || before.st_size != held.st_size ||
       worker_ns(before.st_mtimespec) != worker_ns(held.st_mtimespec) ||
       !worker_path(3, plan->profile) || !worker_path(parent, parent_path) ||
-      (fd != 4 && !worker_current(plan)) ||
+      !worker_current(plan) ||
       fstatat(3, slot, &named, AT_SYMLINK_NOFOLLOW) || !same_stat(&held, &named) ||
       unlinkat(3, slot, item->directory ? AT_REMOVEDIR : 0)) {
     (void)renameatx_np(3, slot, parent, item->name, RENAME_EXCL);
@@ -100,7 +103,8 @@ static bool worker_claim(worker_plan *plan, int parent, const char *parent_path,
   /* Directory link counts are filesystem-specific. The kernel accepted
    * AT_REMOVEDIR only for an empty directory. Check both names as well. */
   return !fstat(fd, &held) && (item->directory || !held.st_nlink) &&
-    worker_absent(3, slot) && worker_absent(parent, item->name);
+    worker_absent(3, slot) && worker_absent(parent, item->name) &&
+    (root || worker_clear(plan, &claim));
 }
 
 static bool worker_walk(worker_plan *plan, int parent, const char *parent_path,
@@ -172,9 +176,65 @@ static bool worker_decode(unsigned char **cursor, const unsigned char *end, work
     !strchr(item->name, '/') && strcmp(item->name, ".") && strcmp(item->name, "..");
 }
 
+static bool worker_finish(worker_plan *plan, const char *canonical) {
+  worker_intent final;
+  struct stat journal;
+  char slot[96];
+  return !fsync(3) && worker_absent(3, plan->items[0].name) &&
+    !fstat(4, &journal) && worker_begin(plan, 'j', &journal, &final, slot) &&
+    worker_finish_journal(plan, canonical, &final);
+}
+
+/* Only an authenticated root intent permits replay with no checkout.
+ * A moved journal is itself the final claim and retains both intents. */
+static bool worker_resume_root(worker_plan *plan, const char *canonical, off_t size) {
+  worker_intent root, final;
+  if (plan->mode != 'X' || !plan->pending ||
+      !worker_read_claim(plan, size - 160 * plan->pending, &root) || root.bytes[8] != 'r' ||
+      lc_get64(root.bytes + 40) != lc_get64(root.bytes + 96) ||
+      lc_get64(root.bytes + 48) != lc_get64(root.bytes + 104) ||
+      !worker_absent(3, plan->items[0].name)) return false;
+  plan->items[0].inode = lc_get64(root.bytes + 40);
+  plan->items[0].birth = lc_get64(root.bytes + 48);
+  if (plan->pending == 2) {
+    return worker_read_claim(plan, size - 160, &final) && final.bytes[8] == 'j' &&
+      lc_get64(final.bytes + 96) == plan->items[0].inode &&
+      lc_get64(final.bytes + 104) == plan->items[0].birth &&
+      worker_finish_journal(plan, canonical, &final);
+  }
+  return !strcmp(canonical, plan->journal.name) && worker_reconcile(plan, &root) && worker_finish(plan, canonical);
+}
+
+static bool worker_partial(worker_plan *plan) {
+  const worker_item *root = plan->items;
+  if (plan->count < 2) return false;
+  int fd = openat(3, root->name, O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_EXLOCK | O_NONBLOCK);
+  if (fd < 0) return false;
+  char path[PATH_MAX];
+  int n = snprintf(path, sizeof(path), "%s/%s", plan->profile, root->name);
+  bool ok = n > 0 && (size_t)n < sizeof(path) && worker_bound(3, root, fd, true) && worker_path(fd, path);
+  const worker_item *target = root + 1;
+  if (ok && plan->mode == 'S' && worker_root(target, "worker-tmp-")) {
+    plan->index = 1;
+    ok = worker_walk(plan, 3, plan->profile, 0, true, false) && plan->index == plan->count;
+    plan->index = 1;
+    ok = ok && worker_walk(plan, 3, plan->profile, 0, true, true) && plan->index == plan->count;
+  } else if (ok && plan->mode == 'E' && plan->count == 2 && !target->directory &&
+             !strncmp(target->name, ".worker-", 8) && strlen(target->name) == 44 &&
+             strspn(target->name + 8, "0123456789abcdef-") == 36) {
+    plan->index = 1;
+    ok = worker_walk(plan, fd, path, 1, false, true);
+  } else ok = false;
+  return !close(fd) && ok && worker_current(plan);
+}
+
 static bool worker_retire(unsigned char *bytes, uint32_t length, worker_plan *plan) {
   const unsigned char *end = bytes + length;
-  unsigned char *p = bytes;
+  if (length < 2) return false;
+  plan->mode = bytes[0];
+  plan->pending = bytes[1];
+  if (plan->pending > 2) return false;
+  unsigned char *p = bytes + 2;
   struct statfs volume;
   if (fstatfs(3, &volume) || !(volume.f_flags & MNT_LOCAL) || strcmp(volume.f_fstypename, "apfs") ||
       !worker_decode(&p, end, &plan->anchor, true) || !plan->anchor.directory || plan->anchor.depth ||
@@ -183,10 +243,29 @@ static bool worker_retire(unsigned char *bytes, uint32_t length, worker_plan *pl
   plan->profile = plan->anchor.name;
   for (uint32_t i = 0; i < plan->count; ++i)
     if (!worker_decode(&p, end, &plan->items[i], false) || plan->items[i].device != plan->anchor.device) return false;
-  char journal[64];
-  if (p != end || !worker_root(plan->items, "worker-")) return false;
-  snprintf(journal, sizeof(journal), "%s.checkout-v1", plan->items[0].name);
-  if (strcmp(journal, plan->journal.name) || flock(4, LOCK_EX | LOCK_NB)) return false;
+  char canonical[64], root[14];
+  struct stat journal;
+  if (p != end || strlen(plan->journal.name) < 13 || flock(4, LOCK_EX | LOCK_NB) ||
+      !worker_current(plan) || fstat(4, &journal)) return false;
+  memcpy(root, plan->journal.name, 13);
+  root[13] = 0;
+  snprintf(canonical, sizeof(canonical), "%s.checkout-v1", root);
+  if (!plan->count) {
+    plan->items[0] = (worker_item){ .name = root, .directory = 1 };
+    return worker_root(plan->items, "worker-") && worker_resume_root(plan, canonical, journal.st_size);
+  }
+  if (!worker_root(plan->items, "worker-") || strcmp(root, plan->items[0].name) ||
+      strcmp(canonical, plan->journal.name)) return false;
+  if (plan->pending) {
+    worker_intent claim;
+    if (plan->mode != 'X' || plan->pending != 1 ||
+        !worker_read_claim(plan, journal.st_size - 160, &claim) ||
+        lc_get64(claim.bytes + 96) != plan->items[0].inode ||
+        lc_get64(claim.bytes + 104) != plan->items[0].birth ||
+        (claim.bytes[8] != 'd' && claim.bytes[8] != 'f' && claim.bytes[8] != 'r') ||
+        !worker_reconcile(plan, &claim) || !worker_clear(plan, &claim)) return false;
+  }
+  if (plan->mode != 'X') return worker_partial(plan);
   if (!worker_current(plan) || !worker_walk(plan, 3, plan->profile, 0, false, false)) return false;
   uint32_t checkout_end = plan->index;
   if (checkout_end < plan->count) {
@@ -200,16 +279,16 @@ static bool worker_retire(unsigned char *bytes, uint32_t length, worker_plan *pl
   if (!worker_walk(plan, 3, plan->profile, 0, false, true) || plan->index != checkout_end) return false;
   if (fsync(3) || !worker_absent(3, plan->items[0].name) ||
       (checkout_end < plan->count && !worker_absent(3, plan->items[checkout_end].name))) return false;
-  return worker_claim(plan, 3, plan->profile, &plan->journal, 4, true) && !fsync(3);
+  return worker_finish(plan, canonical);
 }
 
 static int run_worker_retirement(void) {
   worker_plan plan = { .owner = getppid() };
   uint32_t length;
   if (read_u32(&length) || !length || length > 48U * 1024U * 1024U ||
-      read_u32(&plan.count) || !plan.count || plan.count > 150000) return 1;
+      read_u32(&plan.count) || plan.count > 150000) return 1;
   unsigned char *bytes = malloc(length);
-  plan.items = calloc(plan.count, sizeof(worker_item));
+  plan.items = calloc(plan.count + 1, sizeof(worker_item));
   unsigned char extra;
   bool ok = bytes && plan.items && !read_exact(0, bytes, length) && read(0, &extra, 1) == 0 &&
     worker_retire(bytes, length, &plan);
