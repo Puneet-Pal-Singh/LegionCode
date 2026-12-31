@@ -15,7 +15,18 @@ export type WorkerCatalog =
   | { readonly binding: "protected"; readonly model: BYOKDiscoveredProviderModel }
   | { readonly binding: "hosted"; readonly route: WorkerRoute; readonly capabilities?: BYOKModelCapability };
 
-export function workerProviderCapabilities(parent: WorkerRoute, catalog?: WorkerCatalog) {
+export type WorkerCapabilities = Readonly<{
+  model: string;
+  providerId: string;
+  transport: WorkerRoute["providerTransport"];
+  reasoningEffort: WorkerRoute["reasoningEffort"];
+  efforts: readonly ReasoningEffort[];
+  workspace: boolean;
+}>;
+
+export type WorkerDecision<T> = T | { readonly error: string };
+
+export function workerProviderCapabilities(parent: WorkerRoute, catalog?: WorkerCatalog): WorkerDecision<WorkerCapabilities> {
   if (!catalog) return { error: "Worker provider admission is unavailable on this gateway." } as const;
   const { providerId, model, runtimeModelId, providerTransport, providerEndpoint, reasoningEffort } = parent;
   if (!model || !ModelIdSchema.safeParse(model).success || !providerId)
