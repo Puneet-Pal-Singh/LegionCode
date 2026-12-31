@@ -4,8 +4,9 @@ import { z } from "zod";
 import { preflightWorker, workerOptions, type WorkerAccess, type WorkerAdmission, type workerOffer } from "../engine/NativeWorkerPreflight.js";
 import type { WorkerRoute } from "../engine/WorkerProviderCapabilities.js";
 
+const admission = LocalSubagentAssignmentSchema.forAdmission;
 const assignment = z.object({
-  name: z.string().trim().min(1).max(48).regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]*$/u),
+  name: z.string().trim().min(1).max(48).regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]*$/u).pipe(admission.shape.title),
   task: z.string().max(2_048).trim().min(1),
   evidence: z.string().max(8_192).trim().min(1),
 }).strict();
@@ -76,7 +77,7 @@ function providerFields(offer: Offer) {
 }
 
 export function workspaceParameters(offer: Offer, local: boolean, nested: boolean) {
-  const fields = LocalSubagentAssignmentSchema.shape;
+  const fields = admission.shape;
   const roles = offer.edits ? fields.role : fields.role.exclude(["worker"]);
   return z.object({
     ...(local ? { title: fields.title, task: fields.task }
@@ -119,7 +120,7 @@ function distinct(values: string[]) {
 }
 
 export function validLocalAssignments(inputs: readonly unknown[]) {
-  const batch = z.array(LocalSubagentAssignmentSchema).min(1).max(MAX_DIRECT_WORKERS).safeParse(inputs);
+  const batch = z.array(admission).min(1).max(MAX_DIRECT_WORKERS).safeParse(inputs);
   return batch.success && distinct(batch.data.map(t => t.title)) && distinct(batch.data.map(t => t.task));
 }
 
