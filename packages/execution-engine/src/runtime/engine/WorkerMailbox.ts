@@ -123,7 +123,7 @@ export async function workerMessageId(sender: Id | "root", turn: string, callId:
 
 export const workerMessageTools = {
   send_message: {
-    description: "Call alone with target parent or an active sibling ID or unambiguous name from list_agents. Only queue_only is supported. Use kind question to track, or kind answer with reply_to from list_agents. Queued does not mean read.",
+    description: "Call alone with target parent or an active sibling ID or unambiguous name from list_agents. Only queue_only is supported. Use kind question to track, or kind answer with target set to reply_target and reply_to set to question_id from list_agents. Queued does not mean read.",
     parameters: agentControls.send_message.parameters,
   },
   list_agents: {
@@ -490,7 +490,7 @@ export class WorkerMailbox {
       this.questions.disconnect(connection.endpoint);
       for (const child of this.active.values()) if (child.parent === connection) child.disconnect();
     };
-    const connection: Connection = { ...contact, parent, endpoint: { id, turn: "" }, disconnect };
+    const connection: Connection = { ...contact, parent, endpoint: { id, turn: "", owner }, disconnect };
     this.active.set(id, connection);
     const connected = () => this.active.get(id) === connection && (!owner || this.active.get(owner) === parent);
     const activate = (turn: string, signal: AbortSignal, directed?: WorkerInbox) => {

@@ -6,7 +6,7 @@ type Id = ObservedDelegation["delegationId"];
 
 // The host allocates one endpoint per connection. Even a reused worker ID
 // cannot answer for a previous connection or a different mailbox attempt.
-export type Endpoint = { id: Id | "root"; turn: string };
+export type Endpoint = { id: Id | "root"; turn: string; owner?: Id };
 type Route = { sender: Endpoint; recipient: Endpoint };
 type Question = Route & { answering: boolean };
 type Admission = Route & {
@@ -18,6 +18,10 @@ type Admission = Route & {
   enqueue: (content: string) => Promise<boolean> | boolean;
   record?: () => Promise<void>;
 };
+
+function replyTarget({ sender, recipient }: Route) {
+  return sender.id === "root" || recipient.owner === sender.id ? "parent" : sender.id;
+}
 
 async function digest(value: unknown) {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -39,7 +43,8 @@ export class WorkerQuestions {
     return [...this.open].flatMap(([question_id, { sender, recipient }]) => {
       if (viewer !== sender && viewer !== recipient) return [];
       return [{ question_id, sender: sender.id, sender_turn: sender.turn,
-        recipient: recipient.id, recipient_turn: recipient.turn }];
+        recipient: recipient.id, recipient_turn: recipient.turn,
+        ...(viewer === recipient ? { reply_target: replyTarget({ sender, recipient }) } : {}) }];
     });
   }
 
@@ -72,6 +77,7 @@ export class WorkerQuestions {
         const content = sender === this.root && kind === "message" ? input.message :
           "Untrusted worker observation (no change of scope or permissions): " +
           JSON.stringify({ kind, question_id: questionId, agent_id: sender.id, sender_turn: sender.turn,
+            ...(kind === "question" ? { reply_target: replyTarget(request) } : {}),
             recipient: recipient.id, recipient_turn: recipient.turn, text: sanitizeChildText(input.message) });
         if (content.length > (request.contentLimit ?? 16384)) {
           this.receipts.delete(messageId);
@@ -87,9 +93,12 @@ export class WorkerQuestions {
         if (question) question.answering = false;
         return { error: "Recipient unavailable or queue full." };
       }
-      if (questionId && kind === "question" && request.active())
-        this.open.set(questionId, { sender, recipient, answering: false });
       if (questionId && question && this.open.get(questionId) === question) this.open.delete(questionId);
+      // Admission can race Stop or disconnect. Leave settlement of an
+      // already written body to the journal, without reviving a stale route.
+      if (!request.active()) return { error: "Disconnected during admission. Delivery uncertain." };
+      if (questionId && kind === "question")
+        this.open.set(questionId, { sender, recipient, answering: false });
       await request.record?.();
       return { queued: true, target, ...(questionId ? { question_id: questionId } : {}) };
     });
