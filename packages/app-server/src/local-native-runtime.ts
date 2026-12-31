@@ -265,6 +265,8 @@ export function createLocalNativeRuntime(
         : folder ? "Local workers require an authorized repository workspace."
         : !subagents || (configuration.mode !== subagents.mode && !subagents.build)
           ? "This runtime cannot supervise local workers in the selected mode."
+        : !("workerCheckout" in binding) || !binding.workerCheckout || !binding.observeNativeExecution
+          ? "This workspace cannot provide a private local worker checkout."
         : modelSnapshot.capabilities?.supportsTools === false ? "The selected model does not support tools."
         : !supportsProtectedChildResults(modelSnapshot)
           ? "Local workers require guarded OpenAI Responses result delivery, unavailable on the selected provider route."

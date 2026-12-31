@@ -1,3 +1,4 @@
+import { isPrivateWorkerHistory } from "./WorkerHistory.js";
 import { preflightWorker, type WorkerAdmission, type WorkerOptions } from "./NativeWorkerPreflight.js";
 import { workerRouteMatches } from "./WorkerProviderCapabilities.js";
 import { canDrainOnProviderLoss } from "./NativeProviderRequestRecovery.js";
@@ -94,7 +95,7 @@ export function estimateAgentBatch(
   let completionTokens = parent.maxOutputTokens;
   for (const task of tasks) {
     const child = childRequest(task, parent.maxOutputTokens);
-    if (task.context === "history" && workerAdmission?.shareParentHistory && workerAdmission.workerHistory)
+    if (task.context === "history" && workerAdmission?.shareParentHistory && isPrivateWorkerHistory(workerAdmission.workerHistory))
       child.messages.unshift({ role: "user", content: workerAdmission.workerHistory });
     const input = estimateInputUsage(estimateRequest({
       providerId: parent.providerId, model: parent.model,

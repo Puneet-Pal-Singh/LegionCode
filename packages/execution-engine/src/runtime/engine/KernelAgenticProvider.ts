@@ -1,5 +1,6 @@
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
+import { workerProviderCapabilities, workerRouteMatches } from "./WorkerProviderCapabilities.js";
 import { workerAdmissionFor, workerOffer, type WorkerAccess } from "./NativeWorkerPreflight.js";
 import { describeWorkerOffer, nestedCoordination } from "./AgenticLoopSystemPrompt.js";
 import { NestedWorkspaceScheduler } from "./HostedNestedWorker.js";
@@ -1054,6 +1055,7 @@ export class KernelAgenticProvider implements ProviderPort {
           runtimeModelId: this.options.input.runtimeModelId,
           providerTransport: this.options.input.providerTransport,
           providerEndpoint: this.options.input.providerEndpoint,
+          ...(channel ? { reasoningEffort: this.modelRoute().reasoningEffort } : {}),
           temperature: 0,
           signal: input.signal,
         });
@@ -1080,16 +1082,8 @@ export class KernelAgenticProvider implements ProviderPort {
             (channel?.contact && offered?.send_message ? workerMessageGuidance : "") +
             (workers?.running ? nestedCoordination : ""),
           tools: Object.keys(tools).length ? tools : undefined,
-          model: this.options.input.modelId,
-          providerId: this.options.input.providerId,
-          runtimeModelId: this.options.input.runtimeModelId,
-          providerTransport: this.options.input.providerTransport,
-          providerEndpoint: this.options.input.providerEndpoint,
+          ...this.modelRoute(),
           temperature: 0.2,
-          requestReasoningSummary: this.outputBudget.requestReasoningSummary,
-          reasoningEffort: parseReasoningEffort(
-            this.options.input.metadata?.reasoningEffort,
-          ),
           signal: input.signal,
         });
         finishReason = response.finishReason;
@@ -1627,9 +1621,16 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       try {
         const budget = this.options.childChannel?.budget;
-        if (budget) return await budget.generate(attempt, bounded => context.phase === "synthesis"
-          ? generateNativeProviderFinalRecovery(this.options.llmGateway, bounded)
-          : this.options.llmGateway.generateText(bounded), false, async response => {
+        if (budget) return await budget.generate(attempt, async bounded => {
+          const route = this.modelRoute();
+          const admission = workerAdmissionFor(this.options.llmGateway, true);
+          const selection = workerProviderCapabilities(route, admission?.catalog);
+          if (!admission || "error" in selection || !workerRouteMatches(route, bounded))
+            throw new RuntimeKernelError("tool_policy_denied", "Worker request differs from its admitted provider binding.");
+          return context.phase === "synthesis"
+            ? generateNativeProviderFinalRecovery(this.options.llmGateway, bounded)
+            : this.options.llmGateway.generateText(bounded);
+        }, false, async response => {
             await input.onIntermediateUsage?.(this.recordUsage(input, response.usage));
           });
         return await (context.phase === "synthesis"
