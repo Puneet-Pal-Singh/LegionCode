@@ -1,4 +1,3 @@
-import { transitionWorkerDelivery } from "@repo/event-store";
 import {
   DelegationIdSchema, MAX_DIRECT_WORKERS, ObservedDelegationSchema,
   WorkerBudgetBalanceSchema, type WorkerBudgetBalance,
@@ -9,6 +8,7 @@ import type { SqlClient, SqlRow } from "../sql.js";
 import type { NativeProviderBindingScope } from "../turn-admissions/native-provider-binding.js";
 import { claimedBalance, completedBalance, openingBalance, resumableBalance } from "./HostedWorkerQuota.js";
 import { lockCanonicalLifecycleTurn } from "./PostgresLifecycleEventStore.js";
+import { history, pendingCheckpoint } from "./HostedWorkerCheckpoint.js";
 
 // Inventory can include legacy generations with no recoverable lifetime
 // ledger. This display-only tombstone is never written back or restorable.
@@ -16,18 +16,22 @@ const unavailableBalance = () => WorkerBudgetBalanceSchema.parse({
   steps: 0, tools: 0, output_tokens: 0, delegations: 0, depth: 0, fanout: 0,
   followups: 0, lifetimeGeneration: 1, admitted: { workspace: 0, evidence: 0 },
 });
-const history = z.array(z.object({
-  role: z.enum(["user", "assistant"]), content: z.string().min(1).max(65536),
-}).strict()).max(64);
 const idleEntry = z.object({
   id: z.string().regex(/^toolcall_[a-f0-9]{64}$/u),
   kind: z.enum(["message", "question"]),
   message: z.string().trim().min(1).max(2048),
 }).strict();
-const idleQueue = z.array(idleEntry).max(4).refine(
-  entries => new Set(entries.map(entry => entry.id)).size === entries.length,
-  "Duplicate worker inbox identity",
-);
+function uniqueIds(entries: readonly { id: string }[]) {
+  return new Set(entries.map(entry => entry.id)).size === entries.length;
+}
+const idleQueue = z.array(idleEntry).max(4).refine(uniqueIds, "Duplicate worker inbox identity");
+const protectedEntry = idleEntry.extend({
+  sender: z.object({
+    turnId: z.string().min(1), attemptId: z.string().min(1),
+    claimId: z.string().min(1), authority: z.string().min(1),
+  }).strict(),
+});
+const protectedQueue = z.array(protectedEntry).max(4).refine(uniqueIds, "Duplicate worker inbox identity");
 const generation = z.number().int().min(1).max(32);
 
 export type HostedWorkerOwner = NativeProviderBindingScope & { claimId: string; authority: string };
@@ -73,6 +77,18 @@ export class PostgresHostedWorkers {
     });
   }
 
+  // The partial unique index reserves open names even for hidden handles.
+  // Release only this authority's settled, superseded checkpoints.
+  private async retireSuperseded(tx: SqlClient, scope: string[]) {
+    await tx.query(`UPDATE hosted_workers SET state='non_resumable', checkpoint='[]', idle_messages='[]'
+      WHERE ${authorized} AND state IN ('ready','checkout_required') AND ${settledOwner} AND ${superseded}`, scope.slice(0, 5));
+  }
+
+  private protect(entry: z.infer<typeof idleEntry>) {
+    const { turnId, runAttemptId, claimId, authority } = this.owner;
+    return protectedEntry.parse({ ...entry, sender: { turnId, attemptId: runAttemptId, claimId, authority } });
+  }
+
   private async retireSpent(tx: SqlClient, scope: string[]) {
     // Check the authorized open set before pagination and capacity decisions.
     // Never infer a fresh grant from legacy four-field JSON or cast raw JSON in SQL.
@@ -90,16 +106,17 @@ export class PostgresHostedWorkers {
 
   list() {
     return this.run(async (tx, scope) => {
+      await this.retireSuperseded(tx, scope);
       await this.retireSpent(tx, scope);
-      const { rows } = await tx.query(`SELECT worker_id, identity_json, generation, remaining, state, idle_messages
+      const { rows } = await tx.query(`SELECT worker_id, identity_json, generation, remaining, state, ${eligibleIdle} AS idle_messages
         FROM hosted_workers WHERE ${authorized} AND state IN ('ready','non_resumable','stopped')
-          AND attempt_id<>$6 AND ${settled}
-        ORDER BY (state='ready') DESC, updated_at DESC, worker_id LIMIT $7`, [...scope.slice(0, 5), this.owner.runAttemptId, MAX_DIRECT_WORKERS]);
+          AND attempt_id<>$7 AND ${settled}
+        ORDER BY (state='ready') DESC, updated_at DESC, worker_id LIMIT $9`, [...scope, MAX_DIRECT_WORKERS]);
       return rows.map(row => {
         const saved = header(row);
         const snapshot = row.state === "ready" && resumableBalance(row.remaining, saved.generation);
         if (snapshot) return { ...saved, resumable: true, remaining: snapshot,
-          idle: idleQueue.parse(row.idle_messages).map(({ id, kind }) => ({ id, kind })) };
+          idle: protectedQueue.parse(row.idle_messages).map(({ id, kind }) => ({ id, kind })) };
         const balance = WorkerBudgetBalanceSchema.safeParse(row.remaining);
         return { ...saved, resumable: false, idle: [], balanceUnavailable: !balance.success,
           remaining: balance.success ? balance.data : unavailableBalance() };
@@ -118,6 +135,7 @@ export class PostgresHostedWorkers {
     const direct = ObservedDelegationSchema.parse({ delegationId, providerChildId, title, reportedModel,
       reportedAgentRole, reportedAgentNickname: title, provider: "native", status: "working" });
     return this.run(async (tx, scope) => {
+      await this.retireSuperseded(tx, scope);
       await this.retireSpent(tx, scope);
       const { rows } = await tx.query(`SELECT 1 FROM hosted_workers WHERE session_id=$1
         AND (attempt_id=$2 OR state='running' OR (state IN ('ready','checkout_required') AND authority=$3))
@@ -135,15 +153,16 @@ export class PostgresHostedWorkers {
   }
 
   queue(id: string, current: number, value: z.infer<typeof idleEntry>) {
-    const entry = idleEntry.parse(value);
+    const entry = this.protect(idleEntry.parse(value));
     return this.run(async (tx, scope) => {
       const params = [...scope, DelegationIdSchema.parse(id), generation.parse(current)];
       const { rows } = await tx.query(lockCheckpoint, params);
       const row = rows[0];
       if (!row || !resumableBalance(row.remaining, current)) return "offline" as const;
-      const entries = idleQueue.parse(row.idle_messages);
+      const entries = protectedQueue.parse(row.idle_messages);
       const prior = entries.find(item => item.id === entry.id);
-      if (prior) return prior.kind === entry.kind && prior.message === entry.message
+      if (prior) return prior.sender.turnId === entry.sender.turnId && prior.sender.attemptId === entry.sender.attemptId &&
+        prior.sender.claimId === entry.sender.claimId && prior.kind === entry.kind && prior.message === entry.message
         ? "queued" as const : "conflict" as const;
       if (entries.length === 4) return "full" as const;
       const result = await tx.query(`UPDATE hosted_workers SET idle_messages=$11::jsonb
@@ -164,16 +183,17 @@ export class PostgresHostedWorkers {
       if (!checkpoint) return;
       const remaining = resumableBalance(checkpoint.remaining, previous);
       if (!remaining) return;
+      const entries = protectedQueue.parse(checkpoint.idle_messages);
       if (wake) {
-        const entries = idleQueue.parse(checkpoint.idle_messages);
         if (entries.some(entry => entry.id === wake.id)) return "conflict" as const;
         if (entries.length >= 4) return "full" as const;
+        entries.push(this.protect(wake));
       }
       const { rows } = await tx.query(`UPDATE hosted_workers SET turn_id=$6, attempt_id=$7, claim_id=$8,
-        generation=generation+1, state='running', idle_messages=idle_messages || $11::jsonb, updated_at=now()
+        generation=generation+1, state='running', idle_messages=$11::jsonb, updated_at=now()
         WHERE ${eligible}
         RETURNING worker_id, identity_json, generation, checkpoint, idle_messages`,
-        [...params, JSON.stringify(wake ? [wake] : [])]);
+        [...params, JSON.stringify(entries)]);
       const row = rows[0];
       if (!row) return;
       const saved = header(row);
@@ -182,7 +202,8 @@ export class PostgresHostedWorkers {
           saved.generation !== previous + 1) throw new Error("Invalid worker checkpoint");
       // The running generation owns the entire batch, including its wake.
       // A lost claim receipt must never make the predecessor resumable.
-      return { ...saved, remaining, messages, idle: idleQueue.parse(row.idle_messages) };
+      const idle = protectedQueue.parse(row.idle_messages).map(({ id, kind, message }) => ({ id, kind, message }));
+      return { ...saved, remaining, messages, idle };
     });
   }
 
@@ -196,7 +217,8 @@ export class PostgresHostedWorkers {
       // A lost clear receipt is retryable only against that same journal.
       const result = await tx.query(`UPDATE hosted_workers SET idle_messages='[]'
         WHERE ${authorized} AND ${leased} AND worker_id=$9 AND generation=$10 AND state='running'
-          AND (idle_messages=$11::jsonb OR idle_messages='[]'::jsonb)
+          AND (idle_messages='[]'::jsonb OR (SELECT jsonb_agg(mail.entry - 'sender' ORDER BY mail.ordinality)
+            FROM jsonb_array_elements(idle_messages) WITH ORDINALITY AS mail(entry, ordinality))=$11::jsonb)
           AND (SELECT jsonb_agg(inbox.entry->>'messageId' ORDER BY inbox.ordinality)
             FROM private_worker_deliveries d
             CROSS JOIN LATERAL jsonb_array_elements(d.entries) WITH ORDINALITY AS inbox(entry, ordinality)
@@ -224,29 +246,27 @@ export class PostgresHostedWorkers {
     });
   }
 
-  finish(id: string, current: number, remaining: WorkerBudgetBalance, assignment: string, writable: boolean) {
+  prepareReport(id: string, current: number, remaining: WorkerBudgetBalance, assignment: string, writable: boolean) {
     return this.run(async (tx, scope) => {
+      const params = [...scope, DelegationIdSchema.parse(id), generation.parse(current)];
       const before = await this.lockClaim(tx, scope, id, current);
       const after = completedBalance(before, current, remaining);
-      const { rows } = await tx.query(`SELECT entries FROM private_worker_deliveries
-        WHERE turn_id=$1 AND run_attempt_id=$2`, [this.owner.turnId, this.owner.runAttemptId]);
-      const report = transitionWorkerDelivery(rows[0]?.entries ?? [], null).entries.find(e =>
-        e.workerId === id && e.childTurnId === id + "_" + current && e.kind === "result" && e.messageId === "final");
-      // A completed observation proves the work finished, not that its report
-      // is durable. Never construct a reply from in-memory provider output.
       const available = resumableBalance(after, current);
-      const pair = report && available && history.parse([
-        { role: "user", content: assignment }, { role: "assistant", content: report.content },
-      ]);
-      const result = await tx.query(`UPDATE hosted_workers SET state=$11,
-        checkpoint=CASE WHEN $12::jsonb IS NULL THEN '[]'::jsonb ELSE checkpoint || $12::jsonb END,
-        remaining=$13::jsonb, updated_at=now() WHERE ${authorized} AND ${leased}
-        AND worker_id=$9 AND generation=$10 AND state='running' AND idle_messages='[]'::jsonb`, [...scope, id, current,
-        !pair ? "non_resumable" : writable ? "checkout_required" : "ready",
-        pair ? JSON.stringify(pair) : null, JSON.stringify(after)]);
-      if (!result.rowCount) throw new Error("Hosted worker completion fenced");
-      // Report delivery remains independent of future execution capacity.
-      return Boolean(report);
+      const pending = pendingCheckpoint.parse({ assignment, remaining: after,
+        state: !available ? "non_resumable" : writable ? "checkout_required" : "ready" });
+      const result = await tx.query(`UPDATE hosted_workers SET checkpoint=checkpoint || $11::jsonb
+        WHERE ${authorized} AND ${leased} AND worker_id=$9 AND generation=$10 AND state='running'
+          AND idle_messages='[]'::jsonb AND jsonb_array_length(checkpoint)=2*(generation-1)`,
+        [...params, JSON.stringify([pending])]);
+      if (result.rowCount !== 1) throw new Error("Hosted worker report preparation fenced");
+    });
+  }
+
+  confirmReport(id: string, current: number) {
+    return this.run(async (tx, scope) => {
+      const result = await tx.query(`SELECT 1 FROM hosted_workers WHERE ${authorized} AND ${leased}
+        AND worker_id=$9 AND generation=$10 AND state IN ('ready','checkout_required')`, [...scope, id, current]);
+      return result.rowCount === 1;
     });
   }
 
@@ -266,12 +286,61 @@ export class PostgresHostedWorkers {
 const authorized = "session_id=$1 AND user_id=$2 AND workspace_id=$3 AND thread_id=$4 AND authority=$5";
 const leased = "turn_id=$6 AND attempt_id=$7 AND claim_id=$8";
 
-const settled = `EXISTS (SELECT 1 FROM canonical_turn_admissions prior
+const settledOwner = `EXISTS (SELECT 1 FROM canonical_turn_admissions prior
   WHERE prior.turn_id=hosted_workers.turn_id AND prior.run_attempt_id=hosted_workers.attempt_id
     AND prior.execution_claim_id=hosted_workers.claim_id AND prior.session_id=hosted_workers.session_id
     AND prior.thread_id=hosted_workers.thread_id AND prior.workspace_id=hosted_workers.workspace_id
-    AND prior.execution_state='settled')`;
+    AND prior.admission_state='admitted' AND prior.execution_state='settled')`;
+
+// Match transcript projection across the entire continuation chain. Include
+// admitted revisions even before the replacement prompt has been projected.
+// UNION deduplicates visits in both directions, including malformed cycles.
+const supersededFor = (turn: "hosted_workers.turn_id" | "sender.turn_id") => `EXISTS (
+  WITH RECURSIVE revisions(turn_id) AS (
+    SELECT revision_of_turn_id FROM canonical_turn_admissions
+      WHERE session_id=$1 AND admission_state='admitted' AND revision_of_turn_id IS NOT NULL
+    UNION
+    SELECT content_json #>> '{metadata,canonicalIdentity,revisionOfTurnId}' FROM message_parts
+      WHERE session_id=$1 AND content_json #>> '{metadata,canonicalIdentity,revisionOfTurnId}' IS NOT NULL
+  ), hidden(turn_id) AS (
+    SELECT turn_id FROM revisions
+    UNION
+    SELECT CASE WHEN a.turn_id=h.turn_id THEN a.continuation_of_turn_id ELSE a.turn_id END
+    FROM hidden h JOIN canonical_turn_admissions a
+      ON a.session_id=$1 AND a.admission_state='admitted' AND a.continuation_of_turn_id IS NOT NULL
+      AND (a.turn_id=h.turn_id OR a.continuation_of_turn_id=h.turn_id)
+  )
+  SELECT 1 FROM hidden WHERE hidden.turn_id=${turn}
+)`;
+
+const superseded = supersededFor("hosted_workers.turn_id");
+const settled = `(${settledOwner} AND NOT ${superseded})`;
+
+// A worker's lease identifies the recipient, never the author of idle mail.
+// Filter before counting slots or exposing headers, and again under the claim
+// lock. Only the current claim may use mail before a successful terminal.
+// A failed parent's worker results survive without extending steering authority.
+const eligibleIdle = `COALESCE((
+  SELECT jsonb_agg(mail.entry ORDER BY mail.ordinality)
+  FROM jsonb_array_elements(hosted_workers.idle_messages) WITH ORDINALITY AS mail(entry, ordinality)
+  JOIN canonical_turn_admissions sender ON sender.turn_id=mail.entry->'sender'->>'turnId'
+    AND sender.run_attempt_id=mail.entry->'sender'->>'attemptId'
+    AND sender.execution_claim_id=mail.entry->'sender'->>'claimId'
+  JOIN runs source ON source.id=sender.run_id AND source.session_id=sender.session_id
+    AND source.user_id::text=$2 AND (source.workspace_id IS NULL OR source.workspace_id::text=$3)
+  WHERE sender.session_id=$1 AND sender.workspace_id=$3 AND sender.thread_id=$4
+    AND mail.entry->'sender'->>'authority'=$5 AND sender.admission_state='admitted'
+    AND NOT ${supersededFor("sender.turn_id")}
+    AND ((sender.turn_id=$6 AND sender.run_attempt_id=$7 AND sender.execution_claim_id=$8
+          AND sender.execution_state='running')
+      OR (sender.execution_state='settled' AND EXISTS (
+        SELECT 1 FROM canonical_lifecycle_events e WHERE e.turn_id=sender.turn_id
+          AND e.event_type IN ('turn.completed','turn.failed','turn.interrupted')
+        HAVING count(*)=1 AND bool_and(e.thread_id=sender.thread_id
+          AND e.run_attempt_id=sender.run_attempt_id AND e.event_type='turn.completed')
+      )))
+), '[]'::jsonb)`;
 
 const eligible = `${authorized} AND worker_id=$9 AND generation=$10
   AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))`;
-const lockCheckpoint = `SELECT remaining, idle_messages FROM hosted_workers WHERE ${eligible} FOR UPDATE`;
+const lockCheckpoint = `SELECT remaining, ${eligibleIdle} AS idle_messages FROM hosted_workers WHERE ${eligible} FOR UPDATE`;
