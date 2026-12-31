@@ -18,6 +18,7 @@ import {
   type RunAttemptId,
   type ThreadId,
   type ToolCallId,
+  type ToolCallItemContent,
   type TurnId,
   type WorkspaceId,
   type ToolCallBatchId,
@@ -850,6 +851,33 @@ export class RuntimeLifecycleCoordinator {
       turnStarted: events[1] as LifecycleEvent,
       runAttemptStarted: events[2] as LifecycleEvent,
     };
+  }
+
+  // A durable marker proves ordering only. Local policy must additionally
+  // claim the exact live call once. Replay never reconstructs this authority.
+  private static readonly privateCalls = new WeakMap<ToolCallItemContent, {
+    owner: RuntimeLifecycleCoordinator;
+    itemId: ItemId;
+    checkout: ObservedDelegation["delegationId"];
+  }>();
+
+  async startPrivateToolCall(itemId: ItemId, call: ToolCallItemContent,
+    checkout: ObservedDelegation["delegationId"], childTurnId: string) {
+    Object.freeze(call.input);
+    Object.freeze(call);
+    await this.startToolCall(itemId, call.toolCallId, call.toolName, { checkout: "private", delegationId: checkout, childTurnId });
+    RuntimeLifecycleCoordinator.privateCalls.set(call, { owner: this, itemId, checkout });
+    return () => RuntimeLifecycleCoordinator.privateCalls.delete(call);
+  }
+
+  static claimPrivateToolCall(call: ToolCallItemContent, checkout: ObservedDelegation["delegationId"],
+    itemId: ItemId, turnId: TurnId, attempt: RunAttemptId) {
+    const binding = this.privateCalls.get(call);
+    if (!binding || binding.checkout !== checkout || binding.itemId !== itemId) return false;
+    const { owner } = binding;
+    return owner.options.turnId === turnId && owner.options.runAttemptId === attempt &&
+      !owner.isTerminalDecided && owner.toolCallStatuses[call.toolCallId] === "active" &&
+      this.privateCalls.delete(call);
   }
 
   async startToolCall(

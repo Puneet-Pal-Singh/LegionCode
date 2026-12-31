@@ -41,6 +41,7 @@ const READ_ONLY_RUN_MODES = new Set<RunMode>(["ask", "review", "plan"]);
 export interface PermissionPolicyResolver {
   /** A live permission change starts a fresh, turn-local grant scope. */
   revision?(): number;
+  workerPermissions?: ToolAuthorizationPort["workerPermissions"];
   resolve(permissionProfileId: PermissionProfileId): Promise<PermissionPolicy>;
 }
 
@@ -66,6 +67,12 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     private readonly availableToolIds: ReadonlySet<string> = new Set(),
     private readonly supervisingRunId?: AuthorizationInput["run"]["id"],
   ) {}
+
+  workerPermissions() {
+    const current = this.policies.workerPermissions?.();
+    return current && !current.invalidated.aborted && current.revision === this.policies.revision?.()
+      ? current : undefined;
+  }
 
   async authorize(
     input: Parameters<ToolAuthorizationPort["authorize"]>[0],

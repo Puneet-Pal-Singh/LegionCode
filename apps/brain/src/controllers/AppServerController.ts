@@ -276,7 +276,7 @@ export const AppServerController = {
     return json(env, request, result.statusCode, result.payload, {
       ...result.headers,
       ...submissionAck,
-      ...(parsed.success && parsed.data.method === "turn/workerReplies" ? { "Cache-Control": "private, no-store" } : {}),
+      ...(parsed.success && (parsed.data.method === "turn/workerReplies" || parsed.data.method === "turn/workerApproval") ? { "Cache-Control": "private, no-store" } : {}),
     });
   },
 };
@@ -300,7 +300,7 @@ function turnAuthFailureDetails(method: string, statusCode: number) {
       retryable: statusCode >= 500 || statusCode === 408 || statusCode === 429,
     };
   }
-  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/workerReplies" || method === "turn/approval" || method === "turn/userInput" || method === "turn/interruptSubagent" ||
+  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/workerReplies" || method === "turn/workerApproval" || method === "turn/approval" || method === "turn/userInput" || method === "turn/interruptSubagent" ||
       method === "turn/messageSubagent" || method === "turn/permissions" || method === "turn/compact" || method === "turn/interrupt") {
     return {
       statusCode,

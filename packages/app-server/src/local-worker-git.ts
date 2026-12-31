@@ -1,8 +1,10 @@
+import { WorkerActionRefused } from "./local-worker-refusal.js";
+import { WorkerShellCommandSchema } from "@repo/platform-protocol";
 import type { GitCommandExecutionResult, GitCommandExecutor } from "@repo/git-service/executor";
 import { provisionGitProject } from "@repo/git-service/project-provision";
 
 type RunGit = (args: readonly string[]) => Promise<GitCommandExecutionResult>;
-const denied = () => new Error("Unsupported private worker command");
+const denied = () => new WorkerActionRefused("policy_denied");
 
 export async function initializeWorkerGit(root: string, template: string, paths: readonly string[], run: RunGit) {
   const executor: GitCommandExecutor = {
@@ -42,14 +44,22 @@ const options = new Map([
 // with that capability or forward arbitrary Git flags, revisions or pathspecs.
 type WorkerRequest = { kind: "git"; args: readonly string[] } | { kind: "bash"; command: string };
 
+export const privateWorkerCommands = Object.freeze({
+  git: Object.freeze([...options.keys(), "add", "stage", "commit"]),
+  shell: "sandboxed-bash",
+  network: false,
+  history: "private-baseline-and-worker-commits",
+} as const);
+
 export function parseWorkerCommand(command: string, files: ReadonlySet<string>): WorkerRequest {
-  if (typeof command !== "string" || !command.trim() || Buffer.byteLength(command) > 4096 ||
+  if (!WorkerShellCommandSchema.safeParse({ command }).success ||
       command.includes("\0") || Buffer.from(command).toString() !== command) throw denied();
   const text = command.trim();
   if (!/^git(?:\s|$)/u.test(text)) return { kind: "bash", command };
   const tokens = text.match(/"[^"]*"|'[^']*'|[^\s'"]+/gu);
   if (!tokens || tokens.join(" ") !== text || /[\r\n]/u.test(text)) throw denied();
-  const [, verb, ...values] = tokens.map(word => /^['"]/u.test(word) ? word.slice(1, -1) : word);
+  const words = tokens.map(word => /^['"]/u.test(word) ? word.slice(1, -1) : word);
+  const [, verb, ...values] = words;
   if (!verb) throw denied();
   if (verb === "commit") {
     if (values.length !== 2 || values[0] !== "-m" || !values[1]?.trim()) throw denied();

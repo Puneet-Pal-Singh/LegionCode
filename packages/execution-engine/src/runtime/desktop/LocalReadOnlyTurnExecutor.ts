@@ -21,6 +21,7 @@ import {
 import {
   RuntimeKernel,
   RuntimeKernelError,
+  WorkerAuthorityLost,
   RuntimeLifecycleCoordinator,
   RuntimeLifecycleSettlementError,
   toProtocolError,
@@ -157,6 +158,17 @@ export class LocalTurnExecutor<
       runAttemptId: admission.runAttemptId,
     };
     const controller = new AbortController();
+    // Stop and revocation race on one controller. Its first reason survives
+    // provider cancellation wrappers, quiescence and later Stop requests.
+    const listeners = new AbortController();
+    const watched = new Set<AbortSignal>();
+    const watchAuthority = (source: AbortSignal) => {
+      if (watched.has(source)) return;
+      watched.add(source);
+      const revoke = () => controller.abort(new WorkerAuthorityLost());
+      if (source.aborted) revoke();
+      else source.addEventListener("abort", revoke, { once: true, signal: listeners.signal });
+    };
     let capturedConstructionInvoked = false;
     let workspaceBinding: TBinding | undefined;
     let workerOwner: WorkerProtocolPort | undefined;
@@ -172,6 +184,7 @@ export class LocalTurnExecutor<
           controller.signal,
         );
         workspaceBinding = binding;
+        watchAuthority(binding.signal);
         await binding.assertCurrent();
         if (binding.workspace.workspaceId !== admission.run.workspaceId) {
           throw new RuntimeKernelError(
@@ -179,9 +192,8 @@ export class LocalTurnExecutor<
             "Grant does not match the admitted workspace",
           );
         }
-        const signal = AbortSignal.any([controller.signal, binding.signal]);
-        preflightSignal = signal;
-        signal.throwIfAborted();
+        const executionSignal = controller.signal;
+        executionSignal.throwIfAborted();
         const capability = this.capability;
         let capturedPorts: LocalCapturedExecutionPorts | undefined;
         if (capability.artifactCapture === "required") {
@@ -194,8 +206,10 @@ export class LocalTurnExecutor<
             capturedPorts = await capability.createExecutionPorts(
               admission,
               binding,
-              signal,
+              executionSignal,
               toolAuthorization,
+              undefined,
+              watchAuthority,
             );
           } catch (error) {
             if (
@@ -207,6 +221,7 @@ export class LocalTurnExecutor<
             throw error;
           }
         }
+        if (capturedPorts?.mutationLease?.signal) watchAuthority(capturedPorts.mutationLease.signal);
         const captured =
           capability.artifactCapture === "required"
             ? await prepareLocalCapturedExecution(
@@ -216,10 +231,6 @@ export class LocalTurnExecutor<
               )
             : undefined;
         if (captured) workerOwner = captured.worker;
-        const executionSignal = captured
-          ? AbortSignal.any([signal, captured.signal])
-          : signal;
-        preflightSignal = executionSignal;
         const executionService = captured
           ? undefined
           : this.options.createReadExecutionService
@@ -296,12 +307,10 @@ export class LocalTurnExecutor<
           executionCapability: admission.run.executionCapability,
         });
         await lifecycle.start();
-        const stopped = preflightSignal.aborted
-          ? preflightSignal
-          : controller.signal.aborted
-          ? controller.signal
-          : workspaceBinding?.signal;
-        if (stopped?.aborted) {
+        const stopped = preflightSignal;
+        if (stopped.reason instanceof WorkerAuthorityLost) {
+          await lifecycle.fail(toProtocolError(stopped.reason));
+        } else if (stopped.aborted) {
           const reason =
             stopped.reason instanceof Error
               ? stopped.reason.message
@@ -320,11 +329,13 @@ export class LocalTurnExecutor<
             // A failed attestation leaves resource ownership with this attempt.
           }
         }
+        if (stopped.reason instanceof WorkerAuthorityLost) throw stopped.reason;
         throw error;
       });
     const result = kernel
       .then((owner) => owner.startTurn(admission))
       .finally(() => {
+        listeners.abort();
         const owned = this.turns.get(admission.turn.id);
         if (owned) owned.finished = true;
       });
@@ -332,7 +343,7 @@ export class LocalTurnExecutor<
       kernel,
       result,
       finished: false,
-      isStopped: () => controller.signal.aborted || preflightSignal.aborted || workspaceBinding?.signal.aborted === true,
+      isStopped: () => preflightSignal.aborted,
       controller,
       hasPreparationResourceProof: () => preparationFailure !== undefined,
       awaitQuiescence: (timeoutMs) =>
@@ -526,6 +537,9 @@ export class LocalTurnExecutor<
     }
   }
 
+  readonly readWorkerApproval = async (scope: import("@repo/platform-protocol").WorkerApprovalScope) =>
+    (await this.requireKernel(scope.turnId)).readWorkerApproval(scope);
+
   readonly resolveApproval: RuntimeKernel["resolveApproval"] = async (
     turnId,
     approvalId,
@@ -637,6 +651,7 @@ function trackCapturedWorker(
     leasedFileReads: worker.leasedFileReads,
     awaitQuiescence: (input) => worker.awaitQuiescence(input),
     executeTool: async (input) => {
+      if (input.workerCheckout !== undefined) return worker.executeTool(input);
       tracker.recordToolStarted(input.toolCall);
       try {
         const result = await worker.executeTool(input);
