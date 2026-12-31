@@ -1,13 +1,14 @@
 import { projectConversationHistoryMessages, startedChats, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
 import { useEffect, useRef, useState } from "react";
 import { chatAnswerPreview } from "../hosted/chatExchange.js";
-import { pausedWorkerLabel, type LocalPeer } from "../hosted/cloudDispatch.js";
+import { savedWorkerPhase } from "../hosted/useCloudWorkerEvidence.js";
+import type { LocalPeer } from "../hosted/cloudDispatch.js";
 import { useCloudSessions, matchesLaunch } from "../workflow/cloudRoster.js";
 import { usePublishLinkedWorkers, useWorkerLinks } from "../workflow/linkedWorkers.js";
 import { useChatDirectory } from "./ChatLink.js";
 import { StartedChatLabel, type StartedChatInfo } from "./StartedChatLabel.js";
 import { replyActionsClass, replyCardClass, replyOpenClass, replyRowClass } from "./replyCardStyles.js";
-import { useStartedChats } from "../hosted/StartedChatDirectory.js";
+import { useStartedChats, workerBinding } from "../hosted/StartedChatDirectory.js";
 import type { ChatInterfaceEntry } from "../chat-interface/chatEntries.js";
 
 type Row = StartedChatInfo & {
@@ -92,9 +93,10 @@ function launchRows(projection: LifecycleProjection, { host, local, byId }: Retu
         if (!host || !session || !request?.launch || !matchesLaunch(session, request) ||
             request.launch.turnId !== projection.turnId || request.launch.threadId !== projection.runtimeAttempt?.threadId ||
             request.launch.runAttemptId !== projection.runtimeAttempt.runAttemptId) continue;
-        const phase = session.status === "paused" ? pausedWorkerLabel(session) :
-          session.status[0]?.toUpperCase() + session.status.slice(1).replaceAll("_", " ");
-        const preview = chats.find(row => row.location === "Cloud" && row.id === id)?.preview;
+        const live = chats.find(row => row.location === "Cloud" && row.id === id &&
+          row.client === host.client && row.binding === workerBinding(session));
+        const phase = live?.phase ?? savedWorkerPhase(session);
+        const preview = live?.preview;
         rows.set(id, { ...chat, id, location: "Cloud", phase, preview,
           reader: !preview && session.status === "completed" ? host.client : undefined });
       }
@@ -114,7 +116,10 @@ export function ConversationChats({ entries }: { entries: readonly ChatInterface
   const rows = new Map<string, Row>();
   const { local } = directory;
   for (const chat of chats) {
-    if (chat.location === "Cloud" && !allowed.has(chat.id)) continue;
+    if (chat.location === "Cloud") {
+      const session = allowed.get(chat.id);
+      if (!session || chat.client !== directory.host?.client || chat.binding !== workerBinding(session)) continue;
+    }
     const canRead = chat.location === "Local" && (chat.phase === "Completed" || chat.phase === "Idle") &&
       local?.rows.some(row => row.id === chat.id && row.parentThreadId === local.peer.sourceId && !row.busy);
     rows.set(chat.id, { ...chat, reader: canRead ? local?.peer : undefined });
