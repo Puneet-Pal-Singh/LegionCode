@@ -31,14 +31,22 @@ export class StartupHandoff {
     // and connection failures can all precede the ownership callback.
     const service = new RunAdmissionService(this.env);
     const ttl = buildAdmissionPolicy(scope, this.env).leaseTtlSeconds;
+    const protect = () => this.storage.put(this.key(scope), {
+      ...receipt.data, expiresAt: Date.now() + ttl * 1_000 + 15 * 60_000,
+    });
     try {
-      await this.storage.put(this.key(scope), {
-        ...receipt.data, expiresAt: Date.now() + ttl * 1_000 + 15 * 60_000,
-      });
-    } catch (error) {
-      // No transfer was attempted. Only a still submission-owned grant matches.
-      await service.release({ lease: receipt.data }, correlationId);
-      throw error;
+      await protect();
+    } catch {
+      // A failed write (including a lost ACK) ends dispatch. Reuse the same
+      // private receipt for wake and attempt settlement even if storage is down.
+      const saved = await protect().then(() => true, () => false);
+      try {
+        return await this.repair(scope, receipt.data, correlationId, true);
+      } catch (error) {
+        if (!saved && !(error instanceof DomainError && error.code === "RUN_STARTUP_OWNERSHIP_LOST"))
+          await protect();
+        throw error;
+      }
     }
 
     let transferring = false;
@@ -106,12 +114,31 @@ export class StartupHandoff {
     return this.repair(scope, saved.data, crypto.randomUUID());
   }
 
-  private async repair(scope: Claim, receipt: z.infer<typeof Receipt>, correlationId: string) {
-    const reconcile = () => withTurnAdmissionRepository(this.env, repository =>
-      repository.claimExecution({ ...scope, purpose: "reconcile_handoff" }, state =>
-        new RunAdmissionLimiterClient(this.env).reconcileHandoff(receipt, scope.claimId, state, correlationId),
-      ),
-    );
+  async rollback(scope: Claim, lease: RunAdmissionLease, correlationId: string) {
+    const receipt = Receipt.parse({ ...lease, claimId: scope.claimId });
+    if (receipt.leaseId !== runAdmissionLeaseForAttempt(scope.runAttemptId).leaseId)
+      throw new DomainError("RUN_ADMISSION_LEASE_OWNERSHIP_UNKNOWN", "Startup ownership could not be confirmed.", 409, false, correlationId);
+    return this.repair(scope, receipt, correlationId, true, false);
+  }
+
+  private async repair(scope: Claim, receipt: z.infer<typeof Receipt>, correlationId: string, settlementOnly = false, ownsReceipt = true) {
+    const limiter = new RunAdmissionLimiterClient(this.env);
+    const reconcile = async () => {
+      let disposed = false;
+      const result = await withTurnAdmissionRepository(this.env, repository =>
+        repository.claimExecution({ ...scope, purpose: "reconcile_handoff" }, async state => {
+          // Once disposal was attempted, a matching running SQL claim can
+          // only be adopted for settlement with the exact disposal proof.
+          const check = state === "committed" && settlementOnly ? "disposed" : state;
+          if (state === "pending") settlementOnly = true;
+          await limiter.reconcileHandoff(receipt, scope.claimId, check, correlationId);
+          disposed = check === "disposed";
+        }),
+      );
+      return disposed && result.status === "committed"
+        ? { status: "rolled_back" as const, admission: result.admission }
+        : result;
+    };
     try {
       // A lost disposal ACK or a failed settlement transaction is safe to
       // read back under a new lock. Further transient failures defer to wake.
@@ -119,10 +146,10 @@ export class StartupHandoff {
         if (error instanceof DomainError && !error.retryable) throw error;
         return reconcile();
       });
-      await this.forget(scope);
+      if (ownsReceipt) await this.forget(scope);
       return result;
     } catch (error) {
-      if (error instanceof DomainError && error.code === "RUN_STARTUP_OWNERSHIP_LOST")
+      if (ownsReceipt && error instanceof DomainError && error.code === "RUN_STARTUP_OWNERSHIP_LOST")
         await this.forget(scope);
       throw error;
     }
