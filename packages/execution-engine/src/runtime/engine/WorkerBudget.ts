@@ -3,8 +3,14 @@ import {
   coordination, limitsSchema, normalizeWorkerGrant, replyTokens as reply, validWindow, WorkerBudgetSnapshotSchema,
   type WorkerBudgetSnapshot, type WorkerLimits, type WorkerWindow,
 } from "./WorkerGrants.js";
-export type { WorkerLimits } from "./WorkerGrants.js";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
+
+export type { WorkerLimits } from "./WorkerGrants.js";
+export type WorkspaceMode = "interactive" | "inspection";
+export interface DispatchWindow {
+  window: WorkerWindow;
+  mode?: WorkspaceMode;
+}
 
 // Generations refer to the lifetime budget. Hosts verify the corresponding
 // binding/receipt before reporting completion and collection.
@@ -20,9 +26,8 @@ export interface WorkspaceReservation {
   settle(): void;
 }
 
-const parent = { ...coordination, output: coordination.output_tokens };
-const synthesis = { steps: 1, tools: 0, output: reply };
-const inspection = { steps: 2, tools: 1, output: 2 * reply };
+const synthesis = { steps: 1, tools: 0, output_tokens: reply };
+const inspection = { steps: 2, tools: 1, output_tokens: 2 * reply };
 
 /** One serial model stream. Cost remains with the run/session provider.
  * Checkpoint restoration never creates a fresh assignment allowance. */
@@ -37,6 +42,7 @@ export class WorkerBudget {
   private readonly fanout: number;
   private readonly children = new Set<WorkerBudget>();
   private admissions = { workspace: 0, evidence: 0 };
+  private inspecting = false;
   private busy = false;
   private closed = false;
 
@@ -91,19 +97,46 @@ export class WorkerBudget {
     return held;
   }
 
-  get available() { return !this.closed && !this.busy && this.steps > 0 && this.output > 0; }
+  get available() { return !this.closed && !this.busy && !this.inspecting && this.steps > 0 && this.output > 0; }
   get canContinue() { return this.available && this.steps > 1 && this.output >= 2 * reply && this.tools > 0; }
   private get hasSlot() { return this.delegations > 0 && this.children.size < this.fanout; }
-  private get reviewReserve() { return this.children.size ? parent : synthesis; }
-  get canDelegate() {
-    const reserve = this.reviewReserve;
-    return this.canContinue && this.hasSlot && this.steps >= reserve.steps + 2 &&
-      this.tools >= reserve.tools + 1 && this.output >= reserve.output + 2 * reply;
+  private capacity(window: WorkerWindow): WorkerWindow {
+    if (!validWindow(window)) throw new Error("Invalid worker window");
+    return { steps: Math.min(window.steps, this.steps), tools: Math.min(window.tools, this.tools),
+      output_tokens: Math.min(window.output_tokens, this.output) };
   }
-  get canDelegateWorkspace() {
-    return this.canDelegate && this.steps >= 1 + parent.steps + inspection.steps &&
-      this.tools >= 1 + parent.tools + inspection.tools && this.output >= reply + parent.output + inspection.output;
+
+  // Discovery includes one launch request. At admission it is already spent.
+  private plan(window: WorkerWindow, kind: WorkspaceMode | "evidence", beforeSpawn: boolean, request?: WorkerLimits) {
+    if (!this.available || !this.hasSlot || (kind === "inspection" && this.children.size)) return;
+    const limits = limitsSchema.parse(request);
+    if (limits?.max_delegations) return;
+    const room = this.capacity(window);
+    const launch = beforeSpawn ? 1 : 0;
+    const steps = room.steps - launch;
+    const tools = room.tools - launch;
+    const output = room.output_tokens - launch * reply;
+    const keep = kind === "interactive" || this.children.size ? coordination : synthesis;
+    const minimum = kind === "evidence" ? synthesis : inspection;
+    const grant = {
+      max_steps: Math.min(limits?.max_steps ?? Math.ceil(steps / 2), steps - keep.steps),
+      max_tools: Math.min(limits?.max_tools ?? Math.ceil(tools / 2), tools - keep.tools),
+      max_output_tokens: Math.min(limits?.max_output_tokens ?? Math.max(minimum.output_tokens, Math.floor(output / 2)),
+        output - keep.output_tokens),
+      max_delegations: 0, max_followups: 0,
+    };
+    if (grant.max_steps < minimum.steps || grant.max_tools < minimum.tools ||
+        grant.max_output_tokens < minimum.output_tokens) return;
+    return { grant, reserve: keep.output_tokens + (beforeSpawn ? minimum.output_tokens : 0) };
   }
+
+  canOfferWorkspace(window: WorkerWindow, mode: WorkspaceMode = "interactive", request?: WorkerLimits) {
+    return !!this.plan(window, mode, true, request);
+  }
+
+  canOfferReview(window: WorkerWindow) { return !!this.plan(window, "evidence", true); }
+  get canDelegate() { return this.canOfferReview(this.remaining); }
+  get canDelegateWorkspace() { return this.canOfferWorkspace(this.remaining); }
 
   canFollowup(input: FollowupAdmission) {
     return this.available && !this.children.size && this.followups > 0 && !input.signal.aborted &&
@@ -121,22 +154,15 @@ export class WorkerBudget {
     return true;
   }
 
-  // Spawn has already spent its own step and tool. Nested workers are terminal.
-  reserveWorkspace(steps: number, request?: WorkerLimits): WorkspaceReservation | undefined {
-    if (!this.available || !this.hasSlot || !Number.isSafeInteger(steps)) return;
-    const limits = limitsSchema.parse(request);
-    if (limits?.max_delegations) return;
-    const room = Math.min(steps, this.steps);
-    if (room < parent.steps + inspection.steps || this.tools < parent.tools + inspection.tools ||
-        this.output < parent.output + inspection.output) return;
-    const child = new WorkerBudget({
-      max_steps: Math.min(limits?.max_steps ?? Math.ceil(room / 2), room - parent.steps),
-      max_output_tokens: Math.min(limits?.max_output_tokens ?? Math.floor(this.output / 2), this.output - parent.output),
-      max_tools: Math.min(limits?.max_tools ?? Math.ceil(this.tools / 2), this.tools - parent.tools),
-      max_delegations: 0,
-      max_followups: 0,
-    });
-    if (!child.canContinue) return;
+  // Inspection requires a blocking join, no messaging and automatic report
+  // collection. The owner cannot dispatch again until the lease settles.
+  reserveWorkspace(window: number | WorkerWindow, request?: WorkerLimits,
+      mode: WorkspaceMode = "interactive"): WorkspaceReservation | undefined {
+    const room = typeof window === "number" ? { ...this.remaining, steps: window } : window;
+    const plan = this.plan(room, mode, false, request);
+    if (!plan) return;
+    const child = new WorkerBudget(plan.grant);
+    this.inspecting = mode === "inspection";
     child.admissions = this.admissions;
     this.admissions.workspace++;
     this.delegations--;
@@ -152,6 +178,7 @@ export class WorkerBudget {
     // Fold descendants bottom-up once. Late settlement cannot credit an
     // already released account, even if a transport is still unwinding.
     const unused = child.close();
+    this.inspecting = false;
     this.steps += unused.steps;
     this.tools += unused.tools;
     this.output += unused.output_tokens;
@@ -167,16 +194,20 @@ export class WorkerBudget {
   }
 
   async generate(request: LLMTextRequest, send: (request: LLMTextRequest) => Promise<LLMTextResponse>,
-    review = false, rejected?: (response: LLMTextResponse) => Promise<void>): Promise<LLMTextResponse> {
+    review = false, rejected?: (response: LLMTextResponse) => Promise<void>,
+    dispatch?: DispatchWindow): Promise<LLMTextResponse> {
     request.signal?.throwIfAborted();
-    const keep = this.reviewReserve;
-    if (!this.available || (review && (!this.hasSlot || this.steps <= keep.steps ||
-        this.tools < keep.tools || this.output < keep.output + reply)))
-      throw new Error("Worker model budget exhausted");
-    const tools = !review && this.canContinue ? request.tools : undefined;
-    const reserve = tools?.spawn_agent ? parent.output + inspection.output :
-      tools?.spawn_agents ? keep.output + reply : review ? keep.output : tools ? reply : 0;
-    const cap = Math.min(request.maxOutputTokens ?? 2048, this.output - reserve);
+    const room = this.capacity(dispatch?.window ?? this.remaining);
+    if (!this.available || !room.steps) throw new Error("Worker model budget exhausted");
+    const tools = !review && room.steps > 1 && room.tools && room.output_tokens >= 2 * reply ? request.tools : undefined;
+    let reserve = tools ? reply : 0;
+    if (review || tools?.spawn_agent || tools?.spawn_agents) {
+      const kind = tools?.spawn_agent ? dispatch?.mode ?? "interactive" : "evidence";
+      const plan = this.plan(room, kind, !review);
+      if (!plan) throw new Error("Worker delegation budget exhausted");
+      reserve = plan.reserve;
+    }
+    const cap = Math.min(request.maxOutputTokens ?? 2048, room.output_tokens - reserve);
     if (!Number.isSafeInteger(cap) || cap <= 0) throw new Error("Worker model budget exhausted");
     if (review) {
       this.delegations--;
@@ -195,7 +226,7 @@ export class WorkerBudget {
       if (Number.isSafeInteger(used) && used >= 0)
         this.output = Math.max(0, this.output + cap - used);
       const count = response.toolCalls?.length ?? 0;
-      if (count > this.tools || (count && !tools)) {
+      if (count > room.tools || (count && !tools)) {
         this.tools = 0;
         await rejected?.(response);
         throw new Error("Worker tool budget exhausted");
