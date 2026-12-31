@@ -262,18 +262,50 @@ export class NativeAgentSession {
         });
       },
     } : batch.gateway;
+    // Stop may interrupt a lease check or inbox close before runChild reaches
+    // its terminal callback. Track only acknowledged starts for this subtree.
+    const open = new Map<string, ObservedDelegation>();
+    const interruptOpen = async () => {
+      for (const child of [...open.values()].reverse()) {
+        open.delete(child.delegationId);
+        try {
+          await batch.observe(child);
+        } catch (cause) {
+          // Keep the shutdown barrier intact for siblings on append failure.
+          this.failure ??= { cause };
+        }
+      }
+    };
     const observe: Batch["observe"] = async event => {
+      const direct = event.delegationId === id;
+      const terminal = event.status === "completed" || event.status === "failed" || event.status === "interrupted";
       if (store) {
-        if (event.delegationId === id) {
+        if (direct) {
           if (event.parentDelegationId || event.childTurnId !== id + "_" + generation)
             throw new Error("Invalid worker generation");
-          if (event.status === "failed" || event.status === "interrupted")
-            await store.retire(id, generation, event.status === "failed" ? "non_resumable" : "stopped");
         } else if (event.parentDelegationId !== id) throw new Error("Invalid nested worker parent");
         if (event.childTurnStarted || event.inspection?.state === "running" || event.workerAction?.state === "running")
           await store.check(id, generation);
+        if (terminal) {
+          // Never retry an ambiguous append. Children settle before their owner.
+          open.delete(event.delegationId);
+          if (direct && (signal.aborted || current.controller.signal.aborted)) await interruptOpen();
+        }
       }
       await batch.observe(event);
+      if (store && event.childTurnStarted) {
+        const { delegationId, parentDelegationId, providerChildId, childTurnId, title, reportedModel } = event;
+        open.set(delegationId, {
+          delegationId, parentDelegationId, providerChildId, childTurnId, title, reportedModel,
+          provider: "native", status: "interrupted",
+          ...(event.cloudTask ? { cloudTask: "Private worker assignment" } : {}),
+        });
+      }
+      // Parent Stop fences all remaining leases in the turn terminal transaction.
+      // An explicit worker control owns its retirement after the job drains.
+      if (store && direct && !signal.aborted && !current.closed &&
+          (event.status === "failed" || event.status === "interrupted"))
+        await store.retire(id, generation, event.status === "failed" ? "non_resumable" : "stopped");
     };
     const job = runChild({
       ...batch, cloud, gateway: gatewayFor(id), observe,
@@ -288,7 +320,7 @@ export class NativeAgentSession {
         const confirm = async () => {
           // A stop can win while the private report or public completion is
           // being written. Never assert a lease already released by that stop.
-          if (current.closed || current.controller.signal.aborted) return;
+          if (signal.aborted || current.closed || current.controller.signal.aborted) return;
           current.checkpointing = true;
           try {
             if (store && !await store.finish(id, generation, current.budget.remaining, JSON.stringify(task), !!current.editor)) {
@@ -308,8 +340,9 @@ export class NativeAgentSession {
       current.inbox.length = 0;
       current.unread = current.acceptedGeneration !== generation && current.exhaustedGeneration !== generation;
       current.result = result;
-    }).catch(cause => {
+    }).catch(async cause => {
       const cancelled = current.controller.signal;
+      if (signal.aborted || cancelled.aborted) await interruptOpen();
       if (cancelled.aborted && cause === cancelled.reason) return;
       if (!signal.aborted && !this.shutdown.signal.aborted) this.failure ??= { cause };
     }).finally(() => this.wake());
