@@ -467,6 +467,8 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
           candidateConfiguration.data.productMode !== captured.configuration.productMode ||
           (candidateConfiguration.data.proactiveDelegation ?? false) !==
             (!thread.parentThreadId && captured.configuration.proactiveDelegation === true) ||
+          ("shareParentHistory" in candidateConfiguration.data && candidateConfiguration.data.shareParentHistory === true) !==
+            (!thread.parentThreadId && "shareParentHistory" in captured.configuration && captured.configuration.shareParentHistory === true) ||
           candidateConfiguration.data.reasoningEffort !== captured.configuration.reasoningEffort ||
           candidate.run.mode !== (captured.configuration.mode === "build" ? "auto_edit" : "plan") ||
           (captured.expectedSelection !== undefined &&
