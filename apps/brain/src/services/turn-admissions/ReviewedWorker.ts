@@ -18,10 +18,10 @@ async function lookup(env: Env, userId: string, id: string) {
     (await store.listSessions(userId, id)).sessions.find(row => row.id === id && row.userId === userId && !row.archivedAt));
 }
 
-export async function admittedWorker(env: Env, child: Child, dispatch: Dispatch) {
+export async function admittedWorker(env: Env, child: Child, dispatch: Dispatch, threadId?: string) {
   const row = await withTurnAdmissionRepository(env, store =>
     store.getByTurnId(turnIdFromRunId(dispatch.runId, dispatch.requestId)));
-  return row?.state === "admitted" && row.userId === child.userId && row.workspaceId === child.workspaceId &&
+  return row?.state === "admitted" && row.userId === child.userId && (!threadId || row.threadId === threadId) && row.workspaceId === child.workspaceId &&
     row.sessionId === child.sessionId && row.runId === dispatch.runId && row.clientMessageId === dispatch.requestId &&
     row.turnId === turnIdFromRunId(dispatch.runId, dispatch.requestId) && !row.revisionOfTurnId && !row.continuationOfTurnId;
 }
@@ -66,10 +66,16 @@ export async function withAdmissionEvidence(env: Env, result: PrivateReviewResul
   for (const slot of decision.slots) {
     if (!("dispatch" in slot)) continue;
     const child = { sessionId: slot.sessionId, userId: target.owner, workspaceId: target.workspaceId };
-    const session = await lookup(env, target.owner, slot.sessionId);
-    if (session?.workspaceId === target.workspaceId && session.dispatch &&
-        JSON.stringify(CloudDispatchSchema.parse(session.dispatch)) === JSON.stringify(slot.dispatch) &&
-        await admittedWorker(env, child, slot.dispatch)) admitted.push(slot.sessionId);
+    try {
+      const session = await lookup(env, target.owner, slot.sessionId);
+      if (session?.workspaceId === target.workspaceId && session.threadId && session.dispatch &&
+          JSON.stringify(CloudDispatchSchema.parse(session.dispatch)) === JSON.stringify(slot.dispatch) &&
+          await admittedWorker(env, child, slot.dispatch, session.threadId)) admitted.push(slot.sessionId);
+    } catch {
+      // An unreadable child stays unconfirmed. Never discard another slot's
+      // evidence or authorize a retry from this read.
+      continue;
+    }
   }
   return { ...result, admitted };
 }

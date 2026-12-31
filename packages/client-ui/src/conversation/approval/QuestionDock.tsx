@@ -291,7 +291,9 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
     setBusy(false);
     setSaved(undefined);
     void client.cloudReview(scope, controller.signal).then(result => {
-      if (!controller.signal.aborted) setSaved(result);
+      if (controller.signal.aborted) return;
+      admitted.current = new Set(result.admitted);
+      setSaved(result);
     }).catch(() => {
       if (!controller.signal.aborted) setNotice("Could not read the private review. Check the original parent turn.");
     });
@@ -347,6 +349,7 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       if (!winner) throw new Error("Missing decision");
       setSaved(result);
       proposed.current = winner;
+      for (const id of result.admitted ?? []) admitted.current.add(id);
       if (winner.id !== choice.id || JSON.stringify(winner) !== JSON.stringify(choice)) {
         setNotice("Another tab already confirmed this proposal. Only the saved choices are available.");
         return;
@@ -363,6 +366,7 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
         const receipt = winner.target ? await client.cloudReview(scope, signal) : result;
         if (signal.aborted || !active() || receipt.decision?.id !== winner.id) return;
         const verified = new Set(receipt.admitted);
+        setSaved(receipt);
         if (!finish && winner.slots.some(slot => "dispatch" in slot && !verified.has(slot.sessionId))) {
           setNotice("The parent cannot verify every Cloud admission. Return unconfirmed status or recheck the original requests.");
           return;
@@ -375,8 +379,7 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
         onReceipt.current = currentHost && winner.target?.report
           ? () => settleReviewBatch(currentHost, winner, confirmed) : undefined;
         await answer(cloudReviewReceipt(result.assignments, winner, verified));
-      }
-      else setNotice("Some launches are unconfirmed. Retry the original requests or return their current status.");
+      } else setNotice("Some launches are unconfirmed. Retry the original requests or return their current status.");
     } catch {
       if (!signal.aborted) setNotice("Could not confirm this review. Check the original account, checkout and worker status.");
     } finally {
@@ -409,7 +412,8 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
     <p>Saved review</p>
     {decision.slots.map((slot, index) => <p key={index} className="[overflow-wrap:anywhere]">
       {index + 1} · {slot.route} · {"dispatch" in slot ? slot.text : saved.assignments[index]}
-      {"dispatch" in slot && (admitted.current.has(slot.sessionId) ? " · Cloud receipt seen" : " · Unconfirmed")}
+      {"dispatch" in slot && (saved.admitted?.includes(slot.sessionId) ? " · Admitted" :
+        admitted.current.has(slot.sessionId) ? " · Cloud receipt seen, unconfirmed by parent" : " · Unconfirmed")}
     </p>)}
     {decision.target && <button type="button" disabled={busy || !currentHost} className={PRIMARY_BUTTON}
       onClick={() => void submit(decision, true)}>Retry original unconfirmed requests</button>}

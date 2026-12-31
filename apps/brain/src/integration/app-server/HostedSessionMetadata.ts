@@ -1,3 +1,4 @@
+import { DomainError } from "../../domain/errors";
 import { admittedWorker, checkParent } from "../../services/turn-admissions/ReviewedWorker";
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
 import { ReviewedHandoffResponse, SidebarPreferencesSchema } from "@legioncode/app-server/protocol";
@@ -289,6 +290,8 @@ async function unavailableOnFailure<T>(operation: () => Promise<T>): Promise<T> 
   try { return await operation(); }
   catch (error) {
     if (error instanceof AppServerOperationError) throw error;
+    if (error instanceof DomainError && error.code === "CLOUD_REVIEW_CONFLICT")
+      throw new AppServerOperationError(409, "conflict", error.message, error.code);
     throw new AppServerOperationError(503, "server_unavailable", "Session metadata is unavailable");
   }
 }
