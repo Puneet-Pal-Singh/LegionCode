@@ -1,18 +1,18 @@
 import {
   WorkerApprovalActionSchema, WorkerApprovalReviewSchema, WorkerApprovalScopeSchema,
-  type ApprovalRequestedPayload, type Run, type RunAttemptId, type ToolCallItemContent,
+  type ApprovalRequestedPayload, type ItemId, type Run, type RunAttemptId, type ToolCallItemContent,
   type Turn, type WorkerApprovalScope,
 } from "@repo/platform-protocol";
 
 import type { ToolAuthorizationPort } from "./ports.js";
 import type { ToolAuthorizationResult } from "./types.js";
 
-export function bindWorkerPolicy(port: ToolAuthorizationPort, run: Run, itemId: Parameters<ToolAuthorizationPort["authorize"]>[0]["itemId"],
+export function bindWorkerPolicy(port: ToolAuthorizationPort, run: Run, itemId: ItemId,
   admitted: Exclude<ToolAuthorizationResult, { status: "rejected" }>,
-  permissions: { revision: number; invalidated: AbortSignal }, child: AbortSignal) {
+  permissions: { revision: number; invalidated: AbortSignal }, child: AbortSignal, parent?: AbortSignal) {
   const current = () => {
     const live = port.workerPermissions?.();
-    return !child.aborted && !permissions.invalidated.aborted &&
+    return !parent?.aborted && !child.aborted && !permissions.invalidated.aborted &&
       live?.revision === permissions.revision && live.invalidated === permissions.invalidated;
   };
   const toolCall = admitted.toolCall;

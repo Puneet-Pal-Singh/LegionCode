@@ -182,7 +182,7 @@ export class ToolExecutionCoordinator {
         }
       }
       const policy = permissions && authorization.status !== "rejected"
-        ? bindWorkerPolicy(this.authorization, run, itemId, authorization, permissions, child.signal) : undefined;
+        ? bindWorkerPolicy(this.authorization, run, itemId, authorization, permissions, child.signal, signal) : undefined;
       this.children.set(toolCall.toolCallId, { ...child, policy, invalidated: permissions?.invalidated });
     }
     try {

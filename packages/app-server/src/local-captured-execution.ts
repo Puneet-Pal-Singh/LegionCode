@@ -371,8 +371,12 @@ export function createLocalCapturedExecutionCapability(
                 if (!policy?.current()) throw new WorkerActionRefused("policy_denied");
                 return withWorkerPermission(policy.current, () => delegation.execute(tool));
               }).catch((error: unknown) => {
-                if (activeSignal.aborted || tool.signal?.aborted)
+                if (signal.aborted || tool.signal?.aborted)
                   return { kind: "cancelled" as const, reason: "Private action cancelled" };
+                // A revoked binding or lost writer lease is not a user Stop.
+                if (binding.signal.aborted || lease.signal.aborted)
+                  return { kind: "failed" as const, disposition: "terminal" as const,
+                    failure: toPublicProtocolError({ code: "worker_unavailable" }) };
                 if (error instanceof WorkerActionRefused || error instanceof LocalToolPolicyDenied)
                   return { kind: "failed" as const, disposition: "recoverable" as const,
                     failure: toPublicProtocolError({ code: error instanceof WorkerActionRefused ? error.code : "policy_denied" }) };

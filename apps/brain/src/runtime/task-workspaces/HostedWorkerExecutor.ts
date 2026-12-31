@@ -125,16 +125,16 @@ export function hostedWorkerExecutor(
         verificationRequested = true;
         reads.clear();
       }
+      const mutation = plugin === "bash" || action === "edit_file";
+      const policy = options.workerPolicy;
+      const authorized = !mutation || await policy?.reauthorize();
+      signal.throwIfAborted();
+      // Keep the physical lease check last, including on a policy refusal.
+      // The action and store revisions must still match after both awaits.
       await assertLease();
       signal.throwIfAborted();
-      if (plugin === "bash" || action === "edit_file") {
-        const policy = options.workerPolicy;
-        if (!policy || !await policy.reauthorize()) return refused("tool_unavailable_in_backend");
-        signal.throwIfAborted();
-        // Authorization can yield too. Recheck both original owners without
-        // another await between this fence and physical dispatch.
-        if (!permissionsCurrent() || !policy.current()) return refused("tool_unavailable_in_backend");
-      }
+      if (mutation && (!authorized || !permissionsCurrent() || !policy?.current()))
+        return refused("tool_unavailable_in_backend");
       // Never stream a private source window or verification log to observers.
       const result = await service.execute(plugin, action, plugin === "bash" ? { command: payload.command } : payload,
         { scope: physical, signal });
