@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState } from "react";
 import {
+  AppServerTransportError,
   ConversationScopeHttpError,
   PlatformClientOperationError,
   createLifecycleOrderingState,
@@ -33,6 +34,19 @@ interface Evidence {
   stop: (() => Promise<void>) | null;
 }
 
+function retryAdmission(error: unknown) {
+  if (error instanceof ConversationScopeHttpError) {
+    return error.retryable && error.status !== 401 && error.status !== 403 &&
+      error.code !== "TURN_ADMISSION_RECOVERY_REQUIRED";
+  }
+  // turn/scope unwraps fetch errors, but a transport timeout can arrive intact.
+  if (error instanceof AppServerTransportError) {
+    return error.statusCode === undefined && (error.code === "timeout" || error.code === "transport");
+  }
+  return isRetryableLifecycleTransportError(error) || error instanceof TypeError ||
+    (error instanceof Error && (error.name === "TimeoutError" || error.name === "NetworkError"));
+}
+
 // Only initial reads can wait for admission. Stop always rechecks once
 // and fails closed if the attempt is no longer available.
 async function admission(client: AppServerClient, worker: WorkerBinding, signal: AbortSignal,
@@ -46,13 +60,10 @@ async function admission(client: AppServerClient, worker: WorkerBinding, signal:
       waiting(true);
     } catch (error) {
       signal.throwIfAborted();
-      const retry = error instanceof ConversationScopeHttpError
-        ? error.retryable && error.status !== 401 && error.status !== 403 && error.code !== "TURN_ADMISSION_RECOVERY_REQUIRED"
-        : isRetryableLifecycleTransportError(error) || error instanceof TypeError ||
-          (error instanceof Error && (error.name === "TimeoutError" || error.name === "NetworkError"));
-      if (!retry) throw error;
+      if (!retryAdmission(error)) throw error;
       waiting(false);
     }
+    signal.throwIfAborted();
     await new Promise<void>(resolve => {
       const timer = setTimeout(done, delay);
       function done() {
