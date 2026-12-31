@@ -100,7 +100,7 @@ interface ChatInterfaceProps {
       delivery?: ComposerDelivery,
     ) => Promise<SubmissionOutcome>;
     reviseTurn?: (turnId: string, content: string) => Promise<boolean>;
-    stop: () => void;
+    stop: () => Promise<boolean>;
     isLoading: boolean;
     hasHydrated?: boolean;
     hydrationStatus?: HydrationStatus | "loading" | "idle";
@@ -550,7 +550,7 @@ export function ChatInterface({
     {questionVisible && <QuestionDock client={questionClient}
       onStop={interruptAvailable ? async () => {
         if (!isMutationAllowed()) throw new Error("This task changed before Stop.");
-        const settled: unknown = await stop();
+        const settled = await stop();
         if (settled !== true) throw new Error("Stop unconfirmed.");
       } : undefined}
       projection={lifecycleProjection} canRespond={isMutationAllowed} />}

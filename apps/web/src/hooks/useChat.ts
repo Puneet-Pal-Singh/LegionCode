@@ -46,7 +46,7 @@ export interface UseChatResult {
   hydrationStatus: HydrationStatus | "loading" | "idle";
   hydrationError: string | null;
   retryHydration: () => void;
-  stop: () => void;
+  stop: () => Promise<boolean>;
   artifactState: ArtifactState;
   runId: string;
   scope: ConversationScope | null;
