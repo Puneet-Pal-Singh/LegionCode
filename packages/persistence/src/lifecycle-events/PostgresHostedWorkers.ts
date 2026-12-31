@@ -318,7 +318,8 @@ const settled = `(${settledOwner} AND NOT ${superseded})`;
 
 // A worker's lease identifies the recipient, never the author of idle mail.
 // Filter before counting slots or exposing headers, and again under the claim
-// lock. Only the current claim may use mail without a unique terminal outcome.
+// lock. Only the current claim may use mail before a successful terminal.
+// A failed parent's worker results survive without extending steering authority.
 const eligibleIdle = `COALESCE((
   SELECT jsonb_agg(mail.entry ORDER BY mail.ordinality)
   FROM jsonb_array_elements(hosted_workers.idle_messages) WITH ORDINALITY AS mail(entry, ordinality)
@@ -336,7 +337,7 @@ const eligibleIdle = `COALESCE((
         SELECT 1 FROM canonical_lifecycle_events e WHERE e.turn_id=sender.turn_id
           AND e.event_type IN ('turn.completed','turn.failed','turn.interrupted')
         HAVING count(*)=1 AND bool_and(e.thread_id=sender.thread_id
-          AND e.run_attempt_id=sender.run_attempt_id AND e.event_type IN ('turn.completed','turn.failed'))
+          AND e.run_attempt_id=sender.run_attempt_id AND e.event_type='turn.completed')
       )))
 ), '[]'::jsonb)`;
 
