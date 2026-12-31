@@ -1,4 +1,4 @@
-import { workerStorageRecovery } from "./local-worker-recovery.js";
+import { workerStorageRecovery, type RetireWorkerStorage } from "./local-worker-recovery.js";
 import { readProfileAnchor } from "./local-workspace-remount.js";
 import { LocalSkills } from "./skills/service.js";
 import { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
@@ -73,6 +73,8 @@ export type LocalAppServerParentPort = {
 };
 
 export type LocalAppServerCompositionOptions = {
+  /** Trusted native owner only. Never supplied by the renderer or a request. */
+  retireWorkerStorage?: RetireWorkerStorage;
   connectionInventory?: import("./harness/LocalHarnessOperations.js").LocalHarnessConnectionInventory;
   providerModelCatalog?: LocalProviderModelCatalog;
   workspaceTerminals?: LocalShutdownOwner;
@@ -190,7 +192,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
       void requests.track(() => handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, workspaceGitReads, turnService, providerPreferences, artifactReads, imageReads, artifactCommits, threadInputs, harnessOperations, skills?.request, () => requests.stopping));
     });
     const recovery = config.nativeFilesystemHelperPath && profileAnchor
-      ? workerStorageRecovery(config.storageDirectory, profileAnchor) : undefined;
+      ? workerStorageRecovery(config.storageDirectory, profileAnchor, options?.retireWorkerStorage) : undefined;
     if (recovery) server.once("listening", recovery.start);
     const owner = attachLocalServerShutdown(
       server, persistence, combineLocalShutdownOwners(turnService, artifactCommits, workspaceGitReads, worktreeSource, options?.workspaceTerminals, requests, recovery),

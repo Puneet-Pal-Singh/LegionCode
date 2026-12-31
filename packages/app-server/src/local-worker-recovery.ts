@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
-import { constants, lstatSync, realpathSync, rmdirSync, unlinkSync, type BigIntStats } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
@@ -142,7 +142,23 @@ function expired(pid: number) {
   return false;
 }
 
-async function recover(root: string, parent: BigIntStats, budget: Budget) {
+type Entry = Readonly<{ name: string; stat: BigIntStats }>;
+
+// The native owner must pin the original profile, reject links and mount
+// crossings, and condition removal on the supplied identities (including
+// file ctime). Remove children first and the journal last. Unknown custody
+// or interrupted retirement must leave the journal available for replay.
+export type RetireWorkerStorage = (request: Readonly<{
+  profile: string;
+  anchor: BigIntStats;
+  journal: Entry;
+  checkout: readonly Entry[];
+  scratch: readonly Entry[];
+  signal: AbortSignal;
+}>) => Promise<"retired" | "unknown">;
+
+async function recover(root: string, parent: BigIntStats, budget: Budget, signal: AbortSignal,
+    retire: RetireWorkerStorage | undefined) {
   const path = root + suffix;
   const journal = await inspect(path, parent.dev);
   if (!journal.isFile() || journal.size < 67n || journal.size > BigInt(maxBytes)) throw invalid();
@@ -194,65 +210,54 @@ async function recover(root: string, parent: BigIntStats, budget: Budget) {
       return;
     }
 
-    // Preflight every descendant before deleting any. A missing entry is
-    // harmless after interrupted disposal. A new or changed one vetoes it.
-    await checkJournal();
-    const entries = new Map<string, string>();
+    // The SQLite lock excludes another server, not external path swaps.
+    // Node has no conditional unlink. Never fall back to lstat + unlink.
+    if (!retire) {
+      console.error("WORKER_NATIVE_RETIREMENT_REQUIRES_REVIEW");
+      return;
+    }
+    const entries: Entry[] = [];
+    const scratchEntries: Entry[] = [];
     await visit(root, ".", parent.dev, budget, (name, stat) => {
-      const token = receipt(name, stat);
-      if (name === "." ? identity(stat) !== identity(checkout) : !owned.has(token)) throw invalid();
-      entries.set(name, token);
+      if (name === "." ? identity(stat) !== identity(checkout) : !owned.has(receipt(name, stat))) throw invalid();
+      entries.push({ name: join(basename(root), name), stat });
     });
     if (scratch) {
-      const folder = join(dirname(root), scratch);
+      const prefix = scratch;
+      const folder = join(dirname(root), prefix);
       const present = await lstat(folder, { bigint: true }).catch(error => {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       });
       if (present) {
         await visit(folder, ".", parent.dev, budget, (name, stat) => {
-          const token = receipt(join(scratch!, name), stat);
-          if (!temporary.has(token)) throw invalid();
-          entries.set(join("..", scratch!, name), receipt(join("..", scratch!, name), stat));
+          const relative = join(prefix, name);
+          if (!temporary.has(receipt(relative, stat))) throw invalid();
+          scratchEntries.push({ name: relative, stat });
         }, 0, true);
       }
     }
-    // Do not yield between the final path checks and removal. The exclusive
-    // writer is still held and no workspace has been exposed at this point.
-    function current(name: string) {
-      const target = join(root, name);
-      const stat = lstatSync(target, { bigint: true });
-      validate(stat, parent.dev, !name.startsWith(".git/") && !name.startsWith("../"));
-      if (receipt(name, stat) !== entries.get(name) || realpathSync.native(target) !== target) throw invalid();
-      return stat;
-    }
-    const checkParent = async () => {
-      if (identity(await inspect(dirname(root), parent.dev)) !== identity(parent)) throw invalid();
-      await checkJournal();
-    };
-    for (const name of [...entries.keys()].reverse()) {
-      await budget.checkpoint?.();
-      await checkParent();
-      current(".");
-      const directory = dirname(name);
-      if (directory !== "." && directory !== "..") current(directory);
-      const target = join(root, name);
-      if (current(name).isDirectory()) rmdirSync(target);
-      else unlinkSync(target);
-    }
     await budget.checkpoint?.();
-    await checkParent();
-    await unlink(path);
+    const profile = dirname(root);
+    if (identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
+    await checkJournal();
+    signal.throwIfAborted();
+    const result = await retire({
+      profile, anchor: parent, journal: { name: basename(path), stat: journal },
+      checkout: entries, scratch: scratchEntries, signal,
+    });
+    if (result !== "retired") throw invalid();
   } finally { await file.close(); }
 }
 
 // Start after listening. The shutdown drain retains LocalPersistence's
 // exclusive writer until the current filesystem operation has returned.
-export function workerStorageRecovery(parent: string, anchor: LocalFilesystemWorkspaceIdentity) {
+export function workerStorageRecovery(parent: string, anchor: LocalFilesystemWorkspaceIdentity,
+    retire: RetireWorkerStorage | undefined) {
   const stop = new AbortController();
   let pending: Promise<void> | undefined;
   return {
     start() {
-      if (!stop.signal.aborted) pending ??= recoverWorkerStorage(parent, anchor, stop.signal);
+      if (!stop.signal.aborted) pending ??= recoverWorkerStorage(parent, anchor, stop.signal, retire);
     },
     async shutdown() {
       stop.abort();
@@ -261,7 +266,8 @@ export function workerStorageRecovery(parent: string, anchor: LocalFilesystemWor
   };
 }
 
-async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorkspaceIdentity, signal: AbortSignal) {
+async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorkspaceIdentity, signal: AbortSignal,
+    retire: RetireWorkerStorage | undefined) {
   // Resume the same iterator after each time slice. On process loss the
   // journal survives until the last entry and missing receipts are harmless.
   let deadline = 0;
@@ -285,7 +291,7 @@ async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorks
       const match = recordName.exec(entry.name);
       if (!match || !entry.isFile()) continue;
       if (++candidates > 32) break;
-      try { await recover(join(parent, match[1]!), original, budget); }
+      try { await recover(join(parent, match[1]!), original, budget, signal, retire); }
       catch {
         if (signal.aborted) return;
         console.error("Private worker checkout retained for safety.");
