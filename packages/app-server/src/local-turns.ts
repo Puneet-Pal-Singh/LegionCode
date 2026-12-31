@@ -1,5 +1,5 @@
 import { NativeUserInput } from "@repo/runtime-kernel";
-import type { PrivateReviewRequest } from "@repo/platform-protocol";
+import type { CloseDeviceSlot, PrivateReviewRequest } from "@repo/platform-protocol";
 import { deviceChatExecutor, type DeviceChatRunner } from "./device-chat.js";
 import { deviceReportResponse } from "./device-reports.js";
 import { contextAdmissions } from "./local-context-history.js";
@@ -88,6 +88,10 @@ export type LocalTurnExecutor = {
   respondUserInput(input: SubmitUserInputResponseRequest): Promise<void>;
 };
 export type LocalTurnServiceOptions = {
+  deviceSlots?: {
+    track(slot: CloseDeviceSlot): void;
+    close(slot: CloseDeviceSlot): Promise<boolean>;
+  };
   persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "readThreadUserHistory">;
   workspaces: LocalWorkspaceService;
   threads: LocalThreadService;
