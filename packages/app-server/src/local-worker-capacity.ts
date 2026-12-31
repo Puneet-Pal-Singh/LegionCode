@@ -18,6 +18,7 @@ const profileLimit = { bytes: 20n * 1024n * MiB, entries: 2_400_000 };
 // reserve Git history and scratch within the native manifest ceiling.
 const source = { bytes: (512n + 12n) * MiB, entries: 50_004 };
 const shell = { bytes: source.bytes + (768n + 64n) * MiB, entries: 150_001 };
+export class CheckoutCapacityError extends Error {}
 const unavailable = () => new Error("Private worker storage capacity unavailable");
 
 function priorCharge(name: string): Usage {
@@ -133,7 +134,7 @@ export class WorkerCapacity {
       total.entries += charge.entries;
     }
     if (!this.current?.() || total.bytes > profileLimit.bytes || total.entries > profileLimit.entries)
-      throw unavailable();
+      throw new CheckoutCapacityError("Private worker storage capacity unavailable");
     this.used = total;
     return charges.map(charge => {
       let state: "pending" | "claimed" | "done" = "pending";

@@ -1,4 +1,4 @@
-import type { CheckoutReservation } from "./local-worker-capacity.js";
+import { CheckoutCapacityError, type CheckoutReservation } from "./local-worker-capacity.js";
 import {
   deliverIdle, idleQuestion, idleQuestions, idleReceipt, prepareIdle, type IdleHeader, type IdleMessage,
 } from "@legioncode/execution-engine/runtime/engine/IdleWorkerMessages";
@@ -324,7 +324,7 @@ export function createSubagentSupervisor(options: Options) {
     // its checkout and the unused tickets for the same worker family.
     if (!agentId || restoring) {
       try {
-        if (!capacity) throw new Error("Private checkout storage unavailable");
+        if (!capacity) throw new CheckoutCapacityError("Private checkout storage unavailable");
         // Nested workspaces never receive shell authority.
         const requests = batch.map(({ editor }, index) =>
           [Boolean(editor?.shell), ...Array.from({ length: children[index]! }, () => false)]);
@@ -334,7 +334,9 @@ export function createSubagentSupervisor(options: Options) {
         for (const { callId } of batch) {
           quota.withdraw(callId);
           restoredCalls.delete(callId);
+          privateTasks.delete(callId);
         }
+        if (error instanceof CheckoutCapacityError) return "checkout_capacity" as const;
         throw error;
       }
     }
