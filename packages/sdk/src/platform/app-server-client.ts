@@ -1,3 +1,6 @@
+import {
+  PrivateChatRequestSchema, PrivateChatResultSchema, type PrivateChatRequest, type PrivateChatResult,
+} from "@repo/platform-protocol";
 import { DeviceSlotReceiptSchema, CloseDeviceSlotSchema, type CloseDeviceSlot, PrivateReviewResultSchema, type PrivateReviewRequest, type PrivateReviewResult } from "@repo/platform-protocol";
 import { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 import { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema,
@@ -299,6 +302,8 @@ export type AppServerClient = {
   replayLifecycleEvents(params: ReplayLifecycleEventsRequest, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
   closeDeviceSlot(params: CloseDeviceSlot, signal?: AbortSignal): Promise<boolean>;
+  /** Consumes the live effect once. Retry delivery with the saved answer and token, never another claim. */
+  claimChat(params: PrivateChatRequest, signal?: AbortSignal): Promise<PrivateChatResult>;
   cloudReview(params: PrivateReviewRequest, signal?: AbortSignal): Promise<PrivateReviewResult>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   readWorkerApproval(scope: WorkerApprovalScope, signal?: AbortSignal): Promise<WorkerApprovalReview>;
@@ -692,6 +697,15 @@ export function createAppServerClient(
       if (JSON.stringify(result.slot) !== JSON.stringify(params))
         throw invalidResponse("turn/userInput", "Publication closure scope changed");
       return result.admitted;
+    },
+    claimChat: async (input, signal) => {
+      const params = PrivateChatRequestSchema.parse(input);
+      const result = await request(options, { method: "turn/userInput", params }, PrivateChatResultSchema, signal);
+      if (result.threadId !== params.threadId || result.turnId !== params.turnId ||
+          result.runAttemptId !== params.runAttemptId || result.requestId !== params.requestId ||
+          result.itemId !== params.itemId || result.action !== params.action || result.privateRef !== params.privateRef)
+        throw invalidResponse("turn/userInput", "Chat claim identity changed");
+      return result;
     },
     cloudReview: async (params, signal) => {
       const result = await request(options, { method: "turn/userInput", params }, PrivateReviewResultSchema, signal);
