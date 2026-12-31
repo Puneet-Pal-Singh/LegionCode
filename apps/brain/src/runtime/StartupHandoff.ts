@@ -99,10 +99,15 @@ export class StartupHandoff {
     return `startup-handoff:${scope.turnId}`;
   }
 
-  async forget(scope: Pick<Claim, "turnId">) {
-    // An acknowledged SQL claim must never be retried because cleanup failed.
-    await this.storage.delete(this.key(scope)).catch(() =>
-      console.warn("[run/admission] Startup receipt cleanup remains unresolved"),
-    );
+  async forget(scope: Pick<Claim, "turnId">): Promise<boolean> {
+    // A cleanup failure must never cause another execution claim. Keep the
+    // terminal marker for a later sweep if storage did not confirm deletion.
+    try {
+      await this.storage.delete(this.key(scope));
+      return true;
+    } catch {
+      console.warn("[run/admission] Startup receipt cleanup remains unresolved");
+      return false;
+    }
   }
 }

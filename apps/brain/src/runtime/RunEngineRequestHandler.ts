@@ -63,6 +63,7 @@ import { parseExecuteRunRequest } from "./parsing/RunEngineRequestParser";
 import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/InitialThreadTitleScheduler";
 import { prepareRuntimeExecutionResources } from "./RuntimeExecutionResources";
+import { runAdmissionLeaseForAttempt } from "./RunAdmissionLimiterClient";
 import { StartupHandoff } from "./StartupHandoff";
 import { RunAdmissionService, settledAdmissionRejection } from "./RunAdmissionService";
 import type { NativeAttemptObserver, NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
@@ -311,7 +312,7 @@ export class RunEngineRequestHandler {
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
   async reconcileRuntimeClaims(replayTurnId?: TurnId): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
-    let retired = 0;
+    let cleanupAttempts = 0;
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
       if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
@@ -327,13 +328,13 @@ export class RunEngineRequestHandler {
         if (admission.executionState === "settled") {
           // The terminal append and settled projection commit together. Retire
           // completed markers in bounded batches without losing a concurrent Stop.
-          if (retired < 32 && this.turnRuntimeIdentities.get(identity.turnId) === identity) {
-            await new StartupHandoff(this.env, this.ctx.storage).forget(identity);
-            if (this.turnRuntimeIdentities.get(identity.turnId) !== identity) return;
+          if (cleanupAttempts < 32 && this.turnRuntimeIdentities.get(identity.turnId) === identity) {
+            cleanupAttempts++;
+            const cleared = await new StartupHandoff(this.env, this.ctx.storage).forget(identity);
+            if (!cleared || this.turnRuntimeIdentities.get(identity.turnId) !== identity) return;
             this.turnRuntimeIdentities.set(identity.turnId, {
               ...identity, plannedExecutionClaimId: undefined, pendingInterruptReason: undefined, preparing: undefined,
             });
-            retired++;
           }
           return;
         }
@@ -409,7 +410,7 @@ export class RunEngineRequestHandler {
         }
       });
     }
-    if (retired) await this.persistTurnToRunMap();
+    if (cleanupAttempts) await this.persistTurnToRunMap();
   }
 
   async handleLifecycleEventsRequest(request: Request): Promise<Response> {
@@ -1551,6 +1552,7 @@ export class RunEngineRequestHandler {
     let preparationCleanup: NativePreparationCleanupReceipt | undefined = { kind: "no_exposure" };
     let retainedOwnerClaimed = false;
     let unusedGrantReleased = false;
+    let handoffStarted = false;
     let startupPhase = "provider-binding";
     let startupOwner = false;
     const attemptController = new AbortController();
@@ -1699,6 +1701,7 @@ export class RunEngineRequestHandler {
           await this.persistTurnToRunMap();
         }
         const claimable = sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) && pendingAdmission.executionState === "pending";
+        handoffStarted = claimable;
         const claimResult = claimable ? await new StartupHandoff(this.env, this.ctx.storage).claim({
           turnId, runAttemptId, threadId, claimId, runId: payload.runId,
           sessionId: payload.sessionId, userId: payload.userId, workspaceId: workspaceId.data,
@@ -2023,6 +2026,14 @@ export class RunEngineRequestHandler {
         }
       });
     } catch (error: unknown) {
+      // An early scope read or intent write may fail before the handoff
+      // protects the grant. The limiter also requires a null runtime owner.
+      const lease = payload.admissionLease;
+      if (!handoffStarted && payload.identity && payload.userId && lease?.created === true &&
+          lease.generation && lease.leaseId === runAdmissionLeaseForAttempt(payload.identity.runAttemptId).leaseId &&
+          (startupOwner || !this.interruptRegistry.hasActiveOwner(payload.identity.turnId))) {
+        await new RunAdmissionService(this.env).release({ lease }, payload.correlationId);
+      }
       const domainError = mapRunExecutionErrorToDomain(
         error,
         payload.correlationId,
