@@ -23,8 +23,8 @@ function reportBody(body: string, sender: string) {
 }
 
 const Message = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("parent"), id: ToolCallIdSchema, text: z.string().trim().min(1).max(2048) }).strict(),
-  z.object({ kind: z.literal("peer"), id: key, sender: DelegationIdSchema, text }).strict(),
+  z.object({ kind: z.literal("parent"), id: ToolCallIdSchema, text, existingOnly: z.literal(true).optional() }).strict(),
+  z.object({ kind: z.literal("peer"), id: key, sender: DelegationIdSchema, text, existingOnly: z.literal(true).optional() }).strict(),
   z.object({ kind: z.literal("report"), id: ToolCallIdSchema, sender: DelegationIdSchema, text }).strict(),
 ]);
 type Message = z.infer<typeof Message>;
@@ -75,10 +75,13 @@ export class LocalWorkerInbox {
       if (prior.state !== "retained" || kind !== "report")
         return ["pending", "dispatched", "accepted"].includes(prior.state) ? "duplicate" : "rejected";
     }
+    // The enclosing writer has already verified both live bindings.
+    // A missing receipt never grants permission to insert on reconciliation.
+    if (message.kind !== "report" && message.existingOnly) return "rejected";
     const counts = this.db.prepare(`SELECT count(*) AS total,
       count(*) FILTER (WHERE state IN ('pending','dispatched') AND (kind='report')=?) AS outstanding
       FROM local_worker_inbox WHERE child=?`).get(Number(kind === "report"), child) as { total: number; outstanding: number };
-    if (!prior && counts.total >= (kind === "report" ? 128 : 126)) return "rejected";
+    if (!prior && counts.total >= (kind === "report" ? 128 : 126)) return kind === "report" ? "rejected" : "full";
     if (kind === "report") {
       if (!prior) this.db.prepare(`INSERT INTO local_worker_inbox(root,child,binding,sender,id,kind,digest,text,state)
         VALUES (?,?,?,?,?,?,?,?,'retained')`).run(root, child, target.bindingId, source, id, kind, digest, text);
@@ -97,7 +100,7 @@ export class LocalWorkerInbox {
         return "rejected";
       }
     }
-    if (counts.outstanding >= 4) return "rejected";
+    if (counts.outstanding >= 4) return "full";
     this.db.prepare(`INSERT INTO local_worker_inbox(root,child,binding,sender,id,kind,digest,text,state)
       VALUES (?,?,?,?,?,?,?,?,'pending')`).run(root, child, target.bindingId, source, id, kind, digest, text);
     return "queued";

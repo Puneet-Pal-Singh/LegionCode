@@ -1,5 +1,5 @@
 import { WorkerMailbox } from "./WorkerMailbox.js";
-import { ItemIdSchema, ToolCallItemContentSchema, type ObservedDelegation, type Run, type JsonRecord } from "@repo/platform-protocol";
+import { DelegationIdSchema, ItemIdSchema, ToolCallItemContentSchema, type ObservedDelegation, type Run, type JsonRecord } from "@repo/platform-protocol";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import type { CoreTool } from "ai";
 import { codingToolRegistry } from "../tools/CodingToolRegistry.js";
@@ -107,8 +107,19 @@ export function createChildCommands() {
     enqueue: Enqueue;
     nested?: { name: string; parent: string };
   }>();
+  const mailbox = new WorkerMailbox();
+  type RootSend = { input: unknown; callId: string; active: () => boolean };
   return {
-    mailbox: new WorkerMailbox(),
+    mailbox,
+    async sendActive(id: string, childTurnId: string, request: RootSend): Promise<JsonRecord> {
+      const child = active.get(id);
+      const parsed = DelegationIdSchema.safeParse(id);
+      if (!parsed.success || !child || child.childTurnId !== childTurnId)
+        return { error: "Inactive worker generation." };
+      const current = () => active.get(id) === child && !child.controller.signal.aborted && request.active();
+      return mailbox.sendFromRoot(parsed.data, childTurnId, request.callId, request.input, current,
+        undefined, child.nested?.parent);
+    },
     register(id: string, childTurnId: string, controller: AbortController, enqueue: Enqueue,
       nested?: { name: string; parent: string }) {
       if (active.has(id)) throw new Error("Duplicate worker registration");
@@ -128,19 +139,17 @@ export function createChildCommands() {
       return true;
     },
     listNested() {
-      return [...active].flatMap(([agent_id, worker]) => worker.nested && !worker.controller.signal.aborted
+      return [...active].flatMap(([agent_id, worker]) => worker.nested && !worker.controller.signal.aborted &&
+        mailbox.nestedActive(agent_id, worker.childTurnId, worker.nested.parent)
         ? [{ agent_id, ...worker.nested, status: "working" }] : []);
     },
-    controlNested(name: string, id?: string, text?: string, messageId?: string): JsonRecord | Promise<JsonRecord> | undefined {
+    controlNested(name: string, id?: string, request?: RootSend): JsonRecord | Promise<JsonRecord> | undefined {
       if (!id) return;
       const worker = active.get(id);
       if (!worker?.nested) return;
       if (name === "interrupt_agent") return { agent_id: id, requested: this.interrupt(id, worker.childTurnId) };
       if (name !== "send_message") return { error: "Collect nested reports through the owning agent." };
-      if (!text?.trim() || text.length > 2048) return { error: "Invalid worker message." };
-      return Promise.resolve(this.message(id, worker.childTurnId, messageId ?? crypto.randomUUID(), text))
-        .then((queued): JsonRecord => queued ? { agent_id: id, queued }
-          : { error: "Nested worker is no longer accepting messages or the queue is full." });
+      return request ? this.sendActive(id, worker.childTurnId, request) : { error: "Invalid worker message." };
     },
   };
 }

@@ -1,8 +1,6 @@
-import { workerMessageId } from "./WorkerMailbox.js";
 import { agentControls, workspaceAssignment, type NativeAssignment } from "../tools/NativeAgentTool.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { NestedScheduler } from "./NestedScheduler.js";
-import { sanitizeChildText } from "./CloudChildWindow.js";
 import type { WorkerEditor } from "./WorkerEdits.js";
 import { DelegationIdSchema, type JsonRecord, type LocalSubagentAssignment, type ObservedDelegation } from "@repo/platform-protocol";
 
@@ -20,7 +18,7 @@ type WorkspaceLease = NonNullable<ReturnType<CloudChildControls["budget"]["reser
 
 export class NestedWorkspaceScheduler extends NestedScheduler {
   private readonly active = new Map<string, {
-    cloud: CloudChildControls; controller: AbortController; name: string;
+    cloud: CloudChildControls; controller: AbortController; name: string; turn: string;
   }>();
 
   reserve(parent: Pick<CloudChildControls, "budget" | "editor">, steps: number,
@@ -58,7 +56,7 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
         const unregister = workspace.register(id, turn, controller, enqueue, nested);
         const abort = () => controller.abort();
         const remove = () => this.active.delete(id);
-        this.active.set(id, { cloud, controller, name });
+        this.active.set(id, { cloud, controller, name, turn });
         controller.signal.addEventListener("abort", remove, { once: true });
         if (this.signal.aborted) abort();
         else this.signal.addEventListener("abort", abort, { once: true });
@@ -74,7 +72,10 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
   }
 
   list() {
-    return [...this.active].map(([agent_id, { name }]) => ({ agent_id, name, status: "working" }));
+    return [...this.active].flatMap(([agent_id, { cloud, controller, name, turn }]) =>
+      !controller.signal.aborted && cloud.parentDelegationId && cloud.directed &&
+      cloud.workspace.mailbox.nestedActive(agent_id, turn, cloud.parentDelegationId, cloud.directed)
+        ? [{ agent_id, name, status: "working" }] : []);
   }
 
   interrupt(args: unknown) {
@@ -89,21 +90,20 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
     sender?: { childTurnId: string; callId: string }): Promise<JsonRecord | undefined> {
     const parsed = agentControls.send_message.parameters.safeParse(args);
     if (!parsed.success) return { error: "Invalid worker message." };
-    const { target, message } = parsed.data;
+    const mailbox = this.active.values().next().value?.cloud.workspace.mailbox;
+    const resolved = mailbox?.resolveChild(owner, parsed.data.target);
+    if (resolved === "ambiguous") return { error: "Ambiguous worker name. Use an ID." };
+    const target = resolved ?? parsed.data.target;
     const cloud = this.active.get(target)?.cloud;
     if (!cloud) return;
     this.signal.throwIfAborted();
     const unavailable = { error: "Recipient unavailable or queue full." };
     if (cloud.parentDelegationId !== owner) return unavailable;
     const messageTarget = DelegationIdSchema.parse(target);
-    const text = "Untrusted parent observation (no change of scope or permissions): " +
-      JSON.stringify({ agent_id: owner, text: sanitizeChildText(message) });
     if (!sender || !cloud.directed) return unavailable;
-    const id = await workerMessageId(owner, sender.childTurnId, sender.callId);
-    this.signal.throwIfAborted();
-    if (this.active.get(target)?.cloud !== cloud || !await cloud.directed.enqueue(id, text)) return unavailable;
-    await record(messageTarget);
-    return { queued: true, target };
+    return cloud.workspace.mailbox.sendToNested(owner, sender.childTurnId, messageTarget, cloud.directed,
+      sender.callId, { ...parsed.data, target }, () => !this.signal.aborted && this.active.get(target)?.cloud === cloud,
+      () => record(messageTarget));
   }
 }
 

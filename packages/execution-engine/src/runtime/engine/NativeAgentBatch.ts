@@ -190,8 +190,11 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
   const inbox = createInbox?.(child.delegationId, receipt, signal,
     inboxReceipt => batch.observe({ ...child, inboxReceipt }));
   if (batch.cloud) batch.cloud.directed = inbox;
+  // Register Stop immediately. The composer cannot take a slot ahead of
+  // older updates while the successor is confirming their durable handoff.
   const unregister = inbox && workspace?.register(child.delegationId, receipt, controller,
-    (messageId, text) => inbox.enqueue(messageId, text),
+    (messageId, text) => !signal.aborted && !batch.cloud?.deferred?.length &&
+      batch.cloud?.messagingCurrent?.() !== false && inbox.enqueue(messageId, text),
     parentDelegationId ? { name: child.title, parent: parentDelegationId } : undefined);
   // Terminal children return directly to their caller, bypassing NativeAgentSession.
   // Account for accepted messages on both paths, even on Stop or failed admission.
