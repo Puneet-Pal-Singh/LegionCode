@@ -21,8 +21,9 @@ export function workerShellSupported() {
 
 export async function openWorkerShell(storage: Storage, assertCurrent: () => Promise<void>,
     signal: AbortSignal, policy: Permits) {
-  const git = trustedWorkerGit();
-  if (!git) return;
+  const executable = trustedWorkerGit();
+  if (!executable) return;
+  const git: string = executable;
 
   const root = storage.pin.path;
   const repository = await storage.prepareRepository();
