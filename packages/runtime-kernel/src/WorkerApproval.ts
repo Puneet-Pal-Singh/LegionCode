@@ -4,6 +4,35 @@ import {
   type Turn, type WorkerApprovalScope,
 } from "@repo/platform-protocol";
 
+import type { ToolAuthorizationPort } from "./ports.js";
+import type { ToolAuthorizationResult } from "./types.js";
+
+export function bindWorkerPolicy(port: ToolAuthorizationPort, run: Run, itemId: Parameters<ToolAuthorizationPort["authorize"]>[0]["itemId"],
+  admitted: Exclude<ToolAuthorizationResult, { status: "rejected" }>,
+  permissions: { revision: number; invalidated: AbortSignal }, child: AbortSignal) {
+  const current = () => {
+    const live = port.workerPermissions?.();
+    return !child.aborted && !permissions.invalidated.aborted &&
+      live?.revision === permissions.revision && live.invalidated === permissions.invalidated;
+  };
+  const toolCall = admitted.toolCall;
+  const identity = workerActionIdentity(toolCall);
+  return {
+    current,
+    async reauthorize() {
+      if (!identity || !current()) return false;
+      const fresh = await port.authorize({ run, itemId, toolCall });
+      if (!current() || fresh.status === "rejected" || workerActionIdentity(fresh.toolCall) !== identity) return false;
+      if (fresh.status === "authorized") return admitted.status === "authorized";
+      return admitted.status === "approval_required" &&
+        fresh.request.approvalId === admitted.request.approvalId && fresh.request.itemId === admitted.request.itemId &&
+        typeof fresh.request.metadata.grantMatcherKey === "string" &&
+        fresh.request.metadata.grantMatcherKey === admitted.request.metadata.grantMatcherKey &&
+        fresh.request.options.some(option => option.id === "approve" || option.id === "allow_once");
+    },
+  };
+}
+
 export function sameWorkerScope(actual: WorkerApprovalScope, expected: WorkerApprovalScope) {
   const parsed = WorkerApprovalScopeSchema.safeParse(actual);
   return parsed.success && JSON.stringify(parsed.data) === JSON.stringify(expected);

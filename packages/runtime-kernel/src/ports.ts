@@ -138,6 +138,11 @@ export interface WorkerProtocolPort {
     awaitCommandExit?: boolean;
     /** Host-only routing identity. Never sourced from model arguments. */
     workerCheckout?: ObservedDelegation["delegationId"];
+    /** Host-only, scoped to the exact frozen action and its original approval. */
+    workerPolicy?: {
+      current(): boolean;
+      reauthorize(): Promise<boolean>;
+    };
     /** Data only; runtime binds the active tool/attempt. UTF-8 admission is
      * limited to 16 KiB per delta and 64 KiB per tool; resolves after persistence. */
     onOutput?: (delta: string) => Promise<void>;

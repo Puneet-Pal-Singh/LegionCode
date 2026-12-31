@@ -10,7 +10,7 @@ import type {
   Turn,
 } from "@repo/platform-protocol";
 import type { WorkspaceManifest } from "@repo/workspace-core";
-import { prepareWorkerApproval, workerActionIdentity } from "./WorkerApproval.js";
+import { bindWorkerPolicy, prepareWorkerApproval, workerActionIdentity } from "./WorkerApproval.js";
 import { ApprovalCoordinator, WorkerApprovalWithdrawn } from "./ApprovalCoordinator.js";
 import { RuntimeKernelError, toProtocolError } from "./errors.js";
 import { isPlanInspectionTool } from "./ports.js";
@@ -54,7 +54,10 @@ type WorkerDispatch = {
 export class ToolExecutionCoordinator {
   private preparation?: Promise<void>;
   private readonly reviews = new Map<string, NonNullable<ReturnType<typeof prepareWorkerApproval>>>();
-  private readonly children = new Map<string, WorkerDispatch>();
+  private readonly children = new Map<string, WorkerDispatch & {
+    policy?: ReturnType<typeof bindWorkerPolicy>;
+    invalidated?: AbortSignal;
+  }>();
   constructor(
     private readonly worker: WorkerProtocolPort,
     private readonly authorization: ToolAuthorizationPort,
@@ -157,6 +160,7 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
     child?: WorkerDispatch,
   ): Promise<ToolResult> {
+    const permissions = child && this.authorization.workerPermissions?.();
     const requested = child && workerActionIdentity(toolCall);
     let authorization = await this.authorization.authorize({
       run,
@@ -165,7 +169,7 @@ export class ToolExecutionCoordinator {
     });
     if (child) {
       if (authorization.status !== "rejected" &&
-          (!requested || requested !== workerActionIdentity(authorization.toolCall))) {
+          (!permissions || permissions.invalidated.aborted || !requested || requested !== workerActionIdentity(authorization.toolCall))) {
         authorization = { status: "rejected", code: "tool_policy_denied", reason: "Worker scope unavailable" };
       }
       if (authorization.status === "approval_required") {
@@ -177,7 +181,9 @@ export class ToolExecutionCoordinator {
           this.reviews.set(toolCall.toolCallId, prepared);
         }
       }
-      this.children.set(toolCall.toolCallId, child);
+      const policy = permissions && authorization.status !== "rejected"
+        ? bindWorkerPolicy(this.authorization, run, itemId, authorization, permissions, child.signal) : undefined;
+      this.children.set(toolCall.toolCallId, { ...child, policy, invalidated: permissions?.invalidated });
     }
     try {
       return await this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
@@ -364,7 +370,7 @@ export class ToolExecutionCoordinator {
     const requestMetadata = Object.freeze({ ...request.metadata });
     const resolution = await this.approvals.requestAndWait(
       run, runAttemptId, turn, itemId, prepared?.projected ?? request, signal, false,
-      this.children.get(toolCallId)?.signal, prepared?.review,
+      this.children.get(toolCallId)?.signal, prepared?.review, this.children.get(toolCallId)?.invalidated,
     );
     return Object.freeze({
       ...resolution, runId: run.id, turnId: turn.id, runAttemptId, toolCallId, requestMetadata,
@@ -477,7 +483,8 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
   ): Promise<WorkerToolResult> {
     if (signal?.aborted) throw new RuntimeKernelError("turn_cancelled", "Turn stopped before worker dispatch");
-    const childSignal = this.children.get(toolCall.toolCallId)?.signal;
+    const child = this.children.get(toolCall.toolCallId);
+    const childSignal = child?.signal;
     if (!childSignal?.aborted && this.beforeDispatch && !this.lifecycle.hasPendingThreadInputs()) {
       // Share one preparation across concurrent reads and retain failures for this attempt.
       await (this.preparation ??= this.beforeDispatch());
@@ -495,6 +502,8 @@ export class ToolExecutionCoordinator {
     if (this.cancelForSteering(workspace, toolCall)) {
       return { kind: "failed", disposition: "recoverable", failure: steeringCancellation() };
     }
+    if (child && !child.policy?.current())
+      return { kind: "failed", disposition: "recoverable", failure: toPublicProtocolError({ code: "policy_denied" }) };
     let dispatchOpen = true;
     try {
       if (!("filesystemRoot" in workspace)) {
@@ -505,7 +514,7 @@ export class ToolExecutionCoordinator {
       }
       return await this.worker.executeTool({
         runId: run.id, runAttemptId, turnId: turn.id, workspace, toolCall, approval, signal,
-        workerCheckout: this.children.get(toolCall.toolCallId)?.checkout,
+        workerCheckout: child?.checkout, workerPolicy: child?.policy,
         awaitCommandExit: toolCall.toolName === "bash" && this.children.has(toolCall.toolCallId),
         onOutput: this.children.has(toolCall.toolCallId) ? undefined : (delta) => dispatchOpen
           ? liveOutput.onOutput(delta)

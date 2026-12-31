@@ -41,6 +41,7 @@ export class ApprovalCoordinator {
     requestAlreadyCommitted = false,
     childSignal?: AbortSignal,
     review?: WorkerApprovalReview,
+    invalidated?: AbortSignal,
   ): Promise<ApprovalResolution> {
     if (request.itemId === null || request.itemId === parentItemId) {
       throw new RuntimeKernelError(
@@ -50,6 +51,9 @@ export class ApprovalCoordinator {
     }
     const pending = this.createPending(request, signal);
     pending.review = review;
+    // The revision signal is never persisted. Both reads and decisions check
+    // this fence, even while cancellation is waiting on lifecycle I/O.
+    if (invalidated) childSignal = childSignal ? AbortSignal.any([childSignal, invalidated]) : invalidated;
     pending.childSignal = childSignal;
     // Private decisions arrive only through resolve(). Legacy polling can
     // consume reusable allowances and cannot prove an informed review.
@@ -62,7 +66,7 @@ export class ApprovalCoordinator {
       // owns its own terminal settlement and must not race a second append.
       withdrawn = true;
       void this.settle(request.approvalId, pending, {
-        decision: "cancelled", decidedBy: null, reason: "Worker stopped",
+        decision: "cancelled", decidedBy: null, reason: invalidated?.aborted ? "Worker permissions changed" : "Worker stopped",
       }).then(
         resolution => pending.resolve({ status: "decided", resolution }),
         error => pending.resolve({ status: "failed", error }),
