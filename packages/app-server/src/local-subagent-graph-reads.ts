@@ -8,7 +8,7 @@ import type { LocalLifecycleReplay } from "./local-lifecycle-replay.js";
 import { AppServerOperationError } from "./server.js";
 import {
   LOCAL_SUBAGENT_EMBEDDED_REQUEST_LIMIT, LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES,
-  type LocalSubagentGraphParams, type LocalSubagentGraphResult,
+  LocalSubagentGraphResultSchema, type LocalSubagentGraphParams, type LocalSubagentGraphResult,
   type LocalSubagentRequestsParams, type LocalSubagentRequestsResult,
   type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams,
 } from "./local-subagent-graph-schema.js";
@@ -61,11 +61,17 @@ export class LocalSubagentGraphReads {
       if (!after && !result.next && validator !== undefined)
         accepted = { key, revision: result.revision, isCurrent, expires: performance.now() + validatorLifetimeMs };
       const page = result;
-      return {
+      return LocalSubagentGraphResultSchema.parse({
         status: page.status,
         revision: page.revision,
         root: { ...member(page.root.scope, page.root), seal: page.root.seal },
-        nested: page.children.flatMap(child => child.nested),
+        nested: page.children.flatMap(({ binding, nested }) => {
+          // Preserve the store's admission boundary before flattening. A row
+          // cannot claim a sibling's assignment even if both are on this page.
+          if (nested.some(entry => entry.ownerTurnId !== binding.child.turnId))
+            throw new Error("Mismatched nested worker assignment");
+          return nested;
+        }),
         children: page.children.map((child) => ({
           ...member(child.binding.child, child),
           delegationId: child.binding.delegationId,
@@ -79,7 +85,7 @@ export class LocalSubagentGraphReads {
         })),
         next: page.next && publicCursor(page.next),
         ...(page.pendingRequests === undefined ? {} : { pendingRequests: publicRequests(page.pendingRequests) }),
-      };
+      });
     });
     if (grantIsCurrent) requireCurrentGrant(grantIsCurrent());
     if (page.status === "unchanged") {
@@ -150,7 +156,7 @@ export class LocalSubagentGraphReads {
     return {
       scope,
       validate: (event: LifecycleEvent) => {
-        if (event.turnId !== scope.turnId || event.threadId !== scope.threadId ||
+        if (event.producer.kind !== "runtime_kernel" || event.turnId !== scope.turnId || event.threadId !== scope.threadId ||
             event.runAttemptId !== scope.runAttemptId || event.producer.id !== admitted.workerId)
           throw new AppServerOperationError(503, "server_unavailable", "Local child history does not match its admission");
       },

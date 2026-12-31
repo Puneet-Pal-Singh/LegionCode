@@ -1,18 +1,21 @@
 import type { CheckoutReservation } from "./local-worker-capacity.js";
+import {
+  deliverIdle, idleQuestion, idleQuestions, idleReceipt, prepareIdle, type IdleHeader, type IdleMessage,
+} from "@legioncode/execution-engine/runtime/engine/IdleWorkerMessages";
 import { checkpointDelivery, workerContinuation } from "./local-worker-continuation.js";
 import type { workerSessions, WorkerLease, WorkerCheckpoint } from "./local-worker-sessions.js";
 import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
-import { workerMessageId } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
-import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
+import type { WorkerMessageInput } from "@legioncode/execution-engine/runtime/tools/NativeAgentTool";
+import { localWorkerQuota, type LocalWorkerHost, type WorkerGrant } from "./local-worker-quota.js";
 import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
   createThreadId, DelegationIdSchema, WorkerShellCommandSchema, MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
   ThreadSchema, ToolCallIdSchema, type LocalSubagentAssignment, type ToolCallId, type LocalTurnConfiguration,
-  type JsonRecord, type ObservedDelegation, type TurnAdmission, type TurnId,
+  type JsonRecord, type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
 import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
 import { assertLocalTurnReasoningEffort } from "./local-turn-model.js";
@@ -32,7 +35,9 @@ import type { createChildReader } from "@legioncode/execution-engine/runtime/des
 
 type Worker = {
   lease?: WorkerLease;
+  grant: WorkerGrant;
   interrupted?: boolean;
+  expiredMessages?: string[];
   released?: boolean;
   binding: Parameters<Results["workerInbox"]>[0];
   inbox: ReturnType<typeof localInbox>;
@@ -98,6 +103,7 @@ export function createSubagentSupervisor(options: Options) {
   const scope = { root: scopeOf(admission), rootEpoch: admission.runAttemptId };
   const reader = childReader.bind(binding, scope.root);
   const childLifetime = AbortSignal.any([signal, binding.signal, reader.signal]);
+  const quota = localWorkerQuota(childLifetime);
   const checkouts = new Set<WorkerCheckout>();
   const capacity = binding.observeNativeExecution ? binding.workerCheckout?.capacity : undefined;
   const storage = new Map<ToolCallId, CheckoutReservation[]>();
@@ -112,21 +118,39 @@ export function createSubagentSupervisor(options: Options) {
   const live = new Map<string, Worker>();
   const observers = new Map<ToolCallId, NonNullable<ProviderCallInput["onLocalWorkerMessage"]>>();
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
+  const restoredCalls = new Set<ToolCallId>();
   const continuations = new Map<ToolCallId, string>();
   const privateTasks = new Map<ToolCallId, {
-    target: string; bindingId: string; message: string; metadata: LocalSubagentAssignment;
+    target: string; bindingId: string; message: string; wake?: WorkerMessageInput; metadata: LocalSubagentAssignment;
   }>();
   // The session ID survives a change of root. Inbox, editor and graph
   // operations always use the delegation registered under this attempt.
   const priorRoots = new Map(options.history.slice(0, -1).map(item => [item.turn.id, item] as const));
   const saved = new Map<string, WorkerCheckpoint>();
-  for (const record of options.sessions?.list() ?? []) {
-    const prior = priorRoots.get(record.root);
-    if (prior && prior.runAttemptId === record.attempt && prior.run.userId === admission.run.userId &&
-        prior.run.workspaceId === admission.run.workspaceId && prior.run.threadId === admission.run.threadId &&
-        prior.run.workerId === admission.run.workerId && prior.run.permissionProfileId === admission.run.permissionProfileId &&
-        prior.run.mode === admission.run.mode && prior.run.providerId === admission.run.providerId &&
-        prior.run.modelId === admission.run.modelId) saved.set(record.id, record);
+  function discover() {
+    for (const record of options.sessions?.list() ?? []) {
+      const prior = priorRoots.get(record.root);
+      if (quota.accepts(record.grant) && prior && prior.runAttemptId === record.attempt && prior.run.userId === admission.run.userId &&
+          prior.run.workspaceId === admission.run.workspaceId && prior.run.threadId === admission.run.threadId &&
+          prior.run.workerId === admission.run.workerId && prior.run.permissionProfileId === admission.run.permissionProfileId &&
+          prior.run.mode === admission.run.mode && prior.run.providerId === admission.run.providerId &&
+          prior.run.modelId === admission.run.modelId) saved.set(record.id, record);
+    }
+  }
+  // Cache only routing metadata. The protected profile is authoritative
+  // for admission and is re-read immediately before each successor claim.
+  const waiting = new Map<string, IdleHeader[]>();
+  const unavailable = new Set<string>();
+  const remember = (bindingId: string, entries: IdleMessage[]) =>
+    waiting.set(bindingId, entries.map(({ id, kind }) => ({ id, kind })));
+  function bindWorkerQuota(host: LocalWorkerHost) {
+    const usage = quota.bind(host);
+    discover();
+    for (const prior of saved.values()) {
+      try { remember(prior.bindingId, options.sessions!.idle(prior, prior.bindingId)); }
+      catch { unavailable.add(prior.bindingId); }
+    }
+    return usage;
   }
   const unconfirmed = new Set<ToolCallId>();
   const acknowledged = new Set<string>();
@@ -139,9 +163,10 @@ export function createSubagentSupervisor(options: Options) {
     }
   }
   const nameKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-  const lookup = (target: string) => {
+  const lookup = (value: string) => {
+    const target = value.trim();
     const nested = commands.listNested();
-    const alias = [...live].find(([, worker]) => worker.lease?.id === target);
+    const alias = [...live].find(([, worker]) => worker.lease?.id === target || worker.binding.delegationId === target);
     if (alias) return alias[0];
     if (live.has(target) || saved.has(target) || nested.some(item => item.agent_id === target)) return target;
     if (DelegationIdSchema.safeParse(target).success) return;
@@ -159,7 +184,8 @@ export function createSubagentSupervisor(options: Options) {
   const proposed = new Map<ToolCallId, ToolCallId>();
 
   function assignmentIssue(input: unknown, continuing: boolean) {
-    const parsed = LocalSubagentAssignmentSchema.safeParse(input);
+    const schema = continuing ? LocalSubagentAssignmentSchema : LocalSubagentAssignmentSchema.forAdmission;
+    const parsed = schema.safeParse(input);
     if (!parsed.success) return "Invalid worker options.";
     const assignment = parsed.data;
     if (continuing && (assignment.task !== "[private]" || assignment.context || assignment.model ||
@@ -177,14 +203,32 @@ export function createSubagentSupervisor(options: Options) {
     }
   }
 
+  function eligible(worker: Worker) {
+    return !worker.active && !worker.interrupted && !worker.closed && worker.released &&
+      !!worker.channel.history && acknowledged.has(worker.binding.bindingId) && !!worker.channel.budget.snapshot();
+  }
+
+  function followupProposal(id: string) {
+    if (stopping || finishing || !options.policyUnchanged() || childLifetime.aborted || continuations.size >= MAX_DIRECT_WORKERS ||
+        [...proposed.keys()].some(call => continuations.get(call) === id)) return;
+    const worker = live.get(id);
+    if (worker && eligible(worker) && !unavailable.has(worker.binding.bindingId)) {
+      const previous = worker.channel.budget.snapshot();
+      if (previous) return quota.continuation(worker.grant, previous);
+    }
+    const prior = saved.get(id);
+    if (prior && turnCapacity() > 0 && !unavailable.has(prior.bindingId) &&
+        (capacity?.available(false) ?? 0) >= 1 + prior.remaining.delegations)
+      return quota.continuation(prior.grant, prior.remaining);
+  }
+
   function assertAccepting() {
     assertActive();
     if (finishing) throw new Error("The parent is finalizing.");
   }
 
   function turnCapacity() {
-    const restored = new Set([...continuations.values()].filter(id => !live.has(id)));
-    return MAX_DIRECT_WORKERS - (calls.size - continuations.size) - restored.size;
+    return MAX_DIRECT_WORKERS - (calls.size - continuations.size) - restoredCalls.size;
   }
 
   // Discovery has no assignment details yet. Advertise only complete
@@ -196,13 +240,19 @@ export function createSubagentSupervisor(options: Options) {
   function directCapacity() {
     let free = options.sessions?.capacity ?? MAX_DIRECT_WORKERS;
     for (const id of proposed.keys()) if (!continuations.has(id)) free--;
-    return Math.max(0, Math.min(turnCapacity(), free, physicalCapacity()));
+    const admitted = MAX_DIRECT_WORKERS - turnCapacity();
+    for (let n = Math.min(turnCapacity(), free, physicalCapacity()); n > 0; n--) {
+      if (quota.direct(admitted, Array.from({ length: n }, () => undefined))) return n;
+    }
+    return 0;
   }
 
   function capacityIssue(count: number) {
     if (count > turnCapacity()) return "Direct worker limit reached for this turn.";
     if (options.sessions?.unavailable) return "Local worker session storage is unavailable.";
     if (count > physicalCapacity()) return "Insufficient private checkout storage. Existing checkouts can continue.";
+    if (!quota.direct(MAX_DIRECT_WORKERS - turnCapacity(), Array.from({ length: count }, () => undefined)))
+      return "Insufficient local worker budget.";
     const free = directCapacity();
     if (count > free) return free
       ? "Only " + free + " new local worker sessions available. Reduce the batch."
@@ -254,16 +304,36 @@ export function createSubagentSupervisor(options: Options) {
       }
       return { callId, assignment, editor, waitId: ToolCallIdSchema.parse(`toolcall_${randomUUID()}`) };
     });
-    // A live follow-up inherits its checkout and remaining physical permits.
-    // Reserve every fresh direct and possible nested checkout atomically.
+    let children: number[];
+    if (agentId) {
+      const proposal = followupProposal(agentId);
+      if (!proposal) throw new Error("Worker continuation unavailable");
+      const id = batch[0]!.callId;
+      quota.proposeFollowup(id, proposal);
+      children = [saved.get(agentId)?.remaining.delegations ?? 0];
+      if (restoring) restoredCalls.add(id);
+    } else {
+      const grants = quota.direct(MAX_DIRECT_WORKERS - turnCapacity(), batch.map(item => item.assignment.budget), directCapacity());
+      if (!grants) throw new Error("Insufficient local worker budget.");
+      children = grants.map(grant => grant.max_delegations);
+      quota.proposeDirect(batch.map(item => item.callId), grants);
+    }
+    // Charge storage only for fresh allocations. A live follow-up reuses
+    // its checkout and the unused tickets for the same worker family.
     if (!agentId || restoring) {
-      if (!capacity) throw new Error("Private checkout storage unavailable");
-      const requests = batch.map(({ assignment, editor }) => {
-        const children = agentId ? saved.get(agentId)!.remaining.delegations : assignment.budget?.max_delegations ?? 0;
-        return Array.from({ length: 1 + children }, () => Boolean(editor?.shell));
-      });
-      const tickets = capacity.reserve(requests.flat());
-      batch.forEach(({ callId }, index) => storage.set(callId, tickets.splice(0, requests[index]!.length)));
+      try {
+        if (!capacity) throw new Error("Private checkout storage unavailable");
+        const requests = batch.map(({ editor }, index) =>
+          Array.from({ length: 1 + children[index]! }, () => Boolean(editor?.shell)));
+        const tickets = capacity.reserve(requests.flat());
+        batch.forEach(({ callId }, index) => storage.set(callId, tickets.splice(0, requests[index]!.length)));
+      } catch (error) {
+        for (const { callId } of batch) {
+          quota.withdraw(callId);
+          restoredCalls.delete(callId);
+        }
+        throw error;
+      }
     }
     return batch.map(({ callId, assignment, editor, waitId }) => {
       if (agentId) continuations.set(callId, agentId);
@@ -287,7 +357,9 @@ export function createSubagentSupervisor(options: Options) {
     if (stopping) throw new Error("The parent has stopped accepting tasks.");
   }
 
-  async function spawn({ role, title, task, budget, reasoning_effort, context }: LocalSubagentAssignment, callId: ToolCallId) {
+  async function spawn({ role, title, task, reasoning_effort, context }: LocalSubagentAssignment,
+      callId: ToolCallId, cancellation: AbortSignal) {
+    cancellation.throwIfAborted();
     childLifetime.throwIfAborted();
     await results.openRoot(scope);
     opened = true;
@@ -306,9 +378,21 @@ export function createSubagentSupervisor(options: Options) {
         resume && (!previous?.channel.history || previous.active || previous.closed || previous.interrupted ||
           !acknowledged.has(previous.binding.bindingId) || previous.name !== title || previous.role !== role))
       throw new Error("The original worker is no longer available.");
+    const wake = update?.wake && await prepareIdle(admission.runAttemptId, callId, update.wake);
     const restored = prior && await workerContinuation(prior, priorRoots.get(prior.root)!, results);
     assertAccepting();
-    if (prior && (!options.policyUnchanged() || saved.get(prior.id) !== prior)) throw new Error("Worker authority changed");
+    childLifetime.throwIfAborted();
+    if (resume && (!options.policyUnchanged() || (prior ? saved.get(prior.id) !== prior :
+        !previous || live.get(resume) !== previous || !eligible(previous)))) throw new Error("Worker authority changed");
+    const source = previous?.lease ?? prior;
+    const deferred = source && update && options.sessions ? options.sessions.idle(source, update.bindingId) : [];
+    const persistedCount = deferred.length;
+    if (wake) {
+      if (deferred.some(entry => entry.id === wake.id)) throw new Error("Conflicting queued identity");
+      if (deferred.length >= 4) throw new Error("Private worker inbox full");
+      deferred.push(wake);
+    }
+    if (deferred.length && !observers.has(callId)) throw new Error("Worker inbox unavailable");
     if (!proposed.has(callId)) throw new Error("Assignment no longer pending.");
     const now = new Date().toISOString();
     const thread = ThreadSchema.parse({
@@ -338,6 +422,7 @@ export function createSubagentSupervisor(options: Options) {
     const generation = (previous?.generation ?? 0) + 1;
     // Fence competing supervisors before SQLite can register a child. An
     // uncertain admission leaves the claim spent, never eligible for replay.
+    const confirm = quota.prepare(callId, previous?.channel.budget ?? restored?.budget, cancellation);
     const lease = previous?.lease ?? options.sessions?.claim(prior?.id ?? delegationId, prior);
     if (prior) saved.delete(prior.id);
     const receipt = results.admitChild(scope, callId, delegationId, thread, child, {
@@ -349,24 +434,34 @@ export function createSubagentSupervisor(options: Options) {
     proposed.delete(callId);
     privateTasks.delete(callId);
     if (receipt.status === "registered") {
+      const allocation = confirm();
       editor?.reset({
         delegationId: DelegationIdSchema.parse(agentId), providerChildId: agentId, childTurnId: child.turn.id,
         provider: "native", title, reportedModel: null, status: "working",
-      });
+      }, allocation.transferAction);
       const policy = createChildPolicy(child.run, options.toolAuthorization);
+      // One observer per admitted binding. A later send cannot replace the
+      // observer while a mixed batch of parent updates is in flight.
+      const record = observers.get(callId);
+      observers.delete(callId);
       const inbox = localInbox(results.workerInbox(receipt.binding), () => {
         assertActive();
         childLifetime.throwIfAborted();
-        if (live.get(agentId)?.turnId !== child.turn.id) throw new Error("Stale worker generation");
+        if (!options.policyUnchanged() || live.get(agentId) !== worker || worker.turnId !== child.turn.id)
+          throw new Error("Stale worker generation");
+      }, async messagesApplied => {
+        if (!record || !worker.active || worker.closed || worker.interrupted)
+          throw new Error("Inactive worker observer");
+        await record({ delegationId: agentId, title, childTurnId: child.turn.id, messagesApplied });
       });
       const worker: Worker = {
-        binding: receipt.binding, inbox, lease,
+        binding: receipt.binding, inbox, lease, grant: allocation.grant,
         permits: policy.permits,
         nestedStorage: previous?.nestedStorage ?? tickets!.slice(1),
         reasoningEffort, generation, checkout: previous?.checkout,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
         channel: {
-          budget: previous?.channel.budget ?? restored?.budget ?? new WorkerBudget(budget), editor, accepting: true, inbox,
+          budget: allocation.budget, editor, accepting: true, inbox,
           // Only an admitted continuation can inherit the matching private positions.
           history: previous?.channel.history, privateContext: previous?.channel.privateContext.splice(0) ?? restored?.privateContext ?? [],
         },
@@ -408,6 +503,43 @@ export function createSubagentSupervisor(options: Options) {
         lifecycleEvents: results.forBinding(receipt.binding),
         bindWorkspace: async (_, preparation) => {
           const lifetime = AbortSignal.any([childLifetime, preparation]);
+          // The executor owns this preflight and records a failed or interrupted
+          // child terminal through forBinding before releasing the wait carrier.
+          if (deferred.length) {
+            try {
+              await deliverIdle(commands.mailbox, DelegationIdSchema.parse(agentId), child.turn.id, deferred,
+                () => !lifetime.aborted && !stopping && !worker.interrupted &&
+                  !worker.closed && live.get(agentId) === worker && options.policyUnchanged(),
+                (content, reconcile, messageId) =>
+                  inbox.parent(ToolCallIdSchema.parse(messageId), content, reconcile));
+              lifetime.throwIfAborted();
+              if (persistedCount && source && update && lease && options.sessions) {
+                // Confirm the exact ordered SQLite batch, including any wake.
+                // Only the persisted prefix belongs to the predecessor.
+                const pending = inbox.snapshot().entries;
+                if (pending.length !== deferred.length || pending.some((entry, index) =>
+                    entry.kind !== "parent" || entry.id !== deferred[index]!.id))
+                  throw new Error("Unexpected worker inbox handoff");
+                try {
+                  options.sessions.confirmIdle(source, update.bindingId, lease, receipt.binding.bindingId,
+                    deferred.slice(0, persistedCount));
+                } catch {
+                  // Cleanup cannot revoke an already committed SQLite delivery.
+                  console.error("Local worker inbox cleanup could not be confirmed.");
+                }
+              }
+              worker.channel.accepting = worker.channel.budget.canContinue;
+            } catch {
+              worker.expiredMessages = deferred.map(entry => entry.id);
+              worker.channel.contact?.disconnect();
+              worker.channel.accepting = false;
+              inbox.cancel();
+              throw new Error("Private worker inbox transfer unconfirmed");
+            } finally {
+              if (update) waiting.delete(update.bindingId);
+              deferred.length = 0;
+            }
+          }
           const held = worker.checkout ??= await openWorkerCheckout(binding, lifetime, policy.permits, Boolean(editor?.shell), tickets![0]!);
           checkouts.add(held);
           return {
@@ -427,6 +559,9 @@ export function createSubagentSupervisor(options: Options) {
           attempt: scopeOf(child), binding: bound, childInspection: true, ...checkout().reader(worker.permits),
         }),
         async createKernelPorts(_, _bound, childSignal) {
+          childSignal.throwIfAborted();
+          const contact = worker.channel.contact;
+          if (contact) childSignal.addEventListener("abort", contact.disconnect, { once: true });
           if (editor && !checkout().commandAvailable) editor.shell = undefined;
           const workspaceManifests = new MemoryWorkspaceManifestRepository();
           await workspaceManifests.create(parseWorkspaceManifest({
@@ -453,32 +588,39 @@ export function createSubagentSupervisor(options: Options) {
       });
       children.set(child.turn.id, executor);
       const settled = () => executor.awaitResourceRelease(child.turn.id);
-      const record = observers.get(callId);
-      observers.delete(callId);
-      worker.channel.accepting = worker.channel.budget.canContinue;
+      worker.channel.accepting = !deferred.length && worker.channel.budget.canContinue;
+      live.set(agentId, worker);
       if (record) {
         const delegationId = DelegationIdSchema.parse(agentId);
         worker.channel.contact = commands.mailbox.connect(delegationId, {
           name: title,
           receive(text, messageId, from) {
-            if (!worker.active || worker.closed || !worker.channel.accepting || childLifetime.aborted || stopping)
+            if (!worker.active || worker.closed || worker.interrupted || !worker.channel.accepting || childLifetime.aborted ||
+                stopping || !options.policyUnchanged() || live.get(agentId) !== worker)
               return false;
             if (from.owner) {
               if (from.owner !== delegationId || from.turn !== from.id + "_1" ||
                   !commands.listNested().some(item => item.agent_id === from.id && item.parent === delegationId))
                 return false;
-              return inbox.receive(from.id, messageId, text);
+              return inbox.receive(from.id, messageId, text, undefined, from.reconcile);
             }
             const sibling = live.get(from.id);
-            if (!sibling?.active || sibling.closed || sibling.turnId !== from.turn || sibling === worker) return false;
-            return inbox.receive(from.id, messageId, text, sibling.binding);
+            if (!sibling?.active || sibling.closed || sibling.interrupted || sibling.turnId !== from.turn || sibling === worker) return false;
+            return inbox.receive(from.id, messageId, text, sibling.binding, from.reconcile);
           },
         }, messageTarget => record({ delegationId, title, childTurnId: child.turn.id, messageTarget }));
+        worker.channel.contact.activate(child.turn.id, childLifetime, undefined,
+          () => worker.active && !worker.closed && !worker.interrupted && !stopping &&
+            options.policyUnchanged() && live.get(agentId) === worker,
+          () => worker.channel.accepting);
       }
-      live.set(agentId, worker);
       const job = executor.execute(child).then(settled, () => {
         worker.channel.history = undefined;
         return settled();
+      }).then(released => {
+        if (released) worker.channel.budget = allocation.release(!!worker.channel.history &&
+          !worker.closed && !worker.interrupted && !stopping && !childLifetime.aborted);
+        return released;
       }).catch(() => false);
       pending.add(job);
       jobs.push(job);
@@ -491,10 +633,12 @@ export function createSubagentSupervisor(options: Options) {
         if (!worker.channel.history || stopping) worker.channel.privateContext.length = 0;
         worker.released = released;
         if (!released) failedRelease = true;
-        else if (!worker.channel.history || !worker.channel.budget.available) discardReleased(worker);
+        else if (!worker.channel.history || !worker.channel.budget.available ||
+            !worker.channel.budget.partition.followups) discardReleased(worker);
       });
-    }
-    return { name: title, agent_id: live.get(agentId)?.lease?.id ?? agentId, delegationId: receipt.binding.delegationId };
+    } else quota.withdraw(callId);
+    return { name: title, agent_id: live.get(agentId)?.lease?.id ?? agentId, delegationId: receipt.binding.delegationId,
+      ...(wake ? { scheduled: true, message_id: wake.id, ...(wake.kind === "question" ? { question_id: idleQuestion(wake)! } : {}) } : {}) };
   }
 
   function discardReleased(worker: Worker) {
@@ -507,6 +651,8 @@ export function createSubagentSupervisor(options: Options) {
     return [...live.values()].filter(worker => worker.active)
       .map(worker => {
         worker.interrupted = true;
+        worker.channel.budget.stop();
+        worker.channel.contact?.disconnect();
         worker.channel.accepting = false;
         return children.get(worker.turnId)!.interrupt(worker.turnId, reason);
       });
@@ -514,6 +660,7 @@ export function createSubagentSupervisor(options: Options) {
 
   async function stop(reason: string) {
     stopping = true;
+    quota.stop();
     privateTasks.clear();
     await Promise.all([
       opened ? results.sealRoot({ ...scope, reason: "stopped" }) : undefined,
@@ -522,24 +669,27 @@ export function createSubagentSupervisor(options: Options) {
   }
 
   const drain = async () => (await Promise.all(jobs)).every(Boolean);
+  let drained = false;
   let publication: Promise<void> | undefined;
   async function publish() {
-    if (!opened || !options.sessions || !options.policyUnchanged() || stopping || childLifetime.aborted) return;
+    if (!drained || !opened || !options.sessions || !options.policyUnchanged() || stopping || childLifetime.aborted) return;
     const graph = await results.readGraph(scope, { limit: MAX_DIRECT_WORKERS * 2, after: null });
     if (graph.status !== "available" || stopping || childLifetime.aborted || !options.policyUnchanged()) return;
     const failures: unknown[] = [];
     for (const worker of live.values()) {
       const { lease, binding, channel } = worker;
       if (!lease || worker.interrupted || worker.closed ||
-          worker.active || !channel.history || !channel.budget.available) continue;
+          worker.active || !worker.released || !channel.history) continue;
       const delivery = checkpointDelivery(graph, binding.bindingId, transportRecovery);
       if (!delivery) continue;
       const { turnId, threadId, runId, runAttemptId } = binding.child;
       try {
+        const remaining = channel.budget.snapshot();
+        if (!remaining) continue;
         options.sessions.seal({
           ...lease, delivery, turnId, threadId, runId, runAttemptId, bindingId: binding.bindingId,
           delegationId: binding.delegationId, name: worker.name, role: worker.role,
-          effort: worker.reasoningEffort, remaining: channel.budget.remaining,
+          effort: worker.reasoningEffort, rootGeneration: worker.generation, grant: worker.grant, remaining,
         });
       } catch (error) {
         failures.push(error);
@@ -583,7 +733,8 @@ export function createSubagentSupervisor(options: Options) {
         JSON.stringify(input.toolCall.input.owned_paths) === JSON.stringify(call.owned_paths) &&
         input.toolCall.input.task === call.task && input.toolCall.input.title === call.title) {
       if (!proposed.has(toolCallId)) throw new Error("Assignment already attached.");
-      return { kind: "completed", output: await spawn(call, toolCallId) };
+      return { kind: "completed", output: await spawn(call, toolCallId,
+        input.signal ? AbortSignal.any([input.signal, childLifetime]) : childLifetime) };
     }
     if (toolName !== "subagent_wait" || !waits.has(toolCallId) || jobs.length !== calls.size)
       throw new Error("Wait requires every assigned child to be attached.");
@@ -610,7 +761,8 @@ export function createSubagentSupervisor(options: Options) {
         await checkout.close();
         checkouts.delete(checkout);
       }));
-      return results.every(result => result.status === "fulfilled");
+      drained = results.every(result => result.status === "fulfilled");
+      return drained;
     },
     // Retain the original failure across repeated release checks. Never
     // retry an exclusive write after an uncertain filesystem outcome.
@@ -619,13 +771,15 @@ export function createSubagentSupervisor(options: Options) {
     childResultInference: {
       // Provider tool discovery must also work before a new root spawns
       // and after its only assignment was a restored continuation.
-      directCapacity, capacityIssue,
+      bindWorkerQuota, directCapacity, capacityIssue,
       hasContinuations: () => live.size > 0 || (options.policyUnchanged() && saved.size > 0),
       gateway, custody: bindCustody(results, scope, acknowledge), schedule, assignmentIssue, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {
         const waitId = proposed.get(id);
         if (!waitId || waitId !== wait) throw new Error("Cannot withdraw an attached or unknown assignment.");
         releaseUnused(id);
+        quota.withdraw(id);
+        restoredCalls.delete(id);
         proposed.delete(id);
         calls.delete(id);
         observers.delete(id);
@@ -639,53 +793,87 @@ export function createSubagentSupervisor(options: Options) {
         else if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);
         assertActive();
       },
-      followup(target: string, message: string, registeredId?: string) {
+      followup(target: string, message: string, registeredId?: string, wake?: WorkerMessageInput) {
         assertAccepting();
         const call = ToolCallIdSchema.safeParse(registeredId);
         const text = LocalSubagentAssignmentSchema.shape.task.safeParse(message);
         const id = lookup(target);
         if (!call.success || !text.success || !id || calls.has(call.data) || privateTasks.has(call.data) ||
-            privateTasks.size + continuations.size >= MAX_DIRECT_WORKERS) return;
+            !followupProposal(id)) return;
         const worker = live.get(id);
         const prior = saved.get(id);
-        if (worker) {
-          if (worker.closed || worker.interrupted || worker.active || !worker.channel.history ||
-              !worker.channel.budget.available || !acknowledged.has(worker.binding.bindingId)) return;
-        } else if (!prior || !options.policyUnchanged() || turnCapacity() <= 0 ||
-            (capacity?.available(false) ?? 0) < 1 + prior.remaining.delegations) return;
         const source = worker ?? prior;
         const bindingId = worker?.binding.bindingId ?? prior?.bindingId;
-        if (!source || !bindingId) return;
+        if (!source || !bindingId || unavailable.has(bindingId) ||
+            (wake && (waiting.get(bindingId)?.length ?? 0) >= 4)) return;
         const effort = worker ? worker.reasoningEffort : prior?.effort;
         const metadata = {
           title: source.name, role: source.role, task: "[private]",
           ...(effort !== undefined ? { reasoning_effort: effort } : {}),
         };
         if (assignmentIssue(metadata, true)) return;
-        privateTasks.set(call.data, { target: id, bindingId, message: text.data, metadata });
+        privateTasks.set(call.data, { target: id, bindingId, message: text.data, wake, metadata });
         return { ...metadata };
       },
-      async control(name: string, target: string | undefined, message: string | undefined,
-        observe: (event: ObservedDelegation) => Promise<void>, callId: ToolCallId): Promise<JsonRecord> {
+      async control(name: string, target: string | undefined, message: WorkerMessageInput | undefined,
+        callId: ToolCallId): Promise<JsonRecord> {
         assertAccepting();
         const agents = [...live].map(([agent_id, worker]) => ({
           ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
-          agent_id: worker.lease?.id ?? agent_id, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
+          queued_messages: worker.closed || worker.interrupted ? 0 : waiting.get(worker.binding.bindingId)?.length ?? 0,
+          ...(worker.expiredMessages || worker.closed || worker.interrupted ? {
+            expired_messages: worker.expiredMessages ?? (waiting.get(worker.binding.bindingId) ?? []).map(entry => entry.id),
+          } : {}),
+          can_follow_up: !!followupProposal(agent_id),
+          agent_id: worker.lease?.id ?? agent_id, route_id: agent_id, delegation_id: worker.binding.delegationId, name: worker.name,
+          remaining: worker.channel.budget.partition, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
         if (name === "list_agents") {
           const resumable = options.policyUnchanged() ? [...saved.values()].map(item => ({
-            agent_id: item.id, name: item.name, remaining: item.remaining, status: "settled",
+            agent_id: item.id, name: item.name, remaining: item.remaining, can_follow_up: !!followupProposal(item.id),
+            queued_messages: waiting.get(item.bindingId)?.length ?? 0,
+            status: unavailable.has(item.bindingId) ? "offline" : "settled",
           })) : [];
-          return { agents: [...agents, ...resumable, ...commands.listNested()],
+          const pendingQuestions = options.policyUnchanged() ? [
+            ...[...live].flatMap(([id, worker]) => worker.closed || worker.interrupted ? [] :
+              idleQuestions(worker.lease?.id ?? id, waiting.get(worker.binding.bindingId) ?? [])),
+            ...[...saved.values()].flatMap(item => idleQuestions(item.id, waiting.get(item.bindingId) ?? [])),
+          ] : [];
+          return { message_outcomes: commands.mailbox.messageOutcomes(),
+            outstanding_questions: [...commands.mailbox.outstandingQuestions(), ...pendingQuestions],
+            agents: [...agents, ...resumable, ...commands.listNested()],
             new_workers_remaining: directCapacity(), capacity_issue: capacityIssue(1) ?? null };
         }
-        const messageId = name === "send_message" ? await workerMessageId("root", "root", callId) : undefined;
-        assertAccepting();
-        const id = target && lookup(target);
-        const childControl = commands.controlNested(name, id, message, messageId);
+        const id = target && (lookup(target) ?? (name === "interrupt_agent" ? target.trim() : undefined));
+        const active = () => !stopping && !finishing && !childLifetime.aborted && options.policyUnchanged();
+        const childControl = commands.controlNested(name, id, message && id
+          ? { input: { ...message, target: id }, callId, active } : undefined);
         if (childControl) return childControl;
-        const worker = id && live.get(id);
-        const prior = id && saved.get(id);
+        const worker = id ? live.get(id) : undefined;
+        const prior = id ? saved.get(id) : undefined;
+        if (message && id && !worker?.active) {
+          if (message.kind === "answer") return { expired: true, error: "Expired reply route." };
+          const owner = worker?.lease ?? prior;
+          const bindingId = worker?.binding.bindingId ?? prior?.bindingId;
+          if (!active() || !owner || !bindingId || !options.sessions || unavailable.has(bindingId) ||
+              (worker && !eligible(worker))) return { offline: true, error: "No authorized idle worker." };
+          if ((message.mode ?? "queue_only") !== "queue_only")
+            return waiting.get(bindingId)?.length === 4
+              ? { full: true, error: "Inbox full. Use followup_task to collect queued updates." }
+              : { error: "Continuation unavailable. Send alone with capacity for collection and synthesis." };
+          const entry = await prepareIdle(admission.runAttemptId, callId, message);
+          assertAccepting();
+          if (!active() || (worker ? live.get(id) !== worker || !eligible(worker) : saved.get(id) !== prior))
+            return { offline: true, error: "Worker authority changed." };
+          try {
+            const entries = options.sessions.idle(owner, bindingId, entry);
+            remember(bindingId, entries);
+            return entries.some(item => item.id === entry.id) ? idleReceipt(owner.id, entry)
+              : { full: true, error: "Worker inbox full." };
+          } catch {
+            return { uncertain: true, error: "Idle message admission uncertain." };
+          }
+        }
         if (prior && name === "close_agent" && options.policyUnchanged() && options.sessions) {
           try { options.sessions.close(prior); }
           catch {
@@ -693,23 +881,25 @@ export function createSubagentSupervisor(options: Options) {
             return { error: "Worker session closure could not be confirmed." };
           }
           saved.delete(prior.id);
-          return { name: prior.name, status: "closed" };
+          return { name: prior.name, status: "closed",
+            expired_messages: (waiting.get(prior.bindingId) ?? []).map(entry => entry.id) };
         }
         if (!worker || worker.closed) return { error: "Unknown or closed agent." };
         if (name === "send_message") {
-          if (!worker.active || !worker.channel.accepting) return { error: "Collect reports before sending a follow-up." };
-          if (!message?.trim() || message.length > 2048) return { error: "Invalid message." };
+          if (!message || !id || !worker.active || !worker.channel.accepting || !active())
+            return { offline: true, error: "Worker is offline or no longer accepting messages." };
           const delegationId = DelegationIdSchema.parse(id);
-          const queued = worker.inbox.parent(callId, message, messagesApplied => observe({
-            delegationId, providerChildId: delegationId, childTurnId: worker.turnId,
-            provider: "native", title: worker.name, reportedModel: null, status: "working", messagesApplied,
-          }));
-          if (!queued) return { error: "Worker queue full or message identity unavailable." };
-          return { name: worker.name, queued: true };
+          const current = () => active() && live.get(id) === worker && worker.active &&
+            !worker.closed && !worker.interrupted && worker.channel.accepting;
+          return commands.mailbox.sendFromRoot(delegationId, worker.turnId, callId,
+            { ...message, target: id }, current, (content, reconcile, messageId) =>
+              worker.inbox.parent(ToolCallIdSchema.parse(messageId), content, reconcile));
         }
         if (name !== "interrupt_agent" && name !== "close_agent") return { error: "Unknown control." };
         worker.channel.accepting = false;
         worker.interrupted = true;
+        worker.channel.budget.stop();
+        worker.channel.contact?.disconnect();
         worker.closed = name === "close_agent";
         worker.inbox.cancel();
         if (worker.active) await children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent");

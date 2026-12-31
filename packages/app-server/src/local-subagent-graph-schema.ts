@@ -126,7 +126,50 @@ export type LocalSubagentGraphParams = z.infer<typeof LocalSubagentGraphParamsSc
 export type LocalSubagentGraphResult = z.infer<typeof graphResult>;
 export const LocalSubagentGraphResultSchema: z.ZodType<
   LocalSubagentGraphResult, z.ZodTypeDef, z.input<typeof graphResult>
-> = graphResult;
+> = graphResult.refine(validLineage, "Invalid local worker lineage");
+
+// Each page contains whole assignment subtrees. Resolve by the admitted turn,
+// never by a display path, a name or the newest generation of a stable ID.
+function validLineage(graph: LocalSubagentGraphResult) {
+  if (graph.status !== "available") return true;
+  const assignments = new Map(graph.children.map(child => [child.scope.turnId, child]));
+  const ids = new Set(graph.children.map(child => child.delegationId));
+  if (assignments.size !== graph.children.length || ids.size !== graph.children.length) return false;
+  const generations = new Map<string, Set<number>>();
+  for (const { worker, delegationId, scope } of graph.children) {
+    const id = worker?.id ?? delegationId;
+    const generation = worker?.generation ?? 1;
+    const seen = generations.get(id) ?? new Set<number>();
+    if (scope.workspaceId !== graph.root.scope.workspaceId || scope.turnId === graph.root.scope.turnId ||
+        seen.has(generation) || (generation === 1) !== (id === delegationId) ||
+        (generation > 1 && graph.children.some(other => other.delegationId === id && other.worker?.id !== id)))
+      return false;
+    seen.add(generation);
+    generations.set(id, seen);
+    ids.add(id);
+  }
+  if (generations.size > MAX_DIRECT_WORKERS || graph.children.length - generations.size > MAX_DIRECT_WORKERS)
+    return false;
+
+  const nested = new Map(graph.nested.map(entry => [entry.delegationId, entry]));
+  if (nested.size !== graph.nested.length) return false;
+  const counts = new Map<string, number>();
+  for (const entry of graph.nested) {
+    const owner = assignments.get(entry.ownerTurnId);
+    if (!owner?.worker || entry.sequence > owner.sequence || ids.has(entry.delegationId)) return false;
+    const direct = owner.worker.id;
+    if (entry.parentDelegationId !== direct) {
+      const parent = nested.get(entry.parentDelegationId);
+      if (!parent || parent.ownerTurnId !== entry.ownerTurnId || parent.parentDelegationId !== direct)
+        return false;
+    }
+    // Both hops spend the same direct worker's lifetime delegation allowance.
+    const count = (counts.get(direct) ?? 0) + 1;
+    if (count > MAX_NESTED_WORKERS) return false;
+    counts.set(direct, count);
+  }
+  return true;
+}
 export type LocalSubagentRequestsParams = z.infer<typeof LocalSubagentRequestsParamsSchema>;
 export type LocalSubagentRequestsResult = z.infer<typeof LocalSubagentRequestsResultSchema>;
 

@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
+import { matchesGrant } from "./local-worker-quota.js";
+import { idleMessage, type IdleMessage } from "@legioncode/execution-engine/runtime/engine/IdleWorkerMessages";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
@@ -6,7 +9,7 @@ import {
 import { isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
 import {
-  ArtifactIdSchema, DelegationIdSchema, EventIdSchema, LocalSubagentAssignmentSchema, RunAttemptIdSchema, RunIdSchema,
+  ArtifactIdSchema, WorkerBudgetSnapshotSchema, MAX_DIRECT_WORKERS, DelegationIdSchema, EventIdSchema, LocalSubagentAssignmentSchema, RunAttemptIdSchema, RunIdSchema,
   ThreadIdSchema, TurnIdSchema, type TurnAdmission,
 } from "@repo/platform-protocol";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
@@ -15,8 +18,10 @@ import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 // lifetime generation, including incomplete claims, without evicting fences.
 const MAX_SESSIONS = 64;
 const MAX_GENERATIONS = 32;
-const MAX_ENTRIES = MAX_SESSIONS * MAX_GENERATIONS * 3;
+const MAX_ENTRIES = MAX_SESSIONS * MAX_GENERATIONS * (3 + 5 * (1 + MAX_DIRECT_WORKERS));
 const MAX_RECORD_BYTES = 8192;
+const mail = z.object({ token: z.string().uuid(), bindingId: z.string().uuid(), entry: idleMessage }).strict();
+const recordLimit = (name: string) => name.endsWith(".mail") ? 16384 : MAX_RECORD_BYTES;
 // The exclusive local writer may be releasing a terminal attempt while its
 // successor reads history. Keep those publications protected until settled.
 const publishing = new Set<string>();
@@ -25,7 +30,14 @@ const lease = z.object({
   id: DelegationIdSchema, generation: epoch, token: z.string().uuid(),
   root: TurnIdSchema, attempt: RunAttemptIdSchema,
 }).strict();
-const checkpoint = lease.extend({
+const handoff = z.object({
+  token: z.string().uuid(), bindingId: z.string().uuid(),
+  successor: z.string().uuid(), successorBindingId: z.string().uuid(),
+  entries: z.array(idleMessage.pick({ id: true, kind: true }).extend({
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+  })).min(1).max(4),
+}).strict();
+const envelope = lease.extend({
   delivery: z.object({
     kind: z.enum(["consumed", "transport_recovery"]),
     parentTerminal: EventIdSchema, artifactId: ArtifactIdSchema,
@@ -35,11 +47,26 @@ const checkpoint = lease.extend({
   name: LocalSubagentAssignmentSchema.shape.title,
   role: LocalSubagentAssignmentSchema.shape.role,
   effort: LocalSubagentAssignmentSchema.shape.reasoning_effort,
+});
+// Recognize the old seal only to retire a settled identity. It cannot
+// establish the original ceiling, generation or prior nested spend.
+const legacy = envelope.extend({
   remaining: z.object({
     steps: z.number().int().min(0).max(31), tools: z.number().int().min(0).max(48),
     output_tokens: z.number().int().min(0).max(65536), delegations: z.number().int().min(0).max(2),
   }).strict(),
 });
+const checkpoint = envelope.extend({
+  grant: LocalSubagentAssignmentSchema.shape.budget.unwrap().required(),
+  rootGeneration: z.number().int().positive().max(MAX_DIRECT_WORKERS + 1),
+  remaining: WorkerBudgetSnapshotSchema,
+}).refine(({ generation, grant, remaining: r }) =>
+  matchesGrant(grant, grant) && generation <= r.lifetimeGeneration &&
+  r.steps + r.lifetimeGeneration <= grant.max_steps && r.tools <= grant.max_tools &&
+  r.output_tokens <= grant.max_output_tokens && r.depth <= grant.max_depth && r.fanout <= grant.max_fanout &&
+  r.followups + r.lifetimeGeneration - 1 === grant.max_followups &&
+  r.admitted.workspace + r.admitted.evidence + r.delegations === grant.max_delegations);
+const stored = z.union([checkpoint, legacy]);
 export type WorkerCheckpoint = z.infer<typeof checkpoint>;
 export type WorkerLease = z.infer<typeof lease>;
 
@@ -62,7 +89,7 @@ function directory(path: string) {
 
 // Each generation gets one exclusive claim and at most one immutable seal.
 // A crash with an outstanding claim fences the old checkpoint permanently.
-// The profile contains only references to canonical private child outcomes.
+// Seals reference canonical child outcomes. Private updates use separate binding-scoped records.
 export function workerSessions(binding: LocalWorkspaceExecutionBinding, admission: TurnAdmission,
     authority: unknown, contextStart: TurnAdmission["turn"]["id"],
     terminalAttempts: ReadonlyMap<TurnAdmission["turn"]["id"], TurnAdmission["runAttemptId"]>) {
@@ -102,7 +129,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   function insert(name: string, value: unknown) {
     check();
     const bytes = Buffer.from(JSON.stringify(value));
-    if (bytes.length > MAX_RECORD_BYTES) throw new Error("Worker session record exceeds limit");
+    if (bytes.length > recordLimit(name)) throw new Error("Worker session record exceeds limit");
     const fd = openSync(join(path, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
       constants.O_NOFOLLOW, 0o600);
     try {
@@ -117,7 +144,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.uid !== process.geteuid!() || stat.nlink !== 1 ||
-          (stat.mode & 0o077) || !stat.size || stat.size > MAX_RECORD_BYTES)
+          (stat.mode & 0o077) || !stat.size || stat.size > recordLimit(name))
         throw new Error("Invalid worker session record");
       const bytes = Buffer.alloc(stat.size + 1);
       if (readSync(fd, bytes, 0, bytes.length, 0) !== stat.size)
@@ -136,7 +163,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       let count = 0;
       for (let item = folder.readSync(); item; item = folder.readSync()) {
         if (++count > MAX_ENTRIES) throw new Error("Worker session directory limit exceeded");
-        const match = /^([a-f0-9]{64})\.([1-9]\d?)\.(lease|seal|ready)$/u.exec(item.name);
+        const match = /^([a-f0-9]{64})\.([1-9]\d?)\.(lease|seal|ready|[a-f0-9]{64}\.(?:[0-3]\.mail|done))$/u.exec(item.name);
         if (!match || Number(match[2]) > MAX_GENERATIONS) throw new Error("Unexpected worker session entry");
         const hash = match[1]!;
         const names = entries.get(hash) ?? [];
@@ -151,6 +178,147 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   }
 
   const key = (owner: WorkerLease) => digest(owner.id) + "." + owner.generation;
+
+  // Each new root starts a fresh SQLite sequence. Its generations must
+  // extend the same lifetime without replenishing any account.
+  function checkLineage(record: WorkerCheckpoint) {
+    let current = record;
+    while (current.generation > 1) {
+      const prefix = digest(current.id) + "." + (current.generation - 1);
+      const prior = read(prefix + ".seal", checkpoint);
+      const held = read(prefix + ".lease", lease);
+      const before = prior.remaining;
+      const after = current.remaining;
+      if (key(prior) !== prefix || key(held) !== prefix || prior.token !== held.token ||
+          prior.root !== held.root || prior.attempt !== held.attempt || prior.root === current.root ||
+          prior.name !== current.name || prior.role !== current.role || prior.effort !== current.effort ||
+          !isDeepStrictEqual(prior.grant, current.grant) ||
+          before.lifetimeGeneration + current.rootGeneration !== after.lifetimeGeneration ||
+          before.steps < after.steps + current.rootGeneration || before.tools < after.tools ||
+          before.output_tokens < after.output_tokens || before.depth < after.depth || before.fanout < after.fanout ||
+          before.admitted.workspace > after.admitted.workspace || before.admitted.evidence > after.admitted.evidence)
+        throw new Error("Worker quota lineage changed");
+      current = prior;
+    }
+    if (current.rootGeneration !== current.remaining.lifetimeGeneration)
+      throw new Error("Invalid initial worker generation");
+  }
+
+  const mailPrefix = (owner: WorkerLease, bindingId: string) =>
+    key(owner) + "." + digest([owner.token, bindingId]) + ".";
+
+  // A lease can host several in-turn continuations. Only the exact
+  // completed binding can supply the successor's ordered private updates.
+  function idle(owner: WorkerLease, bindingId: string, append?: IdleMessage) {
+    const files = inventory();
+    const prefix = key(owner);
+    const hash = digest(owner.id);
+    const held = read(prefix + ".lease", lease);
+    if (files.latest.get(hash) !== owner.generation || held.token !== owner.token ||
+        held.root !== owner.root || held.attempt !== owner.attempt) throw new Error("Expired worker inbox");
+    if (!owned.has(owner.token)) {
+      if (!files.ready.has(prefix + ".ready") || terminalAttempts.get(owner.root) !== owner.attempt)
+        throw new Error("Unsettled worker inbox");
+      const saved = read(prefix + ".seal", checkpoint);
+      if (saved.token !== owner.token || saved.bindingId !== bindingId || saved.id !== owner.id)
+        throw new Error("Worker inbox binding changed");
+    } else if (held.root !== turn.id || held.attempt !== runAttemptId) throw new Error("Stale inbox owner");
+
+    const base = mailPrefix(owner, bindingId);
+    const names = files.entries.get(hash)!.filter(name => name.startsWith(base)).sort();
+    if (names.includes(base + "done")) throw new Error("Worker inbox already transferred");
+    const entries = names.map((name, index) => {
+      const saved = read(name, mail);
+      if (name !== base + index + ".mail" || saved.token !== owner.token || saved.bindingId !== bindingId)
+        throw new Error("Invalid worker inbox order");
+      return saved.entry;
+    });
+    if (append) {
+      const prior = entries.find(item => item.id === append.id);
+      if (prior && (prior.message !== append.message || prior.kind !== append.kind))
+        throw new Error("Conflicting idle message");
+      if (!prior && entries.length < 4) {
+        insert(base + entries.length + ".mail", mail.parse({ token: owner.token, bindingId, entry: append }));
+        entries.push(append);
+      }
+      if (inventory().latest.get(hash) !== owner.generation) throw new Error("Worker inbox claim changed");
+    }
+    return entries;
+  }
+
+  // SQLite owns delivery. A durable, body-free receipt fences the source
+  // before any unlink, even if cleanup stops midway through the batch.
+  function clearDelivered(base: string, receipt: z.infer<typeof handoff>, names: readonly string[]) {
+    const remove: string[] = [];
+    for (const [index, entry] of receipt.entries.entries()) {
+      const name = base + index + ".mail";
+      if (!names.includes(name)) continue;
+      const saved = read(name, mail);
+      if (saved.token !== receipt.token || saved.bindingId !== receipt.bindingId ||
+          saved.entry.id !== entry.id || saved.entry.kind !== entry.kind || digest(saved) !== entry.fingerprint)
+        throw new Error("Worker inbox receipt mismatch");
+      remove.push(name);
+    }
+    check();
+    for (const name of remove) unlinkSync(join(path, name));
+    syncDirectory(path);
+  }
+
+  // A filesystem failure after SQLite admission must not cancel the child.
+  // Retry only the text-free proof before publishing a resumable checkpoint.
+  const cleanup = new Map<string, { source: WorkerLease; receipt: z.infer<typeof handoff> }>();
+  function confirmIdle(source: WorkerLease, bindingId: string, successor: WorkerLease,
+      successorBindingId: string, entries: readonly IdleMessage[]) {
+    const receipt = handoff.parse({
+      token: source.token, bindingId, successor: successor.token, successorBindingId,
+      entries: entries.map(entry => ({ id: entry.id, kind: entry.kind,
+        fingerprint: digest({ token: source.token, bindingId, entry }) })),
+    });
+    cleanup.set(successorBindingId, { source, receipt });
+    finishCleanup(source, successor, receipt);
+  }
+
+  function finishCleanup(source: WorkerLease, successor: WorkerLease, receipt: z.infer<typeof handoff>) {
+    const { bindingId, successorBindingId } = receipt;
+    const files = inventory();
+    const hash = digest(source.id);
+    const held = read(key(successor) + ".lease", lease);
+    const prior = read(key(source) + ".lease", lease);
+    if (source.id !== successor.id || bindingId === successorBindingId ||
+        receipt.token !== source.token || receipt.successor !== successor.token ||
+        !owned.has(successor.token) || files.latest.get(hash) !== successor.generation ||
+        held.id !== successor.id || held.generation !== successor.generation || held.token !== successor.token ||
+        held.root !== turn.id || held.attempt !== runAttemptId ||
+        prior.id !== source.id || prior.generation !== source.generation || prior.token !== source.token ||
+        prior.root !== source.root || prior.attempt !== source.attempt)
+      throw new Error("Stale worker inbox handoff");
+    if (source.token === successor.token) {
+      if (source.generation !== successor.generation) throw new Error("Invalid in-turn predecessor");
+    } else {
+      const seal = read(key(source) + ".seal", checkpoint);
+      if (source.generation + 1 !== successor.generation || files.ready.has(key(source) + ".ready") ||
+          seal.token !== source.token || seal.bindingId !== bindingId || seal.id !== source.id ||
+          seal.root !== source.root || seal.attempt !== source.attempt || seal.generation !== source.generation ||
+          terminalAttempts.get(source.root) !== source.attempt)
+        throw new Error("Invalid worker inbox predecessor");
+    }
+    const base = mailPrefix(source, bindingId);
+    const names = files.entries.get(hash)!;
+    const marker = base + "done";
+    if (names.includes(marker)) {
+      if (digest(read(marker, handoff)) !== digest(receipt)) throw new Error("Conflicting worker handoff");
+      syncDirectory(path);
+    } else {
+      const pending = names.filter(name => name.startsWith(base)).sort();
+      if (pending.length !== receipt.entries.length || pending.some((name, index) =>
+        name !== base + index + ".mail" || digest(read(name, mail)) !== receipt.entries[index]!.fingerprint))
+        throw new Error("Worker inbox changed during transfer");
+      insert(marker, receipt);
+    }
+    clearDelivered(base, receipt, names);
+    cleanup.delete(successorBindingId);
+  }
+
   // Retire a whole identity, never an individual generation. First remove
   // every continuation capability durably, then unlink the data, retaining
   // the newest fence until its predecessors are durably gone.
@@ -190,8 +358,9 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       throw new Error("Worker session storage full");
     if (prior && (prior.id !== id || prior.root === turn.id || latest.get(digest(id)) !== prior.generation ||
         !ready.has(key(prior) + ".ready") ||
-        read(key(prior) + ".seal", checkpoint).token !== prior.token))
+        !isDeepStrictEqual(read(key(prior) + ".seal", checkpoint), prior)))
       throw new Error("Invalid worker predecessor");
+    if (prior) checkLineage(prior);
     const owner = lease.parse({ id, generation: (prior?.generation ?? 0) + 1, token: randomUUID(),
       root: turn.id, attempt: runAttemptId });
     available = undefined;
@@ -234,12 +403,13 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
           continue;
         }
         directory(join(path, prefix + ".ready"));
-        const record = read(prefix + ".seal", checkpoint);
+        const record = read(prefix + ".seal", stored);
         if (key(owner) !== prefix || key(record) !== prefix || record.token !== owner.token ||
             record.root !== owner.root || record.attempt !== owner.attempt) throw new Error("Worker lease mismatch");
-        if (record.remaining.steps && record.remaining.output_tokens && generation < MAX_GENERATIONS)
+        if ("grant" in record && generation < MAX_GENERATIONS) {
+          checkLineage(record);
           saved.push(record);
-        else if (settled) retire(owner, files);
+        } else if (settled) retire(owner, files);
       } catch {
         // A torn or unreadable latest generation still occupies a slot.
         // Never fall back to an older generation of this identity.
@@ -274,19 +444,24 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     },
     get capacity() { return available ?? 0; },
     get unavailable() { return available === undefined; },
-    claim, discard,
+    claim, discard, idle, confirmIdle,
     close(prior: WorkerCheckpoint) {
       discard(claim(prior.id, prior));
     },
     release() {
       for (const token of owned) publishing.delete(token);
       owned.clear();
+      cleanup.clear();
     },
     seal(record: WorkerCheckpoint) {
       const saved = checkpoint.parse(record);
+      checkLineage(saved);
       const owner = read(key(saved) + ".lease", lease);
       if (!owned.has(owner.token) || owner.token !== saved.token || owner.root !== turn.id || owner.attempt !== runAttemptId ||
           saved.root !== turn.id || saved.attempt !== runAttemptId) throw new Error("Stale worker lease");
+      for (const { source, receipt } of cleanup.values()) {
+        if (receipt.successor === owner.token) finishCleanup(source, owner, receipt);
+      }
       insert(key(saved) + ".seal", saved);
       check();
       const marker = join(path, key(saved) + ".ready");

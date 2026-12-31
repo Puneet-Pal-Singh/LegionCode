@@ -25,6 +25,7 @@ export function createNativeContextPorts(
     "requestTools" | "requestSystem"
   >,
   skills?: string,
+  privateContext?: readonly { readonly content: string }[],
 ) {
   // A discovery can activate additional schemas during this same turn.
   // Keep one count per live selection, with no cross-turn request state.
@@ -49,7 +50,15 @@ export function createNativeContextPorts(
       });
       countedTools = tools;
     }
-    const history = estimateRequest({ ...route, messages });
+    // The provider reinserts private entries after compaction. Accounting is
+    // additive per message, so count their live contents and transport framing
+    // here without adding them to the transcript, summary or cached prefix.
+    const history = estimateRequest({
+      ...route,
+      messages: privateContext?.length
+        ? [...messages, ...privateContext.map(({ content }) => ({ role: "user" as const, content }))]
+        : messages,
+    });
     return {
       ...prefix,
       conversationTokens: history.conversationTokens,

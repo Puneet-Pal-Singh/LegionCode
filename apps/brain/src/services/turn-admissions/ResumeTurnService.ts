@@ -41,6 +41,7 @@ export interface ResumedTurn {
     readonly modelId: string | null;
     readonly branch: string | null;
     readonly proactiveDelegation?: ThreadInputConfiguration["proactiveDelegation"];
+    readonly shareParentHistory?: ThreadInputConfiguration["shareParentHistory"];
     readonly reasoningEffort?: ThreadInputConfiguration["reasoningEffort"];
     readonly productMode?: ThreadInputConfiguration["productMode"];
     readonly harnessId?: ThreadInputConfiguration["harnessId"];
@@ -72,6 +73,7 @@ export class ResumeTurnService {
     try {
       explicitConfiguration = ThreadInputConfigurationSchema.parse(input.configuration ?? {});
       if (explicitConfiguration.proactiveDelegation === false) delete explicitConfiguration.proactiveDelegation;
+      if (explicitConfiguration.shareParentHistory === false) delete explicitConfiguration.shareParentHistory;
     } catch {
       throw new ResumeTurnError("The resume configuration is invalid", "resume_configuration_invalid", 400);
     }

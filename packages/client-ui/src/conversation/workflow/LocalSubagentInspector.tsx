@@ -1,5 +1,5 @@
 import { LOCAL_SUBAGENT_ROLES, SteerTurnCommandSchema } from "@repo/platform-protocol";
-import { useCallback, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
 import {
   applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection,
   createLocalSubagentGraphReadOwner, followLocalSubagentGraph, projectLocalSubagentRoster, type AppServerClient, type LifecycleProjection,
@@ -23,8 +23,46 @@ export type Member = Extract<Graph, { status: "available" }>["children"][number]
 type Scope = Omit<GraphParams, "after" | "limit" | "validator" | "includeRequests">;
 type TranscriptDrain = { current: Promise<void> | null };
 
+// Share browser notifications only. Graphs, grants and replay stay with their owners.
+const observers = new Set<(online: boolean) => void>();
+let pageHidden = false;
+const visible = () => !pageHidden && document.visibilityState !== "hidden";
+
+function notifyInspectors(event: Event) {
+  if (event.type === "pagehide") pageHidden = true;
+  if (event.type === "pageshow") {
+    if (!pageHidden) return;
+    pageHidden = false;
+  }
+  for (const observe of observers) observe(event.type === "online");
+}
+
+function observeInspector(observe: (online: boolean) => void) {
+  if (!observers.size) {
+    document.addEventListener("visibilitychange", notifyInspectors);
+    window.addEventListener("online", notifyInspectors);
+    window.addEventListener("pagehide", notifyInspectors);
+    window.addEventListener("pageshow", notifyInspectors);
+  }
+  observers.add(observe);
+  return () => {
+    observers.delete(observe);
+    if (observers.size) return;
+    document.removeEventListener("visibilitychange", notifyInspectors);
+    window.removeEventListener("online", notifyInspectors);
+    window.removeEventListener("pagehide", notifyInspectors);
+    window.removeEventListener("pageshow", notifyInspectors);
+    pageHidden = false;
+  };
+}
+
 function directoryId(scope: Scope, worker: string) {
   return JSON.stringify([scope.turnId, scope.runAttemptId, worker]);
+}
+
+function assignmentKey(member: Member) {
+  const { threadId, turnId, runId, runAttemptId } = member.scope;
+  return JSON.stringify([threadId, turnId, runId, runAttemptId, member.delegationId]);
 }
 
 function assignmentActivity(assignments: readonly Member[], messages: Props["messages"], attempt: string) {
@@ -118,11 +156,20 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
   const [stopErrors, setStopErrors] = useState<ReadonlySet<string>>(new Set());
   const following = useRef<ReturnType<typeof followLocalSubagentGraph> | null>(null);
   const [laterPage, setLaterPage] = useState(false);
+  const ended = useRef(parentEnded);
   useLayoutEffect(() => {
+    ended.current = parentEnded;
+    following.current?.refresh();
+  }, [parentEnded]);
+  useLayoutEffect(() => {
+    setPage(null);
+    setRequests(null);
+    setLoading(true);
+    setLaterPage(false);
     const continuation = followLocalSubagentGraph({
       client, scope, owner,
-      visible: () => document.visibilityState !== "hidden",
-      includeRequests: () => true,
+      visible,
+      includeRequests: () => !ended.current,
       publish(graph, pending, busy) {
         setPage(graph);
         setRequests(pending);
@@ -130,15 +177,12 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       },
     });
     following.current = continuation;
-    const visibilityChanged = () => continuation.visibilityChanged();
-    document.addEventListener("visibilitychange", visibilityChanged);
-    window.addEventListener("online", visibilityChanged);
+    const unsubscribe = observeInspector(continuation.visibilityChanged);
     continuation.refresh();
     return () => {
-      window.removeEventListener("online", visibilityChanged);
+      unsubscribe();
       continuation.close();
       following.current = null;
-      document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [client, scope, owner]);
 
@@ -208,10 +252,9 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     };
   }, [scope, client]);
   const descendants = useMemo(() => roots.flatMap(root => root.children.map(({
-    owner, entry, status, parentEnded, attemptEnded, delivery, inspections,
+    id, parentId, owner, entry, status, parentEnded, attemptEnded, delivery, inspections,
   }): Subagent => ({
-    id: directoryId(owner.scope, entry.delegationId),
-    localRoot: scope, parentId: directoryId(scope, root.id),
+    id, parentId, localRoot: scope,
     turnId: owner.scope.turnId, attemptId: owner.scope.runAttemptId,
     delegationId: entry.delegationId, name: entry.name, localReplyReader: readerFor(owner),
     report: {
@@ -254,12 +297,12 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       stopping: isStopping,
       detail: <>
         {previous.map(prior => (
-          <div key={prior.delegationId}>
+          <div key={assignmentKey(prior)}>
             <EarlierTranscript nested={descendants.filter(agent => agent.turnId === prior.scope.turnId)} drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
             <EarlierDraft drafts={drafts} turn={prior.scope.turnId} />
           </div>
         ))}
-        <ChildTranscript nested={descendants.filter(agent => agent.turnId === member.scope.turnId)} drafts={drafts} updates={updates(member)} inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
+        <ChildTranscript nested={descendants.filter(agent => agent.turnId === member.scope.turnId)} drafts={drafts} updates={updates(member)} inspections={inspections} key={assignmentKey(member)} client={client} root={scope} child={member}
           drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
           interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
             scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
@@ -375,24 +418,34 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
   renderApproval?: (projection: LifecycleProjection) => ReactNode;
 }) {
   const { threadId, turnId, runId, runAttemptId } = child.scope;
-  const delegationId = child.delegationId;
+  const { delegationId, latestEventId } = child;
   const transcript = useMemo(() => ({ ...root, child: { threadId, turnId, runId, runAttemptId, delegationId } }),
     [root, threadId, turnId, runId, runAttemptId, delegationId]);
   const [projection, setProjection] = useState(() => createLifecycleProjection(child.scope.turnId));
   const accepted = useRef(projection);
   const attempted = useRef({ hint: 0, afterSequence: 0 });
 
-  const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  // Each settlement must reach the load effect even if React batches loading and failure.
+  const [result, setResult] = useState<{ state: "idle" | "loading" | "ready" | "unavailable" }>({ state: "idle" });
+  const { state } = result;
+  // Browser notifications can arrive before React commits the latest read state.
+  const readState = useRef(state);
+  const publishState = useCallback((next: typeof state) => {
+    readState.current = next;
+    setResult({ state: next });
+  }, []);
   const active = useRef<AbortController | null>(null);
+  const reconnectPending = useRef(false);
 
   const load = useCallback((hint: number | undefined) => {
-    if (active.current) return;
+    if (active.current || !visible()) return;
+    reconnectPending.current = false;
     const request = new AbortController();
     active.current = request;
     if (hint !== undefined && hint >= attempted.current.hint) {
       attempted.current = { hint, afterSequence: accepted.current.lastSequence };
     }
-    setState("loading");
+    publishState("loading");
     // The SDK fences replay and chunk consumption, while the shared slot also
     // waits for a previously selected child's outstanding transport to drain.
     const operation = Promise.resolve(drain.current).then(async () => {
@@ -400,30 +453,37 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
       const { threadId, turnId, runAttemptId } = transcript.child;
       let outcome: "ready" | "unavailable" = "unavailable";
       try {
-        // A verified page can contain fewer events than the requested limit.
-        const maxPages = hint === undefined ? 1 : 3;
-        for (let index = 0; index < maxPages; index += 1) {
+        // Spend the same three-page, 120-event batch budget in fewer reads
+        // when the graph already confirms a backlog. Byte limits can cut a page short.
+        let remaining = hint === undefined ? 40 : 120;
+        for (let index = 0; index < 3 && remaining > 0; index += 1) {
           if (request.signal.aborted) return;
           const afterSequence = accepted.current.lastSequence;
+          const limit = Math.min(remaining, Math.max(40, (hint ?? 0) - afterSequence));
           const page = await client.replayLocalSubagentLifecycleEvents({
             ...transcript,
-            afterSequence: afterSequence || null, limit: 40,
+            afterSequence: afterSequence || null, limit,
           }, { signal: request.signal });
           if (request.signal.aborted) return;
-          if (page.events.some((event, index) => event.turnId !== turnId || event.threadId !== threadId ||
-              event.runAttemptId !== runAttemptId || event.sequence !== afterSequence + index + 1) ||
-              page.nextSequence !== (page.events.at(-1)?.sequence ?? null) ||
+          const tail = page.events.at(-1)?.sequence;
+          if (page.events.length > limit || page.events.some((event, index) =>
+              event.turnId !== turnId || event.threadId !== threadId || event.runAttemptId !== runAttemptId ||
+              event.sequence !== afterSequence + index + 1 ||
+              (event.sequence === hint && latestEventId !== null && event.eventId !== latestEventId)) ||
+              (page.nextSequence !== null && page.nextSequence !== tail) ||
               (page.recovery && (page.recovery.turnId !== turnId || page.recovery.threadId !== threadId ||
                 page.recovery.runAttemptId !== runAttemptId))) {
             throw new Error("Child transcript page does not match its scope");
           }
-          if (page.events.length === 0 && (hint ?? 0) > afterSequence)
+          // A null cursor must cover the confirmed graph tail regardless of page length.
+          if (page.nextSequence === null && (hint ?? 0) > (tail ?? afterSequence))
             throw new Error("Child transcript is behind the confirmed graph");
           const next = applyConversationLifecycleRecovery(
             page.events.reduce(applyConversationLifecycleEvent, accepted.current), page.recovery,
           );
-          if (next.lastSequence !== (page.nextSequence ?? afterSequence))
+          if (next.lastSequence !== (tail ?? afterSequence))
             throw new Error("Child transcript projection did not accept the page");
+          remaining -= page.events.length;
           drafts.reconcile(turnId, page.events);
           accepted.current = next;
           setProjection(next);
@@ -435,36 +495,53 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
         // sequence without replaying or duplicating earlier replies.
         outcome = "unavailable";
       } finally {
-        if (active.current === request) active.current = null;
-        if (!request.signal.aborted) setState(outcome);
+        if (active.current === request && !request.signal.aborted) {
+          active.current = null;
+          if (outcome === "ready") reconnectPending.current = false;
+          publishState(outcome);
+        }
       }
     }).finally(() => {
       if (active.current === request) active.current = null;
       if (drain.current === operation) drain.current = null;
     });
     drain.current = operation;
-  }, [client, transcript, drain, drafts]);
+  }, [client, transcript, drain, drafts, latestEventId, publishState]);
 
   useLayoutEffect(() => {
     return () => {
       active.current?.abort();
       active.current = null;
+      reconnectPending.current = false;
     };
   }, []);
 
-  useLayoutEffect(() => {
-    if (state !== "unavailable") return;
-    const retry = () => load(sequenceHint);
-    window.addEventListener("online", retry);
-    return () => window.removeEventListener("online", retry);
-  }, [state, load, sequenceHint]);
+  const onVisibilityChange = useEffectEvent((online: boolean) => {
+    if (online) reconnectPending.current = true;
+    if (!visible()) {
+      active.current?.abort();
+      active.current = null;
+      return;
+    }
+    if (active.current) return;
+    const state = readState.current;
+    const reconnected = reconnectPending.current;
+    reconnectPending.current = false;
+    if (state === "idle" || state === "loading" || (state === "unavailable" &&
+        (reconnected || (sequenceHint !== undefined && sequenceHint > attempted.current.hint))) ||
+        (state === "ready" && sequenceHint !== undefined && sequenceHint > accepted.current.lastSequence)) {
+      load(sequenceHint);
+    }
+  });
+  useLayoutEffect(() => observeInspector(online => onVisibilityChange(online)), []);
 
   useLayoutEffect(() => {
-    if (state === "idle" || (state === "unavailable" && sequenceHint !== undefined && sequenceHint > attempted.current.hint)) {
+    if (result.state === "idle" || (result.state === "unavailable" &&
+        (reconnectPending.current || (sequenceHint !== undefined && sequenceHint > attempted.current.hint)))) {
       load(sequenceHint);
       return;
     }
-    if (state !== "ready" || sequenceHint === undefined || sequenceHint <= projection.lastSequence) return;
+    if (result.state !== "ready" || sequenceHint === undefined || sequenceHint <= projection.lastSequence) return;
 
     const { hint, afterSequence } = attempted.current;
     const advancedOnSameHint = sequenceHint === hint && projection.lastSequence > afterSequence;
@@ -473,7 +550,7 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
     // Yield between bounded batches and cancel when the confirmed view changes.
     const tick = setTimeout(() => load(sequenceHint), 0);
     return () => clearTimeout(tick);
-  }, [load, projection.lastSequence, sequenceHint, state]);
+  }, [load, projection.lastSequence, sequenceHint, result]);
 
   useLayoutEffect(() => {
     if (projection.terminal) onSettled?.(child.scope.turnId, projection.terminal);
