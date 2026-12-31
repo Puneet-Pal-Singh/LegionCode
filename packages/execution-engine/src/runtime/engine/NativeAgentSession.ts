@@ -17,7 +17,7 @@ export interface HostedWorkerStore {
     messages: { role: "user" | "assistant"; content: string }[];
   }) | undefined>;
   check(id: string, generation: number, dispatch?: boolean): Promise<void>;
-  finish(id: string, generation: number, remaining: Remaining, assignment: string, writable: boolean): Promise<void>;
+  finish(id: string, generation: number, remaining: Remaining, assignment: string, writable: boolean): Promise<boolean>;
   retire(id: string, generation: number, state: "closed" | "stopped" | "non_resumable"): Promise<void>;
 }
 
@@ -38,6 +38,8 @@ type Worker = {
   controller: AbortController;
   generation: number;
   acceptedGeneration?: number;
+  exhaustedGeneration?: number;
+  confirmReport?: () => Promise<void>;
   history: CoreMessage[];
   inbox: CloudChildControls["inbox"];
   acceptsMessage?: () => boolean;
@@ -47,12 +49,17 @@ type Worker = {
   closed: boolean;
 };
 
+function canFollowUp(worker: Worker) {
+  return !worker.closed && !worker.claiming && !worker.unread && worker.result?.status === "completed" &&
+    worker.exhaustedGeneration !== worker.generation && worker.budget.available;
+}
+
 function describe(worker: Worker): JsonRecord {
   return {
     agent_id: worker.identity.delegationId, name: worker.identity.title,
     status: worker.closed ? "closed" : worker.result?.status ?? "working",
     unread: worker.unread, generation: worker.generation, remaining: worker.budget.remaining,
-    can_follow_up: !worker.closed && !worker.unread && worker.result?.status === "completed" && worker.budget.available,
+    can_follow_up: canFollowUp(worker),
   };
 }
 
@@ -115,12 +122,22 @@ export class NativeAgentSession {
     return [...this.workers.values()].some(worker => !worker.closed && (!worker.result || worker.unread));
   }
 
-  acceptResult(id: string, turn: string) {
+  acceptResult(id: string, turn: string, exhausted = false) {
     const worker = this.workers.get(id);
-    if (worker && turn === id + "_" + worker.generation) {
+    if (!worker || worker.closed || turn !== id + "_" + worker.generation ||
+        worker.acceptedGeneration === worker.generation || worker.exhaustedGeneration === worker.generation) return;
+    worker.unread = false;
+    if (exhausted) worker.exhaustedGeneration = worker.generation;
+    else {
       worker.acceptedGeneration = worker.generation;
-      worker.unread = false;
+      // Recovery can settle before or after runChild returns. Join a late
+      // checkpoint to the same barrier used by follow-up, close and shutdown.
+      if (worker.confirmReport) {
+        worker.job = worker.confirmReport().catch(cause => { this.failure ??= { cause }; }).finally(() => this.wake());
+      }
     }
+    worker.confirmReport = undefined;
+    this.wake();
   }
 
   check() {
@@ -151,7 +168,7 @@ export class NativeAgentSession {
     if (this.launches.has(batch.callId)) return { error: "Assignment already started. Use list_agents." };
     const task = batch.tasks[0]!;
     let worker = target ? this.lookup(target) : undefined;
-    if (target && (!worker || worker.claiming || worker.closed || worker.result?.status !== "completed" || worker.unread))
+    if (target && (!worker || !canFollowUp(worker)))
       return { error: "Follow up only after collecting a successful result from an open agent." };
     if (!worker) {
       if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name within the direct worker limit." };
@@ -182,6 +199,11 @@ export class NativeAgentSession {
             return { error: "Duplicate assignment or worker limit reached." };
           }
         } else {
+          await current.job;
+          this.check();
+          batch.signal?.throwIfAborted();
+          if (current.exhaustedGeneration === current.generation)
+            return { error: "Worker report unavailable. This generation cannot resume." };
           const saved = await store.resume(id, current.generation);
           if (!saved || saved.generation !== current.generation + 1 || saved.identity.delegationId !== id)
             return { error: "Worker checkpoint is no longer resumable." };
@@ -227,9 +249,7 @@ export class NativeAgentSession {
         if (event.delegationId === id) {
           if (event.parentDelegationId || event.childTurnId !== id + "_" + generation)
             throw new Error("Invalid worker generation");
-          if (event.status === "completed")
-            await store.finish(id, generation, current.budget.remaining, JSON.stringify(task), !!current.editor);
-          else if (event.status === "failed" || event.status === "interrupted")
+          if (event.status === "failed" || event.status === "interrupted")
             await store.retire(id, generation, event.status === "failed" ? "non_resumable" : "stopped");
         } else if (event.parentDelegationId !== id) throw new Error("Invalid nested worker parent");
         if (event.childTurnStarted || event.inspection?.state === "running" || event.workerAction?.state === "running")
@@ -239,11 +259,22 @@ export class NativeAgentSession {
     };
     const job = runChild({ ...batch, cloud, gateway, observe }, task, 0, signal, current);
     current.acceptsMessage = () => !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
-    current.job = job.then(result => {
-      // A failed assignment must never seed a later request with unconfirmed instructions.
-      if (result.status === "completed") current.history = cloud.history;
+    current.job = job.then(async result => {
+      if (result.status === "completed" && current.exhaustedGeneration !== generation) {
+        const confirm = async () => {
+          if (store && !await store.finish(id, generation, current.budget.remaining, JSON.stringify(task), !!current.editor)) {
+            current.exhaustedGeneration = generation;
+            return;
+          }
+          current.history = cloud.history;
+        };
+        // Leave deferred delivery to the mailbox. Until it succeeds the
+        // generation cannot resume and terminal settlement fences it as lost.
+        if (result.reportUnconfirmed && current.acceptedGeneration !== generation) current.confirmReport = confirm;
+        else await confirm();
+      }
       current.inbox.length = 0;
-      current.unread = current.acceptedGeneration !== current.generation;
+      current.unread = current.acceptedGeneration !== generation && current.exhaustedGeneration !== generation;
       current.result = result;
     }).catch(cause => {
       if (!signal.aborted && !this.shutdown.signal.aborted) this.failure ??= { cause };
@@ -253,7 +284,7 @@ export class NativeAgentSession {
 
   followup(target: string, message: string) {
     const worker = this.lookup(target);
-    return worker && !worker.closed && worker.result?.status === "completed" && !worker.unread
+    return worker && canFollowUp(worker)
       ? { name: worker.identity.title, task: message, evidence: "Use your previous work." } : undefined;
   }
 
@@ -331,6 +362,7 @@ export class NativeAgentSession {
     if (call.toolName === "close_agent" || (wasActive && this.store)) {
       await this.store?.retire(worker.identity.delegationId, worker.generation,
         call.toolName === "close_agent" ? "closed" : "stopped");
+      worker.confirmReport = undefined;
       worker.history.length = 0;
       worker.acceptsMessage = undefined;
       worker.job = undefined;

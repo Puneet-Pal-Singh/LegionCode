@@ -43,7 +43,7 @@ export async function hostedWorkerStore(
     },
     finish: async (...args) => {
       await leases.assertWorkerLease(args[0]);
-      await run(store => store.finish(...args));
+      return run(store => store.finish(...args));
     },
     retire: (...args) => run(store => store.retire(...args)),
   };

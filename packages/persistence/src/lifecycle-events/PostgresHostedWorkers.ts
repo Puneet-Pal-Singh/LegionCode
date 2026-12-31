@@ -127,22 +127,28 @@ export class PostgresHostedWorkers {
   finish(id: string, current: number, remaining: Remaining, assignment: string, writable: boolean) {
     return this.run(async (tx, scope) => {
       const { rows } = await tx.query(`SELECT w.remaining, d.entries FROM hosted_workers w
-        JOIN private_worker_deliveries d ON d.turn_id=w.turn_id AND d.run_attempt_id=w.attempt_id
+        LEFT JOIN private_worker_deliveries d ON d.turn_id=w.turn_id AND d.run_attempt_id=w.attempt_id
         WHERE w.worker_id=$1 AND w.turn_id=$2 AND w.attempt_id=$3 AND w.generation=$4 FOR UPDATE OF w`,
         [id, this.owner.turnId, this.owner.runAttemptId, current]);
       const before = quota.parse(rows[0]?.remaining);
       const after = quota.parse(remaining);
       if (after.steps >= before.steps || after.tools > before.tools || after.output_tokens > before.output_tokens ||
           after.delegations > before.delegations) throw new Error("Invalid worker allowance");
-      const report = transitionWorkerDelivery(rows[0]?.entries, null).entries.find(e =>
+      const report = transitionWorkerDelivery(rows[0]?.entries ?? [], null).entries.find(e =>
         e.workerId === id && e.childTurnId === id + "_" + current && e.kind === "result" && e.messageId === "final");
-      if (!report) throw new Error("Missing private worker result");
-      const pair = history.parse([{ role: "user", content: assignment }, { role: "assistant", content: report.content }]);
-      const result = await tx.query(`UPDATE hosted_workers SET state=$11, checkpoint=checkpoint || $12::jsonb,
+      // A completed observation proves the work finished, not that its report
+      // is durable. Never construct a reply from in-memory provider output.
+      const pair = report && history.parse([
+        { role: "user", content: assignment }, { role: "assistant", content: report.content },
+      ]);
+      const result = await tx.query(`UPDATE hosted_workers SET state=$11,
+        checkpoint=CASE WHEN $12::jsonb IS NULL THEN '[]'::jsonb ELSE checkpoint || $12::jsonb END,
         remaining=$13::jsonb, updated_at=now() WHERE ${authorized} AND ${leased}
         AND worker_id=$9 AND generation=$10 AND state='running'`, [...scope, id, current,
-        writable ? "checkout_required" : "ready", JSON.stringify(pair), JSON.stringify(after)]);
+        !pair ? "non_resumable" : writable ? "checkout_required" : "ready",
+        pair ? JSON.stringify(pair) : null, JSON.stringify(after)]);
       if (!result.rowCount) throw new Error("Hosted worker completion fenced");
+      return Boolean(pair);
     });
   }
 
