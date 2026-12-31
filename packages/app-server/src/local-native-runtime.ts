@@ -1,6 +1,7 @@
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 import { localWorkerHistory } from "./local-subagent-context.js";
+import { workerSessions } from "./local-worker-sessions.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
 import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
 import { isDeviceChat } from "@repo/platform-protocol";
@@ -377,7 +378,7 @@ export function createLocalNativeRuntime(
           }
           const credentialReference = await readLocalNativeCredentialReference(options.persistence.turnAdmissions, admission);
           signal.throwIfAborted();
-          await resolvePolicy();
+          const initialPolicy = await resolvePolicy();
           signal.throwIfAborted();
           const manifests = new MemoryWorkspaceManifestRepository();
           // These reads share the granted binding but neither depends on
@@ -435,7 +436,12 @@ export function createLocalNativeRuntime(
           // The supervisor copies its configuration into child admissions.
           const { proactiveDelegation, ...childConfiguration } = configuration;
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
+            const history = conversation.value.history;
+            const sessions = bound.workerCheckout && workerSessions(bound, admission,
+              [credentialReference, configuration.productMode, initialPolicy], history[0]!.turn.id);
             supervisor = createSubagentSupervisor({
+              sessions, history, events: options.persistence.lifecycleEvents,
+              policyUnchanged: () => revision === 0,
               admission, configuration: childConfiguration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, modelSnapshot, toolAuthorization, approvals,
               workerHistory: localWorkerHistory(conversation.value.history, admission),
