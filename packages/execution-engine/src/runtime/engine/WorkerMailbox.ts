@@ -111,7 +111,7 @@ export class WorkerReportRecovery {
 type Destination = NonNullable<ObservedDelegation["messageTarget"]>;
 type Contact = {
   name: string;
-  receive: (text: string, messageId: string, from: { id: Id; owner?: Id; turn: string }) => boolean | Promise<boolean>;
+  receive: (text: string, messageId: string, from: { id: Id; owner?: Id; turn: string; reconcile: boolean }) => boolean | Promise<boolean>;
 };
 type Connection = Contact & {
   endpoint: Endpoint;
@@ -453,7 +453,7 @@ export class WorkerMailbox {
   // The caller resolves names and owns the active root lease and local
   // SQLite binding. This operation never opens a checkout or starts a turn.
   async sendFromRoot(id: Id, turn: string, callId: string, args: unknown, active: () => boolean,
-    local?: (content: string) => boolean, nestedOwner?: string): Promise<JsonRecord> {
+    local?: (content: string, reconcile: boolean) => boolean, nestedOwner?: string): Promise<JsonRecord> {
     const parsed = agentControls.send_message.parameters.safeParse(args);
     if (!parsed.success || !callId || callId.length > 512) return { error: "Invalid worker message." };
     if (parsed.data.mode === "new_turn") return { error: "Unsupported mode for active queue: new_turn." };
@@ -472,7 +472,7 @@ export class WorkerMailbox {
     const messageId = await workerMessageId("root", "root", callId);
     return this.questions.send({
       sender: this.questions.root, recipient: worker.endpoint, target: id, input: parsed.data, messageId,
-      active: current, contentLimit: local ? 2048 : 16384, enqueue: (content, reconcile) => local ? local(content) :
+      active: current, enqueue: (content, reconcile) => local ? local(content, reconcile) :
         worker.directed?.enqueue(messageId, content, current, reconcile) ?? false,
     });
   }
@@ -560,7 +560,7 @@ export class WorkerMailbox {
         enqueue: async (content, reconcile) => {
           if (recipient) return recipient.directed
             ? recipient.directed.enqueue(messageId, content, current, reconcile)
-            : recipient.receive(content, messageId, { id, owner, turn: childTurnId });
+            : recipient.receive(content, messageId, { id, owner, turn: childTurnId, reconcile });
           // A journal duplicate confirms a previous write after a lost receipt.
           await this.enqueue({ workerId: id, childTurnId, messageId, kind: "progress", content }, false, current, reconcile);
           return true;
