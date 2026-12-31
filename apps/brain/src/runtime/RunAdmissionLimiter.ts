@@ -33,9 +33,11 @@ const ReleaseConcurrencyRequestSchema = z.object({
   expectedGeneration: z.string().min(1).max(256).optional(),
   expectedClaimId: z.union([z.string().min(1).max(256), z.null()]).optional(),
 });
-const ClaimConcurrencyRequestSchema = z.object({
+const StartupOwnerRequestSchema = z.object({
   leaseId: z.string().min(1).max(256),
   expectedGeneration: z.string().min(1).max(256),
+});
+const ClaimConcurrencyRequestSchema = StartupOwnerRequestSchema.extend({
   claimId: z.string().min(1).max(256),
 });
 
@@ -116,6 +118,14 @@ export class RunAdmissionLimiter extends DurableObject {
           );
           const result = await this.acquireConcurrencyLease(payload);
           return jsonResponse(result, 200);
+        }
+
+        if (url.pathname === "/startup-owner") {
+          const payload = StartupOwnerRequestSchema.parse(await request.json());
+          const lease = await this.readLease(payload.leaseId);
+          const owned = lease?.generation === payload.expectedGeneration &&
+            lease.ownerClaimId === null && lease.expiresAt > Date.now();
+          return jsonResponse({ owned }, 200);
         }
 
         if (url.pathname === "/claim-concurrency") {

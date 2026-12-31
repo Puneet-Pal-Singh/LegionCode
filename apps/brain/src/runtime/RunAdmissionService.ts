@@ -54,6 +54,14 @@ export class RunAdmissionService {
     return { lease };
   }
 
+  /** Preparation can outlive its grant. A committed prompt alone conveys no startup rights. */
+  async assertStartupOwner(runAttemptId: string, lease: StartupLease, correlationId: string): Promise<void> {
+    this.requireAttemptLease(runAttemptId, lease, correlationId);
+    if (lease.created !== true || !await this.limiterClient.ownsStartup(lease, correlationId)) {
+      throw new DomainError("RUN_STARTUP_OWNERSHIP_LOST", "Check the saved status of this attempt.", 409, true, correlationId);
+    }
+  }
+
   async release(
     grant: RunAdmissionGrant | undefined,
     correlationId: string,

@@ -134,6 +134,13 @@ export class RunAdmissionLimiterClient {
     return Object.freeze({ leaseId, generation: decision.generation, created: true });
   }
 
+  async ownsStartup(lease: StartupLease, correlationId: string): Promise<boolean> {
+    const result = await this.post("/startup-owner", {
+      leaseId: lease.leaseId, expectedGeneration: lease.generation,
+    }, correlationId);
+    return parseResponse(z.object({ owned: z.boolean() }), result, correlationId).owned;
+  }
+
   async transferToRuntime(lease: RunAdmissionLease, claimId: string, correlationId: string): Promise<void> {
     if (!lease.generation) throw new DomainError("RUN_ADMISSION_LEASE_OWNERSHIP_UNKNOWN", "Admission ownership is unknown.", 409, false, correlationId);
     const result = parseResponse(ClaimDecisionSchema, await this.post("/claim-concurrency", {
@@ -180,7 +187,7 @@ export class RunAdmissionLimiterClient {
   }
 
   private async post(
-    path: "/enforce" | "/acquire-concurrency" | "/claim-concurrency" | "/release-concurrency" | "/retain-checkout",
+    path: "/enforce" | "/startup-owner" | "/acquire-concurrency" | "/claim-concurrency" | "/release-concurrency" | "/retain-checkout",
     body: Record<string, unknown>,
     correlationId: string,
   ): Promise<unknown> {
