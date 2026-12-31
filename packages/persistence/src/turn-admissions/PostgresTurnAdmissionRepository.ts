@@ -786,6 +786,13 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     return result.rows[0] ? mapAdmission(result.rows[0]) : null;
   }
 
+  async withStartupLock<T>(runAttemptId: string, issue: () => Promise<T>): Promise<T> {
+    return this.client.transaction(async tx => {
+      await lockStartup(tx, runAttemptId);
+      return issue();
+    });
+  }
+
   async claimExecution(input: {
     turnId: string;
     runAttemptId: string;
@@ -799,6 +806,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
   }): Promise<{ status: "claimed" | "already_claimed" | "recovery_required" | "settled" | "conflict"; admission: TurnAdmissionRecord | null }> {
     input = structuredClone(input);
     return await this.client.transaction(async (tx) => {
+      await lockStartup(tx, input.runAttemptId);
       // Admission publication already locks the conversation first. Claims use
       // that same order, before inspecting either admission or credential state.
       const session = await tx.query(LOCK_CLAIM_SESSION_SQL, [input.sessionId, input.userId]);
@@ -1053,6 +1061,14 @@ const ALLOCATE_ADMISSION_ORDER_SQL = `UPDATE sessions SET admission_sequence = a
 const READ_BY_TURN_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id WHERE a.turn_id = $1`;
 const READ_SESSION_RUN_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id WHERE a.session_id = $1 AND a.run_id = $2 ORDER BY a.admission_order DESC NULLS LAST, a.created_at DESC LIMIT 1`;
 const READ_PROMPT_BY_DEDUPE_SQL = `SELECT id AS prompt_message_id FROM messages WHERE session_id = $1 AND dedupe_key = $2`;
+// Queue and resume can acquire before a reservation row exists. Use the same
+// attempt key for those grants and for claims on the eventual admission.
+async function lockStartup(tx: SqlClient, runAttemptId: string): Promise<void> {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    `turn-startup:${runAttemptId}`,
+  ]);
+}
+
 const LOCK_ADMISSION_BY_TURN_SQL = `SELECT a.*, s.user_id AS owner_user_id FROM canonical_turn_admissions a JOIN sessions s ON s.id = a.session_id WHERE a.turn_id = $1 FOR UPDATE OF a`;
 const LOCK_CLAIM_SESSION_SQL = `SELECT id FROM sessions WHERE id = $1 AND user_id = $2 FOR UPDATE`;
 const CLAIM_EXECUTION_SQL = `UPDATE canonical_turn_admissions SET execution_state = 'running', execution_claim_id = $2, execution_claimed_at = now() WHERE turn_id = $1 AND admission_state = 'admitted' AND execution_state = 'pending' RETURNING *, (SELECT user_id FROM sessions WHERE id = canonical_turn_admissions.session_id) AS owner_user_id`;

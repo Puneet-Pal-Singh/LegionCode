@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withTurnAdmissionRepository } from "../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import { DomainError } from "../domain/errors";
 import type { Env } from "../types/ai";
 import {
@@ -46,10 +47,10 @@ export class RunAdmissionService {
     const policy = buildAdmissionPolicy(admissionInput, this.env);
 
     await this.limiterClient.enforce(identity, policy, correlationId);
-    const lease = await this.limiterClient.acquire(
-      identity,
-      policy,
-      correlationId,
+    const lease = await withTurnAdmissionRepository(this.env, repository =>
+      repository.withStartupLock(identity.runAttemptId, () =>
+        this.limiterClient.acquire(identity, policy, correlationId),
+      ),
     );
     return { lease };
   }

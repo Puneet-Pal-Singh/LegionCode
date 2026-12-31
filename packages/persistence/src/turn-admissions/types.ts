@@ -175,6 +175,8 @@ export interface TurnAdmissionRepository {
     clientMessageId: string,
   ): Promise<TurnAdmissionRecord | null>;
   getBySessionAndRunId(sessionId: string, runId: string): Promise<TurnAdmissionRecord | null>;
+  /** Serialize generation issuance with the commit of either kind of startup claim. */
+  withStartupLock<T>(runAttemptId: string, issue: () => Promise<T>): Promise<T>;
   claimExecution(input: {
     turnId: string;
     runAttemptId: string;
