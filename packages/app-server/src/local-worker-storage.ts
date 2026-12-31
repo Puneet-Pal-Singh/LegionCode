@@ -80,11 +80,24 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       },
       withScratch: async <T>(operation: Parameters<typeof withWorkerScratch<T>>[2]) => {
         if (scratchFailure) throw changed();
-        await journal.busy();
-        const result = await withWorkerScratch(parent, checkRoot, operation, () => { scratchFailure = true; });
-        await directory.assertCurrent();
-        await journal.settled();
-        return result;
+        return withWorkerScratch<T>(parent, checkRoot, async scratch => {
+          // No second dispatch until the first has a durable idle receipt.
+          scratchFailure = true;
+          await scratch.assertCurrent();
+          await directory.assertCurrent();
+          await journal.busy(scratch.path);
+          try {
+            await scratch.assertCurrent();
+            return await operation(scratch);
+          } finally {
+            // The private runner awaits child close even on cancellation.
+            // An interrupted host cannot execute this continuation.
+            await scratch.assertCurrent();
+            await directory.assertCurrent();
+            await journal.settled(scratch.path, directory.assertCurrent);
+            scratchFailure = false;
+          }
+        }, () => { scratchFailure = true; });
       },
     };
   }
@@ -101,6 +114,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
   }
 
   async function dispose() {
+    if (scratchFailure) throw changed();
     await checkParent();
     await check(".", true);
     await git?.dispose();
@@ -113,7 +127,6 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       if (stat.isDirectory()) await rmdir(join(root, path));
       else await unlink(join(root, path));
     }
-    if (scratchFailure) throw changed();
   }
 
   async function writeNew(path: string, content: Uint8Array, active: AbortSignal) {

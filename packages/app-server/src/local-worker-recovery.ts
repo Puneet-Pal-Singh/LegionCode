@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { constants, lstatSync, realpathSync, rmdirSync, unlinkSync, type BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 
 const suffix = ".checkout-v1";
@@ -70,21 +70,32 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
     }
     return {
       record: (name: string, stat: BigIntStats) => append(receipt(name, stat) + "\n"),
-      async busy() {
+      async busy(scratch: string) {
         // A detached child may survive the writer. Never infer its death
         // from the writer PID or the age of the directory.
         if (metadata.size) {
           const before = await inventory();
           if (before.size !== metadata.size || [...before].some(token => !metadata.has(token))) throw invalid();
         }
-        await append("busy\n");
+        const name = basename(scratch);
+        if (!/^worker-tmp-[A-Za-z0-9]{6}$/u.test(name) || dirname(scratch) !== dirname(root)) throw invalid();
+        const stat = await inspect(scratch, parent.dev);
+        if (!stat.isDirectory()) throw invalid();
+        await append("busy " + name + " " + receipt(name, stat) + "\n");
         await file.sync();
       },
-      async settled() {
+      async settled(scratch: string, assertGit: () => Promise<void>) {
+        await append("closed\n");
+        await file.sync();
         // Even status can refresh the index. Journal only the verified delta
         // so repeated operations do not multiply the baseline object count.
         const next = await inventory();
+        await assertGit();
         const changes: string[] = [];
+        const prefix = basename(scratch);
+        await visit(scratch, ".", parent.dev, { remaining: 8192 }, (name, stat) => {
+          if (name !== ".") changes.push("scratch " + receipt(join(prefix, name), stat));
+        }, 0, true);
         for (const token of metadata) if (!next.has(token)) changes.push("-" + token);
         for (const token of next) if (!metadata.has(token)) changes.push(token);
         if (changes.length) await append(changes.join("\n") + "\n");
@@ -110,17 +121,17 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
 
 type Budget = { remaining: number; checkpoint?: () => Promise<void> };
 async function visit(root: string, path: string, device: bigint, budget: Budget,
-    accept: (name: string, stat: BigIntStats) => void, depth = 0): Promise<void> {
+    accept: (name: string, stat: BigIntStats) => void, depth = 0, scratch = false): Promise<void> {
   await budget.checkpoint?.();
   if (--budget.remaining < 0 || depth > 64) throw invalid();
   const name = join(root, path);
   const git = path.startsWith(".git/");
-  const stat = await inspect(name, device, !git);
+  const stat = await inspect(name, device, !git && (!scratch || path === "."));
   accept(path, stat);
   if (!stat.isDirectory()) return;
   for await (const entry of await opendir(name)) {
     if (entry.name.endsWith(".lock") && (git || path === ".git")) throw invalid();
-    await visit(root, join(path, entry.name), device, budget, accept, depth + 1);
+    await visit(root, join(path, entry.name), device, budget, accept, depth + 1, scratch);
   }
 }
 
@@ -153,18 +164,35 @@ async function recover(root: string, parent: BigIntStats, budget: Budget) {
     const checkout = await inspect(root, parent.dev);
     if (!checkout.isDirectory() || header[2] !== binding(root, parent, checkout, journal, pid) || !expired(pid)) return;
     let busy = false;
+    let closed = false;
+    let scratch: string | undefined;
+    const temporary = new Set<string>();
     const owned = new Set<string>();
     for (const [index, line] of lines.entries()) {
       if (index % 256 === 0) await budget.checkpoint?.();
-      if (line === "busy" && !busy) busy = true;
-      else if (line === "idle" && busy) busy = false;
+      const claim = /^busy (worker-tmp-[A-Za-z0-9]{6}) ([a-f0-9]{64})$/u.exec(line);
+      if (claim && !busy) {
+        busy = true;
+        closed = false;
+        scratch = claim[1]!;
+        temporary.clear();
+        temporary.add(claim[2]!);
+      } else if (line === "closed" && busy && scratch && !closed) closed = true;
+      else if (closed && busy && /^scratch [a-f0-9]{64}$/u.test(line)) temporary.add(line.slice(8));
+      else if (line === "busy" && !busy) { busy = true; scratch = undefined; closed = false; }
+      else if (line === "idle" && busy && (!scratch || closed)) busy = false;
       else if (busy && /^-[a-f0-9]{64}$/u.test(line)) {
         if (!owned.delete(line.slice(1))) throw invalid();
       }
       else if (/^[a-f0-9]{64}$/u.test(line)) owned.add(line);
       else throw invalid();
     }
-    if (busy) return;
+    if (busy && !closed) {
+      // No surviving child handle. Escalate once per bounded startup pass,
+      // without signalling a reused PID or claiming physical retirement.
+      console.error("WORKER_COMMAND_CLOSURE_REQUIRES_REVIEW");
+      return;
+    }
 
     // Preflight every descendant before deleting any. A missing entry is
     // harmless after interrupted disposal. A new or changed one vetoes it.
@@ -175,12 +203,25 @@ async function recover(root: string, parent: BigIntStats, budget: Budget) {
       if (name === "." ? identity(stat) !== identity(checkout) : !owned.has(token)) throw invalid();
       entries.set(name, token);
     });
+    if (scratch) {
+      const folder = join(dirname(root), scratch);
+      const present = await lstat(folder, { bigint: true }).catch(error => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      });
+      if (present) {
+        await visit(folder, ".", parent.dev, budget, (name, stat) => {
+          const token = receipt(join(scratch!, name), stat);
+          if (!temporary.has(token)) throw invalid();
+          entries.set(join("..", scratch!, name), receipt(join("..", scratch!, name), stat));
+        }, 0, true);
+      }
+    }
     // Do not yield between the final path checks and removal. The exclusive
     // writer is still held and no workspace has been exposed at this point.
     function current(name: string) {
       const target = join(root, name);
       const stat = lstatSync(target, { bigint: true });
-      validate(stat, parent.dev, !name.startsWith(".git/"));
+      validate(stat, parent.dev, !name.startsWith(".git/") && !name.startsWith("../"));
       if (receipt(name, stat) !== entries.get(name) || realpathSync.native(target) !== target) throw invalid();
       return stat;
     }
@@ -193,7 +234,7 @@ async function recover(root: string, parent: BigIntStats, budget: Budget) {
       await checkParent();
       current(".");
       const directory = dirname(name);
-      if (directory !== ".") current(directory);
+      if (directory !== "." && directory !== "..") current(directory);
       const target = join(root, name);
       if (current(name).isDirectory()) rmdirSync(target);
       else unlinkSync(target);
