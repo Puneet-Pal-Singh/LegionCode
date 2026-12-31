@@ -25,7 +25,8 @@ export const CloudReviewDecisionSchema = z.object({
   const jobs = slots.flatMap(slot => "dispatch" in slot ? [slot] : []);
   if (!!jobs.length !== !!target || new Set(jobs.map(job => job.text)).size !== jobs.length) return false;
   const manifest = slots.map(slot => "dispatch" in slot
-    ? { route: slot.route, sessionId: slot.sessionId, requestId: slot.dispatch.requestId } : slot);
+    ? { route: slot.route, sessionId: slot.sessionId, requestId: slot.dispatch.requestId,
+        environmentId: slot.dispatch.destination.environmentId, snapshotId: slot.dispatch.destination.snapshotId } : slot);
   return slots.every((slot, index) => {
     if (!("dispatch" in slot)) return true;
     const { dispatch } = slot;

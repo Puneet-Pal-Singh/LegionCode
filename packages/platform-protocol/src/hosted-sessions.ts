@@ -106,6 +106,7 @@ export const CloudDispatchSchema = z.object({
     z.object({ route: z.enum(["skip", "local"]) }).strict(),
     z.object({
       route: z.enum(["explore", "build"]), sessionId: z.string().uuid(), requestId: z.string().uuid(),
+      environmentId: z.string().uuid().nullable().optional(), snapshotId: z.string().uuid().nullable().optional(),
     }).strict(),
   ])).min(1).max(4).optional(),
 }).strict().superRefine(({ review, reportToParent, source, proposalId, worker, runId, requestId, destination }, context) => {
@@ -116,6 +117,8 @@ export const CloudDispatchSchema = z.object({
   const slot = review[worker - 1];
   const remote = review.flatMap(row => "sessionId" in row ? [row] : []);
   if (!proposalId?.trim() || !destination.authority || !slot || !("requestId" in slot) ||
+      ((slot.environmentId !== undefined || slot.snapshotId !== undefined) &&
+        (slot.environmentId !== destination.environmentId || slot.snapshotId !== destination.snapshotId)) ||
       slot.requestId !== requestId || (slot.route === "explore") !== isCloudExploreRun(runId) ||
       (source.kind !== "local" && review.some(row => row.route === "local")) ||
       new Set(remote.map(row => row.sessionId)).size !== remote.length ||

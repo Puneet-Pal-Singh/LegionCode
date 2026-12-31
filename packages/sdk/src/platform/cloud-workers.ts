@@ -61,7 +61,8 @@ export function planCloudWorkers(host: CloudParent, project: HostedWorkspaceConf
     if (route === "skip" || route === "local") return { route };
     const job = selected.find(task => task.worker === index + 1);
     if (!job) throw new Error("Missing Cloud assignment.");
-    return { route, sessionId: job.sessionId, requestId: job.requestId };
+    return { route, sessionId: job.sessionId, requestId: job.requestId,
+      environmentId: job.destination.environmentId, snapshotId: job.destination.snapshotId };
   });
   const turnId = proposal?.turnId ?? createTurnId();
   const attemptId = proposal?.attemptId ?? createRunAttemptId();
