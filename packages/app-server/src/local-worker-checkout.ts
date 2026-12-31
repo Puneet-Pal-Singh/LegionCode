@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { NativeFilesystemBridge, NativeFilesystemError } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
+import { NativeFileNotFoundError, NativeFilesystemBridge, NativeFilesystemError } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import { requestEdit } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
 import { replaceExactText } from "@legioncode/execution-engine/runtime/tools/ExactTextEdit";
 import { eligibleChildPath, type createChildPolicy } from "./local-subagent-policy.js";
@@ -182,11 +182,16 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       const expected = baseline.get(path);
       if (!expected || permits !== currentPolicy || !await permits(path, false, active)) unavailable();
       await assertCurrent();
-      const file = await source.readBytes({ path, signal: active });
-      if (file.path !== path || !await permits(path, false, active)) unavailable();
+      // Only confirmed absence at the captured parent path counts as drift.
+      const file = await source.readBytes({ path, signal: active }).catch((error: unknown) => {
+        if (error instanceof NativeFileNotFoundError) return null;
+        throw error;
+      });
+      if ((file && file.path !== path) || !await permits(path, false, active)) unavailable();
       await assertCurrent();
       active.throwIfAborted();
-      return fingerprint(file.content) === expected;
+      if (permits !== currentPolicy) unavailable();
+      return file !== null && fingerprint(file.content) === expected;
     }
 
     lifetime.throwIfAborted();
