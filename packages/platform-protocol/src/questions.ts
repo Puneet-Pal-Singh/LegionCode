@@ -1,3 +1,4 @@
+import { AssignmentReferences } from "./cloud-review.js";
 import { z } from "zod";
 import { TurnIdSchema, UserIdSchema } from "./ids.js";
 
@@ -40,10 +41,7 @@ export const UserInputRequestSchema = z.object({
     launchedPair: z.literal(true).optional(),
     message: z.string().trim().min(1).max(2000).optional(),
   }).strict().optional(),
-  cloudAssignments: z.array(z.string().trim().min(1).max(4096).refine(text =>
-    !/-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]|\b(?:gh[pousr]_|github_pat_|sk-[a-zA-Z0-9])[a-zA-Z0-9_-]{14,}/iu.test(text),
-  "Remove credentials from the proposal")).min(1).max(4)
-    .refine(tasks => new Set(tasks).size === tasks.length, "Duplicate assignment").optional(),
+  cloudAssignments: AssignmentReferences.optional(),
   prompt: z.string().max(8192).nullable(),
   questions: z.array(UserInputQuestionSchema).min(1).max(8),
 }).strict().superRefine((request, context) => {

@@ -1,4 +1,4 @@
-import { UserInputRequestSchema } from "@repo/platform-protocol";
+import { PrivateAssignments, UserInputRequestSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 
 const question = z.object({
@@ -43,8 +43,10 @@ export const cloudProposalTool = {
 export function parseCloudProposal(input: unknown) {
   const parsed = cloudProposalTool.parameters.safeParse(input);
   if (!parsed.success) return undefined;
+  const bodies = PrivateAssignments.safeParse(parsed.data.assignments);
+  if (!bodies.success) return undefined;
   const form = UserInputRequestSchema.safeParse({
-    prompt: null, cloudAssignments: parsed.data.assignments,
+    prompt: null, cloudAssignments: bodies.data.map(() => crypto.randomUUID()),
     questions: [{
       id: "cloudDispatch", header: "Cloud review", question: "Review Cloud assignments",
       required: true, multiple: false, allowCustom: true, customMultiple: false,
