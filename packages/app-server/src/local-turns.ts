@@ -739,6 +739,9 @@ export class LocalTurnService {
       { threadId: run.threadId, runAttemptId, producerId: run.workerId },
       this.options.persistence.lifecycleEvents,
       () => this.resources.getExecutor(params.turnId)?.respondUserInput,
+      // Device runtimes have no authenticated Cloud admission store.
+      // Keep remote slots unconfirmed until a trusted host can reconcile them.
+      scope => this.cloudReview(scope),
     );
     if (!result.ok) {
       const code = result.status === 400 ? "invalid_request" : result.status === 409 ? "conflict" : "server_unavailable";

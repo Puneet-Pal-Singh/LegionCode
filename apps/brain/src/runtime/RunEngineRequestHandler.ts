@@ -1,3 +1,4 @@
+import { withAdmissionEvidence } from "../services/turn-admissions/ReviewedWorker";
 import { NativeUserInput } from "@repo/runtime-kernel";
 import { CloudDispatchSchema, PrivateReviewRequestSchema } from "@repo/platform-protocol";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
@@ -1011,7 +1012,7 @@ export class RunEngineRequestHandler {
           return runEngineErrorResponse(request, this.env, "Turn not found", 404);
         const result = NativeUserInput.cloudReview({ ...identity, userId: userIdFromExternalId(account) },
           privateReview, { kind: "hosted", account, sessionId, workspaceId });
-        return result ? runEngineJsonResponse(request, this.env, result) :
+        return result ? runEngineJsonResponse(request, this.env, await withAdmissionEvidence(this.env, result)) :
           runEngineErrorResponse(request, this.env, "This proposal is unavailable", 409);
       }
       input = SubmitUserInputResponseRequestSchema.parse(body);
@@ -1025,7 +1026,12 @@ export class RunEngineRequestHandler {
         userIdFromExternalId(identity.ownerUserId) !== input.respondedBy) {
       return runEngineErrorResponse(request, this.env, "Turn not found", 404);
     }
-    const result = await this.userInputResponses.submit(input, identity, this.lifecycleStore);
+    const account = identity.ownerUserId;
+    const result = await this.userInputResponses.submit(input, identity, this.lifecycleStore, undefined, async scope => {
+      const saved = NativeUserInput.cloudReview({ ...identity, userId: userIdFromExternalId(account) },
+        scope, { kind: "hosted", account, sessionId: identity.sessionId, workspaceId: identity.workspaceId });
+      if (saved) return withAdmissionEvidence(this.env, saved);
+    });
     if (result.ok) return runEngineJsonResponse(request, this.env, result.event);
     return runEngineJsonResponse(request, this.env, {
       code: result.status === 409 ? "conflict" : result.status === 400 ? "validation_failed" : "worker_unavailable",

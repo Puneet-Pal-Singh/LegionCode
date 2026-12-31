@@ -1,6 +1,6 @@
 import type { LifecycleEventStore } from "@repo/event-store";
 import {
-  normalizeUserInputResponse,
+  normalizeUserInputResponse, reviewedAnswer, type PrivateReviewRequest, type PrivateReviewResult,
   type LifecycleEvent,
   type SubmitUserInputResponseRequest,
   type TurnId,
@@ -23,6 +23,14 @@ export class UserInputResponses {
   private readonly owners = new Map<TurnId, ActiveOwner>();
   private readonly pending = new Map<string, Promise<void>>();
 
+  async activeProposal(store: LifecycleEventStore, scope: Scope, turnId: TurnId, requestId: string) {
+    const state = await readQuestion(store, { turnId, requestId }, scope);
+    const refs = state.question?.type === "user_input.requested" && state.question.payload.cloudAssignments;
+    if (!refs || state.closed || state.receipt || this.pending.has(state.question!.eventId)) return;
+    return { review: "cloud" as const, refs, turnId, requestId,
+      threadId: scope.threadId, runAttemptId: scope.runAttemptId };
+  }
+
   register(turnId: TurnId, owner: ActiveOwner): void {
     this.owners.set(turnId, owner);
   }
@@ -32,7 +40,8 @@ export class UserInputResponses {
   }
 
   async submit(input: Answer, scope: Scope, store: LifecycleEventStore,
-    resolveOwner: () => ActiveOwner | undefined = () => this.owners.get(input.turnId)): Promise<Result> {
+    resolveOwner: () => ActiveOwner | undefined = () => this.owners.get(input.turnId),
+    evidence?: (scope: PrivateReviewRequest) => Promise<PrivateReviewResult | undefined>): Promise<Result> {
     const state = await readQuestion(store, input, scope);
     const question = state.question;
     if (!question) return conflict;
@@ -51,7 +60,16 @@ export class UserInputResponses {
       if (!delivery) {
         const owner = resolveOwner();
         if (!owner) return conflict;
-        delivery = Promise.resolve().then(() => owner({ ...input, response }));
+        const refs = question.type === "user_input.requested" && question.payload.cloudAssignments;
+        delivery = Promise.resolve().then(async () => {
+          if (refs) {
+            const review = await evidence?.({ review: "cloud", refs, turnId: input.turnId, requestId: input.requestId,
+              threadId: scope.threadId, runAttemptId: scope.runAttemptId });
+            if (!review?.decision || reviewedAnswer(review.assignments, review.decision, new Set(review.admitted)) !==
+                response.answers.cloudDispatch?.answers[0]) return;
+          }
+          await owner({ ...input, response });
+        });
         this.pending.set(key, delivery);
       }
       try {
@@ -74,7 +92,7 @@ export class UserInputResponses {
   }
 }
 
-async function readQuestion(store: LifecycleEventStore, input: Answer, scope: Scope, question?: RequestEvent) {
+async function readQuestion(store: LifecycleEventStore, input: Pick<Answer, "turnId" | "requestId">, scope: Scope, question?: RequestEvent) {
   let afterSequence = question?.sequence ?? null;
   let receipt: RequestEvent | undefined;
   let closed = false;

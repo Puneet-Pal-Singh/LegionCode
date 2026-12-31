@@ -349,7 +349,16 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       }
       const complete = await reviewedWorkers(currentHost, winner, launch, () => !signal.aborted && active(), admitted.current);
       if (signal.aborted || !active()) return;
-      if (complete || finish) await answer(cloudReviewReceipt(result.assignments, winner, admitted.current));
+      if (complete || finish) {
+        const receipt = winner.target ? await client.cloudReview(scope, signal) : result;
+        if (signal.aborted || !active() || receipt.decision?.id !== winner.id) return;
+        const verified = new Set(receipt.admitted);
+        if (!finish && winner.slots.some(slot => "dispatch" in slot && !verified.has(slot.sessionId))) {
+          setNotice("The parent cannot verify every Cloud admission. Return unconfirmed status or recheck the original requests.");
+          return;
+        }
+        await answer(cloudReviewReceipt(result.assignments, winner, verified));
+      }
       else setNotice("Some launches are unconfirmed. Retry the original requests or return their current status.");
     } catch {
       if (!signal.aborted) setNotice("Could not confirm this review. Check the original account, checkout and worker status.");
@@ -380,7 +389,7 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
     <p>Saved review</p>
     {decision.slots.map((slot, index) => <p key={index} className="[overflow-wrap:anywhere]">
       {index + 1} · {slot.route} · {"dispatch" in slot ? slot.text : saved.assignments[index]}
-      {"dispatch" in slot && (admitted.current.has(slot.sessionId) ? " · Admitted" : " · Unconfirmed")}
+      {"dispatch" in slot && (admitted.current.has(slot.sessionId) ? " · Cloud receipt seen" : " · Unconfirmed")}
     </p>)}
     {decision.target && <button type="button" disabled={busy || !currentHost} className={PRIMARY_BUTTON}
       onClick={() => void submit(decision, true)}>Retry original unconfirmed requests</button>}

@@ -1,4 +1,4 @@
-import { CloudDispatchSchema, runIdFromTurnId, turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
+import { CloudDispatchSchema, runIdFromTurnId, turnIdFromRunId, type HostedSession, type PrivateReviewResult } from "@repo/platform-protocol";
 import type { AdmitTurnWithPromptInput } from "@repo/persistence";
 import { fetchRunRuntimeRoute } from "../../controllers/chat-runtime-helpers";
 import { DomainError } from "../../domain/errors";
@@ -54,4 +54,21 @@ export async function checkParent(env: Env, sessionId: string, workspaceId: stri
   if (!admission && result === true) return;
   if (admission && typeof result === "string" && result) return result;
   return conflict();
+}
+
+// A turn reservation or a client-reported session ID cannot prove admission.
+export async function withAdmissionEvidence(env: Env, result: PrivateReviewResult) {
+  const decision = result.decision;
+  const target = decision?.target;
+  if (!decision || !target) return result;
+  const admitted: string[] = [];
+  for (const slot of decision.slots) {
+    if (!("dispatch" in slot)) continue;
+    const child = { sessionId: slot.sessionId, userId: target.owner, workspaceId: target.workspaceId };
+    const session = await lookup(env, target.owner, slot.sessionId);
+    if (session?.workspaceId === target.workspaceId && session.dispatch &&
+        JSON.stringify(CloudDispatchSchema.parse(session.dispatch)) === JSON.stringify(slot.dispatch) &&
+        await admittedWorker(env, child, slot.dispatch)) admitted.push(slot.sessionId);
+  }
+  return { ...result, admitted };
 }
