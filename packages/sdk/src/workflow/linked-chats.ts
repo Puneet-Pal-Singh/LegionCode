@@ -129,8 +129,8 @@ export function advanceLinkedChat(state: LinkedChatState, event: LifecycleEvent)
       return kind === "none" ? "working" : kind;
     }
     case "turn.queued":
-    case "turn.started":
-    case "run_attempt.started": return "queued";
+    case "turn.started": return "queued";
+    case "run_attempt.started": return "working";
     case "assistant_message.delta":
     case "reasoning.summary_delta":
     case "plan.updated":
