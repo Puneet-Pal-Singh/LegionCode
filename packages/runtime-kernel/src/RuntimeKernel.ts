@@ -812,6 +812,7 @@ export class RuntimeKernel {
           prepared.executionSignal.throwIfAborted();
           await prepared.lifecycle.updateUsage(usage);
         },
+        hasPrivateWorkerContext: () => privateWorkerContext,
         onVisibleDelta: (delta: string) => {
           if (privateWorkerContext) return Promise.resolve();
           previewId ??= ItemIdSchema.parse(`itm_${turn.id.slice(4)}_preview_${++previewNumber}`);

@@ -1311,7 +1311,9 @@ export class KernelAgenticProvider implements ProviderPort {
       );
     }
     await acknowledgeUpdates();
-    const commentary = resolveModelCommentary(visibleText);
+    // The legacy observer writes before the kernel receives this step.
+    const commentary = this.options.childChannel || this.hasPrivateWorkerContext || input.hasPrivateWorkerContext?.()
+      ? null : resolveModelCommentary(visibleText);
     if (commentary) {
       await this.options.legacyObserver?.recordMessageEmitted(
         "assistant",
