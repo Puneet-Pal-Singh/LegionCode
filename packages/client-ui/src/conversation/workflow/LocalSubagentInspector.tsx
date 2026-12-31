@@ -428,9 +428,11 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
 
   const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
   const active = useRef<AbortController | null>(null);
+  const reconnectPending = useRef(false);
 
   const load = useCallback((hint: number | undefined) => {
     if (active.current || !visible()) return;
+    reconnectPending.current = false;
     const request = new AbortController();
     active.current = request;
     if (hint !== undefined && hint >= attempted.current.hint) {
@@ -500,14 +502,21 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
     return () => {
       active.current?.abort();
       active.current = null;
+      reconnectPending.current = false;
     };
   }, []);
 
   useLayoutEffect(() => observeInspector(online => {
     if (!visible()) {
+      if (online) reconnectPending.current = true;
       active.current?.abort();
       active.current = null;
-    } else if (state === "idle" || state === "loading" || (online && state === "unavailable") ||
+      return;
+    }
+    const reconnected = online || reconnectPending.current;
+    reconnectPending.current = false;
+    if (state === "idle" || state === "loading" || (state === "unavailable" &&
+        (reconnected || (sequenceHint !== undefined && sequenceHint > attempted.current.hint))) ||
         (state === "ready" && sequenceHint !== undefined && sequenceHint > accepted.current.lastSequence)) {
       load(sequenceHint);
     }
