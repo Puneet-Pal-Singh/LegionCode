@@ -8,6 +8,8 @@ export const workerOptions = LocalSubagentAssignmentSchema.pick({
   model: true, reasoning_effort: true, context: true, role: true, owned_paths: true, verification: true,
 }).partial({ role: true });
 
+export type WorkerOptions = z.input<typeof workerOptions>;
+
 export interface WorkerAdmission {
   readonly catalog: WorkerCatalog;
   readonly shareParentHistory?: boolean;
@@ -63,7 +65,7 @@ export function workerOffer(parent: WorkerRoute, access: WorkerAccess, admission
 /** Pass only workerOptions fields from the parsed assignment. Ownership,
  * capacity, command permissions and continuation claims stay with their hosts. */
 export function preflightWorker(parent: WorkerRoute, access: WorkerAccess,
-  input: z.input<typeof workerOptions>, admission?: WorkerAdmission) {
+  input: WorkerOptions, admission?: WorkerAdmission) {
   const offer = workerOffer(parent, access, admission);
   if ("error" in offer) return offer;
   const parsed = workerOptions.safeParse(input);
