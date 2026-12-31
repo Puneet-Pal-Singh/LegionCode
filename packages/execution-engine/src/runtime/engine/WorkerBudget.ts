@@ -1,8 +1,8 @@
 import { MAX_DIRECT_WORKERS } from "@repo/platform-protocol";
 import {
-  coordination, limitsSchema, normalizeWorkerGrant, replyTokens as reply, validWindow,
+  coordination, denied, limitsSchema, normalizeWorkerGrant, replyTokens as reply, validWindow,
   WorkerBudgetBalanceSchema, WorkerBudgetSnapshotSchema,
-  type WorkerBudgetBalance, type WorkerBudgetSnapshot, type WorkerLimits, type WorkerWindow,
+  type BudgetDecision, type BudgetReason, type WorkerBudgetBalance, type WorkerBudgetSnapshot, type WorkerLimits, type WorkerWindow,
 } from "./WorkerGrants.js";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 
@@ -25,6 +25,12 @@ export interface FollowupAdmission {
 export interface WorkspaceReservation {
   budget: WorkerBudget;
   settle(): void;
+}
+
+export class WorkerBudgetError extends Error {
+  constructor(readonly reason: BudgetReason) {
+    super("Worker budget denied: " + reason);
+  }
 }
 
 const synthesis = { steps: 1, tools: 0, output_tokens: reply };
@@ -111,22 +117,35 @@ export class WorkerBudget {
     return held;
   }
 
-  get available() { return !this.stopped && !this.closed && !this.busy && !this.inspecting && this.steps > 0 && this.output > 0; }
+  get available() { return !this.blocked; }
   get canContinue() { return this.available && this.steps > 1 && this.output >= 2 * reply && this.tools > 0; }
-  private get hasSlot() { return this.delegations > 0 && this.children.size < this.fanout; }
+  private get blocked(): BudgetReason | undefined {
+    if (this.closed) return "closed";
+    if (this.stopped) return "stopped";
+    if (this.busy || this.inspecting) return "busy";
+    if (!this.steps) return "steps";
+    if (!this.output) return "output_tokens";
+  }
   private capacity(window: WorkerWindow): WorkerWindow {
-    if (!validWindow(window)) throw new Error("Invalid worker window");
+    if (!validWindow(window)) throw new WorkerBudgetError("invalid_window");
     return { steps: Math.min(window.steps, this.steps), tools: Math.min(window.tools, this.tools),
       output_tokens: Math.min(window.output_tokens, this.output) };
   }
 
   // Discovery includes one launch request. At admission it is already spent.
   private plan(window: WorkerWindow, kind: WorkspaceMode | "evidence", beforeSpawn: boolean, request?: WorkerLimits) {
-    if (!this.available || !this.hasSlot || (kind === "inspection" && this.children.size)) return;
-    const limits = limitsSchema.parse(request);
+    const blocked = this.blocked;
+    if (blocked) return denied(blocked);
+    if (!validWindow(window)) return denied("invalid_window");
+    if (!this.delegations) return denied("delegations");
+    if (this.children.size >= this.fanout || (kind === "inspection" && this.children.size)) return denied("fanout");
+    const parsed = limitsSchema.safeParse(request);
+    if (!parsed.success) return denied("invalid_grant");
+    const limits = parsed.data;
     const transfer = limits?.max_delegations ?? 0;
-    if (transfer && (kind !== "interactive" || this.depth < 2 || transfer >= this.delegations ||
-        limits?.max_depth === 0 || limits?.max_fanout === 0)) return;
+    if (transfer && (kind !== "interactive" || this.depth < 2 || limits?.max_depth === 0)) return denied("depth");
+    if (transfer >= this.delegations) return denied("delegations");
+    if (transfer && limits?.max_fanout === 0) return denied("fanout");
     const room = this.capacity(window);
     const launch = beforeSpawn ? 1 : 0;
     const steps = room.steps - launch;
@@ -143,36 +162,59 @@ export class WorkerBudget {
       max_depth: Math.min(transfer, this.depth - 1),
       max_fanout: Math.min(transfer, this.fanout),
     };
-    if (grant.max_steps < minimum.steps || grant.max_tools < minimum.tools ||
-        grant.max_output_tokens < minimum.output_tokens) return;
-    return { grant, reserve: keep.output_tokens + (beforeSpawn ? minimum.output_tokens : 0) };
+    if (grant.max_steps < minimum.steps) return denied("steps");
+    if (grant.max_tools < minimum.tools) return denied("tools");
+    if (grant.max_output_tokens < minimum.output_tokens) return denied("output_tokens");
+    return { ok: true, grant, reserve: keep.output_tokens + (beforeSpawn ? minimum.output_tokens : 0) } as const;
+  }
+
+  delegationDecision(window: WorkerWindow, kind: WorkspaceMode | "evidence", request?: WorkerLimits): BudgetDecision<void> {
+    const plan = this.plan(window, kind, true, request);
+    return plan.ok ? { ok: true, value: undefined } : plan;
   }
 
   canOfferWorkspace(window: WorkerWindow, mode: WorkspaceMode = "interactive", request?: WorkerLimits) {
-    return !!this.plan(window, mode, true, request);
+    return this.delegationDecision(window, mode, request).ok;
   }
 
-  canOfferReview(window: WorkerWindow) { return !!this.plan(window, "evidence", true); }
+  canOfferReview(window: WorkerWindow) { return this.delegationDecision(window, "evidence").ok; }
   get canDelegate() { return this.canOfferReview(this.remaining); }
   get canDelegateWorkspace() { return this.canOfferWorkspace(this.remaining); }
 
-  canFollowup(input: FollowupAdmission) {
-    return this.available && !this.children.size && this.followups > 0 && !input.signal.aborted &&
-      input.completedGeneration === this.generation && input.collectedGeneration === this.generation &&
-      Number.isSafeInteger(input.startedThisAttempt) && input.startedThisAttempt >= 0 &&
-      input.startedThisAttempt < MAX_DIRECT_WORKERS && validWindow(input.window) &&
-      input.window.steps > 0 && input.window.output_tokens > 0;
+  followupDecision(input: FollowupAdmission): BudgetDecision<WorkerWindow> {
+    const blocked = this.blocked;
+    if (input.signal.aborted) return denied("stopped");
+    if (blocked) return denied(blocked);
+    if (this.children.size) return denied("busy");
+    if (!this.followups) return denied("followups");
+    if (input.completedGeneration === undefined || !this.dispatched) return denied("incomplete");
+    if (input.collectedGeneration === undefined) return denied("uncollected");
+    if (input.completedGeneration !== this.generation || input.collectedGeneration !== this.generation)
+      return denied("stale_generation");
+    if (!Number.isSafeInteger(input.startedThisAttempt) || input.startedThisAttempt < 0 ||
+        input.startedThisAttempt >= MAX_DIRECT_WORKERS) return denied("attempt_followups");
+    if (!validWindow(input.window)) return denied("invalid_window");
+    if (!input.window.steps) return denied("steps");
+    if (!input.window.output_tokens) return denied("output_tokens");
+    return { ok: true, value: this.capacity(input.window) };
   }
 
+  canFollowup(input: FollowupAdmission) { return this.followupDecision(input).ok; }
+
   // Consume synchronously alongside the host's unique call and attempt count.
-  // Hold this window in the host, leaving unused lifetime credit on this worker.
+  tryTakeFollowup(input: FollowupAdmission): BudgetDecision<WorkerWindow> {
+    const decision = this.followupDecision(input);
+    if (decision.ok) {
+      this.dispatched = false;
+      this.generation++;
+      this.followups--;
+    }
+    return decision;
+  }
+
   takeFollowup(input: FollowupAdmission): WorkerWindow | undefined {
-    if (!this.canFollowup(input)) return;
-    const window = this.capacity(input.window);
-    this.dispatched = false;
-    this.generation++;
-    this.followups--;
-    return window;
+    const result = this.tryTakeFollowup(input);
+    return result.ok ? result.value : undefined;
   }
 
   // Inspection requires a blocking join, no messaging and automatic report
@@ -180,8 +222,14 @@ export class WorkerBudget {
   reserveWorkspace(window: number | WorkerWindow, request?: WorkerLimits,
       mode: WorkspaceMode = "interactive"): WorkspaceReservation | undefined {
     const room = typeof window === "number" ? { ...this.remaining, steps: window } : window;
-    const plan = this.plan(room, mode, false, request);
-    if (!plan) return;
+    const result = this.tryReserveWorkspace(room, request, mode);
+    return result.ok ? result.value : undefined;
+  }
+
+  tryReserveWorkspace(window: WorkerWindow, request?: WorkerLimits,
+      mode: WorkspaceMode = "interactive"): BudgetDecision<WorkspaceReservation> {
+    const plan = this.plan(window, mode, false, request);
+    if (!plan.ok) return plan;
     const child = new WorkerBudget(plan.grant);
     this.inspecting = mode === "inspection";
     child.leased = true;
@@ -194,7 +242,7 @@ export class WorkerBudget {
     this.tools -= child.tools;
     this.output -= child.output;
     this.children.add(child);
-    return { budget: child, settle: () => this.release(child) };
+    return { ok: true, value: { budget: child, settle: () => this.release(child) } };
   }
 
   // Cancellation fences admission only. The host owns physical cancellation
@@ -244,21 +292,23 @@ export class WorkerBudget {
     dispatch?: DispatchWindow): Promise<LLMTextResponse> {
     request.signal?.throwIfAborted();
     const room = this.capacity(dispatch?.window ?? this.remaining);
-    if (!this.available || !room.steps) throw new Error("Worker model budget exhausted");
+    const blocked = this.blocked;
+    if (blocked || !room.steps) throw new WorkerBudgetError(blocked ?? "steps");
     const tools = !review && room.steps > 1 && room.tools && room.output_tokens >= 2 * reply ? request.tools : undefined;
     let reserve = tools ? reply : 0;
     if (review || tools?.spawn_agent || tools?.spawn_agents) {
       const kind = tools?.spawn_agent ? dispatch?.mode ?? "interactive" : "evidence";
       const plan = this.plan(room, kind, !review);
-      if (!plan) throw new Error("Worker delegation budget exhausted");
+      if (!plan.ok) throw new WorkerBudgetError(plan.reason);
       reserve = plan.reserve;
     }
     const cap = Math.min(request.maxOutputTokens ?? 2048, room.output_tokens - reserve);
-    if (!Number.isSafeInteger(cap) || cap <= 0) throw new Error("Worker model budget exhausted");
+    if (!Number.isSafeInteger(cap) || cap <= 0) throw new WorkerBudgetError("output_tokens");
     if (review) {
       this.delegations--;
       this.admissions.evidence++;
     }
+    this.dispatched = false;
     this.busy = true;
     this.steps--;
     this.output -= cap;
@@ -269,13 +319,13 @@ export class WorkerBudget {
         this.output = Math.max(0, this.output + cap - used);
       if (this.stopped || request.signal?.aborted) {
         await rejected?.(response);
-        throw new Error("Worker budget stopped");
+        throw new WorkerBudgetError("stopped");
       }
       const count = response.toolCalls?.length ?? 0;
       if (count > room.tools || (count && !tools)) {
         this.tools = 0;
         await rejected?.(response);
-        throw new Error("Worker tool budget exhausted");
+        throw new WorkerBudgetError("tools");
       }
       this.tools -= count;
       this.dispatched = true;
