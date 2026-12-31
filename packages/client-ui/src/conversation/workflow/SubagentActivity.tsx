@@ -1,3 +1,4 @@
+import { subagentCounts } from "@legioncode/sdk";
 import { cn } from "../../classnames.js";
 import { WORKFLOW_CADENCE, WORKFLOW_RAIL } from "./workflowPresentation.js";
 import { useId, useState } from "react";
@@ -12,6 +13,11 @@ export function outcome({ report, stopping }: Subagent) {
     working: "Working", completed: "Completed", failed: "Failed",
     interrupted: "Interrupted", unknown: "Status unavailable",
   }[report.status];
+}
+
+export function rosterSummary(agents: readonly Subagent[]) {
+  const { total, active } = subagentCounts(agents);
+  return total + (total === 1 ? " subagent" : " subagents") + " · " + active + " active";
 }
 
 export function activityCounts(agents: readonly Subagent[]) {
@@ -33,6 +39,7 @@ const verbs = {
 };
 
 function summaryFor(agents: readonly Subagent[]) {
+  if (agents.some(agent => agent.localRoot && !agent.parentId)) return rosterSummary(agents);
   if (agents.length > 3) return activityCounts(agents).summary;
   const groups = new Map<string, string[]>();
   for (const { name, report } of agents) {
