@@ -8,7 +8,7 @@ import { runWithNativeCancellationPolling } from "./NativeRunCancellation.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { HostedWorkerTree } from "./HostedWorkerTree.js";
 import { WorkerBudget, type WorkerLimits } from "./WorkerBudget.js";
-import { limitsSchema, normalizeWorkerGrant, workerWindow, WorkerBudgetSnapshotSchema, type WorkerBudgetBalance } from "./WorkerGrants.js";
+import { limitsSchema, normalizeWorkerGrant, workerWindow, WorkerBudgetSnapshotSchema, type WorkerBudgetBalance, type WorkerWindow } from "./WorkerGrants.js";
 
 function sameBalance(a: WorkerBudgetBalance, b: WorkerBudgetBalance) {
   return a.lifetimeGeneration === b.lifetimeGeneration && a.followups === b.followups &&
@@ -288,7 +288,8 @@ export class NativeAgentSession {
     if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
     const task = batch.tasks[0]!;
     let worker = target ? this.lookup(target) : undefined;
-    if (target && (!worker || !canFollowUp(worker, this.followups)))
+    if (target && (!worker || worker.budget !== batch.cloud.budget || worker.generation + 1 !== batch.cloud.generation ||
+        !canFollowUp(worker, this.followups)))
       return { error: "Follow up only after collecting a successful result from an open agent." };
     if (worker && (task.context || task.role || task.model || task.owned_paths || task.verification ||
         task.reasoning_effort !== undefined))
@@ -564,6 +565,16 @@ export class NativeAgentSession {
     });
     return update ? { ...describe(current, this.followups), scheduled: true, message_id: update.id,
       ...(update.kind === "question" ? { question_id: idleReceipt(id, update).question_id! } : {}) } : describe(current, this.followups);
+  }
+
+  // Size the hold before any asynchronous claim. start() still verifies the
+  // durable predecessor and consumes the generation exactly once.
+  continuation(target: string, window: WorkerWindow) {
+    const worker = this.lookup(target);
+    if (!worker || !canFollowUp(worker, this.followups)) return;
+    const decision = worker.budget.followupDecision({ ...admission(worker, this.followups), window });
+    if (decision.ok) return { id: worker.identity.delegationId, generation: worker.generation + 1,
+      budget: worker.budget, window: decision.value };
   }
 
   followup(target: string, message: string) {

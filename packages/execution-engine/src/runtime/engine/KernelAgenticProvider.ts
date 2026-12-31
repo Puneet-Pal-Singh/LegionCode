@@ -929,12 +929,13 @@ export class KernelAgenticProvider implements ProviderPort {
         const capability = this.workerCapabilities();
         const request = limitsSchema.parse(workerArgs?.budget);
         const plan = this.hostedQuota.plan(this.parentWindow(), target ? 1 : this.agents.availableSlots, request);
-        if ("error" in capability || !plan) {
+        const continuation = target && plan ? this.agents.continuation(target, plan.window) : undefined;
+        if ("error" in capability || !plan || (target && !continuation)) {
           output = { error: "error" in capability ? capability.error : "Insufficient hosted worker capacity." };
         } else {
           if (!this.agents.reserve) this.agents.setReserve(childReservations(estimate.synthesis, new Map(), allowed));
           const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
-          const hold = this.hostedQuota.hold(plan.window, input.signal);
+          const hold = this.hostedQuota.hold(continuation?.window ?? plan.window, input.signal);
           output = await this.agents.start({
             ...batch, steeringPending: input.steeringPending,
             observe: async event => {
@@ -946,10 +947,10 @@ export class KernelAgenticProvider implements ProviderPort {
               await batch.account(usage);
             },
             cloud: {
-              workspace, editor, reserve: this.agents.reserve, ...hold.controls,
-              budget: new WorkerBudget(plan.grant, this.hostedQuota.ceiling),
+              workspace, editor, reserve: this.agents.reserve, ...hold.controls, generation: continuation?.generation,
+              budget: continuation?.budget ?? new WorkerBudget(plan.grant, this.hostedQuota.ceiling),
             },
-          }, target, wake);
+          }, continuation?.id, wake);
           if (output.cancelled || output.error) {
             hold.settle();
             if (editor) this.edits.releaseUnstarted(editor);
