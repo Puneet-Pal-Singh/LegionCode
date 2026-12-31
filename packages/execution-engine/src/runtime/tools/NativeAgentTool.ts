@@ -48,11 +48,11 @@ export const agentControls = {
     }).strict(),
   },
   send_message: {
-    description: "Steer an agent. Default mode queue_only. Only a launch owner can request wake_idle or new_turn. " +
+    description: "Steer an agent. Default mode queue_only. Only a launch owner can request wake_idle or new_turn. Submit either mode alone. " +
       "Use kind question to track a question, or kind answer with reply_to set to its question_id from list_agents.",
     parameters: workerMessage,
   },
-  followup_task: { description: "Give an existing agent further work, preserving its context.", parameters: message },
+  followup_task: { description: "Give an existing agent further work, preserving its context. Submit this call alone.", parameters: message },
   interrupt_agent: { description: "Stop the current task of one agent.", parameters: target },
   close_agent: { description: "Stop an agent and release its private context.", parameters: target },
 };

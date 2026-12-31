@@ -1375,8 +1375,15 @@ export class KernelAgenticProvider implements ProviderPort {
         ? this.options.childResultInference?.capacityIssue?.(assignments.length) : undefined;
       const hosted = this.hostedQuota && toolCalls.filter(call => call.toolName === "spawn_agent");
       const slots = hosted?.length ? this.hostedQuota?.plan(this.parentWindow(toolCalls.length), this.agents?.availableSlots ?? 0)?.slots ?? 0 : 0;
+      // A continuation draws from a verified predecessor balance. Its hold
+      // cannot be shared with sibling launches in the same proposal.
+      const mixedContinuation = this.hostedQuota && !single && toolCalls.some(call =>
+        call.toolName === "followup_task" || (call.toolName === "send_message" && call.args.kind !== "answer" &&
+          (call.args.mode === "wake_idle" || call.args.mode === "new_turn")));
       let hostedIssue: string | undefined;
-      if (hosted?.length && !invalidControl) {
+      if (mixedContinuation) {
+        hostedIssue = "Submit a follow-up or idle wake alone so its remaining budget can be reserved.";
+      } else if (hosted?.length && !invalidControl) {
         const requests = hosted.map(call => agentControls.spawn_agent.parameters.parse(call.args));
         if (requests.length > slots)
           hostedIssue = "Hosted workspace capacity " + slots + ". Submit only a fully authorized batch that fits.";
