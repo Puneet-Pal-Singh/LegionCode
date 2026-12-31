@@ -620,10 +620,10 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.options.cloudChildren) {
       if (this.agents?.hasHandles) Object.assign(tools, agentControls);
       if (!this.edits.hasProposals) delete tools.review_worker_edit;
-      if (this.agents?.hasRoom !== false && this.execution.canRequestModel(this.spent + 4) &&
-          this.hostedQuota?.plan(this.parentWindow(1))) tools.spawn_agent = agentControls.spawn_agent;
+      if (this.agents && this.execution.canRequestModel(this.spent + 4) &&
+          this.hostedQuota?.plan(this.parentWindow(1), this.agents.availableSlots)) tools.spawn_agent = agentControls.spawn_agent;
       else delete tools.spawn_agent;
-      if (!this.hostedQuota?.plan(this.parentWindow(1), undefined, true) || "error" in this.workerCapabilities())
+      if (!this.hostedQuota?.plan(this.parentWindow(1), 1) || "error" in this.workerCapabilities())
         delete tools.followup_task;
     } else if (this.batchMailbox && !this.delegated &&
         this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(1)) {
@@ -792,7 +792,7 @@ export class KernelAgenticProvider implements ProviderPort {
         const { name } = args;
         if (!this.edits.accepts([args], Boolean(input.executeWorkerAction && this.options.tools.edit_file), Boolean(this.options.tools.bash)))
           return { error: "Only Build workers can own distinct, explicit source files." };
-        if (this.agents?.hasName(name)) return { error: "Choose a unique worker name." };
+        if (!this.agents?.acceptsNames([name])) return { error: "Choose a unique worker name." };
         workerArgs = args;
         tasks = [workspaceAssignment(args)];
       } else {
@@ -928,7 +928,7 @@ export class KernelAgenticProvider implements ProviderPort {
         if (!this.agents || !this.hostedQuota || !input.signal) throw new Error("Missing hosted worker session");
         const capability = this.workerCapabilities();
         const request = limitsSchema.parse(workerArgs?.budget);
-        const plan = this.hostedQuota.plan(this.parentWindow(), request, Boolean(target));
+        const plan = this.hostedQuota.plan(this.parentWindow(), target ? 1 : this.agents.availableSlots, request);
         if ("error" in capability || !plan) {
           output = { error: "error" in capability ? capability.error : "Insufficient hosted worker capacity." };
         } else {
@@ -955,7 +955,6 @@ export class KernelAgenticProvider implements ProviderPort {
             if (editor) this.edits.releaseUnstarted(editor);
           } else {
             if (typeof output.agent_id !== "string") throw new Error("Missing hosted worker receipt");
-            this.hostedQuota.started(output.agent_id);
           }
         }
       } else {
@@ -1371,10 +1370,18 @@ export class KernelAgenticProvider implements ProviderPort {
       const capacityIssue = assignments.length && !resume
         ? this.options.childResultInference?.capacityIssue?.(assignments.length) : undefined;
       const hosted = this.hostedQuota && toolCalls.filter(call => call.toolName === "spawn_agent");
-      const slots = hosted?.length ? this.hostedQuota?.plan(this.parentWindow(toolCalls.length))?.slots ?? 0 : 0;
-      const hostedIssue = hosted?.length && hosted.length > slots
-        ? "Hosted workspace capacity " + slots + ". Submit only a fully authorized batch that fits."
-        : undefined;
+      const slots = hosted?.length ? this.hostedQuota?.plan(this.parentWindow(toolCalls.length), this.agents?.availableSlots ?? 0)?.slots ?? 0 : 0;
+      let hostedIssue: string | undefined;
+      if (hosted?.length && !invalidControl) {
+        const requests = hosted.map(call => agentControls.spawn_agent.parameters.parse(call.args));
+        if (requests.length > slots)
+          hostedIssue = "Hosted workspace capacity " + slots + ". Submit only a fully authorized batch that fits.";
+        else if (!this.agents?.acceptsNames(requests.map(request => request.name)))
+          hostedIssue = "Choose distinct worker names that are not already in use.";
+        else if (!this.edits.accepts(requests, Boolean(input.executeWorkerAction && this.options.tools.edit_file),
+            Boolean(this.options.tools.bash)))
+          hostedIssue = "Choose distinct authorized worker paths and verification requests.";
+      }
       const grants = resume ? [] : assignments.map(call => limitsSchema.safeParse(call.args.budget));
       const requested = grants.reduce((sum, grant) => sum + (grant.success ? grant.data?.max_delegations ?? 0 : 0), 0);
       const free = assignments.length * (this.workerCeiling().max_delegations ?? 0);

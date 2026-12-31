@@ -100,6 +100,10 @@ type Worker = {
   closed: boolean;
 };
 
+function nameKey(name: string) {
+  return name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
 function admission(worker: Worker, startedThisAttempt: number, cloud?: Pick<CloudChildControls, "steps" | "window" | "liveWindow" | "canInspect">) {
   const remaining = worker.budget.remaining;
   const window = cloud ? workerWindow(remaining, {
@@ -190,8 +194,20 @@ export class NativeAgentSession {
     this.reservation = value;
   }
 
-  hasName(name: string) { return Boolean(this.lookup(name)); }
-  get hasRoom() { return this.store?.permissionsCurrent() !== false && this.workers.size < MAX_DIRECT_WORKERS; }
+  get availableSlots() {
+    return this.store?.permissionsCurrent() === false ? 0 : Math.max(0, MAX_DIRECT_WORKERS - this.workers.size);
+  }
+
+  acceptsNames(names: readonly string[]) {
+    const taken = new Set([...this.workers.values()].map(worker => nameKey(worker.identity.title)));
+    for (const child of this.commands.listNested()) taken.add(nameKey(child.name));
+    for (const name of names) {
+      const key = nameKey(name);
+      if (taken.has(key) || DelegationIdSchema.safeParse(name).success) return false;
+      taken.add(key);
+    }
+    return true;
+  }
   get pending() {
     return [...this.workers.values()].some(worker => !worker.closed && (!worker.result || worker.unread));
   }
@@ -226,11 +242,10 @@ export class NativeAgentSession {
   private resolve(value: string) {
     const target = value.trim();
     if (DelegationIdSchema.safeParse(target).success) return target;
-    const key = (name: string) => name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
     const direct = [...this.workers.values()].map(({ identity }) =>
       ({ agent_id: identity.delegationId, name: identity.title }));
     const matches = [...direct, ...this.commands.listNested()]
-      .filter(item => key(item.name) === key(target));
+      .filter(item => nameKey(item.name) === nameKey(target));
     return matches.length === 1 ? matches[0]?.agent_id : undefined;
   }
 
@@ -283,12 +298,12 @@ export class NativeAgentSession {
       ? { editor: worker.editor, generation: worker.generation + 1 } : batch.cloud }, task);
     if ("error" in checked) return { error: checked.error };
     if (!worker) {
-      if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name within the direct worker limit." };
+      if (!this.availableSlots || !this.acceptsNames([task.name])) return { error: "Use a unique name within the direct worker limit." };
       const identity = await identify(batch, task.name, 0);
       this.check();
       // Identity derivation yields. Recheck the attempt before publishing a
       // handle so racing starts cannot replace a running worker.
-      if (!this.hasRoom || this.workers.has(identity.delegationId) || this.descendants.has(identity.delegationId) || this.lookup(task.name) ||
+      if (!this.availableSlots || this.workers.has(identity.delegationId) || this.descendants.has(identity.delegationId) || !this.acceptsNames([task.name]) ||
           this.launches.has(batch.callId)) return { error: "Duplicate assignment or worker limit reached." };
       if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
       if (!batch.cloud.budget.available || !withinPolicy(batch.cloud.budget.balance, this.ceiling))
@@ -570,7 +585,7 @@ export class NativeAgentSession {
         agents: direct.map(worker => describe(worker, this.followups)).concat(this.commands.listNested(),
           [...this.lost].map(agent_id => ({ agent_id, status: "non_resumable", can_follow_up: false }))),
         direct_active: active, concurrency_remaining: MAX_DIRECT_WORKERS - active,
-        new_workers_remaining: this.hasRoom ? MAX_DIRECT_WORKERS - direct.length : 0,
+        new_workers_remaining: this.availableSlots,
         followups_started: this.followups,
       };
     }

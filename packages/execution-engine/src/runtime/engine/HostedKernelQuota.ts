@@ -5,7 +5,6 @@ import type { KernelWorkerQuota, WorkerUsage } from "./KernelWorkerQuota.js";
 // A direct generation and all of its descendants share one allocation.
 // The session owns the lifetime balance, including restored generations.
 export class HostedKernelQuota {
-  private readonly direct = new Set<string>();
   private readonly charges: WorkerUsage[] = [];
 
   constructor(readonly ceiling: WorkerLimits, private readonly execution: KernelWorkerQuota) {}
@@ -15,7 +14,7 @@ export class HostedKernelQuota {
     output_tokens: sum.output_tokens + charge.output_tokens, delegations: 0,
   }), { steps: 0, tools: 0, output_tokens: 0, delegations: 0 });
 
-  plan(parent: WorkerWindow, request?: WorkerLimits, followup = false) {
+  plan(parent: WorkerWindow, availableSlots: number, request?: WorkerLimits) {
     const used = this.usage();
     const room = {
       steps: parent.steps - used.steps, tools: parent.tools - used.tools,
@@ -24,8 +23,8 @@ export class HostedKernelQuota {
     // The kernel already charged the launch batch. Keep coordination once
     // and divide free room across possible direct siblings. Follow-ups use
     // their verified balance intersected with this generation's window.
-    const admitted = followup ? 0 : this.direct.size;
-    for (let slots = followup ? 1 : MAX_DIRECT_WORKERS - admitted; slots > 0; slots--) {
+    const admitted = MAX_DIRECT_WORKERS - availableSlots;
+    for (let slots = availableSlots; slots > 0; slots--) {
       const result = decideDirectGrants(room, admitted, slots, [{ owner: this.ceiling, request }]);
       if (!result.ok) continue;
       const grant = result.value[0]!;
@@ -33,10 +32,6 @@ export class HostedKernelQuota {
         steps: grant.max_steps, tools: grant.max_tools, output_tokens: grant.max_output_tokens,
       }, slots };
     }
-  }
-
-  started(id: string) {
-    this.direct.add(id);
   }
 
   hold(window: WorkerWindow, signal: AbortSignal) {
