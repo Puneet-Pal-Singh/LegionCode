@@ -1,4 +1,4 @@
-import { useStartedChats } from "../hosted/StartedChatDirectory.js";
+import { useStartedChats, workerBinding } from "../hosted/StartedChatDirectory.js";
 import { linkedChatKey, chatToolLabel, type WorkflowItem, type WorkflowRequest } from "@legioncode/sdk";
 import { runIdFromTurnId } from "@repo/platform-protocol";
 import { Clock, MessageCircle } from "lucide-react";
@@ -14,10 +14,18 @@ type Directory = ReturnType<typeof useChatDirectory>;
 function destination({ byId: lookup, related, origin, local, host }: Directory, request: WorkflowRequest,
   eligible: ReturnType<typeof useCloudSessions>) {
   function byId(id: string) {
-    const dispatch = related.find(row => row.id === id)?.dispatch;
-    if (dispatch && dispatch.source.kind === host?.source.kind && dispatch.source.id === host.source.id &&
-        !eligible.has(id)) return null;
-    return lookup(id);
+    const cloud = related.filter(row => row.id === id);
+    const device = local?.rows.filter(row => row.id === id && id !== local.peer.sourceId) ?? [];
+    if (cloud.length + device.length !== 1) return null;
+    const session = cloud[0];
+    if (!session) return lookup(id, "Local");
+    if (!host || !session.repository || session.userId !== host.owner || session.workspaceId !== host.workspaceId) return null;
+    const dispatch = session.dispatch;
+    if (dispatch && dispatch.source.kind === host.source.kind && dispatch.source.id === host.source.id) {
+      const admitted = eligible.get(id);
+      if (!admitted || workerBinding(admitted) !== workerBinding(session)) return null;
+    }
+    return lookup(id, "Cloud");
   }
   const chat = request.form?.chatExchange;
   if (!chat) return null;
@@ -37,15 +45,27 @@ function destination({ byId: lookup, related, origin, local, host }: Directory, 
   const label = chat.target.trim().toLowerCase();
   const matches = (row: { id: string; title: string }) =>
     row.id === chat.target || row.title.trim().toLowerCase() === label;
-  const worker = /^(?:cloud )?(?:worker|agent) ([1-9]\d*)$/u.exec(label);
-  const cloud = related.filter(s => {
-    if (worker) return s.dispatch?.worker === Number(worker[1]) &&
-      s.dispatch.source.id === host?.source.id && s.dispatch.source.kind === host.source.kind;
-    if (host?.source.kind !== "hosted") return false;
-    if (label === "parent chat") return s.id === origin?.dispatch?.source.id;
-    return matches(s);
-  });
-  const rows = [...(local?.rows.filter(matches) ?? []), ...cloud];
+  // Mirror the exchange resolver. Numeric names are reserved even while
+  // offline, so a local title can never stand in for a dispatch slot.
+  const worker = /^(?:cloud )?(?:worker|agent) ([1-4])$/iu.exec(label);
+  if (!worker && /^(?:cloud\s+)?(?:worker|agent)\s+\d+$/iu.test(label)) return null;
+  if (!worker && local) {
+    const rows = local.rows.filter(matches);
+    return rows.length === 1 && rows[0] ? byId(rows[0].id) : null;
+  }
+  if (!host?.workspaceId || !host.owner || (host.source.kind === "hosted" && !origin)) return null;
+  if (local && (host.source.kind !== "local" || host.source.id !== local.peer.sourceId)) return null;
+  const cloud = related.filter(row => row.repository);
+  if (worker) {
+    const linked = cloud.filter(row => row.dispatch?.worker === Number(worker[1]) &&
+      row.dispatch.owner === host.owner && row.dispatch.source.kind === host.source.kind &&
+      row.dispatch.source.id === host.source.id);
+    if (cloud.some(row => matches(row) && !linked.includes(row))) return null;
+    return linked.length === 1 && linked[0] ? byId(linked[0].id) : null;
+  }
+  const parent = origin?.dispatch?.source;
+  const rows = label === "parent chat" && parent?.kind === "hosted"
+    ? cloud.filter(row => row.id === parent.id) : cloud.filter(matches);
   return rows.length === 1 && rows[0] ? byId(rows[0].id) : null;
 }
 
