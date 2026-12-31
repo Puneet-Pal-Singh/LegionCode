@@ -1,7 +1,7 @@
 import type { LocalPersistence } from "@repo/event-store/local";
 import { WorkerInbox } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
 import { z } from "zod";
-import { DelegationIdSchema, ItemIdSchema, ToolCallItemContentSchema, type JsonRecord, type TurnAdmission } from "@repo/platform-protocol";
+import { DelegationIdSchema, ItemIdSchema, ToolCallItemContentSchema, type TurnAdmission } from "@repo/platform-protocol";
 import { isLocalChildTool } from "@legioncode/execution-engine/runtime/desktop/LocalChildTools";
 import { createNativeReadExecutionService } from "@legioncode/execution-engine/runtime/desktop/LocalNativeReadExecutionService";
 import type { CloudChildWorkspace, createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
@@ -65,20 +65,12 @@ export function localNestedWorkspace(input: {
       (!registration.intermediate || (active.get(registration.parent) === registration.intermediate &&
         !registration.intermediate.signal.aborted));
   }
-  // Keep the root sender scoped when the host supplies the #1381 command set.
-  type Send = { input: unknown; callId: string; active: () => boolean };
-  const commands: typeof input.commands & {
-    sendActive?: (id: string, turn: string, request: Send) => Promise<JsonRecord>;
-  } = input.commands;
-  const sender = {
-    async sendActive(id: string, turn: string, request: Send): Promise<JsonRecord> {
-      if (!commands.sendActive || !current(id) || registration?.turn !== turn)
-        return { error: "Inactive worker generation." };
-      return commands.sendActive(id, turn, { ...request, active: () => current(id) && request.active() });
-    },
-  };
   return {
-    ...sender,
+    async sendActive(id, turn, request) {
+      if (!current(id) || registration?.turn !== turn)
+        return { error: "Inactive worker generation." };
+      return input.commands.sendActive(id, turn, { ...request, active: () => current(id) && request.active() });
+    },
     tools,
     mailbox: input.commands.mailbox,
     listNested: () => input.commands.listNested().filter(worker =>
