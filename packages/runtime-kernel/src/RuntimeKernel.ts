@@ -706,6 +706,10 @@ export class RuntimeKernel {
     const toolResults: ToolResult[] = [];
     let previewNumber = 0;
     let privateWorkerContext = false;
+    // Background inspections can arrive between provider steps. Read the
+    // shared owner's current balance at each admission, never a snapshot.
+    const availableCalls = () => this.maxToolCalls -
+      (this.requireNativePorts().provider.reservedWorkerReviews?.() ?? 0);
     // A child may report a dispatched tool in a subsequent iteration.
     // All callbacks must share one counter rather than a per-iteration binding.
     let toolCallCount = 0;
@@ -939,7 +943,7 @@ export class RuntimeKernel {
           finalItemId: step.itemId,
         };
       }
-      if (toolCallCount >= this.maxToolCalls) {
+      if (toolCallCount >= availableCalls()) {
         throw new RuntimeKernelError(
           "tool_loop_limit_exceeded",
           `Turn ${turn.id} exceeded ${this.maxToolCalls} tool calls`,
@@ -1017,7 +1021,7 @@ export class RuntimeKernel {
             if (dispatched.has(read.id)) {
               throw new RuntimeKernelError("invalid_tool_input", "Repeated inspection identity");
             }
-            if (toolCallCount + 1 >= this.maxToolCalls) {
+            if (toolCallCount + 1 >= availableCalls()) {
               throw new RuntimeKernelError("tool_loop_limit_exceeded", "Inspection exceeds turn limit");
             }
             dispatched.add(read.id);
@@ -1042,7 +1046,7 @@ export class RuntimeKernel {
         // the normal provider so cost, cancellation and identity checks still run.
         const reads = [step];
         const paths = new Set([firstPath]);
-        while (reads.length < MAX_CONCURRENT_FILE_READS && toolCallCount + 1 < this.maxToolCalls &&
+        while (reads.length < MAX_CONCURRENT_FILE_READS && toolCallCount + 1 < availableCalls() &&
                !prepared.lifecycle.hasPendingThreadInputs()) {
           const path = provider.queuedFileReadPath?.();
           if (!path || paths.has(path)) break;

@@ -493,13 +493,12 @@ export class KernelAgenticProvider implements ProviderPort {
           } : {}),
       };
     }
-    if ((this.agents?.hasHandles || this.localAssignments.length || this.localFollowups ||
-        this.options.childResultInference?.hasContinuations?.()) &&
-        !this.execution.canRequestModel(this.spent + 1)) return {};
-    if (!this.execution.hasToolCapacity(1) && this.execution.reservedReviews)
-      return { review_worker_edit: agentControls.review_worker_edit };
-    if (!this.execution.hasToolCapacity(1) && (this.agents?.hasHandles || this.localAssignments.length ||
-        this.localFollowups || this.options.childResultInference?.hasContinuations?.())) return {};
+    if (this.agents?.hasHandles || this.localAssignments.length || this.localFollowups ||
+        this.options.childResultInference?.hasContinuations?.() || this.execution.reservedReviews) {
+      if (!this.execution.canRequestModel(this.spent + 1)) return {};
+      if (!this.execution.hasToolCapacity(1)) return this.execution.reservedReviews
+        ? { review_worker_edit: agentControls.review_worker_edit } : {};
+    }
     // A dispatch-only parent has no workspace assignment. Once launch has
     // been attempted (including uncertain delivery), only synthesis remains.
     if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
@@ -1178,7 +1177,10 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       const capacityIssue = assignments.length && !resume
         ? this.options.childResultInference?.capacityIssue?.(assignments.length) : undefined;
-      const issue = capacityIssue ?? assignments.map(call =>
+      const reviewIssue = this.execution.reservedReviews &&
+        !this.execution.hasToolCapacity(toolCalls.length, this.reviewSlots(toolCalls))
+        ? "Remaining calls are reserved for unread edits. Review each unread edit once or finish." : undefined;
+      const issue = reviewIssue ?? capacityIssue ?? assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
       const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||

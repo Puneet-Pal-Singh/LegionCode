@@ -73,6 +73,8 @@ export interface ProviderPort {
     observe: (event: ObservedDelegation) => Promise<void>,
   ): Promise<JsonRecord>;
   enqueueThreadInput?(input: AcceptedThreadInput): void;
+  /** Live review slots that have not already been charged to an admitted batch. */
+  reservedWorkerReviews?(): number;
   /** The next step drains an admitted call without requesting a model. */
   hasQueuedToolCalls?(): boolean;
   /** Peek only at the very next admitted sibling. Never scan past another tool. */
