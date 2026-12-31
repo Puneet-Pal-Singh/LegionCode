@@ -236,7 +236,7 @@ export function codexWaitDelegations(raw: unknown, attempt: string) {
     const state = waitState.safeParse(rawState);
     if (!state.success) continue;
     const status = childStatuses[state.data.status];
-    if (!status || status === "working") continue;
+    if (!status) continue;
     const message = status === "completed" ? state.data.message?.trim() : undefined;
     delegations.push({
       ...observedCodexChild(attempt, id, status, null),

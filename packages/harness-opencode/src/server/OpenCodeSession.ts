@@ -1,3 +1,4 @@
+import { OpenCodeChildEvents } from "./OpenCodeChildEvents.js";
 import { sameNativePermissions } from "./OpenCodePermissionPolicy.js";
 import { OpenCodePendingRequests, type OpenCodeNativeRequestWithdrawal } from "./OpenCodePendingRequests.js";
 import { OpenCodeWorkTracker } from "./OpenCodeWorkTracker.js";
@@ -23,6 +24,7 @@ import { OpenCodeClient, OpenCodeTransportError } from "./OpenCodeClient.js";
  */
 export class OpenCodeSession {
   private readonly sessions = new Set<string>();
+  private readonly children = new OpenCodeChildEvents();
   private readonly work = new OpenCodeWorkTracker();
   private readonly requests: OpenCodePendingRequests;
   private readonly promptId = SessionMessage.ID.create();
@@ -71,6 +73,8 @@ export class OpenCodeSession {
     session.sessions.add(rootID);
     await transport.subscribe(async (event) => {
       account.observe(event);
+      const sessionID = sessionIdOf(event);
+      if (sessionID && sessionID !== rootID && session.children.duplicate(sessionID, event)) return;
       session.work.observe(event);
       if (!session.promptSent && session.work.pending > 0)
         return transport.invalidate("background work before admitted prompt");
@@ -83,7 +87,6 @@ export class OpenCodeSession {
           return transport.invalidate("session hierarchy bound");
         session.sessions.add(event.data.sessionID);
       }
-      const sessionID = sessionIdOf(event);
       if (!sessionID) return;
       if (!session.sessions.has(sessionID))
         return transport.invalidate("event outside owned session subtree");
@@ -119,7 +122,15 @@ export class OpenCodeSession {
         event.data.inboxID !== session.promptId
       )
         return transport.invalidate("input outside admitted prompt binding");
-      await session.requests.observe(event, (withdrawal) => commit(event, withdrawal));
+      if ((event.type === "session.model.selected" || event.type === "session.step.started") &&
+          !session.matchesRootModel(event.data.model))
+        return transport.invalidate("selected model changed");
+      const ready = sessionID === rootID ? [event] : session.children.order(sessionID, event);
+      if (event.type === "permission.asked" && !ready.includes(event))
+        session.requests.reserveBufferedPermission(event);
+      for (const next of ready) {
+        await session.requests.observe(next, (withdrawal) => commit(next, withdrawal));
+      }
     });
     const authorizeCreate = await account.beforeCreate();
     session.root = await transport.mutate(
@@ -166,6 +177,12 @@ export class OpenCodeSession {
 
   get pendingNativeWork(): number {
     return this.work.pending + this.requests.pending;
+  }
+
+  drainChildrenAfterQuiescence(): Generator<OpenCodeEvent> {
+    if (!this.stopping || !this.transport.observationStreamSealed || this.requests.pending)
+      throw new OpenCodeTransportError("child drain before observation barrier", true);
+    return this.children.drainAfterQuiescence();
   }
 
   get externalTurnId(): string {

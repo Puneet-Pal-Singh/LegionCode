@@ -34,7 +34,8 @@ type KnownPermission = Readonly<{
   sessionID: string;
   requestID: string;
   generation: OpenCodeClient;
-  pending: Pending;
+  pending: Pending | undefined;
+  gapDeadline?: ReturnType<typeof setTimeout>;
 }>;
 
 type PermissionClosure = KnownPermission &
@@ -63,6 +64,7 @@ export class OpenCodePendingRequests {
   private readonly dispatched = new Map<string, Dispatched>();
   private readonly confirmed = new Set<string>();
   private readonly knownForms = new Map<string, KnownForm>();
+  private readonly buffered = new WeakSet<OpenCodeEvent>();
   private readonly knownPermissions = new Map<string, KnownPermission>();
   private readonly permissionClosures = new Map<string, PermissionClosure>();
   private readonly stopFormClosures = new Map<string, KnownForm>();
@@ -82,6 +84,7 @@ export class OpenCodePendingRequests {
       this.confirmed.clear();
       this.seen.clear();
       this.knownForms.clear();
+      for (const permission of this.knownPermissions.values()) clearTimeout(permission.gapDeadline);
       this.knownPermissions.clear();
       this.permissionClosures.clear();
       this.stopFormClosures.clear();
@@ -92,6 +95,18 @@ export class OpenCodePendingRequests {
   get pending(): number {
     // Stop revokes claim handles, not the native work or its uncommitted closure.
     return this.knownPermissions.size + this.knownForms.size;
+  }
+
+  // Reserve the native identity for Stop and sibling rejection. Only ordered delivery
+  // can install a claim handle and bind it to a canonical commit.
+  reserveBufferedPermission(event: Extract<OpenCodeEvent, { type: "permission.asked" }>): void {
+    const { id, sessionID } = event.data;
+    this.reserve(`permission:${id}`);
+    this.buffered.add(event);
+    this.knownPermissions.set(id, {
+      sessionID, requestID: id, generation: this.transport, pending: undefined,
+      gapDeadline: this.transport.watchPermissionGap(),
+    });
   }
 
   async observe(
@@ -136,9 +151,15 @@ export class OpenCodePendingRequests {
         return this.transport.invalidate(
           "permission settled outside canonical reply",
         );
+      if (nativeClosure && !closure.pending) {
+        // No canonical approval was published, so there is nothing to withdraw.
+        this.knownPermissions.delete(event.data.requestID);
+        this.confirmed.add(confirmation);
+        return;
+      }
       // Stop can consume a native request whose canonical reply was already
       // claimed but never sent. Drain it without appending a second decision.
-      if (nativeClosure && closure.pending.claimed !== "canonical_reply") {
+      if (nativeClosure && closure.pending?.claimed !== "canonical_reply") {
         withdrawal = {
           requestType: "approval",
           sessionID: event.data.sessionID,
@@ -189,9 +210,19 @@ export class OpenCodePendingRequests {
     }
     if (confirmation && this.confirmed.has(confirmation)) return;
     if (event.type === "permission.asked") {
-      this.reserve(`permission:${event.data.id}`);
-      if (this.knownPermissions.size >= 128)
-        return this.transport.invalidate("known pending permission bound");
+      if (this.buffered.has(event)) {
+        // The gap may close before or after native rejection confirmation.
+        // In either order the original buffered event must stay unpublished.
+        if (this.stopping || this.permissionClosures.has(event.data.id)) return;
+        const known = this.knownPermissions.get(event.data.id);
+        if (!known || known.pending || known.sessionID !== event.data.sessionID ||
+            known.generation !== this.transport)
+          return this.transport.invalidate("invalid buffered permission");
+        clearTimeout(known.gapDeadline);
+        this.buffered.delete(event);
+      } else {
+        this.reserve(`permission:${event.data.id}`);
+      }
     }
     if (event.type === "form.created") {
       this.reserve(`form:${event.data.form.id}`);
@@ -255,6 +286,19 @@ export class OpenCodePendingRequests {
     return pending?.claimed ? undefined : pending?.sessionID;
   }
 
+  private rejectionSiblings(sessionID: string, requestID: string): Set<KnownPermission> {
+    const siblings = new Set<KnownPermission>();
+    for (const [id, permission] of this.knownPermissions) {
+      if (id === requestID || permission.sessionID !== sessionID || this.permissionClosures.has(id))
+        continue;
+      if (permission.generation !== this.transport || permission.pending?.claimed ||
+          this.permissions.get(id) !== permission.pending)
+        return this.transport.invalidate("reject cascade sibling changed or claimed");
+      siblings.add(permission);
+    }
+    return siblings;
+  }
+
   async replyPermission(
     requestID: string,
     decision: "once" | "reject",
@@ -269,19 +313,11 @@ export class OpenCodePendingRequests {
       this.permissions.get(requestID),
       "canonical_reply",
     );
-    // OpenCode rejects the pending permissions in this native session. Capture
-    // the exact currently observed set; neither descendants nor later requests
-    // gain closure authority from this dispatch.
-    const cascade =
-      decision === "reject"
-        ? [...this.permissions.entries()].filter(
-            ([id, value]) =>
-              id !== requestID && value.sessionID === pending.sessionID,
-          )
-        : [];
-    if (cascade.some(([, value]) => value.claimed))
-      return this.transport.invalidate("reject cascade races a claimed reply");
-    await Promise.all(cascade.map(([, value]) => value.committed));
+    // Capture reservations as well as published siblings. Promotion replaces
+    // the reservation object, so dispatch cannot race a newly published request.
+    const cascade = decision === "reject"
+      ? this.rejectionSiblings(pending.sessionID, requestID) : new Set<KnownPermission>();
+    await Promise.all([...cascade].map(sibling => sibling.pending?.committed));
     await this.transport.mutate(
       "permission.reply",
       (api, signal) =>
@@ -296,21 +332,8 @@ export class OpenCodePendingRequests {
         },
         record: () => {
           if (decision === "reject") {
-            const current = [...this.permissions.entries()].filter(
-              ([id, value]) =>
-                id !== requestID && value.sessionID === pending.sessionID,
-            );
-            if (
-              current.length !== cascade.length ||
-              current.some(
-                ([id, value]) =>
-                  value.claimed ||
-                  !cascade.some(
-                    ([capturedId, captured]) =>
-                      capturedId === id && captured === value,
-                  ),
-              )
-            )
+            const current = this.rejectionSiblings(pending.sessionID, requestID);
+            if (current.size !== cascade.size || [...current].some(sibling => !cascade.has(sibling)))
               return this.transport.invalidate(
                 "reject cascade scope changed before dispatch",
               );
@@ -321,18 +344,9 @@ export class OpenCodePendingRequests {
             requestID,
             decision,
           });
-          for (const [id, value] of cascade) {
-            const known = this.knownPermissions.get(id);
-            if (
-              !known ||
-              known.pending !== value ||
-              known.generation !== this.transport
-            )
-              return this.transport.invalidate(
-                "reject cascade generation changed",
-              );
-            this.armPermissionClosure(known, "native_rejected", requestID);
-            value.claimed = "native_rejection";
+          for (const sibling of cascade) {
+            this.armPermissionClosure(sibling, "native_rejected", requestID);
+            if (sibling.pending) sibling.pending.claimed = "native_rejection";
           }
         },
       },
@@ -448,6 +462,7 @@ export class OpenCodePendingRequests {
       return this.transport.invalidate(
         "native permission closure bound or generation",
       );
+    clearTimeout(permission.gapDeadline);
     this.permissionClosures.set(
       permission.requestID,
       Object.freeze({
