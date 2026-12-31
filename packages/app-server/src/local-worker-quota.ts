@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { WorkerBudget, type WorkerLimits } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
 import {
-  coordination, decideDirectGrants, limitsSchema, normalizeWorkerGrant, validWindow, type WorkerWindow,
+  coordination, decideDirectGrants, limitsSchema, normalizeWorkerGrant, transferHeldTools, validWindow, type WorkerWindow,
 } from "@legioncode/execution-engine/runtime/engine/WorkerGrants";
 import {
   MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, WorkerBudgetSnapshotSchema,
@@ -160,7 +160,14 @@ export function localWorkerQuota(signal: AbortSignal) {
         }
         pending.delete(id);
         running.set(id, budget);
-        return { budget, grant, release(completed: boolean) {
+        // Keep the generation grant intact for checkpoint arithmetic. Only
+        // the root charge moves when a mediated action enters its tracker.
+        const charge = { ...hold };
+        charges.set(id, charge);
+        const transferAction = (admit: () => boolean) => running.get(id) === budget &&
+          !signal.aborted && !cancellation.aborted && !budget.partition.stopped &&
+          transferHeldTools(charge, 1, admit);
+        return { budget, grant, transferAction, release(completed: boolean) {
           if (!running.delete(id)) throw new Error("Worker already released");
           const unused = budget.balance;
           const spent = {
@@ -168,7 +175,9 @@ export function localWorkerQuota(signal: AbortSignal) {
             output_tokens: hold.output_tokens - unused.output_tokens,
             delegations: hold.delegations - unused.delegations,
           };
-          charges.set(id, spent);
+          const tools = charge.tools - unused.tools;
+          if (tools < 0) throw new Error("Worker action exceeded spent tool credit");
+          charges.set(id, { ...spent, tools });
           if (!previous || lifetime === budget || !completed || !unused.followups || budget.partition.stopped)
             return budget;
           const steps = previous.steps - spent.steps;

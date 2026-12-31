@@ -11,7 +11,7 @@ import { estimateInputUsage, estimateRequest } from "../llm/RequestAccounting.js
 import { buildAssistantMessage, buildToolResultMessage, type AgenticLoopToolResult } from "./AgenticLoop.js";
 import { nestedCallId, nestedAncestry } from "./NestedWorkerLineage.js";
 import { WorkerBudgetError } from "./WorkerBudget.js";
-import { workerWindow, type WorkerWindow } from "./WorkerGrants.js";
+import { workerWindow, type TransferAction, type WorkerWindow } from "./WorkerGrants.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { HostedNestedWorkers, hostedSpawn, nestedDenial } from "./HostedNestedWorker.js";
 import { workerTools, type WorkerEditor } from "./WorkerEdits.js";
@@ -35,6 +35,7 @@ export interface CloudChildControls {
   progress?: (signal: AbortSignal) => Promise<void> | undefined;
   budget: import("./WorkerBudget.js").WorkerBudget;
   editor?: WorkerEditor;
+  transferAction?: TransferAction;
   steps: number;
   canInspect: (count: number) => boolean;
   admit: (ids: string[]) => boolean;
@@ -187,7 +188,7 @@ export async function inspectIndependently(
 async function runInspection(workers: HostedNestedWorkers,
   ...[controls, child, task, base, signal, observe, generate, delegate, admission]: Parameters<typeof inspectIndependently>
 ): Promise<LLMTextResponse> {
-  controls.editor?.reset(child);
+  controls.editor?.reset(child, controls.transferAction);
   const messages = controls.history ?? [];
   messages.push({ role: "user", content: JSON.stringify(task) });
   const seen = new Set<string>();

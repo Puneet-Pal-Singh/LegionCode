@@ -1,5 +1,5 @@
 import { MAX_DIRECT_WORKERS, type ObservedDelegation } from "@repo/platform-protocol";
-import { decideDirectGrants, type WorkerLimits, type WorkerWindow } from "./WorkerGrants.js";
+import { decideDirectGrants, transferHeldTools, type WorkerLimits, type WorkerWindow } from "./WorkerGrants.js";
 import type { KernelWorkerQuota, WorkerUsage } from "./KernelWorkerQuota.js";
 
 // A direct generation and all of its descendants share one allocation.
@@ -70,14 +70,9 @@ export class HostedKernelQuota {
           if (settled || steps >= window.steps) throw new Error("Worker step allowance exhausted");
           steps++;
         },
-        admit: (ids: string[]) => {
-          if (!canInspect(ids.length)) return false;
-          // Move these calls from the hold into the shared replay tracker.
-          charge.tools -= ids.length;
-          if (this.execution.admitBatch(ids) === "admitted") return true;
-          charge.tools += ids.length;
-          return false;
-        },
+        transferAction: (admit: () => boolean) => canInspect(1) && transferHeldTools(charge, 1, admit),
+        admit: (ids: string[]) => canInspect(ids.length) && transferHeldTools(charge, ids.length,
+          () => this.execution.admitBatch(ids) === "admitted"),
       },
     };
   }

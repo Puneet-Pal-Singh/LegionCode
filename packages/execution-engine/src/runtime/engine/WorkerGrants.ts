@@ -7,6 +7,22 @@ export {
 
 export type WorkerLimits = NonNullable<LocalSubagentAssignment["budget"]>;
 export type WorkerWindow = Readonly<{ steps: number; tools: number; output_tokens: number }>;
+export type TransferAction = (admit: () => boolean) => boolean;
+
+// The tracker reads live holds during synchronous admission. Only release
+// the matching credit if it records the call, before any approval can yield.
+export function transferHeldTools(charge: { tools: number }, count: number, admit: () => boolean) {
+  if (!Number.isSafeInteger(count) || count <= 0 || count > charge.tools) return false;
+  charge.tools -= count;
+  let admitted = false;
+  try {
+    admitted = admit();
+    return admitted;
+  } finally {
+    if (!admitted) charge.tools += count;
+  }
+}
+
 export type BudgetReason =
   | "checkout_unavailable" | "invalid_owner" | "scope" | "unsupported" | "scheduler_full"
   | "stopped" | "closed" | "busy" | "invalid_window" | "invalid_grant" | "direct_limit"

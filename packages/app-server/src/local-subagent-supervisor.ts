@@ -400,7 +400,7 @@ export function createSubagentSupervisor(options: Options) {
       editor?.reset({
         delegationId: DelegationIdSchema.parse(agentId), providerChildId: agentId, childTurnId: child.turn.id,
         provider: "native", title, reportedModel: null, status: "working",
-      });
+      }, allocation.transferAction);
       const policy = createChildPolicy(child.run, options.toolAuthorization);
       // One observer per admitted binding. A later send cannot replace the
       // observer while a mixed batch of parent updates is in flight.
