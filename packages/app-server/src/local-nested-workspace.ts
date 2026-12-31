@@ -1,7 +1,7 @@
 import type { LocalPersistence } from "@repo/event-store/local";
 import { WorkerInbox } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
 import { z } from "zod";
-import { ItemIdSchema, ToolCallItemContentSchema, type TurnAdmission } from "@repo/platform-protocol";
+import { DelegationIdSchema, ItemIdSchema, ToolCallItemContentSchema, type TurnAdmission } from "@repo/platform-protocol";
 import { isLocalChildTool } from "@legioncode/execution-engine/runtime/desktop/LocalChildTools";
 import { createNativeReadExecutionService } from "@legioncode/execution-engine/runtime/desktop/LocalNativeReadExecutionService";
 import type { CloudChildWorkspace, createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
@@ -19,7 +19,7 @@ const windowSchema = z.object({
   metadata: z.object({ success: z.boolean().optional() }).optional(),
 });
 
-// One terminal worker per lease. Its lifetime is contained by the direct
+// One worker per lease. Its lifetime is contained by the direct
 // child's turn. The supervisor retains failed releases for the root drain.
 export function localNestedWorkspace(input: {
   tools: CloudChildWorkspace["tools"];
@@ -39,12 +39,28 @@ export function localNestedWorkspace(input: {
   const { run, turn, runAttemptId } = input.child;
   const attempt = { userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
     runId: run.id, turnId: turn.id, runAttemptId };
+  const { owner } = input;
+  const parent = owner.worker?.id;
+  if (!parent || owner.child.userId !== attempt.userId || owner.child.workspaceId !== attempt.workspaceId ||
+      owner.child.threadId !== attempt.threadId || owner.child.runId !== attempt.runId ||
+      owner.child.turnId !== attempt.turnId || owner.child.runAttemptId !== attempt.runAttemptId)
+    throw new Error("Invalid nested owner scope");
   let registration: { id: string; turn: string; controller: AbortController } | undefined;
   let lease: NestedCheckout | undefined;
   let reads: ReturnType<typeof createNativeReadExecutionService> | undefined;
+  function current(id: string) {
+    return registration?.id === id && !registration.controller.signal.aborted &&
+      !lifetime.aborted && input.ownerActive();
+  }
   return {
     tools,
-    ...input.commands,
+    mailbox: input.commands.mailbox,
+    listNested: () => input.commands.listNested().filter(worker =>
+      worker.parent === parent && current(worker.agent_id)),
+    message: (id, turn, message, text) => current(id) && input.commands.message(id, turn, message, text),
+    interrupt: (id, turn) => registration?.id === id && input.commands.interrupt(id, turn),
+    controlNested: (name, id, text, message) => id && current(id)
+      ? input.commands.controlNested(name, id, text, message) : undefined,
     localInbox(workerId, childTurnId, signal, record) {
       const recipient = { workerId, childTurnId };
       return new WorkerInbox(async command => {
@@ -61,8 +77,9 @@ export function localNestedWorkspace(input: {
       }, recipient, signal, record);
     },
     register(id, turn, controller, enqueue, nested) {
-      if (!nested || nested.parent !== input.owner.worker?.id || input.owner.child.turnId !== attempt.turnId ||
-          turn !== id + "_1" || !input.ownerActive()) throw new Error("Invalid nested registration");
+      lifetime.throwIfAborted();
+      if (!nested || nested.parent !== parent || id === parent || id === owner.delegationId ||
+          !DelegationIdSchema.safeParse(id).success || turn !== id + "_1" || !input.ownerActive()) throw new Error("Invalid nested registration");
       if (registration || lease || active.has(id)) throw new Error("Duplicate nested worker");
       const unregister = input.commands.register(id, turn, controller, enqueue, nested);
       registration = { id, turn, controller };
@@ -73,13 +90,13 @@ export function localNestedWorkspace(input: {
       };
     },
     async open(id, signal) {
-      if (registration?.id !== id || lease) throw new Error("Unknown nested worker");
+      if (!registration || !current(id) || lease) throw new Error("Unknown nested worker");
       const bound = AbortSignal.any([signal, lifetime, registration.controller.signal]);
       const checkout = await openWorkerCheckout(binding, bound, policy.permits, Boolean(editor?.shell));
       checkouts.add(checkout);
       lease = { checkout, editor, permits: policy.permits };
       bound.throwIfAborted();
-      if (active.has(id)) throw new Error("Duplicate checkout");
+      if (!current(id) || active.has(id)) throw new Error("Invalid nested checkout");
       reads = createNativeReadExecutionService({
         attempt, childInspection: true, ...checkout.reader(policy.permits),
         binding: {
@@ -101,7 +118,8 @@ export function localNestedWorkspace(input: {
     },
     async inspect(child, id, name, args, signal, observe, onRead) {
       signal.throwIfAborted();
-      if (!reads || !lease || active.get(child.delegationId) !== lease || !isLocalChildTool(name) ||
+      if (!current(child.delegationId) || child.provider !== "native" || child.parentDelegationId !== parent ||
+          child.childTurnId !== registration?.turn || !reads || !lease || active.get(child.delegationId) !== lease || !isLocalChildTool(name) ||
           !Object.hasOwn(tools, name)) throw new Error("Unauthorized nested read");
       const record = (state: "running" | "completed" | "denied" | "failed" | "interrupted") =>
         observe({ ...child, inspection: { id, tool: name, state } });
@@ -112,6 +130,7 @@ export function localNestedWorkspace(input: {
             run, itemId: ItemIdSchema.parse("itm_" + id.slice(9)), toolCall: parsed.data,
           }) : undefined;
       if (!definition || decision?.status !== "authorized" ||
+          decision.toolCall.toolName !== name || decision.toolCall.toolCallId !== id ||
           !definition.inputSchema.safeParse(decision.toolCall.input).success) {
         await record("denied");
         return "Inspection denied. Do not retry.";
@@ -119,6 +138,8 @@ export function localNestedWorkspace(input: {
       await record("running");
       let completed = false;
       try {
+        signal.throwIfAborted();
+        if (!current(child.delegationId)) throw new Error("Inactive nested owner");
         const { plugin, action } = definition.route;
         const result = windowSchema.parse(await reads.execute(plugin, action, decision.toolCall.input, {
           signal, scope: { ...attempt, root: lease.checkout.filesystemRoot },
