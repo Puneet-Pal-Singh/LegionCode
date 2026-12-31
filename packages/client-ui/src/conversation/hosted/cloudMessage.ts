@@ -39,7 +39,10 @@ async function verifyRecipient(host: CloudHost, target: HostedSession, requestId
 
 /** A tool-free turn on an existing run. Keep the request ID and text together until confirmed. */
 export async function sendCloudMessage(
-  host: CloudHost, target: HostedSession, text: string, requestId: string, active: () => boolean,
+  host: CloudHost, target: HostedSession, text: string, requestId: string, active: (() => boolean) & {
+    beforeWrite?: () => void;
+    admitted?: () => void;
+  },
 ): Promise<ConversationScope> {
   const { client, owner } = host;
   const guard = () => {
@@ -67,6 +70,7 @@ export async function sendCloudMessage(
   }
   const scopeFor = (value: unknown) => hostedConversationScope(identity, value, context);
   const retained = findSubmissionAttempt(sessionId, requestId);
+  if (retained?.scope || retained?.hadPriorDispatch) active.beforeWrite?.();
   const current = await readWorkerScope(client, session, AbortSignal.timeout(30_000)).catch(error => {
     // Only a retained reservation of this exact message can recover a pending prompt.
     if (error instanceof ConversationScopeHttpError && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED" &&
@@ -74,7 +78,10 @@ export async function sendCloudMessage(
     throw error;
   });
   guard();
-  if (current !== "reserved" && current?.turnId === turnId) return current;
+  if (current !== "reserved" && current?.turnId === turnId) {
+    active.admitted?.();
+    return current;
+  }
   if (!current || !session.lastTerminalTurnId || session.lastTerminalTurnId !== target.lastTerminalTurnId ||
       (current !== "reserved" && current.turnId !== session.lastTerminalTurnId) || session.activeRunId ||
       session.waitingForInputTurnId || !["completed", "failed", "idle"].includes(session.status)) {
@@ -104,10 +111,12 @@ export async function sendCloudMessage(
     onReservationCancelled: () => undefined, onAttemptAcquired: () => undefined,
     reserveScope: async () => {
       guard();
+      active.beforeWrite?.();
       return scopeFor(await client.reserveTurnScope({ sessionId, runId, clientMessageId: requestId }));
     },
     onReserved: scope => active() && scope.turnId === turnId && scopeFor(scope).runId === runId,
     dispatch: async ({ attempt, scope, config }) => {
+      active.beforeWrite?.();
       await dispatchHostedConversationSubmission({ attempt, client: hostedSubmissionClient(client, guard),
         request: hostedNativeRequest(config, scope, context) });
     },
@@ -118,5 +127,7 @@ export async function sendCloudMessage(
       outcome.scope.sessionId !== sessionId || outcome.scope.runId !== runId) {
     throw new Error("Message delivery is unconfirmed. Recheck the same request in the destination chat.");
   }
-  return scopeFor(outcome.scope);
+  const admitted = scopeFor(outcome.scope);
+  active.admitted?.();
+  return admitted;
 }
