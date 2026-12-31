@@ -68,11 +68,11 @@ export function localWorkerQuota(signal: AbortSignal) {
     if (validWindow(result) && result.delegations >= 0) return result;
   }
 
-  function direct(admitted: number, requests: readonly (WorkerLimits | undefined)[]) {
+  function direct(admitted: number, requests: readonly (WorkerLimits | undefined)[], slots = requests.length) {
     const room = free(requests.length);
     if (!room || !host) return;
     const owner = host.ceiling;
-    const decision = decideDirectGrants(room, admitted, requests.length, requests.map(request => ({ request, owner })));
+    const decision = decideDirectGrants(room, admitted, slots, requests.map(request => ({ request, owner })));
     if (!decision.ok || decision.value.reduce((n, grant) => n + grant.max_delegations, 0) > room.delegations) return;
     return decision.value;
   }
