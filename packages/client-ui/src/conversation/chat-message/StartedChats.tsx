@@ -2,7 +2,8 @@ import { projectConversationHistoryMessages, startedChats, type AppServerClient,
 import { useEffect, useRef, useState } from "react";
 import { chatAnswerPreview } from "../hosted/chatExchange.js";
 import { pausedWorkerLabel, type LocalPeer } from "../hosted/cloudDispatch.js";
-import { linkedSessions, matchesLaunch, usePublishLinkedWorkers, useWorkerLinks } from "../workflow/linkedWorkers.js";
+import { useCloudSessions, matchesLaunch } from "../workflow/cloudRoster.js";
+import { usePublishLinkedWorkers, useWorkerLinks } from "../workflow/linkedWorkers.js";
 import { useChatDirectory } from "./ChatLink.js";
 import { StartedChatLabel, type StartedChatInfo } from "./StartedChatLabel.js";
 import { replyActionsClass, replyCardClass, replyOpenClass, replyRowClass } from "./replyCardStyles.js";
@@ -64,14 +65,13 @@ export function StartedChats({ projection }: { projection: LifecycleProjection }
 }
 
 function LaunchList({ projection }: { projection: LifecycleProjection }) {
-  const rows = launchRows(projection, useChatDirectory(), useStartedChats());
+  const rows = launchRows(projection, useChatDirectory(), useStartedChats(), useCloudSessions());
   return <ChatCards rows={rows} label="Chats started by this turn" />;
 }
 
 function launchRows(projection: LifecycleProjection, { host, local, byId }: ReturnType<typeof useChatDirectory>,
-  chats: ReturnType<typeof useStartedChats>) {
+  chats: ReturnType<typeof useStartedChats>, allowed: ReturnType<typeof useCloudSessions>) {
   const rows = new Map<string, Row>();
-  const allowed = linkedSessions(host);
   for (const { request } of projection.items) {
     for (const { id, local: isLocal } of startedChats(request)) {
       if (rows.has(id)) continue;
@@ -88,7 +88,7 @@ function launchRows(projection: LifecycleProjection, { host, local, byId }: Retu
       } else {
         const chat = byId(id);
         if (!chat) continue;
-        const session = allowed.find(s => s.id === id);
+        const session = allowed.get(id);
         if (!host || !session || !request?.launch || !matchesLaunch(session, request) ||
             request.launch.turnId !== projection.turnId || request.launch.threadId !== projection.runtimeAttempt?.threadId ||
             request.launch.runAttemptId !== projection.runtimeAttempt.runAttemptId) continue;
@@ -108,11 +108,11 @@ function launchRows(projection: LifecycleProjection, { host, local, byId }: Retu
 export function ConversationChats({ entries }: { entries: readonly ChatInterfaceEntry[] }) {
   const chats = useStartedChats();
   const directory = useChatDirectory();
+  const allowed = useCloudSessions();
   usePublishLinkedWorkers(directory);
   if (!chats.length) return null;
   const rows = new Map<string, Row>();
   const { local } = directory;
-  const allowed = new Set(linkedSessions(directory.host).map(row => row.id));
   for (const chat of chats) {
     if (chat.location === "Cloud" && !allowed.has(chat.id)) continue;
     const canRead = chat.location === "Local" && (chat.phase === "Completed" || chat.phase === "Idle") &&
@@ -123,7 +123,7 @@ export function ConversationChats({ entries }: { entries: readonly ChatInterface
     if (entry.kind !== "workflow" || !entry.projection.terminal ||
         !entry.projection.items.some(item => item.request?.form?.cloudAssignments ||
           item.request?.form?.chatExchange?.action === "start_child_chats")) continue;
-    for (const id of launchRows(entry.projection, directory, chats).keys()) rows.delete(id);
+    for (const id of launchRows(entry.projection, directory, chats, allowed).keys()) rows.delete(id);
     if (!rows.size) return null;
   }
   return <ChatCards rows={rows} label="Chats started in this conversation" />;

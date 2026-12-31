@@ -51,6 +51,7 @@ import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
 import { WorkflowImageRow } from "../workflow/WorkflowImageRow.js";
 import { lifecyclePhaseLabel } from "@legioncode/sdk";
+import { CloudRoster, cloudRoster } from "../workflow/cloudRoster.js";
 import { ApprovalParent } from "../workflow/ParentApproval.js";
 import { CanonicalWorkflowSurface, type TurnDisclosure } from "../workflow/CanonicalWorkflowSurface.js";
 import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
@@ -161,6 +162,9 @@ export const ChatInterfaceView = forwardRef<
   }, [props.chatEntries, props.hydrationStatus]);
   const navigation = useThreadNavigation();
   const { sidebarChatId, hydrationStatus, chatEntries } = props;
+  const host = useContext(CloudWorkerHost);
+  const roster = useMemo(() => cloudRoster(host, chatEntries, props.lifecycleProjection),
+    [host, chatEntries, props.lifecycleProjection]);
   const directoryRevision = useMemo(() => chatEntries.reduce((count, entry) =>
     count + (entry.projection?.items.filter(item => item.request?.form?.chatExchange?.action === "start_child_chats" &&
       item.request.state === "answered").length ?? 0), props.localReportIds?.size ?? 0), [chatEntries, props.localReportIds]);
@@ -181,6 +185,7 @@ export const ChatInterfaceView = forwardRef<
     if (preparingTranscript) warmMarkdown();
   }, [preparingTranscript]);
   return (
+    <CloudRoster.Provider value={roster}>
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-color-background)]"
       data-thread-surface={props.threadId ?? undefined}
@@ -286,6 +291,7 @@ export const ChatInterfaceView = forwardRef<
         </div>
       )}
     </div>
+    </CloudRoster.Provider>
   );
 });
 

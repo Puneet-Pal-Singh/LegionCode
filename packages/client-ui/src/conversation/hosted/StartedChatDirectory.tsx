@@ -1,3 +1,4 @@
+import { useCloudSessions } from "../workflow/cloudRoster.js";
 import { createContext, useCallback, useContext, useLayoutEffect, useState, type ReactNode } from "react";
 import type { HostedSession } from "@repo/platform-protocol";
 import type { SpawnedChat } from "./ChatPopup.js";
@@ -27,10 +28,12 @@ export function StartedChatDirectory({ scope, children }: { scope: string; child
 export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost | undefined,
   sessions?: readonly HostedSession[], phases?: Record<string, string>, results?: Record<string, WorkerResult | undefined>) {
   const register = useContext(RegisterChats);
+  const eligible = useCloudSessions();
   useLayoutEffect(() => {
     if (!register) return;
     const rows: Entry[] = local.map(({ id, title, phase, open, stop }) => ({ id, title, phase, open, stop, location: "Local" }));
     if (host) for (const session of sessions ?? cloudChildren(host)) {
+      if (!session.dispatch || eligible.get(session.id)?.dispatch?.requestId !== session.dispatch.requestId) continue;
       const result = results?.[session.id];
       const answer = session.status === "completed" && result?.outcome === "Completed" &&
         result.turn === session.lastTerminalTurnId ? result.answer : undefined;
@@ -39,7 +42,7 @@ export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost 
         phase: phases?.[session.id] ?? savedWorkerPhase(session), open: () => host.open(session.id) });
     }
     return register(rows);
-  }, [register, local, host, sessions, phases, results]);
+  }, [register, local, host, sessions, phases, results, eligible]);
 }
 
 // An approval can disable the composer. Retain navigation without running

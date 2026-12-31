@@ -1,9 +1,9 @@
 import { LinkedWorkerStop } from "./LinkedWorkerStop.js";
 import { useMemo } from "react";
 import type { useChatDirectory } from "../chat-message/ChatLink.js";
-import type { WorkflowRequest } from "@legioncode/sdk";
+import { useCloudSessions } from "./cloudRoster.js";
 import type { HostedSession } from "@repo/platform-protocol";
-import { cloudChildren, workerTitle, type CloudHost } from "../hosted/cloudDispatch.js";
+import { workerTitle, type CloudHost } from "../hosted/cloudDispatch.js";
 import { savedWorkerPhase } from "../hosted/useCloudWorkerEvidence.js";
 import { useStartedChats } from "../hosted/StartedChatDirectory.js";
 import { usePublishSubagents, useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
@@ -19,27 +19,6 @@ function status(session: HostedSession): Subagent["report"]["status"] {
     case "paused": return savedWorkerPhase(session) === "Stopped" ? "interrupted" : "unknown";
     default: return "unknown";
   }
-}
-
-// A related repository is insufficient. The saved dispatch must name this
-// exact source. A local source can target a different Cloud project.
-export function linkedSessions(host: CloudHost | null) {
-  if (!host?.workspaceId) return [];
-  const source = host.source;
-  const parent = host.sessions.find(row => row.id === source.id && !row.archivedAt &&
-    row.workspaceId === host.workspaceId && row.userId === host.owner);
-  if (source.kind === "hosted" && (!parent || parent.dispatch)) return [];
-  const counts = new Map<string, number>();
-  for (const row of host.sessions) counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
-  return cloudChildren(host).filter(row => row.id !== source.id && counts.get(row.id) === 1 &&
-    (source.kind === "local" || (!!parent?.repository && row.repository === parent.repository)));
-}
-
-export function matchesLaunch(session: HostedSession, request: WorkflowRequest) {
-  const { dispatch } = session;
-  return !!dispatch && !!request.launch && dispatch.proposalId === request.requestId &&
-    dispatch.turnId === request.launch.turnId && dispatch.attemptId === request.launch.runAttemptId &&
-    (dispatch.source.kind !== "local" || dispatch.source.id === request.launch.threadId);
 }
 
 function linkedChat(chat: Chat, session?: HostedSession, host?: CloudHost): Subagent {
@@ -72,6 +51,7 @@ function linkedChat(chat: Chat, session?: HostedSession, host?: CloudHost): Suba
 }
 
 export function usePublishLinkedWorkers({ host, local }: ReturnType<typeof useChatDirectory>) {
+  const sessions = useCloudSessions();
   const entries = useStartedChats();
   const chats = entries.length ? entries : empty;
   const workers = useMemo(() => {
@@ -84,14 +64,14 @@ export function usePublishLinkedWorkers({ host, local }: ReturnType<typeof useCh
         phase: row.busy ? "Working" : "Idle", open: () => local.peer.open(row.id),
       }));
     }
-    if (host) for (const session of linkedSessions(host)) {
+    if (host) for (const session of sessions.values()) {
       rows.push(linkedChat({
         id: session.id, title: workerTitle(session), location: "Cloud",
         phase: savedWorkerPhase(session), open: () => host.open(session.id),
       }, session, host));
     }
     return rows;
-  }, [chats, host, local]);
+  }, [chats, host, local, sessions]);
   usePublishSubagents(workers);
 }
 

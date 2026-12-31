@@ -1,7 +1,8 @@
 import { chatToolLabel, startedChats, type WorkflowItem, type WorkflowRequest } from "@legioncode/sdk";
 import { runIdFromTurnId } from "@repo/platform-protocol";
 import { Clock, MessageCircle } from "lucide-react";
-import { linkedSessions, matchesLaunch, useWorkerLinks } from "./linkedWorkers.js";
+import { matchesLaunch, useCloudSessions } from "./cloudRoster.js";
+import { useWorkerLinks } from "./linkedWorkers.js";
 import { cn } from "../../classnames.js";
 import { ChatLink, useChatDirectory } from "../chat-message/ChatLink.js";
 
@@ -47,15 +48,15 @@ export function chatToolIcon(item: WorkflowItem) {
 export function ChatToolRow({ item, className }: { item: WorkflowItem; className: string }) {
   const directory = useChatDirectory();
   const link = useWorkerLinks();
+  const sessions = useCloudSessions();
   const action = chatToolLabel(item);
   if (!action || !item.request) return null;
   if (item.request.form?.chatExchange?.action === "start_child_chats") {
-    const { local, host, byId } = directory;
+    const { local, byId } = directory;
     const request = item.request;
-    const sessions = linkedSessions(host);
     const links = startedChats(request).filter(({ id, local: isLocal }) => isLocal
       ? local?.rows.some(row => row.parentThreadId === local.peer.sourceId && row.id === id)
-      : sessions.some(row => row.id === id && matchesLaunch(row, request)));
+      : sessions.has(id) && matchesLaunch(sessions.get(id)!, request));
     return <div className={cn("flex min-w-0 flex-wrap gap-x-3 text-zinc-400", className)}>
       <span>{action}</span>
       {links.map(({ id, local }) => {
@@ -77,11 +78,12 @@ export function ChatToolRow({ item, className }: { item: WorkflowItem; className
 }
 
 export function CreatedChats({ request, className }: { request: WorkflowRequest; className: string }) {
-  const { host, byId } = useChatDirectory();
+  const { byId } = useChatDirectory();
   const link = useWorkerLinks();
+  const sessions = useCloudSessions();
   const result = request.answers[0]?.value ?? "";
   const admitted = new Set(startedChats(request).map(chat => chat.id));
-  const workers = linkedSessions(host).filter(s => matchesLaunch(s, request) && admitted.has(s.id)).sort((a, b) => a.dispatch!.worker - b.dispatch!.worker);
+  const workers = [...sessions.values()].filter(s => matchesLaunch(s, request) && admitted.has(s.id)).sort((a, b) => a.dispatch!.worker - b.dispatch!.worker);
   const status = request.state === "pending" ? "Review Cloud assignments" :
     result.startsWith("Declined.") ? "Cloud work declined" :
       result.includes("Unconfirmed requests") ? "Cloud launch unconfirmed" :

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCloudSessions } from "../workflow/cloudRoster.js";
+import { useCallback, useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatPopup, ChatRow, type SpawnedChat } from "./ChatPopup.js";
 import { isCloudExploreRun, type HostedSession } from "@repo/platform-protocol";
 import { workerTitle, type CloudHost } from "./cloudDispatch.js";
@@ -6,9 +7,16 @@ import { CloudReports } from "./CloudReports.js";
 import { useRegisterChats } from "./StartedChatDirectory.js";
 import { savedWorkerPhase, useCloudWorkerEvidence, type WorkerResult } from "./useCloudWorkerEvidence.js";
 
-export function ChatTray({ host, sessions, local }: {
+export function ChatTray({ host, sessions: candidates, local }: {
   host?: CloudHost; sessions: readonly HostedSession[]; local: readonly SpawnedChat[];
 }) {
+  const eligible = useCloudSessions();
+  const sessions = useMemo(() => candidates.filter(session => {
+    const row = eligible.get(session.id);
+    return host && row && row.userId === host.owner && row.workspaceId === host.workspaceId &&
+      row.dispatch?.requestId === session.dispatch?.requestId && row.activeRunId === session.activeRunId &&
+      row.latestRunId === session.latestRunId && row.threadId === session.threadId;
+  }), [eligible, candidates, host]);
   const [phases, setPhases] = useState<Record<string, string>>({});
   const [results, setResults] = useState<Record<string, WorkerResult | undefined>>({});
   useRegisterChats(local, host, sessions, phases, results);
