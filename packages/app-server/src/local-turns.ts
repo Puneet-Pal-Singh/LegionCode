@@ -1,3 +1,5 @@
+import { NativeUserInput } from "@repo/runtime-kernel";
+import type { PrivateReviewRequest } from "@repo/platform-protocol";
 import { deviceChatExecutor, type DeviceChatRunner } from "./device-chat.js";
 import { deviceReportResponse } from "./device-reports.js";
 import { contextAdmissions } from "./local-context-history.js";
@@ -712,6 +714,15 @@ export class LocalTurnService {
     params: SubmitLifecycleApprovalRequest,
   ): Promise<LifecycleEvent> {
     return this.approvals.submitLifecycleApproval(params);
+  }
+
+  async cloudReview(params: PrivateReviewRequest) {
+    const { run, runAttemptId } = await this.getTurn(params.turnId);
+    const result = NativeUserInput.cloudReview({
+      userId: run.userId, threadId: run.threadId, turnId: params.turnId, runAttemptId,
+    }, params, { kind: "local" });
+    if (!result) throw new AppServerOperationError(409, "conflict", "This proposal is unavailable.");
+    return result;
   }
 
   async submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent> {

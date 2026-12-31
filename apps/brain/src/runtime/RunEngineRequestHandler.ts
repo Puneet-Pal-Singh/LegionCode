@@ -1,3 +1,5 @@
+import { NativeUserInput } from "@repo/runtime-kernel";
+import { PrivateReviewRequestSchema } from "@repo/platform-protocol";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
 import { UserInputResponses } from "@legioncode/app-server/server";
@@ -982,7 +984,24 @@ export class RunEngineRequestHandler {
     let input: z.infer<typeof SubmitUserInputResponseRequestSchema>;
     let runId: string;
     try {
-      input = SubmitUserInputResponseRequestSchema.parse(await parseRequestBody(request, "lifecycle-user-input"));
+      const body = await parseRequestBody(request, "lifecycle-user-input");
+      if (body && typeof body === "object" && "privateReview" in body) {
+        const { privateReview, account, workspaceId, sessionId } = z.object({
+          privateReview: PrivateReviewRequestSchema, account: z.string().min(1),
+          workspaceId: BrainWorkspaceIdSchema, sessionId: z.string().uuid(),
+        }).strict().parse(body);
+        await this.ensureTurnToRunMapLoaded();
+        const identity = this.turnRuntimeIdentities.get(privateReview.turnId);
+        if (!identity || identity.ownerUserId !== account || identity.sessionId !== sessionId ||
+            identity.runId !== runIdFromTurnId(privateReview.turnId) ||
+            workspaceIdFromExternalId(workspaceId) !== workspaceIdFromExternalId(identity.workspaceId))
+          return runEngineErrorResponse(request, this.env, "Turn not found", 404);
+        const result = NativeUserInput.cloudReview({ ...identity, userId: userIdFromExternalId(account) },
+          privateReview, { kind: "hosted", account, sessionId, workspaceId });
+        return result ? runEngineJsonResponse(request, this.env, result) :
+          runEngineErrorResponse(request, this.env, "This proposal is unavailable", 409);
+      }
+      input = SubmitUserInputResponseRequestSchema.parse(body);
       runId = runIdFromTurnId(input.turnId);
     } catch {
       return runEngineErrorResponse(request, this.env, "Invalid question response", 400);

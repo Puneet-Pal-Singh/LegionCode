@@ -14,6 +14,7 @@ import type {
   SubmitUserInputResponseRequest,
 } from "@repo/platform-protocol";
 import {
+  PrivateReviewResultSchema,
   InterruptSubagentResultSchema,
   type InterruptSubagentParams,
   MessageSubagentResultSchema,
@@ -84,6 +85,21 @@ export function composeHostedLifecycleOperations(
     replayLifecycleEvents: (params) => replay(request, env, userId, params),
     getTurnDiff: (params) => getDiff(request, env, userId, params),
     submitLifecycleApproval: (params) => submitApproval(request, env, userId, params),
+    async cloudReview(params) {
+      try {
+        const runId = runIdFromTurnId(params.turnId);
+        const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
+        if (!run?.workspaceId || run.userId !== userId) throw notFound("Turn not found");
+        const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+          method: "POST", path: "/lifecycle-user-input", signal: request.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ privateReview: params, account: userId, workspaceId: run.workspaceId, sessionId: run.sessionId }),
+        });
+        return await readRuntimeResponse(response, PrivateReviewResultSchema);
+      } catch (error) {
+        throw mapLifecycleFailure(error);
+      }
+    },
     submitUserInputResponse: (params) => submitUserInputResponse(request, env, userId, params),
     interruptSubagent: params => childCommand(params, "/interrupt-subagent", InterruptSubagentResultSchema),
     messageSubagent: params => childCommand(params, "/message-subagent", MessageSubagentResultSchema),
