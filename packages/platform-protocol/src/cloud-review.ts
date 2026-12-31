@@ -29,7 +29,7 @@ export const CloudReviewDecisionSchema = z.object({
   return slots.every((slot, index) => {
     if (!("dispatch" in slot)) return true;
     const { dispatch } = slot;
-    return dispatch.worker === index + 1 && dispatch.owner === target?.owner &&
+    return !!dispatch.reportToParent === target?.report && dispatch.worker === index + 1 && dispatch.owner === target?.owner &&
       isCloudExploreRun(dispatch.runId) === (slot.route === "explore") &&
       JSON.stringify(dispatch.review) === JSON.stringify(manifest);
   });

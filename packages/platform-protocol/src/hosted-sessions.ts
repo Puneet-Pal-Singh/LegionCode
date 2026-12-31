@@ -95,6 +95,7 @@ export const CloudDispatchSchema = z.object({
   destination: CloudDestinationSchema,
   permission: z.literal("ask_always"),
   worker: z.number().int().min(1).max(4),
+  reportToParent: z.literal(true).optional(),
   // A partial reservation preserves every original slot without copying prompts.
   review: z.array(z.union([
     z.object({ route: z.enum(["skip", "local"]) }).strict(),
@@ -102,9 +103,9 @@ export const CloudDispatchSchema = z.object({
       route: z.enum(["explore", "build"]), sessionId: z.string().uuid(), requestId: z.string().uuid(),
     }).strict(),
   ])).min(1).max(4).optional(),
-}).strict().superRefine(({ review, source, proposalId, worker, runId, requestId, destination }, context) => {
+}).strict().superRefine(({ review, reportToParent, source, proposalId, worker, runId, requestId, destination }, context) => {
   if (!review) {
-    if (worker > 2) context.addIssue({ code: z.ZodIssueCode.custom, message: "Missing Cloud review" });
+    if (worker > 2 || reportToParent) context.addIssue({ code: z.ZodIssueCode.custom, message: "Missing Cloud review" });
     return;
   }
   const slot = review[worker - 1];

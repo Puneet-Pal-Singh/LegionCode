@@ -24,7 +24,7 @@ export function reviewDecision(host: CloudHost, tasks: string[], routes: NonNull
       if (route === "skip" || route === "local") return { route };
       const job = jobs.find(item => item.dispatch.worker === index + 1);
       if (!job) throw new Error("Missing reviewed worker.");
-      return { route, text: tasks[index], sessionId: job.sessionId, dispatch: job.dispatch };
+      return { route, text: tasks[index], sessionId: job.sessionId, dispatch: { ...job.dispatch, reportToParent: report || undefined } };
     }),
     target: jobs.length ? { owner: host.owner, workspaceId: host.workspaceId, selection: host.selection, report } : undefined,
   });
@@ -46,6 +46,7 @@ export async function reviewedWorkers(host: CloudHost | null, decision: CloudRev
       admitted.add(sessionId);
   }));
   const complete = () => workers.every(slot => admitted.has(slot.sessionId));
+  if (active() && target.report && (launch || complete())) rememberCloudBatch(host, workers);
   if (!active() || !launch || complete()) return complete();
   const project = await host.client.readHostedWorkspaceConfiguration({ workspaceId: target.workspaceId, includeEnvironments: true });
   if (!active() || project.workspaceId !== target.workspaceId) return false;
@@ -60,7 +61,6 @@ export async function reviewedWorkers(host: CloudHost | null, decision: CloudRev
       choice.repositoryId === saved.repositoryId && choice.revision === saved.revision &&
       choice.environmentId === saved.environmentId && choice.snapshotId === saved.snapshotId;
   }))) throw new Error("The reviewed destination changed.");
-  if (target.report) rememberCloudBatch(host, jobs);
   await deliver(host, missing, active, admitted);
   return complete();
 }
