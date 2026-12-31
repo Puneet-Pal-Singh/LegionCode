@@ -4,28 +4,51 @@ import type { CloudHost } from "./cloudDispatch.js";
 import { sendCloudMessage } from "./cloudMessage.js";
 import { safeChatText } from "./chatExchange.js";
 import { agentMessageId, cloudBatches, reportSessions, retireCloudBatch, watchBatches, reconcileReview } from "./cloudSupervision.js";
+import { reportBinding, useOriginalWorkerReports } from "./useOriginalWorkerReports.js";
 import type { WorkerResult } from "./useCloudWorkerEvidence.js";
 
 type Props = { host: CloudHost; sessions: readonly HostedSession[]; results: Record<string, WorkerResult | undefined> };
 
-function readyReport({ host, sessions, results }: Props) {
+function reportCandidates({ host, sessions }: Props) {
+  const candidates = [];
   for (const batch of cloudBatches(host)) {
-    if (!batch[0]) continue;
-    const verified = reportSessions(host, sessions, batch[0].id, batch.map(row => row.id));
-    if (verified[0]?.dispatch?.review && !batch[0].settled) continue;
-    if (verified.length !== batch.length || batch.some((ticket, i) =>
-      ticket.id !== verified[i]?.id || ticket.request !== verified[i]?.dispatch?.requestId)) continue;
-    const rows = batch.flatMap(({ id, request }) => {
-      const session = sessions.find(s => s.id === id && s.dispatch?.requestId === request &&
-        s.workspaceId === host.workspaceId && s.userId === host.owner && !s.archivedAt);
-      const result = results[id];
-      if (!session?.dispatch || !result || session.activeRunId || session.lastTerminalTurnId !== result.turn ||
-          result.turn !== turnIdFromRunId(session.dispatch.runId, request)) return [];
-      return [{ worker: session.dispatch?.worker, chat: id, phase: result.outcome,
+    const ticket = batch[0];
+    if (!ticket) continue;
+    const verified = reportSessions(host, sessions, ticket.id, batch.map(row => row.id));
+    if (verified[0]?.dispatch?.review && !ticket.settled) continue;
+    if (verified.length !== batch.length || batch.some((row, i) =>
+      row.id !== verified[i]?.id || row.request !== verified[i]?.dispatch?.requestId)) continue;
+    if (verified.some(worker => worker.activeRunId || !worker.lastTerminalTurnId || !worker.threadId)) continue;
+    candidates.push({ batch, ticket, verified });
+  }
+  return candidates;
+}
+
+function useReport(props: Props, available: boolean) {
+  const candidates = reportCandidates(props);
+  const jobs = new Map<string, HostedSession>();
+  for (const { verified } of candidates) {
+    for (const worker of verified) {
+      const d = worker.dispatch!;
+      if (worker.lastTerminalTurnId !== turnIdFromRunId(d.runId, d.requestId))
+        jobs.set(reportBinding(worker), worker);
+    }
+  }
+  const { proofs, retry } = useOriginalWorkerReports(props.host.client, jobs, available);
+  for (const { batch, ticket, verified } of candidates) {
+    const rows = verified.flatMap(session => {
+      const d = session.dispatch!;
+      const original = turnIdFromRunId(d.runId, d.requestId);
+      const result = session.lastTerminalTurnId === original
+        ? props.results[session.id] : proofs.get(reportBinding(session));
+      if (!result || result === "paused" || result.turn !== original ||
+          (result.outcome !== "Completed" && result.outcome !== "Failed")) return [];
+      return [{ worker: d.worker, chat: session.id, phase: result.outcome,
         issue: result.issue && safeChatText(result.issue, 160), answer: result.answer && safeChatText(result.answer, 3000) }];
     });
-    if (rows.length === batch.length && batch[0]) return { batch, ticket: batch[0], rows };
+    if (rows.length === batch.length) return { report: { batch, ticket, rows, bindings: verified.map(reportBinding) }, retry };
   }
+  return { report: undefined, retry };
 }
 
 function canReceive(parent: HostedSession | undefined) {
@@ -124,7 +147,8 @@ function ScopedReports(props: ScopedProps) {
     return () => { mounted.current = false; unsubscribe(); };
   }, []);
   const available = host.source.kind === "hosted" ? canReceive(parent) : !!host.reportLocal;
-  const pending = state === "ready" && available ? readyReport(props) : undefined;
+  const { report, retry } = useReport(props, available);
+  const pending = state === "ready" && available ? report : undefined;
   useEffect(() => {
     if (busy.current || !pending) return;
     const { ticket, rows } = pending;
@@ -132,6 +156,8 @@ function ScopedReports(props: ScopedProps) {
     const active = () => {
       const latest = current.current;
       return mounted.current && latest.host.client === host.client &&
+        rows.every((row, i) => latest.sessions.some(session =>
+          session.id === row.chat && reportBinding(session) === pending.bindings[i])) &&
         (host.source.kind === "local" ? !!latest.host.reportLocal :
           canReceive(latest.parent) && latest.parent?.lastTerminalTurnId === parent?.lastTerminalTurnId &&
           latest.parent?.latestRunId === parent?.latestRunId) && sameTicket();
@@ -150,7 +176,7 @@ function ScopedReports(props: ScopedProps) {
       const fresh = reportSessions(host, sessions, ticket.id, rows.map(row => row.chat));
       if (fresh.length !== rows.length || fresh.some((session, index) => session.id !== rows[index]?.chat ||
           session.activeRunId || !session.dispatch || session.dispatch.requestId !== pending.batch[index]?.request ||
-          session.lastTerminalTurnId !== turnIdFromRunId(session.dispatch.runId, session.dispatch.requestId)))
+          reportBinding(session) !== pending.bindings[index]))
         throw new Error("Report scope changed.");
       const manifest = fresh[0]?.dispatch?.review;
       const summary = manifest ? manifest.flatMap((slot, index) => {
@@ -178,13 +204,15 @@ function ScopedReports(props: ScopedProps) {
   });
   const recovery = useReviewRecovery(props, state === "ready" && available && !pending && !!(parent || host.reportParent));
   if (state === "ready") {
-    if (recovery) return recovery;
+    if (recovery || retry) return <>{recovery}{retry &&
+      <button type="button" className="px-3 py-1 text-xs text-zinc-400 underline" onClick={retry}>
+        Recheck original worker results
+      </button>}</>;
     // A fresh chat may not have an admitted parent turn to receive mail yet.
     // Show verified worker output here without creating a synthetic user turn.
     const source = props.host.source;
     if (source.kind !== "hosted" || props.host.sessions.some(s => s.id === source.id && s.lastTerminalTurnId))
       return null;
-    const report = readyReport(props);
     return report ? <div className="max-h-32 overflow-auto px-3 py-1 text-sm" role="status">
       {report.rows.map(row => <div key={row.chat} className="flex items-baseline gap-2">
         <button type="button" className="shrink-0 text-zinc-400 hover:underline"

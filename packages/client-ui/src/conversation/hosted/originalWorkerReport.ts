@@ -11,8 +11,8 @@ export class OriginalWorkerReport {
   private cursor = 0;
   private readonly activity = new CloudWorkerActivity();
 
-  async read(client: AppServerClient, worker: HostedSession, cancel: AbortSignal): Promise<WorkerResult | null> {
-    const signal = AbortSignal.any([cancel, AbortSignal.timeout(20_000)]);
+  async read(client: AppServerClient, worker: HostedSession, signal: AbortSignal): Promise<WorkerResult | null> {
+    signal.throwIfAborted();
     const scope = await originalWorkerScope(client, worker, signal);
     if (this.scope && !sameConversationScope(this.scope, scope)) throw new Error("Worker attempt changed");
     this.scope = scope;
