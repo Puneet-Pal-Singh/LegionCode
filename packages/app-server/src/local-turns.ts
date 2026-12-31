@@ -14,7 +14,7 @@ import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.j
 import type { InputCommand } from "./thread-inputs/ports.js";
 import { resolveImageInputSupport, type BYOKDiscoveredProviderModel, type RuntimeCredentialReference } from "@repo/shared-types";
 import {
-  TurnAdmissionSchema, isDeviceChat, childChatRequest, ProviderIdSchema,
+  reviewedAnswer, TurnAdmissionSchema, isDeviceChat, childChatRequest, ProviderIdSchema,
   parseLocalQueuedInputConfiguration,
   ModelIdSchema,
   ContentDigestSchema,
@@ -788,8 +788,14 @@ export class LocalTurnService {
       },
       async scope => {
         const review = await this.cloudReview(scope);
-        if (review.decision?.target && review.deviceClosure !== "closed") return;
-        return review;
+        if (!review.decision?.target || review.deviceClosure === "closed") return review;
+        // An explicit answer may race a dispatch in another view. Only the
+        // exact saved, unconfirmed response may initiate closure here. The
+        // response owner compares it again against the post-gate evidence
+        // and rejects stale bytes if any publication won the race.
+        const expected = reviewedAnswer(review.assignments, review.decision, new Set<string>());
+        if (params.response.answers.cloudDispatch?.answers[0] !== expected) return;
+        return this.cloudReview({ ...scope, finalizeDeviceReview: review.decision.id });
       },
     );
     if (!result.ok) {

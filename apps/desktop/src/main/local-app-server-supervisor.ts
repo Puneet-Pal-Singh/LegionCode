@@ -700,8 +700,10 @@ export class LocalAppServerSupervisor {
       this.transport = {
         request: (request) => (request.method === "git/commitTurnArtifact"
           ? savedCommitTransport
-          : request.method === "turn/userInput" && "finalizeDeviceReview" in request.params &&
-              request.params.finalizeDeviceReview ? closureTransport : transport).request(request),
+          : request.method === "turn/userInput" && (
+            ("finalizeDeviceReview" in request.params && request.params.finalizeDeviceReview) ||
+            ("response" in request.params && request.params.response.answers.cloudDispatch)
+          ) ? closureTransport : transport).request(request),
       };
       this.update({ ...snapshot, connection: { baseUrl, credential } });
     } catch (error) {
