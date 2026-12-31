@@ -243,7 +243,7 @@ export async function submitHostedChat(
       await settleUnclaimedStartupFailure({
         admissionLease: admissionGrant.lease,
         env, userId, sessionId, workspaceId, identity, run: { id: runId }, correlationId,
-        error: new Error(worker ? "The admitted Cloud worker could not start." : "The admitted chat could not start."),
+        publication,
       });
       if (!worker) {
         throw new DomainError("RUN_STARTUP_UNCONFIRMED", "Check the saved status of this attempt.", 503, true, correlationId);
