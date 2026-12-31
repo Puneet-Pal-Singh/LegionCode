@@ -2,6 +2,8 @@ import type { CoreMessage, CoreTool } from "ai";
 import { chatLaunchForm, childChatRequest, UserInputRequestSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 
+// The delivery form is replayable. Reject credentials before creating it.
+const sensitive = /\bbearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]|\b(?:gh[pousr]_|github_pat_|sk-[a-zA-Z0-9])[a-zA-Z0-9_-]{14,}/iu;
 const target = z.string().trim().min(1).max(160).describe("Copy the exact user-supplied chat title, ID, or worker label (Worker 1 through Worker 4, including Agent and Cloud variants).");
 const reference = z.object({ target }).strict();
 const message = reference.extend({ message: z.string().trim().min(1).max(2000) });
@@ -81,7 +83,7 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
     ? /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(.+)/iu.exec(target)?.[1] : undefined;
   const outbound = !!intent && ["send", "ask", "message", "tell", "contact"].includes(intent);
   const recipient = addressee(target, outbound);
-  if (!recipient) return access;
+  if (!recipient || sensitive.test(recipient)) return access;
   access.recipient = recipient;
   if (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
       (destination && /^(?:the\s+|(?:a|one|two|three|four|[1-4])\s+)?(?:new\s+)?cloud\b/iu.test(destination) &&
@@ -119,7 +121,7 @@ export function chatForm(access: ReturnType<typeof chatAccess>, name: string, ar
   if (!to || to.length < 3 || to.toLowerCase() !== value.data.target.toLowerCase()) return;
   // Consume authorization before handing off, even if the receipt never arrives.
   if (action === chatSendTool) {
-    if (access.dispatched) return;
+    if (access.dispatched || !("message" in value.data) || sensitive.test(value.data.message)) return;
     access.dispatched = true;
   }
   const label = { read_chat: "Read chat", wait_for_chat: "Wait for chat", [chatSendTool]: "Send message to chat" }[action];

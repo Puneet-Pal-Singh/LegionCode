@@ -15,7 +15,7 @@ import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
 import { type WorkerMessageInput, agentControls, evidenceParameters, workspaceAssignment, workspaceParameters, workerIssue, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, identify, runChild, runNativeAgentBatch, type Batch } from "./NativeAgentBatch.js";
-import { chatAccess, chatForm, chatLaunchTool, chatSendTool, offeredLaunches } from "../tools/ChatExchange.js";
+import { chatAccess, chatForm, chatLaunchTool, chatSendTool, isChatTool, offeredLaunches } from "../tools/ChatExchange.js";
 import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
@@ -1182,7 +1182,7 @@ export class KernelAgenticProvider implements ProviderPort {
       // A staged steering input isn't canonical until provider acknowledgement.
       // Worker requests and later requests carrying accepted private evidence
       // must stay off the public preview stream.
-      const onVisibleDelta = this.suppressWorkerProse(input) || this.threadInputBuffer.hasStaged() ||
+      const onVisibleDelta = this.suppressWorkerProse(input) || this.threadInputBuffer.hasStaged() || offered?.[chatSendTool] ||
         this.localWaits.length || this.agents?.pending
         ? undefined : input.onVisibleDelta;
       const context = {
@@ -1299,6 +1299,13 @@ export class KernelAgenticProvider implements ProviderPort {
           "The model requested tools during tool-free final recovery.",
         );
       }
+      const exchanges = toolCalls.filter(call => isChatTool(call.toolName));
+      if (exchanges.some(call => !offered || !Object.hasOwn(offered, call.toolName)) ||
+          exchanges.filter(call => call.toolName === chatSendTool || call.toolName === chatLaunchTool).length > 1) {
+        await input.discardPreview?.();
+        await this.accountIntermediateUsage(input, responseUsage);
+        throw new RuntimeKernelError("tool_policy_denied", "Unavailable or repeated chat action.");
+      }
       if (channel && toolCalls.some(call => call.toolName !== "spawn_agent" && call.toolName !== "spawn_agents" &&
           (!offered || !Object.hasOwn(offered, call.toolName)))) {
         await input.discardPreview?.();
@@ -1349,7 +1356,7 @@ export class KernelAgenticProvider implements ProviderPort {
           : reply ?? await channel.contact.handle(call.toolName, call.args, input.turn.id, call.id);
         if (call.toolName === "list_agents" && workers && "agents" in result && Array.isArray(result.agents))
           result.agents.push(...workers.list());
-        this.messages.push(buildAssistantMessage("", this.redactLocalMessages(toolCalls)),
+        this.messages.push(buildAssistantMessage("", this.redactPrivateCalls(toolCalls)),
           buildToolResultMessage([{ toolId: call.id, toolName: call.toolName, result: JSON.stringify(result) }]));
         continue;
       }
@@ -1567,13 +1574,10 @@ export class KernelAgenticProvider implements ProviderPort {
     // the kernel's current dispatch slot. Messages are handled inline above.
     if (workers?.running && toolCalls.length && !this.options.childChannel?.budget.remaining.tools)
       await workers.drain();
-    // Hosted delegation arguments belong only to the execution queue. Keep
-    // just the call identity and control name in history and legacy events,
-    // including when the input supplies presentation fields.
-    const recordedCalls = this.options.cloudChildren || this.batchMailbox
-      ? toolCalls.map(call => isAgentTool(call.toolName)
-        ? { id: call.id, toolName: call.toolName, args: {} } : call)
-      : this.redactLocalMessages(toolCalls);
+    // Keep chat payloads and private worker arguments out of history
+    // and legacy events. Dispatch still uses the original queue.
+    const recordedCalls = this.redactPrivateCalls(toolCalls, Boolean(this.options.cloudChildren || this.batchMailbox));
+    if (toolCalls.some(call => isChatTool(call.toolName))) this.hasPrivateWorkerContext = true;
     this.messages.push(buildAssistantMessage(visibleText, recordedCalls));
     if (toolCalls.length === 0) {
       const terminal = this.transcript.complete(responseParts);
@@ -1803,9 +1807,13 @@ export class KernelAgenticProvider implements ProviderPort {
       : "";
   }
 
-  private redactLocalMessages(calls: AgenticLoopToolCall[]) {
-    return calls.map(call => call.toolName === "send_message" || call.toolName === "followup_task"
-      ? { id: call.id, toolName: call.toolName, args: {} } : call);
+  private redactPrivateCalls(calls: AgenticLoopToolCall[], hosted = false) {
+    return calls.map(call => {
+      const privateWorker = hosted ? isAgentTool(call.toolName)
+        : call.toolName === "send_message" || call.toolName === "followup_task";
+      return privateWorker || isChatTool(call.toolName)
+        ? { id: call.id, toolName: call.toolName, args: {} } : call;
+    });
   }
 
   private async requestGeneratedText(
@@ -2032,7 +2040,9 @@ export class KernelAgenticProvider implements ProviderPort {
       content: ToolCallItemContentSchema.parse({
         toolCallId: protocolToolCallId,
         toolName: toolCall.toolName,
-        input: toolCall.args,
+        // Only the validated delivery form needs a message. Plan rechecks
+        // read and wait arguments against the original request on replay.
+        input: toolCall.toolName === chatSendTool ? {} : toolCall.args,
         ...(callBatchId ? { callBatchId } : {}),
       }),
       ...(commentary ? { commentary } : {}),
