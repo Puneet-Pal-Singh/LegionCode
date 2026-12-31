@@ -51,6 +51,7 @@ export function localInbox(store: Store, current: () => void, notify: LocalChild
       return {
         entries: batch.entries,
         dispatch() {
+          if (stopped) throw new Error("Worker inbox stopped");
           current();
           batch.dispatch();
           dispatched = batch.entries.length;
@@ -77,6 +78,10 @@ export function localInbox(store: Store, current: () => void, notify: LocalChild
       if (stopped) throw new Error("Worker inbox stopped");
       current();
       await notify(count);
+    },
+    seal() {
+      // Close live admission without acknowledging or cancelling any claim.
+      stopped = true;
     },
     cancel() {
       if (stopped) return;

@@ -168,6 +168,7 @@ export interface LocalChildChannel {
     };
     report(call: ToolResult["toolCallId"], sender: ObservedDelegation["delegationId"], text: string): void;
     applied(count: number): Promise<void>;
+    seal(): void;
     cancel(): void;
   };
   privateContext: { before: number; content: string }[];
@@ -260,9 +261,11 @@ export class KernelAgenticProvider implements ProviderPort {
         if (!this.agents) await this.parentMailbox?.retryReports();
       }
     } finally {
-      // A failed owner's inbox must remain writable until its final child
-      // report has been journaled. Cancelling it retains unconfirmed reports.
-      this.options.childChannel?.inbox.cancel();
+      // Finalization precedes terminal append. Failed and interrupted events
+      // cancel durable deliveries; success must still validate the original rows.
+      const inbox = this.options.childChannel?.inbox;
+      if (exit.kind === "provider_failed") inbox?.cancel();
+      else inbox?.seal();
       try {
         await this.agents?.stop(drain);
       } finally {
@@ -1663,7 +1666,7 @@ export class KernelAgenticProvider implements ProviderPort {
       } finally {
         reserve?.release(attempt);
       }
-    }, Boolean(this.options.childChannel && request.beforeWorkerDispatch));
+    }, Boolean(request.beforeWorkerDispatch));
   }
 
   private async requestWithProviderRecovery<T>(
