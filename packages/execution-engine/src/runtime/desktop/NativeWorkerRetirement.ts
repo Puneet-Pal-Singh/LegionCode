@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { constants, type BigIntStats } from "node:fs";
+import { constants, lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -132,6 +132,56 @@ export function nativeWorkerRetirement(helper: string, profile: string) {
             current.ctimeNs !== request.journal.stat.ctimeNs) return "unknown";
         return await retire(helper, directory.fd, file.fd, frame, request.signal) ? "retired" : "unknown";
       } finally { await file.close(); }
+    } finally { await directory.close(); }
+  };
+}
+
+// Probe the same compiled helper and inherited profile FD as LCWR/2.
+// A different helper or remounted profile invalidates the result.
+export function workerRetirementProbe(helper: string, profile: string) {
+  return async (anchor: BigIntStats) => {
+    if (process.platform !== "darwin" || !isAbsolute(helper) || !isAbsolute(profile) ||
+        profile === "/" || Buffer.byteLength(profile) > 1023) throw unavailable();
+    const executable = await lstat(helper, { bigint: true });
+    const current = () => {
+      try {
+        const binary = lstatSync(helper, { bigint: true });
+        const directory = lstatSync(profile, { bigint: true });
+        return binary.isFile() && !(binary.mode & 0o022n) && binary.dev === executable.dev &&
+          binary.ino === executable.ino && binary.ctimeNs === executable.ctimeNs &&
+          binary.birthtimeNs === executable.birthtimeNs && realpathSync(helper) === helper &&
+          directory.isDirectory() && same(anchor, directory) && realpathSync(profile) === profile;
+      } catch { return false; }
+    };
+    if (!current()) throw unavailable();
+    const directory = await open(profile, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      if (!same(anchor, await directory.stat({ bigint: true }))) throw unavailable();
+      const probe = Buffer.from("LCWR\x02P", "ascii");
+      const ok = await new Promise<boolean>(resolve => {
+        const child = spawn(helper, [], {
+          stdio: ["pipe", "pipe", "ignore", directory.fd], env: {}, shell: false,
+          timeout: 2000, killSignal: "SIGKILL",
+        });
+        let received = 0;
+        let failed = false;
+        const fail = () => { failed = true; };
+        child.on("error", fail);
+        child.once("close", (code, signal) => resolve(!failed && code === 0 && !signal && received === probe.length));
+        if (!child.stdin || !child.stdout) {
+          fail();
+          return;
+        }
+        child.stdin.on("error", fail);
+        child.stdout.on("error", fail);
+        child.stdout.on("data", (chunk: Buffer) => {
+          if (!chunk.equals(probe.subarray(received, received + chunk.length))) fail();
+          received += chunk.length;
+        });
+        child.stdin.end(probe);
+      });
+      if (!ok || !current()) throw unavailable();
+      return current;
     } finally { await directory.close(); }
   };
 }
