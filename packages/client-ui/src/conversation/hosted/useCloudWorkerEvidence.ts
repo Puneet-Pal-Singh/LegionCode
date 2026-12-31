@@ -344,7 +344,8 @@ type Run = ReturnType<typeof createRun>;
 const runs = new WeakMap<AppServerClient, Map<string, Run>>();
 
 function subscribe(client: AppServerClient, worker: WorkerBinding, settled: boolean, listen: Listener,
-  expected?: WorkerScope, terminalId?: string | null) {
+  options: { expected?: WorkerScope; terminalId?: string | null; newMessage?: boolean }) {
+  const { expected, terminalId } = options;
   const run = worker.activeRunId ?? worker.latestRunId;
   const key = JSON.stringify([worker.userId, worker.workspaceId, worker.id, worker.threadId, run, worker.latestRunId ?? run]);
   const directory = runs.get(client) ?? new Map<string, Run>();
@@ -357,7 +358,7 @@ function subscribe(client: AppServerClient, worker: WorkerBinding, settled: bool
     listen: !expected && !settled && worker.activeRunId ? listen :
       (value, scope) => listen({ ...value, stop: null }, scope),
   };
-  entry.add(subscriber);
+  entry.add(subscriber, options.newMessage);
   return () => {
     if (entry.remove(subscriber)) directory.delete(key);
   };
@@ -465,15 +466,16 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
   }
 
   return {
-    add(reader: Subscriber) {
+    add(reader: Subscriber, newMessage = false) {
       if (!reader.expected) {
         trays.add(reader);
         refresh();
         return;
       }
       bind(reader, reader.expected);
-      // A new receipt can signal a follow-up, but only turn/scope can move the tray.
-      if ([...trays].some(tray => !sameConversationScope(tray.feed?.scope, reader.expected))) {
+      // Reopening a receipt must not disturb a newer turn. Only a fresh
+      // submission signals that the tray may need a new admission.
+      if (newMessage && [...trays].some(tray => !sameConversationScope(tray.feed?.scope, reader.expected))) {
         lookup?.abort();
         lookup = undefined;
         for (const tray of trays) {
@@ -498,7 +500,7 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
 // A hosted receipt permits waiting only. Never expose a command or an
 // answer from a replacement attempt, even when the run ID is unchanged.
 export async function waitForCloudWorker(client: AppServerClient, userId: string, expected: ConversationScope,
-  signal: AbortSignal): Promise<WorkerResult | undefined> {
+  signal: AbortSignal, source: "receipt" | "new-message" = "receipt"): Promise<WorkerResult | undefined> {
   signal.throwIfAborted();
   const scope = { ...TurnScopeBootstrapSchema.parse(expected), sessionId: expected.sessionId,
     runId: RunIdSchema.parse(expected.runId) };
@@ -516,7 +518,7 @@ export async function waitForCloudWorker(client: AppServerClient, userId: string
         if (signal.aborted || (scope && !sameConversationScope(scope, expected))) return cancel();
         if (value.result && scope) resolve(value.result);
         else if (value.connection === "recovery" || value.connection === "unavailable") cancel();
-      }, scope);
+      }, { expected: scope, newMessage: source === "new-message" });
     });
   } finally {
     signal.removeEventListener("abort", cancel);
@@ -553,7 +555,7 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
       setResult({ owner, value: { ...snapshot, stop,
         retry: retry && (() => { if (!controller.signal.aborted) retry(); }),
       } });
-    }, undefined, owner.terminalId);
+    }, { terminalId: owner.terminalId });
     return () => { controller.abort(); release(); };
   }, [owner, ready]);
 

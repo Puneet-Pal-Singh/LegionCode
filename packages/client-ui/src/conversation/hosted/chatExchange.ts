@@ -100,7 +100,8 @@ function rememberReply(receipt: Receipt, key: string) {
 
 // Admission and consumption are separate. Follow only the admitted reply,
 // even if another tab starts a later turn before this client catches up.
-async function followReply(receipt: Receipt, target: string, destination: string, cancel: AbortSignal) {
+async function followReply(receipt: Receipt, target: string, destination: string, cancel: AbortSignal,
+  source: "receipt" | "new-message" = "receipt") {
   const { client, scope } = receipt;
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(30_000)]);
   const pending = "Message admitted on turn " + scope.turnId + " in chat " + destination + ". No verified answer yet. " +
@@ -112,7 +113,7 @@ async function followReply(receipt: Receipt, target: string, destination: string
   }
   try {
     if ("owner" in receipt) {
-      const result = await waitForCloudWorker(receipt.client, receipt.owner, receipt.scope, signal);
+      const result = await waitForCloudWorker(receipt.client, receipt.owner, receipt.scope, signal, source);
       signal.throwIfAborted();
       return result ? reply(result.outcome, result.answer) : pending;
     }
@@ -187,7 +188,7 @@ export async function exchangeChat(host: CloudHost | null, peer: LocalPeer | und
       if (session && host) {
         const scope = await sendCloudMessage(host, session, prompt, id, active);
         void host.refresh(row.id).catch(() => undefined);
-        return followReply(rememberReply({ client: host.client, scope, owner: host.owner }, key), target, row.id, signal);
+        return followReply(rememberReply({ client: host.client, scope, owner: host.owner }, key), target, row.id, signal, "new-message");
       }
       if (!peer) return "Local delivery unavailable.";
       return followReply(rememberReply(await peer.send(row.id, prompt, id, signal), key), target, row.id, signal);
