@@ -312,6 +312,11 @@ export function createSubagentSupervisor(options: Options) {
 
   let opened = false;
   let stopping = false;
+  let stopSettlement: Promise<void> | undefined;
+  let notifyStop!: () => void;
+  const stopRequested = new Promise<void>(resolve => { notifyStop = resolve; });
+  if (childLifetime.aborted) notifyStop();
+  else childLifetime.addEventListener("abort", notifyStop, { once: true });
   let finishing = false;
   let transportRecovery = false;
 
@@ -618,14 +623,24 @@ export function createSubagentSupervisor(options: Options) {
       });
   }
 
+  async function settleInterrupts(operations: Promise<void>[]) {
+    // One failed append must not let the parent overtake a slower sibling.
+    const outcomes = await Promise.allSettled(operations);
+    const failure = outcomes.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
+  }
+
   async function stop(reason: string) {
+    if (stopSettlement) return stopSettlement;
     stopping = true;
+    notifyStop();
     quota.stop();
     privateTasks.clear();
-    await Promise.all([
-      opened ? results.sealRoot({ ...scope, reason: "stopped" }) : undefined,
+    stopSettlement = settleInterrupts([
+      ...(opened ? [results.sealRoot({ ...scope, reason: "stopped" })] : []),
       ...interruptActive(reason),
     ]);
+    return stopSettlement;
   }
 
   const drain = async () => (await Promise.all(jobs)).every(Boolean);
@@ -721,6 +736,7 @@ export function createSubagentSupervisor(options: Options) {
         checkouts.delete(checkout);
       }));
       drained = results.every(result => result.status === "fulfilled");
+      if (drained) childLifetime.removeEventListener("abort", notifyStop);
       return drained;
     },
     // Retain the original failure across repeated release checks. Never
@@ -747,8 +763,12 @@ export function createSubagentSupervisor(options: Options) {
         waits.delete(waitId);
       },
       async ready(all: boolean) {
-        if (all) await drain();
-        else if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);
+        // Transport recovery waits here before finish. Stop must join the
+        // child terminals even when physical release is still outstanding.
+        if (all) await Promise.race([drain(), stopRequested]);
+        else if (jobs.length - pending.size <= collected && pending.size)
+          await Promise.race([...pending, stopRequested]);
+        if (stopping || childLifetime.aborted) return stop("Parent execution ended");
         assertActive();
       },
       followup(target: string, message: string, registeredId?: string, wake?: WorkerMessageInput) {
@@ -871,13 +891,14 @@ export function createSubagentSupervisor(options: Options) {
       async finish(recoverTransport = false) {
         finishing = true;
         privateTasks.clear();
-        if (!opened || stopping || signal.aborted) return;
-        // Only the kernel can authorize more work after transport loss.
-        // Both paths await physical settlement, with Stop still authoritative.
+        if (stopping || signal.aborted) return stop("Parent execution ended");
+        if (!opened) return;
         if (recoverTransport !== true)
-          await Promise.all(interruptActive("Parent execution ended"));
-        await drain();
-        if (stopping || signal.aborted) return;
+          await settleInterrupts(interruptActive("Parent execution ended"));
+        // Stop joins each child's durable terminal, including its own subtree.
+        // Resource release still owns the full jobs if an unrelated tool hangs.
+        await Promise.race([drain(), stopRequested]);
+        if (stopping || signal.aborted) return stop("Parent execution ended");
         await results.sealRoot({ ...scope, reason: "finalizing" });
         transportRecovery = recoverTransport === true && !stopping && !signal.aborted;
       },
