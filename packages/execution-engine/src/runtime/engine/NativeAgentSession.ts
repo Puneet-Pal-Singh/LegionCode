@@ -2,7 +2,8 @@ import { idleQuestions, idleReceipt, prepareIdle, type IdleMessage, type IdleHea
 import { DelegationIdSchema, MAX_DIRECT_WORKERS, type JsonRecord, type ObservedDelegation, type ToolCallItemContent } from "@repo/platform-protocol";
 import type { CoreMessage } from "ai";
 import { agentControls, type WorkerMessageInput } from "../tools/NativeAgentTool.js";
-import { identify, runChild, type Batch } from "./NativeAgentBatch.js";
+import { workerOptions } from "./NativeWorkerPreflight.js";
+import { checkAssignment, identify, runChild, type Batch } from "./NativeAgentBatch.js";
 import { runWithNativeCancellationPolling } from "./NativeRunCancellation.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { WorkerBudget } from "./WorkerBudget.js";
@@ -41,7 +42,20 @@ export function bindHostedWorkerStore(gateway: Batch["gateway"], store: HostedWo
   hosted.set(gateway, store);
 }
 
+// Read only the host-serialized opening assignment after the generation
+// claim. Public observation labels are lossy and never authorize execution.
+const openingOptions = workerOptions.pick({ reasoning_effort: true }).strip();
+
+function checkpointEffort(content: string) {
+  try {
+    return openingOptions.parse(JSON.parse(content)).reasoning_effort;
+  } catch {
+    throw new Error("Invalid private worker assignment");
+  }
+}
+
 type Worker = {
+  effort?: string;
   idle: IdleHeader[];
   queueing?: boolean;
   expired?: IdleHeader[];
@@ -209,7 +223,7 @@ export class NativeAgentSession {
     if (worker.restored) this.workers.delete(worker.identity.delegationId);
   }
 
-  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox" | "reserve"> & { reserve?: CloudChildControls["reserve"] }; steeringPending?: () => boolean }, target?: string, role?: string, wake?: WorkerMessageInput): Promise<JsonRecord> {
+  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox" | "reserve"> & { reserve?: CloudChildControls["reserve"] }; steeringPending?: () => boolean }, target?: string, wake?: WorkerMessageInput): Promise<JsonRecord> {
     this.check();
     await this.restore(batch.gateway);
     this.check();
@@ -232,6 +246,13 @@ export class NativeAgentSession {
     let worker = target ? this.lookup(target) : undefined;
     if (target && (!worker || !canFollowUp(worker)))
       return { error: "Follow up only after collecting a successful result from an open agent." };
+    if (worker && (task.context || task.role || task.model || task.owned_paths || task.verification ||
+        task.reasoning_effort !== undefined))
+      return { error: "Follow-ups inherit the worker's model, effort, context and scope." };
+    if (worker && !worker.restored) batch.route = { ...batch.route, reasoningEffort: worker.effort };
+    const checked = checkAssignment({ ...batch, cloud: worker
+      ? { editor: worker.editor, generation: worker.generation + 1 } : batch.cloud }, task);
+    if ("error" in checked) return { error: checked.error };
     if (!worker) {
       if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name within the direct worker limit." };
       const identity = await identify(batch, task.name, 0);
@@ -241,10 +262,10 @@ export class NativeAgentSession {
       if (!this.hasRoom || this.workers.has(identity.delegationId) || this.lookup(task.name) ||
           this.launches.has(batch.callId)) return { error: "Duplicate assignment or worker limit reached." };
       if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
-      worker = { identity, idle: [], permissionsCurrent: this.store?.permissionsCurrent, budget: batch.cloud.budget, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
+      worker = { identity, idle: [], effort: checked.reasoningEffort, permissionsCurrent: this.store?.permissionsCurrent, budget: batch.cloud.budget, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
         history: [], inbox: [], unread: false, closed: false };
       identity.reportedAgentNickname = task.name;
-      identity.reportedAgentRole = role;
+      identity.reportedAgentRole = checked.role;
       this.workers.set(identity.delegationId, worker);
     }
     if (update && worker.idle.length >= 4) return { full: true, error: "Inbox full. Use followup_task to collect queued updates." };
@@ -288,12 +309,25 @@ export class NativeAgentSession {
               saved.remaining.tools !== remaining.tools || saved.remaining.output_tokens !== remaining.output_tokens ||
               saved.remaining.delegations !== remaining.delegations)
             throw new Error("Worker checkpoint changed during admission");
+          if (current.restored) {
+            const first = saved.messages[0];
+            if (first?.role !== "user") throw new Error("Missing private worker assignment");
+            current.effort = checkpointEffort(first.content);
+            batch.route = { ...batch.route, reasoningEffort: current.effort };
+            const resumed = checkAssignment({ ...batch, cloud: { generation: saved.generation } }, task);
+            if ("error" in resumed) {
+              current.generation = saved.generation;
+              this.releaseHandle(current);
+              await store.retire(id, saved.generation, "non_resumable");
+              return { error: resumed.error };
+            }
+            current.history = saved.messages;
+          }
           deferred = saved.idle;
           const last = deferred.at(-1);
           if (update && (last?.id !== update.id || last.kind !== update.kind || last.message !== update.message))
             throw new Error("Missing worker wake receipt");
           current.idle = deferred.map(({ id, kind }) => ({ id, kind }));
-          if (current.restored) current.history = saved.messages;
           current.restored = false;
         }
         this.check();
@@ -413,7 +447,7 @@ export class NativeAgentSession {
           if (signal.aborted || current.closed || current.controller.signal.aborted) return;
           current.checkpointing = true;
           try {
-            if (store && !await store.finish(id, generation, current.budget.remaining, JSON.stringify(task), !!current.editor)) {
+            if (store && !await store.finish(id, generation, current.budget.remaining, JSON.stringify({ ...task, reasoning_effort: current.effort }), !!current.editor)) {
               current.checkpointUnavailable = true;
               return;
             }

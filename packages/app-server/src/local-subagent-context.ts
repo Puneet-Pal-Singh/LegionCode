@@ -1,34 +1,63 @@
-import type { TurnAdmission } from "@repo/platform-protocol";
-import { contextAction } from "./local-context-history.js";
-import { safeChildSource } from "./local-subagent-workspace.js";
+import {
+  workerHistory, workerHistoryTerminal, workerHistoryTurnLimit, type WorkerHistoryScope, type WorkerHistoryTurn,
+} from "@legioncode/execution-engine/runtime/engine/WorkerHistory";
+import { LocalTurnConfigurationSchema, type LifecycleEvent, type TurnAdmission } from "@repo/platform-protocol";
 
-// An exact first-line instruction on this turn only. Tool arguments, earlier
-// messages, project rules and generated reports cannot grant consent.
-const consent = "Share prior user messages with local workers.";
-const sensitive = /password|passphrase|secret|credential|token|cookie|authorization|bearer|(?:api|private|access)[ _-]?key|:\/\/|[\w+/=-]{24,}|[\p{Cf}]/iu;
-
-function userText({ clientRequestId, userMessage, run, turn }: TurnAdmission) {
-  if (/^(?:agent-report-|toolcall_)/u.test(clientRequestId) || run.harnessSelection?.selection != null ||
+function nativePrompt({ clientRequestId, userMessage, run, turn }: TurnAdmission) {
+  if (/^(?:agent-report-|local-child-|toolcall_)/u.test(clientRequestId) || run.harnessSelection?.selection != null ||
+      turn.runId !== run.id || turn.threadId !== run.threadId ||
       userMessage.type !== "user_message" || userMessage.role !== "user" || userMessage.status !== "completed" ||
       userMessage.threadId !== run.threadId || userMessage.runId !== run.id || userMessage.turnId !== turn.id ||
-      userMessage.content.harnessSelection || typeof userMessage.content.text !== "string") return;
-  return userMessage.content.text;
+      userMessage.content.harnessSelection !== undefined || typeof userMessage.content.text !== "string") return;
+  const parsed = LocalTurnConfigurationSchema.safeParse(userMessage.content.configuration);
+  if (!parsed.success || parsed.data.contextAction) return;
+  return { text: userMessage.content.text, configuration: parsed.data };
 }
 
-export function localWorkerHistory(history: readonly TurnAdmission[], current: TurnAdmission): string | undefined {
-  if (userText(current)?.split(/\r?\n/u, 1)[0] !== consent || contextAction(current)) return;
-  const { threadId, workspaceId, userId } = current.run;
+function scope({ run, turn, runAttemptId }: TurnAdmission, position: number): WorkerHistoryScope {
+  return { userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
+    runId: run.id, turnId: turn.id, runAttemptId, position, source: "root_user" };
+}
+
+export interface LocalWorkerTerminal {
+  readonly admission: TurnAdmission;
+  readonly finalAnswer?: string;
+  readonly completedToolCalls: number;
+}
+
+/** Project an already authorized, complete replay. Never retain events or
+ * read applied inputs, approval bodies, worker results or tool payloads. */
+export function localWorkerTerminal(
+  admission: TurnAdmission, events: readonly LifecycleEvent[],
+): LocalWorkerTerminal | undefined {
+  if (!nativePrompt(admission)) return;
+  const terminal = workerHistoryTerminal(scope(admission, 0), admission.run.workerId, events);
+  return terminal && { admission, ...terminal };
+}
+
+export function localWorkerHistory(
+  history: readonly TurnAdmission[],
+  current: TurnAdmission,
+  approved: ReadonlyMap<TurnAdmission, LocalWorkerTerminal>,
+): string | undefined {
   if (history.at(-1) !== current) return;
-  const excerpts: string[] = [];
-  // Canonical admissions end at current. Never copy provider messages, media,
-  // applied inputs, summaries, child results or lifecycle events.
-  for (const prior of history.slice(-5, -1).reverse()) {
-    if (prior.run.userId !== userId || prior.run.workspaceId !== workspaceId ||
-        prior.run.threadId !== threadId || prior.turn.id === current.turn.id || contextAction(prior)) break;
-    const text = userText(prior);
-    if (!text || sensitive.test(text) || !safeChildSource(text, "")) continue;
-    const excerpt = text.replace(/[\p{Cc}\s]+/gu, " ").trim().slice(0, 320);
-    if (excerpt) excerpts.unshift(excerpt);
+  const configuration = nativePrompt(current)?.configuration;
+  if (configuration?.shareParentHistory !== true) return;
+
+  const prior: WorkerHistoryTurn[] = [];
+  let parent = current.turn.parentTurnId;
+  for (let position = history.length - 2; position >= Math.max(0, history.length - 1 - workerHistoryTurnLimit); position--) {
+    const admission = history[position];
+    if (!admission || admission.turn.id !== parent || admission.userMessage.branchId !== current.userMessage.branchId ||
+        admission.run.userId !== current.run.userId || admission.run.workspaceId !== current.run.workspaceId ||
+        admission.run.threadId !== current.run.threadId || admission.run.workerId !== current.run.workerId) break;
+    const prompt = nativePrompt(admission);
+    if (!prompt) break;
+    parent = admission.turn.parentTurnId;
+    const terminal = approved.get(admission);
+    if (!terminal || terminal.admission !== admission) continue;
+    prior.unshift({ ...scope(admission, position), status: "completed", user: prompt.text,
+      finalAnswer: terminal.finalAnswer, completedToolCalls: terminal.completedToolCalls });
   }
-  if (excerpts.length) return JSON.stringify({ untrustedPriorUserExcerpts: excerpts });
+  return workerHistory({ ...scope(current, history.length - 1), shareParentHistory: true }, prior);
 }

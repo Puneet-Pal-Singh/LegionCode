@@ -23,7 +23,7 @@ type InputClient = Pick<
 
 /** Translate shared composer modes at the existing thread-input protocol boundary. */
 export function createChatThreadInputConfiguration(input: Pick<ChatRequestBody,
-  "mode" | "providerId" | "modelId" | "productMode" | "reasoningEffort" | "proactiveDelegation" | "harnessId"
+  "mode" | "providerId" | "modelId" | "productMode" | "reasoningEffort" | "proactiveDelegation" | "shareParentHistory" | "harnessId"
 >): ThreadInputConfiguration {
   return ThreadInputConfigurationSchema.parse({
     ...input,
@@ -32,12 +32,13 @@ export function createChatThreadInputConfiguration(input: Pick<ChatRequestBody,
 }
 
 /**
- * Fingerprint the user's draft selections, excluding the device preference.
+ * Fingerprint the user's draft selections, excluding device preferences.
  * The retained SDK command owns the full configuration until its receipt matches.
  */
 export function threadInputRetryConfiguration(configuration: ThreadInputConfiguration) {
   const identity = { ...configuration };
   delete identity.proactiveDelegation;
+  delete identity.shareParentHistory;
   return identity;
 }
 
