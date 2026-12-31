@@ -7,6 +7,7 @@ import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 
 const suffix = ".checkout-v1";
 const recordName = /^(worker-[A-Za-z0-9]{6})\.checkout-v1(?:\.[a-f0-9]{48})?$/u;
+const allocationName = /^(?:\.git|(?:worker-tmp|command)-[A-Za-z0-9]{6})$/u;
 const maxBytes = 12 * 1024 * 1024;
 const maxEntries = 150_000; // 50k captured entries plus private Git objects and metadata
 const scratchEntryLimit = 8192;
@@ -66,6 +67,16 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
     let scratchReceipts = new Set<string>();
     let retainedBytes = 0n;
     let containerReceipt: string | undefined;
+    let containerPin: ScratchPin | undefined;
+    let intent: string | undefined;
+    async function syncDirectory(directory: string, expected: BigIntStats) {
+      const handle = await open(directory, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        if (identity(await handle.stat({ bigint: true })) !== identity(expected) ||
+            identity(await inspect(directory, parent.dev)) !== identity(expected)) throw invalid();
+        await handle.sync();
+      } finally { await handle.close(); }
+    }
     let metadata = new Set<string>();
     // Only host-created directories belong in this inventory. Never adopt
     // unexpected descendants even if their owner and mode look private.
@@ -106,14 +117,43 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       return records;
     }
     return {
+      async allocating(name: string) {
+        if (intent || !allocationName.test(name)) throw invalid();
+        await checkRoot();
+        if (identity(await inspect(path, parent.dev)) !== identity(original)) throw invalid();
+        intent = name;
+        await append("allocate " + name + "\n");
+        await file.sync();
+        await syncDirectory(dirname(root), parent);
+      },
+      async allocated(pin: ScratchPin) {
+        const name = basename(pin.path);
+        if (name !== intent || !pin.original.isDirectory() ||
+            identity(await inspect(pin.path, parent.dev)) !== identity(pin.original)) throw invalid();
+        const git = name === ".git";
+        const command = name.startsWith("command-");
+        const owner = git ? { path: root, original: checkout } :
+          command ? containerPin : { path: dirname(root), original: parent };
+        if (!owner || dirname(pin.path) !== owner.path) throw invalid();
+        const token = receipt(command ? join(basename(owner.path), name) : name, pin.original);
+        await append("allocated " + token + "\n");
+        await file.sync();
+        await syncDirectory(owner.path, owner.original);
+        if (git) metadata.add(token);
+        else if (!command) {
+          containerPin = { path: pin.path, original: pin.original };
+          containerReceipt = token;
+        }
+        intent = undefined;
+      },
       record: (name: string, stat: BigIntStats) => append(receipt(name, stat) + "\n"),
       async beforeCommand() {
-        // Leave space for a full scratch snapshot and its settlement markers.
-        // The container plus one fresh directory per launch.
+        // Reserve the container, a fresh child, and journal space for
+        // the full scratch snapshot, allocation records and settlement.
         const needed = containerReceipt ? 1n : 2n;
         if (scratchReceipts.size + 2 > scratchEntryLimit ||
             retainedBytes + needed * directoryReserve > scratchByteLimit ||
-            size + scratchEntryLimit * 73 + 256 > maxBytes) throw invalid();
+            size + scratchEntryLimit * 73 + 512 > maxBytes) throw invalid();
         // A detached child may survive the writer. Never infer its death
         // from the writer PID or the age of the directory.
         if (metadata.size) {
@@ -124,15 +164,10 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       async busy(scratch: ScratchPin, child: ScratchPin) {
         const name = basename(scratch.path);
         if (!/^worker-tmp-[A-Za-z0-9]{6}$/u.test(name) || dirname(scratch.path) !== dirname(root)) throw invalid();
-        containerReceipt ??= receipt(name, scratch.original);
+        if (containerReceipt !== receipt(name, scratch.original)) throw invalid();
         const before = await scratchInventory(scratch, child);
         await append("busy " + name + " " + containerReceipt + "\n");
         await file.sync();
-        const profile = await open(dirname(root), constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
-        try {
-          if (identity(await profile.stat({ bigint: true })) !== identity(parent)) throw invalid();
-          await profile.sync();
-        } finally { await profile.close(); }
         return before.bytes < scratchByteLimit;
       },
       async settled(scratch: ScratchPin, child: ScratchPin, assertPins: () => Promise<void>) {
@@ -279,10 +314,34 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
     let busy = false;
     let closed = false;
     let scratch: string | undefined;
+    let allocatedContainer: string | undefined;
+    let allocation: string | undefined;
     const temporary = new Set<string>();
     const owned = new Set<string>();
     for (const [index, line] of lines.entries()) {
       if (index % 256 === 0) await budget.checkpoint?.();
+      // An intent alone never establishes ownership. Require the next
+      // record to contain the receipt from the verified directory pin.
+      if (allocation) {
+        const pinned = /^allocated ([a-f0-9]{64})$/u.exec(line);
+        if (!pinned) throw invalid();
+        if (allocation === ".git") owned.add(pinned[1]!);
+        else {
+          if (allocation.startsWith("worker-tmp-")) {
+            if (scratch) throw invalid();
+            scratch = allocation;
+            allocatedContainer = pinned[1]!;
+          } else if (!allocatedContainer) throw invalid();
+          temporary.add(pinned[1]!);
+        }
+        allocation = undefined;
+        continue;
+      }
+      if (!busy && line.startsWith("allocate ")) {
+        allocation = line.slice(9);
+        if (!allocationName.test(allocation)) throw invalid();
+        continue;
+      }
       const claim = /^busy (worker-tmp-[A-Za-z0-9]{6}) ([a-f0-9]{64})$/u.exec(line);
       if (claim && !busy) {
         busy = true;
@@ -290,17 +349,24 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
         // The native manifest supports one scratch tree. Keep the entire
         // journal if an earlier allocation could still need its receipts.
         if (scratch && scratch !== claim[1]) {
+          if (allocatedContainer) throw invalid();
           const earlier = await lstat(join(dirname(root), scratch)).catch(error => {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
           });
           if (earlier) throw invalid();
         }
         scratch = claim[1]!;
-        temporary.clear();
+        if (allocatedContainer) {
+          if (claim[2] !== allocatedContainer) throw invalid();
+        } else temporary.clear();
         temporary.add(claim[2]!);
       } else if (line === "closed" && busy && scratch && !closed) closed = true;
-      else if (closed && busy && /^scratch [a-f0-9]{64}$/u.test(line)) temporary.add(line.slice(8));
-      else if (line === "busy" && !busy) { busy = true; scratch = undefined; closed = false; }
+      else if (closed && busy && /^scratch [a-f0-9]{64}$/u.test(line)) {
+        const token = line.slice(8);
+        if (allocatedContainer && !temporary.has(token)) throw invalid();
+        temporary.add(token);
+      }
+      else if (line === "busy" && !busy && !allocatedContainer) { busy = true; scratch = undefined; closed = false; }
       else if (line === "idle" && busy && (!scratch || closed)) busy = false;
       else if (busy && /^-[a-f0-9]{64}$/u.test(line)) {
         if (!owned.delete(line.slice(1))) throw invalid();
@@ -308,6 +374,7 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
       else if (/^[a-f0-9]{64}$/u.test(line)) owned.add(line);
       else throw invalid();
     }
+    if (allocation) throw invalid();
     if (busy && !closed) {
       await escalate("closure");
       return;

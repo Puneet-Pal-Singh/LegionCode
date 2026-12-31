@@ -1,5 +1,6 @@
+import { randomInt } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, realpath } from "node:fs/promises";
+import { lstat, mkdir, open, realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 function changed(): never {
@@ -33,22 +34,39 @@ async function hold(path: string, assertParent: () => Promise<void>) {
   }
 }
 
-export async function createWorkerGitDirectory(root: string, assertParent: () => Promise<void>) {
+type DirectoryJournal = Pick<Awaited<ReturnType<typeof import("./local-worker-recovery.js").startWorkerJournal>>,
+  "allocating" | "allocated">;
+
+function privateName(prefix: string) {
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  return prefix + Array.from({ length: 6 }, () => letters[randomInt(letters.length)]).join("");
+}
+
+async function allocate(parent: string, name: string, assertParent: () => Promise<void>, journal: DirectoryJournal) {
   await assertParent();
-  const path = join(root, ".git");
+  const path = join(parent, name);
+  await journal.allocating(name);
+  await assertParent();
   await mkdir(path, { mode: 0o700 });
-  return hold(path, assertParent);
+  const pin = await hold(path, assertParent);
+  try {
+    await journal.allocated(pin);
+    await pin.assertCurrent();
+    return pin;
+  } catch (error) {
+    await pin.detach();
+    throw error;
+  }
 }
 
-// As with Git, the checkout owns the pin until it explicitly detaches.
-export async function createWorkerScratch(parent: string, assertParent: () => Promise<void>) {
-  await assertParent();
-  const path = await mkdtemp(join(parent, "worker-tmp-"));
-  return hold(path, assertParent);
+export function createWorkerGitDirectory(root: string, assertParent: () => Promise<void>, journal: DirectoryJournal) {
+  return allocate(root, ".git", assertParent, journal);
 }
 
-export async function createCommandScratch(container: Awaited<ReturnType<typeof createWorkerScratch>>) {
-  await container.assertCurrent();
-  const path = await mkdtemp(join(container.path, "command-"));
-  return hold(path, container.assertCurrent);
+export function createWorkerScratch(parent: string, assertParent: () => Promise<void>, journal: DirectoryJournal) {
+  return allocate(parent, privateName("worker-tmp-"), assertParent, journal);
+}
+
+export function createCommandScratch(container: Awaited<ReturnType<typeof hold>>, journal: DirectoryJournal) {
+  return allocate(container.path, privateName("command-"), container.assertCurrent, journal);
 }

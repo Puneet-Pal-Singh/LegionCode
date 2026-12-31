@@ -108,7 +108,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
 
   async function prepareRepository() {
     signal.throwIfAborted();
-    const directory = await createWorkerGitDirectory(root, checkRoot);
+    const directory = await createWorkerGitDirectory(root, checkRoot, journal);
     git = directory;
     return {
       directory,
@@ -131,9 +131,9 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
         if (scratchFailure) throw changed();
         await journal.beforeCommand();
         scratchFailure = true;
-        scratch ??= await createWorkerScratch(parent, checkRoot);
+        scratch ??= await createWorkerScratch(parent, checkRoot, journal);
         const container = scratch;
-        const child = await createCommandScratch(container);
+        const child = await createCommandScratch(container, journal);
         let settled = false;
         try {
           await child.assertCurrent();
