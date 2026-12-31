@@ -28,7 +28,38 @@ export const WorkerBudgetSchema = z.object({
   max_tools: z.number().int().min(0).max(48).optional(),
   max_output_tokens: z.number().int().min(256).max(65536).optional(),
   max_delegations: z.number().int().min(0).max(MAX_NESTED_WORKERS).optional(),
+  // Remaining workspace hops and concurrent children are ceilings, never grants.
+  max_depth: z.number().int().min(0).max(2).optional(),
+  max_fanout: z.number().int().min(0).max(MAX_NESTED_WORKERS).optional(),
+  max_followups: z.number().int().min(0).max(MAX_DIRECT_WORKERS).optional(),
 }).strict();
+
+const nested = z.number().int().min(0).max(MAX_NESTED_WORKERS);
+// Durable balances include newly created and exhausted rows. Lifecycle,
+// delivery and ownership checks remain separate from these numeric limits.
+export const WorkerBudgetBalanceSchema = z.object({
+  steps: z.number().int().min(0).max(32),
+  tools: z.number().int().min(0).max(48),
+  output_tokens: z.number().int().min(0).max(65536),
+  delegations: nested,
+  depth: nested,
+  fanout: nested,
+  followups: z.number().int().min(0).max(MAX_DIRECT_WORKERS),
+  lifetimeGeneration: z.number().int().min(1).max(MAX_DIRECT_WORKERS + 1),
+  admitted: z.object({ workspace: nested, evidence: nested }).strict(),
+}).strict().refine(value =>
+  value.admitted.workspace + value.admitted.evidence + value.delegations <= MAX_NESTED_WORKERS &&
+  value.lifetimeGeneration - 1 + value.followups <= MAX_DIRECT_WORKERS &&
+  value.depth <= value.delegations && value.fanout <= value.delegations && Boolean(value.depth) === Boolean(value.delegations) &&
+  Boolean(value.fanout) === Boolean(value.delegations));
+export type WorkerBudgetBalance = z.infer<typeof WorkerBudgetBalanceSchema>;
+
+// Each completed generation consumed at least one step. Even a sub-256
+// token residual can support a final answer without tools.
+export const WorkerBudgetSnapshotSchema = WorkerBudgetBalanceSchema.refine(value =>
+  value.steps > 0 && value.steps + value.lifetimeGeneration <= 32 &&
+  value.output_tokens > 0 && value.followups > 0);
+export type WorkerBudgetSnapshot = z.infer<typeof WorkerBudgetSnapshotSchema>;
 
 export const WorkerShellCommandSchema = z.object({
   command: z.string().min(1).max(500).regex(/^[^\p{Cc}\p{Cf}]+$/u).refine(value => value.trim().length > 0),
