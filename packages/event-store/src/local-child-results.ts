@@ -587,8 +587,10 @@ export class LocalChildResults {
     if (!admitted || admitted.bindingId !== binding.bindingId) throw conflict("Invalid nested worker owner");
 
     type Receipt = NonNullable<ObservedDelegation["inboxReceipt"]>;
+    type Operation = NonNullable<ObservedDelegation["inspection" | "workerAction"]>;
     type Entry = Pick<ObservedDelegation, "delegationId" | "status" | "reportedModel" | "reportedReasoningEffort"> & {
       receipts: Map<string, Receipt["state"]>;
+      operations: Map<string, Operation>;
       undeliveredMessages?: number;
       ownerTurnId: typeof child.turnId;
       parentDelegationId: LocalChildResultBinding["delegationId"];
@@ -601,8 +603,8 @@ export class LocalChildResults {
     const limit = 512;
     const rows = this.database.prepare(`SELECT sequence, event_id,
       json_remove(json_replace(event_json, '$.payload.cloudTask', 'Private worker assignment'),
-        '$.payload.reportedReply', '$.payload.cloudPreview', '$.payload.inspection',
-        '$.payload.workerAction', '$.payload.messageTarget', '$.payload.messagesApplied') AS metadata
+        '$.payload.reportedReply', '$.payload.cloudPreview',
+        '$.payload.messageTarget', '$.payload.messagesApplied') AS metadata
       FROM events WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? AND thread_id=?
         AND sequence<=? AND json_extract(event_json,'$.type')='delegation.observed'
         AND json_extract(event_json,'$.payload.parentDelegationId')=?
@@ -631,12 +633,23 @@ export class LocalChildResults {
         if (!prior || prior === "queued") receipts.set(messageId, state);
         if (receipts.size > 96) throw conflict("Nested inbox receipt limit exceeded");
       }
+      // Match transitions by the original ID only inside this assignment.
+      // A sequence is sufficient as the display key. Never expose raw call IDs.
+      const operations = previous?.operations ?? new Map<string, Operation>();
+      const operation = data.workerAction ?? data.inspection;
+      if (operation) {
+        const prior = operations.get(operation.id);
+        if (!prior || (prior.state === "running" && prior.tool === operation.tool)) {
+          operations.set(operation.id, { ...operation, id: prior?.id ?? String(event.sequence) });
+          if (operations.size > 16) operations.delete(operations.keys().next().value!);
+        }
+      }
       if (previous && previous.status === data.status && data.undeliveredMessages !== undefined)
         previous.undeliveredMessages = data.undeliveredMessages;
       if (previous && (data.childTurnStarted || data.status === "unknown" ||
           (previous.status !== "working" && previous.status !== "unknown"))) continue;
       roster.set(id, {
-        receipts, undeliveredMessages: data.undeliveredMessages ?? previous?.undeliveredMessages,
+        receipts, operations, undeliveredMessages: data.undeliveredMessages ?? previous?.undeliveredMessages,
         ownerTurnId: child.turnId, parentDelegationId: owner.id, delegationId: id,
         name: data.reportedAgentNickname ?? data.title, status: data.status,
         reportedModel: data.reportedModel, reportedReasoningEffort: data.reportedReasoningEffort,
@@ -644,10 +657,10 @@ export class LocalChildResults {
       });
       if (roster.size > MAX_NESTED_WORKERS) throw conflict("Nested worker limit exceeded");
     }
-    return [...roster.values()].map(({ receipts, ...entry }) => {
+    return [...roster.values()].map(({ receipts, operations, ...entry }) => {
       const delivery = { queued: 0, applied: 0, cancelled: 0, uncertain: 0 };
       for (const state of receipts.values()) delivery[state]++;
-      return { ...entry, delivery };
+      return { ...entry, delivery, inspections: [...operations.values()] };
     });
   }
 

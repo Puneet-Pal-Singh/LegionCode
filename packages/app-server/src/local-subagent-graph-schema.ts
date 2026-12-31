@@ -63,9 +63,24 @@ const embeddedRequests = z.discriminatedUnion("status", [
   stale, unavailable, requestPage.extend({ requests: requestRows.max(LOCAL_SUBAGENT_EMBEDDED_REQUEST_LIMIT) }),
 ]);
 
+const operationId = z.string().regex(/^[1-9][0-9]{0,15}$/u);
+const operation = z.union([
+  z.object({
+    id: operationId,
+    tool: z.enum(["read_file", "list_files", "glob", "grep"]),
+    state: z.enum(["running", "completed", "failed", "denied", "interrupted"]),
+  }).strict(),
+  z.object({
+    id: operationId,
+    tool: z.enum(["request_edit", "request_verification", "request_shell"]),
+    state: z.enum(["running", "completed", "failed", "interrupted"]),
+    checkout: z.literal("private").optional(),
+  }).strict(),
+]);
 const receiptCount = sequence.max(96);
 const nestedWorker = z.object({
   ownerTurnId: TurnIdSchema,
+  inspections: z.array(operation).max(16),
   delivery: z.object({
     queued: receiptCount, applied: receiptCount, cancelled: receiptCount, uncertain: receiptCount,
   }).strict().refine(counts => Object.values(counts).reduce((sum, count) => sum + count, 0) <= 96),

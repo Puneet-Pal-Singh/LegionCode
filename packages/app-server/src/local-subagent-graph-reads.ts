@@ -1,13 +1,13 @@
 import type { LocalWorkerRepliesRequest } from "./protocol.js";
 import { randomBytes } from "node:crypto";
-import { EventIdSchema, type LifecycleEvent } from "@repo/platform-protocol";
+import { APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, EventIdSchema, type LifecycleEvent } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
 import { LOCAL_USER_ID } from "./local-threads.js";
 import type { LocalWorkspaceService } from "./local-workspace.js";
 import type { LocalLifecycleReplay } from "./local-lifecycle-replay.js";
 import { AppServerOperationError } from "./server.js";
 import {
-  LOCAL_SUBAGENT_EMBEDDED_REQUEST_LIMIT,
+  LOCAL_SUBAGENT_EMBEDDED_REQUEST_LIMIT, LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES,
   type LocalSubagentGraphParams, type LocalSubagentGraphResult,
   type LocalSubagentRequestsParams, type LocalSubagentRequestsResult,
   type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams,
@@ -86,7 +86,8 @@ export class LocalSubagentGraphReads {
       if (prior && this.validatorIsCurrent(prior)) return page;
       return this.readGraph({ ...scope, limit, after, includeRequests, validator: null });
     }
-    if (page.status !== "available" || !accepted || !this.validatorIsCurrent(accepted)) return page;
+    if (page.status !== "available") return page;
+    if (!accepted || !this.validatorIsCurrent(accepted)) return fitHistory(page);
     for (const [token, entry] of this.validators) {
       if (!this.validatorIsCurrent(entry)) this.validators.delete(token);
     }
@@ -96,7 +97,7 @@ export class LocalSubagentGraphReads {
     }
     const token = randomBytes(24).toString("hex");
     this.validators.set(token, accepted);
-    return { ...page, validator: token };
+    return fitHistory({ ...page, validator: token });
   }
 
   private validatorIsCurrent(value: PageValidator): boolean {
@@ -177,6 +178,22 @@ export class LocalSubagentGraphReads {
       requireCurrentGrant(await grant.recheck() && grant.isCurrent());
     }
   }
+}
+
+// Include the envelope and validator in the byte budget. Preserve membership,
+// status and delivery warnings even when the recent activity window must shrink.
+function fitHistory(page: Extract<LocalSubagentGraphResult, { status: "available" }>) {
+  let result = page;
+  for (const keep of [8, 4, 2, 1, 0]) {
+    const bytes = appServerJsonByteLength({
+      protocolVersion: APP_SERVER_PROTOCOL_VERSION, method: "thread/subagentGraph", ok: true, result,
+    });
+    if (bytes <= LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES) break;
+    result = { ...page, nested: page.nested.map(entry => ({
+      ...entry, inspections: keep ? entry.inspections.slice(-keep) : [],
+    })) };
+  }
+  return result;
 }
 
 function requireCurrentGrant(current: boolean): void {

@@ -80,7 +80,9 @@ export function projectLocalSubagentRoster(graph: Graph | null, parentEnded = fa
         delivery.uncertain += delivery.queued;
         delivery.queued = 0;
       }
-      return { owner, entry, status, parentEnded, attemptEnded: ended, delivery };
+      const inspections = entry.inspections.map(item => settled && item.state === "running"
+        ? { ...item, state: "interrupted" as const } : item);
+      return { owner, entry, status, parentEnded, attemptEnded: ended, delivery, inspections };
     });
     return { id, member, previous: group.slice(0, -1), active, status, children, start: group[0]?.startedAt };
   }).sort((a, b) => (a.start ?? "").localeCompare(b.start ?? "") || a.id.localeCompare(b.id));
