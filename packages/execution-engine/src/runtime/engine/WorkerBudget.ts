@@ -79,20 +79,21 @@ export class WorkerBudget {
   // Call only after physical drain and verification of terminal evidence.
   snapshot(): WorkerBudgetSnapshot | undefined {
     if (!this.available || this.children.size || !this.followups || this.steps > 31) return;
-    return WorkerBudgetSnapshotSchema.parse({
-      ...this.remaining, depth: Math.min(this.depth, this.delegations), fanout: Math.min(this.fanout, this.delegations),
-      followups: this.followups, lifetimeGeneration: this.generation, admitted: this.admissions,
-    });
+    return WorkerBudgetSnapshotSchema.parse(this.balance);
   }
 
   get remaining() {
     return { steps: this.steps, tools: this.tools, output_tokens: this.output, delegations: this.delegations };
   }
 
+  private get balance(): WorkerBudgetSnapshot {
+    return { ...this.remaining, depth: Math.min(this.depth, this.delegations),
+      fanout: Math.min(this.fanout, this.delegations), followups: this.followups,
+      lifetimeGeneration: this.generation, admitted: { ...this.admissions } };
+  }
+
   get partition() {
-    return { ...this.remaining, depth: this.depth, fanout: this.fanout, active: this.children.size,
-      followups: this.followups, lifetimeGeneration: this.generation, admitted: { ...this.admissions },
-      stopped: this.stopped, closed: this.closed };
+    return { ...this.balance, active: this.children.size, stopped: this.stopped, closed: this.closed };
   }
 
   get heldSteps(): number {
@@ -151,11 +152,13 @@ export class WorkerBudget {
   }
 
   // Consume synchronously alongside the host's unique call and attempt count.
-  takeFollowup(input: FollowupAdmission) {
-    if (!this.canFollowup(input)) return false;
+  // Hold this window in the host, leaving unused lifetime credit on this worker.
+  takeFollowup(input: FollowupAdmission): WorkerWindow | undefined {
+    if (!this.canFollowup(input)) return;
+    const window = this.capacity(input.window);
     this.generation++;
     this.followups--;
-    return true;
+    return window;
   }
 
   // Inspection requires a blocking join, no messaging and automatic report
