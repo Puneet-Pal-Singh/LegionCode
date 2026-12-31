@@ -620,8 +620,10 @@ export class KernelAgenticProvider implements ProviderPort {
         local.custody.rootEpoch === input.runAttemptId && local.custody.runId === input.run.id &&
         local.custody.turnId === input.turn.id &&
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
-      return local.control(call.toolName, typeof call.input.target === "string" ? call.input.target : undefined,
-        typeof call.input.message === "string" ? call.input.message : undefined, observe, call.toolCallId);
+      const control = agentControls[call.toolName as "list_agents" | "send_message" | "interrupt_agent" | "close_agent"]
+        .parameters.parse(call.input);
+      return local.control(call.toolName, "target" in control ? control.target : undefined,
+        "message" in control ? control.message : undefined, observe, call.toolCallId);
     }
     const workspace = this.options.cloudChildren;
     const channel = this.options.childChannel;
