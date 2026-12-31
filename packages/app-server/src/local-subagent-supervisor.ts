@@ -475,7 +475,10 @@ export function createSubagentSupervisor(options: Options) {
             return inbox.receive(from.id, messageId, text, sibling.binding, from.reconcile);
           },
         }, messageTarget => record({ delegationId, title, childTurnId: child.turn.id, messageTarget }));
-        worker.channel.contact.activate(child.turn.id, childLifetime);
+        worker.channel.contact.activate(child.turn.id, childLifetime, undefined,
+          () => worker.active && !worker.closed && !worker.interrupted && !stopping &&
+            options.policyUnchanged() && live.get(agentId) === worker,
+          () => worker.channel.accepting);
         if (deferred.length) {
           try {
             await deliverIdle(commands.mailbox, delegationId, child.turn.id, deferred,
@@ -705,7 +708,7 @@ export function createSubagentSupervisor(options: Options) {
             agents: [...agents, ...resumable, ...commands.listNested()],
             new_workers_remaining: directCapacity(), capacity_issue: capacityIssue(1) ?? null };
         }
-        const id = target && lookup(target);
+        const id = target && (lookup(target) ?? (name === "interrupt_agent" ? target.trim() : undefined));
         const active = () => !stopping && !finishing && !childLifetime.aborted && options.policyUnchanged();
         const childControl = commands.controlNested(name, id, message && id
           ? { input: { ...message, target: id }, callId, active } : undefined);

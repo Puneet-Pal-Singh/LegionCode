@@ -179,8 +179,9 @@ export class NativeAgentSession {
     const target = value.trim();
     if (DelegationIdSchema.safeParse(target).success) return target;
     const key = (name: string) => name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-    const matches = [...this.workers.values()].map(({ identity }) =>
-      ({ agent_id: identity.delegationId, name: identity.title })).concat(this.commands.listNested())
+    const direct = [...this.workers.values()].map(({ identity }) =>
+      ({ agent_id: identity.delegationId, name: identity.title }));
+    const matches = [...direct, ...this.commands.listNested()]
       .filter(item => key(item.name) === key(target));
     return matches.length === 1 ? matches[0]?.agent_id : undefined;
   }
@@ -309,10 +310,11 @@ export class NativeAgentSession {
     // The checkout shares this worker's controller across successful follow-ups.
     // Normal session shutdown must drain finished leases without cancelling them.
     const signal = batch.signal ?? new AbortController().signal;
-    const cloud = { ...batch.cloud, reserve, deferred,
-      messagingCurrent: () => !current.closed && !current.controller.signal.aborted && store?.permissionsCurrent() === true,
-      budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
     const generation = current.generation;
+    const cloud = { ...batch.cloud, reserve, deferred,
+      messagingCurrent: () => !current.closed && !current.controller.signal.aborted && store?.permissionsCurrent() !== false && !signal.aborted &&
+        !this.shutdown.signal.aborted && current.generation === generation,
+      budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
     const gatewayFor = (checkout: string): Batch["gateway"] => store ? {
       generateText: async request => {
         await store.check(id, generation);

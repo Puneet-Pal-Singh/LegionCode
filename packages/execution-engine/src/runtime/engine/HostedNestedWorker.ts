@@ -90,7 +90,10 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
     sender?: { childTurnId: string; callId: string }): Promise<JsonRecord | undefined> {
     const parsed = agentControls.send_message.parameters.safeParse(args);
     if (!parsed.success) return { error: "Invalid worker message." };
-    const { target } = parsed.data;
+    const mailbox = this.active.values().next().value?.cloud.workspace.mailbox;
+    const resolved = mailbox?.resolveChild(owner, parsed.data.target);
+    if (resolved === "ambiguous") return { error: "Ambiguous worker name. Use an ID." };
+    const target = resolved ?? parsed.data.target;
     const cloud = this.active.get(target)?.cloud;
     if (!cloud) return;
     this.signal.throwIfAborted();
@@ -99,7 +102,7 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
     const messageTarget = DelegationIdSchema.parse(target);
     if (!sender || !cloud.directed) return unavailable;
     return cloud.workspace.mailbox.sendToNested(owner, sender.childTurnId, messageTarget, cloud.directed,
-      sender.callId, parsed.data, () => !this.signal.aborted && this.active.get(target)?.cloud === cloud,
+      sender.callId, { ...parsed.data, target }, () => !this.signal.aborted && this.active.get(target)?.cloud === cloud,
       () => record(messageTarget));
   }
 }

@@ -143,17 +143,13 @@ export function createChildCommands() {
         mailbox.nestedActive(agent_id, worker.childTurnId, worker.nested.parent)
         ? [{ agent_id, ...worker.nested, status: "working" }] : []);
     },
-    controlNested(name: string, id?: string, text?: string | RootSend, messageId?: string): JsonRecord | Promise<JsonRecord> | undefined {
+    controlNested(name: string, id?: string, request?: RootSend): JsonRecord | Promise<JsonRecord> | undefined {
       if (!id) return;
       const worker = active.get(id);
       if (!worker?.nested) return;
       if (name === "interrupt_agent") return { agent_id: id, requested: this.interrupt(id, worker.childTurnId) };
       if (name !== "send_message") return { error: "Collect nested reports through the owning agent." };
-      if (typeof text === "object" && text) return this.sendActive(id, worker.childTurnId, text);
-      if (!text?.trim() || text.length > 2048) return { error: "Invalid worker message." };
-      return Promise.resolve(this.message(id, worker.childTurnId, messageId ?? crypto.randomUUID(), text))
-        .then((queued): JsonRecord => queued ? { agent_id: id, queued }
-          : { error: "Nested worker is no longer accepting messages or the queue is full." });
+      return request ? this.sendActive(id, worker.childTurnId, request) : { error: "Invalid worker message." };
     },
   };
 }

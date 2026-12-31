@@ -116,9 +116,19 @@ type Contact = {
 type Connection = Contact & {
   endpoint: Endpoint;
   parent?: Connection;
+  permitted?: () => boolean;
+  receiving?: () => boolean;
   directed?: WorkerInbox;
   disconnect: () => void;
 };
+function available(worker: Connection): boolean {
+  return !!worker.endpoint.turn && worker.permitted?.() !== false && (!worker.parent || available(worker.parent));
+}
+
+function nameKey(name: string) {
+  return name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
 type Receipt = (target: Destination) => Promise<void>;
 
 // The journal already scopes by attempt and recipient turn. Namespace tool
@@ -143,7 +153,8 @@ export const workerMessageGuidance = " Use send_message to target parent for imp
 
 export interface WorkerContact {
   applied(messageId: string): void;
-  activate(childTurnId: string, signal: AbortSignal, directed?: WorkerInbox): void;
+  activate(childTurnId: string, signal: AbortSignal, directed?: WorkerInbox, permitted?: () => boolean,
+    receiving?: () => boolean): void;
   handle(name: string, args: unknown, childTurnId: string, messageId: string): Promise<JsonRecord>;
   disconnect(): void;
 }
@@ -475,7 +486,7 @@ export class WorkerMailbox {
         (target !== id && (DelegationIdSchema.safeParse(target).success ||
           target.toLowerCase() !== worker.name.toLowerCase())))
       return { error: "Inactive or mismatched worker." };
-    const current = () => this.active.get(id) === worker && active();
+    const current = () => this.active.get(id) === worker && available(worker) && active();
     const messageId = deferred?.id ?? await workerMessageId("root", "root", callId);
     return this.questions.send({
       sender: this.questions.root, recipient: worker.endpoint, target: id, input: parsed.data, messageId,
@@ -490,8 +501,19 @@ export class WorkerMailbox {
     const parsed = DelegationIdSchema.safeParse(id);
     if (!parsed.success) return false;
     const child = this.active.get(parsed.data);
-    return !!child?.directed && child.endpoint.turn === turn && !!child.parent?.endpoint.turn &&
+    return !!child?.directed && available(child) && child.endpoint.turn === turn && !!child.parent?.endpoint.turn &&
       child.parent.endpoint.id === owner && (!inbox || child.directed === inbox);
+  }
+
+  // A direct owner may see both siblings and its own children in list_agents.
+  resolveChild(owner: Id, name: string) {
+    const sender = this.active.get(owner);
+    if (!sender || !available(sender) || name === "parent" || DelegationIdSchema.safeParse(name).success) return;
+    const matches = [...this.active].filter(([, peer]) => peer !== sender && available(peer) &&
+      peer.receiving?.() !== false && (peer.parent === sender || peer.parent === sender.parent) &&
+      nameKey(peer.name) === nameKey(name));
+    if (matches.length > 1) return "ambiguous";
+    return matches[0]?.[1].parent === sender ? matches[0][0] : undefined;
   }
 
   async sendToNested(owner: Id, turn: string, id: Id, inbox: WorkerInbox, callId: string,
@@ -504,7 +526,7 @@ export class WorkerMailbox {
     const child = this.active.get(id);
     if (!sender || !turn || sender.endpoint.turn !== turn || !child || child.parent !== sender || child.directed !== inbox)
       return { error: "Inactive nested worker or owner." };
-    const current = () => active() && this.active.get(owner) === sender && this.active.get(id) === child;
+    const current = () => active() && available(child) && this.active.get(owner) === sender && this.active.get(id) === child;
     const messageId = await workerMessageId(owner, turn, callId);
     return this.questions.send({
       sender: sender.endpoint, recipient: child.endpoint, target: id, input: parsed.data, messageId,
@@ -528,20 +550,24 @@ export class WorkerMailbox {
     this.active.set(id, connection);
     const connected = () => this.active.get(id) === connection && (!owner || this.active.get(owner) === parent);
     const applied = (messageId: string) => this.questions.applied(connection.endpoint, messageId);
-    const activate = (turn: string, signal: AbortSignal, directed?: WorkerInbox) => {
+    const activate = (turn: string, signal: AbortSignal, directed?: WorkerInbox,
+      permitted?: () => boolean, receiving?: () => boolean) => {
       if (!connected() || lifetime || !turn || turn.length > 512 || connection.endpoint.turn ||
           (directed && !directed.matches(id, turn)))
         throw new Error("Invalid worker activation");
       connection.endpoint.turn = turn;
       connection.directed = directed;
+      connection.permitted = permitted;
+      connection.receiving = receiving;
       if (directed) directed.onApplied = applied;
       lifetime = signal;
       if (signal.aborted) disconnect();
       else signal.addEventListener("abort", disconnect, { once: true });
     };
-    const peers = () => [...this.active].filter(([key, peer]) => key !== id && peer.endpoint.turn && peer.parent === parent);
+    const peers = () => [...this.active].filter(([key, peer]) => key !== id && peer.parent === parent &&
+      available(peer) && peer.receiving?.() !== false);
     const handle = async (name: string, args: unknown, childTurnId: string, callId: string): Promise<JsonRecord> => {
-      if (!connected() || !lifetime || !childTurnId || connection.endpoint.turn !== childTurnId)
+      if (!connected() || !available(connection) || !lifetime || !childTurnId || connection.endpoint.turn !== childTurnId)
         return { error: "Worker disconnected." };
       if (name === "list_agents" && agentControls.list_agents.parameters.safeParse(args).success)
         return { agents: peers().map(([agent_id, peer]) => ({ agent_id, name: peer.name })),
@@ -554,7 +580,7 @@ export class WorkerMailbox {
       if (mode !== "queue_only") return { error: "Unsupported mode: workers cannot launch turns." };
       const siblings = peers();
       const named = DelegationIdSchema.safeParse(target).success ? [] :
-        siblings.filter(([, peer]) => peer.name.toLowerCase() === target.toLowerCase());
+        siblings.filter(([, peer]) => nameKey(peer.name) === nameKey(target));
       const match = target === "parent" ? owner : siblings.find(([key]) => key === target)?.[0] ??
         (named.length === 1 ? named[0]?.[0] : undefined);
       if (target !== "parent" && !match && named.length > 1) return { error: "Ambiguous worker name. Use a sibling ID." };
@@ -562,7 +588,8 @@ export class WorkerMailbox {
       if ((target !== "parent" || owner) && !recipient?.endpoint.turn)
         return { error: "Recipient unavailable." };
       const destination: Destination = target === "parent" ? "parent" : match!;
-      const current = () => connected() && (!match || this.active.get(match) === recipient);
+      const current = () => connected() && available(connection) && (!match ||
+        (!!recipient && this.active.get(match) === recipient && available(recipient) && recipient.receiving?.() !== false));
       const messageId = await workerMessageId(id, childTurnId, callId);
       return this.questions.send({
         sender: connection.endpoint, recipient: recipient?.endpoint ?? this.questions.root,

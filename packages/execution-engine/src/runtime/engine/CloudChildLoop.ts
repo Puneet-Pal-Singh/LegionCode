@@ -129,7 +129,8 @@ export async function inspectIndependently(
   generate: (request: LLMTextRequest) => Promise<LLMTextResponse>,
   delegate: (task: NativeAssignment, id: string, nested?: CloudChildControls) => Promise<unknown>,
 ): Promise<LLMTextResponse> {
-  controls.contact?.activate(child.childTurnId ?? child.delegationId, signal, controls.directed);
+  controls.contact?.activate(child.childTurnId ?? child.delegationId, signal, controls.directed,
+    controls.messagingCurrent, () => !controls.deferred?.length);
   if (controls.deferred?.length) {
     await deliverIdle(controls.workspace.mailbox, child.delegationId, child.childTurnId ?? child.delegationId,
       controls.deferred, () => !signal.aborted && controls.messagingCurrent?.() === true);
