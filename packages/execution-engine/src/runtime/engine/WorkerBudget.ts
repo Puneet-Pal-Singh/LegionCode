@@ -27,6 +27,15 @@ export interface WorkspaceReservation {
   settle(): void;
 }
 
+export type WorkspaceSettlement =
+  | { disposition: "already_settled" }
+  | { disposition: "refunded" | "stopped"; unused: WorkerBudget["remaining"] };
+
+export interface AccountedReservation {
+  budget: WorkerBudget;
+  settle(): WorkspaceSettlement;
+}
+
 export class WorkerBudgetError extends Error {
   constructor(readonly reason: BudgetReason) {
     super("Worker budget denied: " + reason);
@@ -93,7 +102,7 @@ export class WorkerBudget {
 
   // Never persist the temporarily reduced balance of an outstanding lease.
   get balance(): WorkerBudgetBalance {
-    if (this.busy || this.leased || this.children.size) throw new Error("Worker budget still in use");
+    if (this.busy || this.leased || this.children.size) throw new WorkerBudgetError("busy");
     return WorkerBudgetBalanceSchema.parse(this.current);
   }
 
@@ -227,7 +236,7 @@ export class WorkerBudget {
   }
 
   tryReserveWorkspace(window: WorkerWindow, request?: WorkerLimits,
-      mode: WorkspaceMode = "interactive"): BudgetDecision<WorkspaceReservation> {
+      mode: WorkspaceMode = "interactive"): BudgetDecision<AccountedReservation> {
     const plan = this.plan(window, mode, false, request);
     if (!plan.ok) return plan;
     const child = new WorkerBudget(plan.grant);
@@ -249,14 +258,18 @@ export class WorkerBudget {
   // and must drain transports, checkout and editor releases before settlement.
   stop() {
     this.stopped = true;
+    // A stopped balance is storable for accounting, never resumable.
+    this.followups = 0;
     for (const child of this.children) child.stop();
   }
 
   // The scheduler holds the reservation even between model calls. Editor
   // wrappers retain the same budget identity across their settlement hooks.
   beginJob(signal: AbortSignal) {
-    if (!this.leased || this.scheduled || !this.available || signal.aborted)
-      throw new Error("Nested reservation unavailable");
+    if (signal.aborted) throw new WorkerBudgetError("stopped");
+    const blocked = this.blocked;
+    if (blocked) throw new WorkerBudgetError(blocked);
+    if (!this.leased || this.scheduled) throw new WorkerBudgetError("busy");
     this.scheduled = true;
     const cancel = () => this.stop();
     signal.addEventListener("abort", cancel, { once: true });
@@ -266,9 +279,9 @@ export class WorkerBudget {
     };
   }
 
-  private release(child: WorkerBudget) {
-    if (!this.children.has(child)) return;
-    if (child.scheduled || child.busy || child.children.size) throw new Error("Nested worker still running");
+  private release(child: WorkerBudget): WorkspaceSettlement {
+    if (!this.children.has(child)) return { disposition: "already_settled" };
+    if (child.scheduled || child.busy || child.children.size) throw new WorkerBudgetError("busy");
     child.leased = false;
     const unused = child.close();
     this.children.delete(child);
@@ -277,10 +290,13 @@ export class WorkerBudget {
     this.tools += unused.tools;
     this.output += unused.output_tokens;
     this.delegations += unused.delegations;
+    // A stopped owner can only pass this credit up on its own settlement.
+    // The receipt describes an internal transfer, never a second pool refund.
+    return { disposition: child.stopped || this.stopped ? "stopped" : "refunded", unused };
   }
 
   close(): WorkerBudget["remaining"] {
-    if (this.leased || this.busy || this.children.size) throw new Error("Worker budget still in use");
+    if (this.leased || this.busy || this.children.size) throw new WorkerBudgetError("busy");
     this.closed = true;
     const unused = this.remaining;
     this.steps = this.tools = this.output = this.delegations = this.followups = 0;

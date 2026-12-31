@@ -39,6 +39,7 @@ export class NestedScheduler {
   start(lease: WorkspaceReservation, run: (budget: WorkerBudget, signal: AbortSignal) => Promise<unknown>) {
     if (dispatched.has(lease.budget)) throw new Error("Nested worker already dispatched");
     if (!this.hasRoom || !lease.budget.available) {
+      if (this.signal.aborted) lease.budget.stop();
       lease.settle();
       throw new Error("Nested scheduler closed or full");
     }
