@@ -11,6 +11,8 @@ export type WorkspaceMode = "interactive" | "inspection";
 export interface DispatchWindow {
   window: WorkerWindow;
   mode?: WorkspaceMode;
+  // Keep one tool for the owner while an unanswered child can still arrive.
+  protectReply?: boolean;
 }
 
 // Generations refer to the lifetime budget. Hosts verify the corresponding
@@ -376,8 +378,11 @@ export class WorkerBudget {
         throw new WorkerBudgetError("stopped");
       }
       const count = response.toolCalls?.length ?? 0;
-      if (count > room.tools || (count && !tools)) {
-        this.tools = 0;
+      const protectedTools = dispatch?.protectReply && room.tools > 1 ? 1 : 0;
+      if (count > room.tools - protectedTools || (count && !tools)) {
+        // Deny the complete batch. A review has no tools and cannot wipe
+        // out its owner's unrelated allowance. Preserve future windows.
+        if (tools) this.tools -= Math.min(count, room.tools - protectedTools);
         await rejected?.(response);
         throw new WorkerBudgetError("tools");
       }

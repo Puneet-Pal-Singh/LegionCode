@@ -8,6 +8,7 @@ import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import { agentControls, nestedReviewTool, type NativeAssignment } from "../tools/NativeAgentTool.js";
 import { estimateInputUsage, estimateRequest } from "../llm/RequestAccounting.js";
 import { buildAssistantMessage, buildToolResultMessage, type AgenticLoopToolResult } from "./AgenticLoop.js";
+import { WorkerBudgetError } from "./WorkerBudget.js";
 import { workerWindow, type WorkerWindow } from "./WorkerGrants.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { HostedNestedWorkers, hostedSpawn, nestedDenial } from "./HostedNestedWorker.js";
@@ -250,32 +251,44 @@ async function runInspection(workers: HostedNestedWorkers,
     const canSpawn = !final && offers.workspace.ok;
     const mode = offers.mode;
     // An independent parent step must leave room for a reply and synthesis.
-    const reserve = final ? 0 : workers.running && !delivery && !updates.length && steps > 2 && outputLeft >= 768 ? 512 : 256;
+    const protectReply = workers.running && !delivery && !updates.length && window.steps > 2 && window.output_tokens >= 768;
+    const reserve = final ? 0 : protectReply ? 512 : 256;
+    const finalReason = !toolsLeft ? "tools" : steps === 1 ? "steps" : "output_tokens";
     const instructions = assignmentInstructions + (workers.running ? nestedCoordination : "");
     const request: LLMTextRequest = {
       ...base, signal, messages, beforeWorkerDispatch: delivery?.beforeWorkerDispatch,
       refuseWorkerDispatch: delivery?.refuseWorkerDispatch,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
-      maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, outputLeft - reserve),
+      maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, window.output_tokens - reserve),
       tools: final ? undefined : {
         ...tools, ...(canDelegate ? { spawn_agents: nestedReviewTool } : {}),
         ...(canSpawn ? { spawn_agent: hostedSpawn } : {}),
         ...(workers.running ? { interrupt_agent: agentControls.interrupt_agent } : {}),
       },
       system: instructions + " " + accountForWorkers + offers.guidance +
-        (canDelegate ? " " + workerAssignmentGuidance : "") + (final || controls.inspectionOnly || !controls.contact ? "" : workerMessageGuidance) + (final ? " Finish now with the evidence available. No tools remain."
+        (canDelegate ? " " + workerAssignmentGuidance : "") +
+        (final || controls.inspectionOnly || !controls.contact ? "" : workerMessageGuidance) +
+        (final ? " Finish now with available evidence. Tools unavailable due to " + finalReason + "."
         : canSpawn ? " Only for an explicitly authorized nested assignment, use spawn_agent alone for independent file access. Pass on scope, rules and acceptance criteria. spawn_agents can only review supplied evidence."
         : ""),
     };
     await controls.reserve.acquire(task, controls.generation || nested ? step + 1 : step, request);
     let response: LLMTextResponse;
+    let refused: LLMTextResponse | undefined;
     try {
       signal.throwIfAborted();
       if (step || controls.generation || nested) controls.countStep();
-      response = await controls.budget.generate({
-        ...request,
-        onTransport: original => controls.reserve.track(task, original),
-      }, generate, false, undefined, { window, mode });
+      try {
+        response = await controls.budget.generate({
+          ...request,
+          onTransport: original => controls.reserve.track(task, original),
+        }, generate, false, async rejected => { refused = rejected; }, { window, mode, protectReply });
+      } catch (error) {
+        // The gateway already accounted for this response. When synthesis
+        // remains, give every refused call its own private result.
+        if (final || !refused || !(error instanceof WorkerBudgetError) || error.reason !== "tools") throw error;
+        response = refused;
+      }
     } finally {
       controls.reserve.release(task);
       await controls.reserve.join(task);
@@ -304,8 +317,7 @@ async function runInspection(workers: HostedNestedWorkers,
       controls.sealed = true;
       return response;
     }
-    if (final || calls.length > toolsLeft || calls.length > 3)
-      throw new Error("Invalid cloud inspection batch");
+    if (final || calls.length > 48) throw new WorkerBudgetError("tools");
     const first = calls[0]!;
     const refuse = (reason: string) => {
       messages.push(buildAssistantMessage("", calls.map(call => ({ ...call, args: {} }))),
@@ -318,10 +330,10 @@ async function runInspection(workers: HostedNestedWorkers,
     const singleOnly = calls.some(call => !Object.hasOwn(controls.workspace.tools, call.toolName));
     if (calls.some(call => !call.id || seen.has(call.id)) || new Set(calls.map(call => call.id)).size !== calls.length)
       throw new Error("Invalid or repeated worker call identity");
-    if (calls.length > 1 && singleOnly) {
+    if (refused || calls.length > 3 || (calls.length > 1 && singleOnly)) {
       for (const call of calls) seen.add(call.id);
       await acknowledge();
-      refuse("call_alone");
+      refuse(refused ? "tools" : singleOnly ? "call_alone" : "batch_limit");
       continue;
     }
     if (calls.length === 1 && !controls.inspectionOnly && controls.contact &&
