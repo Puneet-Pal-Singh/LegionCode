@@ -132,13 +132,10 @@ export function createLocalNativeProviderPorts(options: {
           ? "Proactive delegation is enabled. Assign independent work only when it materially helps. Respect requests to work alone or limit workers."
           : "Assign independent work only when the user or trusted project instructions explicitly request delegation.",
         "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
-        "Workers inherit this model and reasoning effort. Only the same model and supported reasoning_effort values are accepted.",
-        !options.childInspection && !options.childChannel && input.metadata?.shareParentHistory === true
-          ? "Default to fresh context. Request history only for a new worker that needs limited authorized excerpts of recent user messages. Respect requests to keep history private."
-          : "Use fresh context only. Delegation does not authorize sharing parent history.",
+        "Use fresh context by default. Request history only when offered and needed for this assignment.",
         "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
-        "Start uniquely named workers within the remaining turn budget. Continue independent work and use wait_agent for reports. Build workers may request approved exact edits to their owned_paths.",
+        "Start uniquely named workers within the remaining turn budget. Continue independent work and use wait_agent for reports.",
       ].join(" "),
       parameters: LocalSubagentAssignmentSchema.omit({ verification: true }),
     };

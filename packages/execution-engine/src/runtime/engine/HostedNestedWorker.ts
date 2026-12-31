@@ -1,5 +1,5 @@
 import { workerMessageId } from "./WorkerMailbox.js";
-import { agentControls, type NativeAssignment } from "../tools/NativeAgentTool.js";
+import { agentControls, workspaceAssignment, type NativeAssignment } from "../tools/NativeAgentTool.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { NestedScheduler } from "./NestedScheduler.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
@@ -110,7 +110,8 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
 export class HostedNestedWorkers extends NestedWorkspaceScheduler {
   launch(parent: CloudChildControls, owner: ObservedDelegation, input: unknown, steps: number,
     run: (task: NativeAssignment, cloud: CloudChildControls) => Promise<unknown>) {
-    const { name, role, task, evidence, budget, owned_paths, verification } = hostedSpawn.parameters.parse(input);
+    const args = hostedSpawn.parameters.parse(input);
+    const { name, role, budget, owned_paths, verification } = args;
     if (parent.local || parent.parentDelegationId !== undefined || verification || budget?.max_delegations ||
         (role === "worker" ? !parent.editor || !owned_paths : owned_paths !== undefined))
       throw new Error("Invalid nested worker authority");
@@ -118,7 +119,7 @@ export class HostedNestedWorkers extends NestedWorkspaceScheduler {
     const lease = this.reserve(parent, steps, { owned_paths, budget });
     if ("error" in lease) return lease;
     this.start(lease, budget => run(
-      { name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" },
+      workspaceAssignment(args),
       this.bind(name, {
         parentDelegationId: owner.delegationId, generation: 1, editor: lease.editor, inbox: [],
         budget, reserve: parent.reserve, steps: budget.remaining.steps, workspace: parent.workspace,

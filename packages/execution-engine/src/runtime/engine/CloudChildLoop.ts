@@ -1,10 +1,11 @@
-import { accountForWorkers, nestedCoordination, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
+import { workerOffer, type WorkerAdmission, type WorkerAccess } from "./NativeWorkerPreflight.js";
+import { accountForWorkers, describeWorkerOffer, nestedCoordination, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
 import { workerMessageGuidance, workerMessageTools, type WorkerContact, type WorkerInbox } from "./WorkerMailbox.js";
 import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { projectVisibleTranscriptText, type ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
-import { nestedReviewTool, type NativeAssignment } from "../tools/NativeAgentTool.js";
+import { nestedReviewTool, workerIssue, workspaceParameters, type NativeAssignment } from "../tools/NativeAgentTool.js";
 import { estimateInputUsage, estimateRequest } from "../llm/RequestAccounting.js";
 import { buildAssistantMessage, buildToolResultMessage, type AgenticLoopToolResult } from "./AgenticLoop.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
@@ -121,14 +122,15 @@ export const inspectionPrompt = readOnlyPrompt(false);
 
 export async function inspectIndependently(
   controls: CloudChildControls, child: ObservedDelegation, task: NativeAssignment,
-  base: Pick<LLMTextRequest, "context" | "signal" | "maxOutputTokens">,
+  base: LLMTextRequest,
   signal: AbortSignal, observe: (event: ObservedDelegation) => Promise<void>,
   generate: (request: LLMTextRequest) => Promise<LLMTextResponse>,
   delegate: (task: NativeAssignment, id: string, nested?: CloudChildControls) => Promise<unknown>,
+  admission?: WorkerAdmission,
 ): Promise<LLMTextResponse> {
   const workers = new HostedNestedWorkers(signal);
   try {
-    return await runInspection(workers, controls, child, task, base, workers.signal, observe, generate, delegate);
+    return await runInspection(workers, controls, child, task, base, workers.signal, observe, generate, delegate, admission);
   } finally {
     // runInspection releases its provider reservation before we join the jobs.
     // Their linked signal still interrupts the whole subtree on explicit Stop.
@@ -137,7 +139,7 @@ export async function inspectIndependently(
 }
 
 async function runInspection(workers: HostedNestedWorkers,
-  ...[controls, child, task, base, signal, observe, generate, delegate]: Parameters<typeof inspectIndependently>
+  ...[controls, child, task, base, signal, observe, generate, delegate, admission]: Parameters<typeof inspectIndependently>
 ): Promise<LLMTextResponse> {
   controls.editor?.reset(child);
   const messages = controls.history ?? [];
@@ -161,6 +163,15 @@ async function runInspection(workers: HostedNestedWorkers,
       (controls.editor.verification ? " Use request_verification alone once to ask the parent to run the assigned script. Report only confirmed results." : "")
     : readOnlyPrompt(Boolean(controls.local));
   const terminal = controls.parentDelegationId !== undefined;
+  const access: WorkerAccess = {
+    kind: "workspace", nested: true, source: Boolean(tools.read_file),
+    privateCheckout: !controls.local, reviewedEdits: Boolean(controls.editor), commands: "none",
+  };
+  const offer = workerOffer(base, access, admission);
+  const spawn = "error" in offer ? undefined : {
+    description: hostedSpawn.description + " " + describeWorkerOffer(offer),
+    parameters: workspaceParameters(offer, false, true),
+  };
   const start = controls.budget.remaining;
   let resume: (() => void) | undefined;
   let waiting = false;
@@ -200,7 +211,7 @@ async function runInspection(workers: HostedNestedWorkers,
       messages.push({ role: "user", content: message.content });
     }
     const canDelegate = !final && steps >= 3 && !terminal && controls.budget.canDelegate;
-    const canSpawn = canDelegate && workers.hasRoom && !controls.local && steps >= 4 && toolsLeft >= 2 &&
+    const canSpawn = spawn && canDelegate && workers.hasRoom && !controls.local && steps >= 4 && toolsLeft >= 2 &&
       controls.canInspect(2) && controls.budget.canDelegateWorkspace;
     // An independent parent step must leave room for a reply and synthesis.
     const reserve = final ? 0 : workers.running && !delivery && !updates.length && steps > 2 && outputLeft >= 768 ? 512 : 256;
@@ -211,7 +222,7 @@ async function runInspection(workers: HostedNestedWorkers,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
       maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, outputLeft - reserve),
       tools: final ? undefined : canDelegate ? {
-        ...tools, spawn_agents: nestedReviewTool, ...(canSpawn ? { spawn_agent: hostedSpawn } : {}),
+        ...tools, spawn_agents: nestedReviewTool, ...(canSpawn && spawn ? { spawn_agent: spawn } : {}),
       } : tools,
       system: instructions + " " + accountForWorkers +
         (canDelegate ? " " + workerAssignmentGuidance : "") + (final ? "" : workerMessageGuidance) + (final ? " Finish now with the evidence available. No tools remain."
@@ -290,7 +301,10 @@ async function runInspection(workers: HostedNestedWorkers,
         if (!assignment) throw new Error("Invalid nested review");
         result = await delegate(assignment, id);
       } else {
-        result = workers.launch(controls, child, first.args, steps - 1,
+        const issue = workerIssue(base, access, first.args, admission);
+        result = issue || !spawn?.parameters.safeParse(first.args).success
+          ? { error: issue ?? "Use only the offered nested worker options." }
+          : workers.launch(controls, child, first.args, steps - 1,
           (assignment, cloud) => delegate(assignment, id, cloud));
       }
       signal.throwIfAborted();

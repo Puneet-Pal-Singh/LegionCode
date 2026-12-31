@@ -271,7 +271,7 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
               }
             }, true, response => account(response.usage)) },
           }, assignment, 0, signal);
-        })
+        }, batch.workerAdmission && { catalog: batch.workerAdmission.catalog })
       : await generate(request);
     await assertNativeRunNotCancelled(batch.isRunCancelled);
     assertSignalNotAborted(signal);
