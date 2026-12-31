@@ -60,6 +60,11 @@ function directoryId(scope: Scope, worker: string) {
   return JSON.stringify([scope.turnId, scope.runAttemptId, worker]);
 }
 
+function assignmentKey(member: Member) {
+  const { threadId, turnId, runId, runAttemptId } = member.scope;
+  return JSON.stringify([threadId, turnId, runId, runAttemptId, member.delegationId]);
+}
+
 function assignmentActivity(assignments: readonly Member[], messages: Props["messages"], attempt: string) {
   const activity: NonNullable<Subagent["report"]["activity"]>[number][] = [];
   for (const task of assignments) {
@@ -293,12 +298,12 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       stopping: isStopping,
       detail: <>
         {previous.map(prior => (
-          <div key={prior.delegationId}>
+          <div key={assignmentKey(prior)}>
             <EarlierTranscript nested={descendants.filter(agent => agent.turnId === prior.scope.turnId)} drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
             <EarlierDraft drafts={drafts} turn={prior.scope.turnId} />
           </div>
         ))}
-        <ChildTranscript nested={descendants.filter(agent => agent.turnId === member.scope.turnId)} drafts={drafts} updates={updates(member)} inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
+        <ChildTranscript nested={descendants.filter(agent => agent.turnId === member.scope.turnId)} drafts={drafts} updates={updates(member)} inspections={inspections} key={assignmentKey(member)} client={client} root={scope} child={member}
           drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
           interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
             scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
@@ -414,7 +419,7 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
   renderApproval?: (projection: LifecycleProjection) => ReactNode;
 }) {
   const { threadId, turnId, runId, runAttemptId } = child.scope;
-  const delegationId = child.delegationId;
+  const { delegationId, latestEventId } = child;
   const transcript = useMemo(() => ({ ...root, child: { threadId, turnId, runId, runAttemptId, delegationId } }),
     [root, threadId, turnId, runId, runAttemptId, delegationId]);
   const [projection, setProjection] = useState(() => createLifecycleProjection(child.scope.turnId));
@@ -439,30 +444,37 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
       const { threadId, turnId, runAttemptId } = transcript.child;
       let outcome: "ready" | "unavailable" = "unavailable";
       try {
-        // A verified page can contain fewer events than the requested limit.
-        const maxPages = hint === undefined ? 1 : 3;
-        for (let index = 0; index < maxPages; index += 1) {
+        // Spend the same three-page, 120-event batch budget in fewer reads
+        // when the graph already confirms a backlog. Byte limits can cut a page short.
+        let remaining = hint === undefined ? 40 : 120;
+        for (let index = 0; index < 3 && remaining > 0; index += 1) {
           if (request.signal.aborted) return;
           const afterSequence = accepted.current.lastSequence;
+          const limit = Math.min(remaining, Math.max(40, (hint ?? 0) - afterSequence));
           const page = await client.replayLocalSubagentLifecycleEvents({
             ...transcript,
-            afterSequence: afterSequence || null, limit: 40,
+            afterSequence: afterSequence || null, limit,
           }, { signal: request.signal });
           if (request.signal.aborted) return;
-          if (page.events.some((event, index) => event.turnId !== turnId || event.threadId !== threadId ||
-              event.runAttemptId !== runAttemptId || event.sequence !== afterSequence + index + 1) ||
-              page.nextSequence !== (page.events.at(-1)?.sequence ?? null) ||
+          const tail = page.events.at(-1)?.sequence;
+          if (page.events.length > limit || page.events.some((event, index) =>
+              event.turnId !== turnId || event.threadId !== threadId || event.runAttemptId !== runAttemptId ||
+              event.sequence !== afterSequence + index + 1 ||
+              (event.sequence === hint && latestEventId !== null && event.eventId !== latestEventId)) ||
+              (page.nextSequence === null ? page.events.length === limit : page.nextSequence !== tail) ||
               (page.recovery && (page.recovery.turnId !== turnId || page.recovery.threadId !== threadId ||
                 page.recovery.runAttemptId !== runAttemptId))) {
             throw new Error("Child transcript page does not match its scope");
           }
-          if (page.events.length === 0 && (hint ?? 0) > afterSequence)
+          // Local endAtTail can return a nonempty final page with no continuation.
+          if (page.nextSequence === null && (hint ?? 0) > (tail ?? afterSequence))
             throw new Error("Child transcript is behind the confirmed graph");
           const next = applyConversationLifecycleRecovery(
             page.events.reduce(applyConversationLifecycleEvent, accepted.current), page.recovery,
           );
-          if (next.lastSequence !== (page.nextSequence ?? afterSequence))
+          if (next.lastSequence !== (tail ?? afterSequence))
             throw new Error("Child transcript projection did not accept the page");
+          remaining -= page.events.length;
           drafts.reconcile(turnId, page.events);
           accepted.current = next;
           setProjection(next);
@@ -482,7 +494,7 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
       if (drain.current === operation) drain.current = null;
     });
     drain.current = operation;
-  }, [client, transcript, drain, drafts]);
+  }, [client, transcript, drain, drafts, latestEventId]);
 
   useLayoutEffect(() => {
     return () => {
