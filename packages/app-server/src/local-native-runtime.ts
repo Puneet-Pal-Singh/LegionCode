@@ -1,5 +1,6 @@
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
+import { workerHistoryTurnLimit } from "@legioncode/execution-engine/runtime/engine/WorkerHistory";
 import { localWorkerHistory, localWorkerTerminal, type LocalWorkerTerminal } from "./local-subagent-context.js";
 import { workerSessions } from "./local-worker-sessions.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
@@ -849,7 +850,7 @@ async function readConversation(
   let messages: NativeMessages = [];
   const history = await contextAdmissions(persistence.turnAdmissions,
     { id: current.run.threadId, workspaceId: current.run.workspaceId }, () => signal.throwIfAborted(), current);
-  for (const admission of history) {
+  for (const [position, admission] of history.entries()) {
     signal.throwIfAborted();
     messages.push(await localUserProviderMessage(admission, media, signal));
     if (contextAction(admission) === "compact" && admission.userMessage.type === "user_message") {
@@ -871,9 +872,10 @@ async function readConversation(
       if (event.type === "item.started" && event.payload.kind === "assistant_message") assistantIds.add(event.itemId);
       if (event.type === "turn.input.applied") hasAppliedInput = true;
     }
-    if (sharing) {
+    if (sharing && position >= history.length - 1 - workerHistoryTurnLimit) {
       const terminal = localWorkerTerminal(admission, events);
-      if (terminal) approved.set(admission, terminal);
+      if (terminal && await hasUserOrigin(persistence, admission)) approved.set(admission, terminal);
+      signal.throwIfAborted();
     }
     const tail = events.at(-1);
     if (tail?.type === "turn.completed" || tail?.type === "turn.failed" || tail?.type === "turn.interrupted")
@@ -913,6 +915,19 @@ async function readConversation(
     }
   }
   return { messages, settledCallIds, history, approved, terminalAttempts };
+}
+
+// Older queue admissions replaced clientInputId with a generated prompt ID.
+async function hasUserOrigin(persistence: LocalNativeRuntimeOptions["persistence"], admission: TurnAdmission) {
+  if (!admission.clientRequestId.startsWith("thread-input:")) return !isWorkerMessage(admission.clientRequestId);
+  const { run } = admission;
+  const itemId = admission.clientRequestId.slice("thread-input:".length);
+  const item = await persistence.threadInputs?.getById({
+    sessionId: run.threadId, userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId, itemId,
+  });
+  return item?.delivery === "queue" && item.state === "consumed" && !isWorkerMessage(item.clientInputId) &&
+    item.receipt?.status === "started" && item.receipt.itemId === itemId && item.receipt.runId === run.id &&
+    item.receipt.turnId === admission.turn.id && item.receipt.runAttemptId === admission.runAttemptId;
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,
