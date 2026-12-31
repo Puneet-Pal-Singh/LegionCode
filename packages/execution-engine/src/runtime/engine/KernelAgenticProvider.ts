@@ -3,7 +3,7 @@ import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { nestedCoordination } from "./AgenticLoopSystemPrompt.js";
 import { NestedWorkspaceScheduler } from "./HostedNestedWorker.js";
 import { childReservations } from "./CloudChildLoop.js";
-import { WorkerMailbox, workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
+import { WorkerMailbox, WorkerReportRecovery, workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
 import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
@@ -13,7 +13,7 @@ import { chatAccess, chatForm } from "../tools/ChatExchange.js";
 import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
-  MAX_DIRECT_WORKERS,
+  MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS,
   toPublicProtocolError,
   ItemIdSchema,
   ToolCallBatchIdSchema,
@@ -147,6 +147,7 @@ const nestedWorkspaceTool = {
 };
 
 export interface LocalChildChannel {
+  reportRecovery?: WorkerReportRecovery;
   nested?: {
     parentDelegationId: ObservedDelegation["delegationId"];
     workspace: (tools: CloudChildWorkspace["tools"], editor?: WorkerEditor) => CloudChildWorkspace;
@@ -176,7 +177,9 @@ async function nestedResultMailbox(channel: LocalChildChannel, batch: Batch) {
   const task = batch.tasks[0];
   if (!task || batch.tasks.length !== 1) throw new Error("Expected one local nested assignment");
   const expected = await identify(batch, task.name, 0);
-  const mailbox = new WorkerMailbox();
+  // The channel survives both synchronous tool return and scheduled lease
+  // release. Keep each adapter's exact call, sender and generation checks.
+  const mailbox = new WorkerMailbox(channel.reportRecovery ??= new WorkerReportRecovery());
   mailbox.bind(async command => {
     if (command.type !== "enqueue") throw new Error("Unexpected nested delivery operation");
     const message = command.message;
@@ -898,6 +901,20 @@ export class KernelAgenticProvider implements ProviderPort {
       const finalRecovery = this.recoveryAttempt > 0;
       this.resumeNested = workers?.boundary();
       mailbox?.bind(input.workerDelivery);
+      if (channel?.reportRecovery?.pending) {
+        assertSignalNotAborted(input.signal);
+        // A snapshot is read-only until dispatch. Leave deferred writes with
+        // the owner while queued reports occupy both slots, then retry after
+        // acknowledgement. Only the fresh snapshot below may be dispatched.
+        const queued = channel.inbox.length
+          ? channel.inbox.snapshot().entries.filter(entry => entry.kind === "report").length : 0;
+        const exhausted = await channel.reportRecovery.drain(input.signal, MAX_NESTED_WORKERS - queued);
+        assertSignalNotAborted(input.signal);
+        if (exhausted.length) channel.privateContext.push({
+          before: this.messages.length,
+          content: "Nested reports unavailable. Continue without rerunning: " + JSON.stringify(exhausted),
+        });
+      }
       delivery = channel?.inbox.length ? channel.inbox.snapshot() : undefined;
       // The assistant response can already be in history when admission
       // succeeds. Pin the request boundary now, retaining it only on accept.
@@ -1038,7 +1055,8 @@ export class KernelAgenticProvider implements ProviderPort {
         throw new RuntimeKernelError("model_final_missing", "Worker inbox response was unusable.");
       }
       // A message accepted during inference must reach the child before it can finish.
-      if (channel && !toolCalls.length && (channel.inbox.length > (delivery?.entries.length ?? 0) || workers?.running || workers?.ready)) {
+      if (channel && !toolCalls.length && (channel.inbox.length > (delivery?.entries.length ?? 0) ||
+          channel.reportRecovery?.pending || workers?.running || workers?.ready)) {
         waitingForNested = true;
         await acknowledgeUpdates();
         await input.discardPreview?.();

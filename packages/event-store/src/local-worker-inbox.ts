@@ -56,19 +56,48 @@ export class LocalWorkerInbox {
   enqueue(target: Target, value: Message, source: string) {
     const message = Message.parse(value);
     const { kind, id, text } = message;
-    if (message.kind === "report") reportBody(text, message.sender);
+    if (message.kind === "report") {
+      if (!target.worker || message.sender === target.worker.id ||
+          source !== JSON.stringify([target.bindingId, message.sender, "report"]))
+        throw new Error("Invalid nested report owner");
+      reportBody(text, message.sender);
+    }
     const root = target.root.turnId;
     const child = target.child.turnId;
     const digest = fingerprint(target, kind, id, text);
-    const prior = this.db.prepare(`SELECT digest,state FROM local_worker_inbox
-      WHERE root=? AND sender=? AND id=?`).get(root, source, id) as { digest: string; state: string } | undefined;
-    if (prior) return prior.digest === digest && ["pending", "dispatched", "accepted"].includes(prior.state)
-      ? "duplicate" : "rejected";
+    // One final per nested generation, even if a retry changes the tool ID.
+    // Keep the body under the same binding independently of handoff capacity.
+    const prior = this.db.prepare(`SELECT id,digest,state FROM local_worker_inbox
+      WHERE root=? AND sender=? AND (id=? OR kind='report') LIMIT 1`).get(root, source, id) as
+      { id: string; digest: string; state: string } | undefined;
+    if (prior) {
+      if (prior.id !== id || prior.digest !== digest) return "rejected";
+      if (prior.state !== "retained" || kind !== "report")
+        return ["pending", "dispatched", "accepted"].includes(prior.state) ? "duplicate" : "rejected";
+    }
     const counts = this.db.prepare(`SELECT count(*) AS total,
       count(*) FILTER (WHERE state IN ('pending','dispatched') AND (kind='report')=?) AS outstanding
       FROM local_worker_inbox WHERE child=?`).get(Number(kind === "report"), child) as { total: number; outstanding: number };
-    if (counts.total >= (kind === "report" ? 128 : 126) || counts.outstanding >= (kind === "report" ? 2 : 4))
-      return "rejected";
+    if (!prior && counts.total >= (kind === "report" ? 128 : 126)) return "rejected";
+    if (kind === "report") {
+      if (!prior) this.db.prepare(`INSERT INTO local_worker_inbox(root,child,binding,sender,id,kind,digest,text,state)
+        VALUES (?,?,?,?,?,?,?,?,'retained')`).run(root, child, target.bindingId, source, id, kind, digest, text);
+      // Returning rejection commits retention. A matching retry may promote it
+      // while the owner is live. Replay and reopen never schedule a dispatch.
+      if (counts.outstanding >= 2) return "rejected";
+      // The owner holds an immediate transaction. Roll back only the handoff
+      // on a statement failure, provided SQLite kept the outer writer alive.
+      try {
+        const promoted = this.db.transaction(() => this.db.prepare(`UPDATE local_worker_inbox SET state='pending'
+          WHERE root=? AND child=? AND binding=? AND sender=? AND id=? AND digest=? AND state='retained'`)
+          .run(root, child, target.bindingId, source, id, digest))();
+        return promoted.changes === 1 ? "queued" : "rejected";
+      } catch (error) {
+        if (!this.db.inTransaction) throw error;
+        return "rejected";
+      }
+    }
+    if (counts.outstanding >= 4) return "rejected";
     this.db.prepare(`INSERT INTO local_worker_inbox(root,child,binding,sender,id,kind,digest,text,state)
       VALUES (?,?,?,?,?,?,?,?,'pending')`).run(root, child, target.bindingId, source, id, kind, digest, text);
     return "queued";
@@ -81,7 +110,7 @@ export class LocalWorkerInbox {
     if (!rows.length) return null;
     const [entry] = z.tuple([z.object({
       id: ToolCallIdSchema, text, digest: z.string(),
-      state: z.enum(["pending", "dispatched", "accepted", "uncertain", "cancelled"]),
+      state: z.enum(["retained", "pending", "dispatched", "accepted", "uncertain", "cancelled"]),
     })]).parse(rows);
     if (entry.digest !== fingerprint(target, "report", entry.id, entry.text))
       throw new Error("Nested report changed");
@@ -119,20 +148,27 @@ export class LocalWorkerInbox {
   }
 
   accept(target: Target, claim: string, count: number) {
+    // The snapshot closure holds the original dispatch receipt. A lost
+    // acknowledgement may be repeated, never inferred from a pending row.
+    const scope = [target.root.turnId, target.child.turnId, target.bindingId, claim];
+    const rows = this.db.prepare(`SELECT state FROM local_worker_inbox
+      WHERE root=? AND child=? AND binding=? AND claim=? LIMIT 7`).all(...scope) as { state: string }[];
+    if (!count || count > 6 || rows.length !== count) throw new Error("Stale worker acknowledgement");
+    if (rows.every(row => row.state === "accepted")) return;
     if (this.db.prepare(`UPDATE local_worker_inbox SET state='accepted',text=CASE WHEN kind='report' THEN text END
-      WHERE binding=? AND claim=? AND state='dispatched'`).run(target.bindingId, claim).changes !== count)
-      throw new Error("Stale worker acknowledgement");
+      WHERE root=? AND child=? AND binding=? AND claim=? AND state IN ('dispatched','uncertain')`)
+      .run(...scope).changes !== count) throw new Error("Stale worker acknowledgement");
   }
 
   cancel(turnId?: string) {
     this.db.prepare(`UPDATE local_worker_inbox SET text=CASE WHEN kind='report' THEN text END,
       state=CASE state WHEN 'dispatched' THEN 'uncertain' ELSE 'cancelled' END
-      WHERE state IN ('pending','dispatched') AND (? IS NULL OR root=? OR child=?)`)
+      WHERE state IN ('retained','pending','dispatched') AND (? IS NULL OR root=? OR child=?)`)
       .run(turnId ?? null, turnId ?? null, turnId ?? null);
   }
 
   assertComplete(child: string) {
-    if (this.db.prepare("SELECT 1 FROM local_worker_inbox WHERE child=? AND state!='accepted'").get(child))
+    if (this.db.prepare("SELECT 1 FROM local_worker_inbox WHERE child=? AND state NOT IN ('accepted','retained')").get(child))
       throw new Error("Worker cannot finish with unconfirmed inbox deliveries");
   }
 }

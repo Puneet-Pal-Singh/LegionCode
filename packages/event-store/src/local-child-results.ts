@@ -1,9 +1,13 @@
 import { LocalWorkerInbox } from "./local-worker-inbox.js";
 import { transitionWorkerDelivery, type WorkerDeliveryStore } from "./worker-delivery.js";
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { LocalTurnConfigurationSchema, PlatformEventSchema, LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type EventId, type LifecycleEvent, type ToolCallId } from "@repo/platform-protocol";
+import {
+  MAX_NESTED_WORKERS, observedDelegationIdentityInput, type ObservedDelegation,
+  ModelIdSchema, ReasoningEffortSchema, ProtocolTimestampSchema,
+  LocalTurnConfigurationSchema, PlatformEventSchema, LifecycleEventSchema, ToolCallIdSchema, toPublicProtocolError, type EventId, type LifecycleEvent, type ToolCallId,
+} from "@repo/platform-protocol";
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
@@ -547,6 +551,119 @@ export class LocalChildResults {
     })());
   }
 
+  // requireGraphWorkerId has already verified the admission fingerprint.
+  // getByTurn reconstructs the entire transcript, including private output.
+  private graphDisplay(scope: LocalTurnArtifactScope, workerId: string, latestEventId: string | null) {
+    const row = this.database.prepare(`SELECT
+        json_extract(r.event_json,'$.payload.run.modelId') AS model,
+        json_extract(p.event_json,'$.payload.item.content.configuration.reasoningEffort') AS effort,
+        json_extract(t.event_json,'$.createdAt') AS settled
+      FROM turn_admissions a
+      JOIN events r ON r.event_id=a.run_event_id AND r.family='platform'
+      JOIN events p ON p.event_id=a.prompt_event_id AND p.family='platform'
+      LEFT JOIN events t ON t.event_id=? AND t.family='lifecycle' AND t.stream_type='turn'
+        AND t.stream_id=a.turn_id AND t.thread_id=a.thread_id
+        AND json_extract(t.event_json,'$.type') IN ('turn.completed','turn.failed','turn.interrupted')
+        AND json_extract(t.event_json,'$.turnId')=a.turn_id AND json_extract(t.event_json,'$.threadId')=a.thread_id
+        AND json_extract(t.event_json,'$.runAttemptId')=a.run_attempt_id AND json_extract(t.event_json,'$.producer.id')=?
+      WHERE a.turn_id=? AND a.thread_id=? AND a.run_id=? AND a.run_attempt_id=? AND a.workspace_id=?`)
+      .get(latestEventId, workerId, scope.turnId, scope.threadId, scope.runId, scope.runAttemptId, scope.workspaceId) as
+      { model: unknown; effort: unknown; settled: unknown } | undefined;
+    if (!row) throw conflict("Missing graph admission");
+    return {
+      modelId: ModelIdSchema.parse(row.model),
+      reasoningEffort: row.effort === null ? undefined : ReasoningEffortSchema.parse(row.effort),
+      settledAt: row.settled === null ? undefined : ProtocolTimestampSchema.parse(row.settled),
+    };
+  }
+
+  // Read on the graph transaction and only through the admitted owner's watermark.
+  // Both local batch reviews and workspace workers issue a single _1 receipt.
+  private readNestedRoster(root: RootInput, binding: LocalChildResultBinding, sequence: number) {
+    const owner = binding.worker;
+    const child = binding.child;
+    if (!owner || !sequence) return [];
+    const admitted = this.resolveGraphTranscript(root, child, binding.delegationId);
+    if (!admitted || admitted.bindingId !== binding.bindingId) throw conflict("Invalid nested worker owner");
+
+    type Receipt = NonNullable<ObservedDelegation["inboxReceipt"]>;
+    type Operation = NonNullable<ObservedDelegation["inspection" | "workerAction"]>;
+    type Entry = Pick<ObservedDelegation, "delegationId" | "status" | "reportedModel" | "reportedReasoningEffort"> & {
+      receipts: Map<string, Receipt["state"]>;
+      operations: Map<string, Operation>;
+      undeliveredMessages?: number;
+      ownerTurnId: typeof child.turnId;
+      parentDelegationId: LocalChildResultBinding["delegationId"];
+      name: string;
+      startedAt: string;
+      updatedAt: string;
+      sequence: number;
+    };
+    const roster = new Map<string, Entry>();
+    const limit = 512;
+    const rows = this.database.prepare(`SELECT sequence, event_id,
+      json_remove(json_replace(event_json, '$.payload.cloudTask', 'Private worker assignment'),
+        '$.payload.reportedReply', '$.payload.cloudPreview',
+        '$.payload.messageTarget', '$.payload.messagesApplied') AS metadata
+      FROM events WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? AND thread_id=?
+        AND sequence<=? AND json_extract(event_json,'$.type')='delegation.observed'
+        AND json_extract(event_json,'$.payload.parentDelegationId')=?
+      ORDER BY sequence LIMIT ?`).iterate(child.turnId, child.threadId, sequence, owner.id, limit + 1) as
+      Iterable<{ sequence: number; event_id: string; metadata: string }>;
+    let count = 0;
+    for (const row of rows) {
+      if (++count > limit) throw conflict("Nested observation limit exceeded");
+      const event = LifecycleEventSchema.parse(JSON.parse(row.metadata));
+      if (event.type !== "delegation.observed" || event.sequence !== row.sequence || event.eventId !== row.event_id ||
+          event.producer.kind !== "runtime_kernel" || event.producer.id !== admitted.workerId ||
+          event.threadId !== child.threadId || event.turnId !== child.turnId || event.runAttemptId !== child.runAttemptId)
+        throw conflict("Invalid nested worker evidence");
+      const data = event.payload;
+      const id = data.delegationId;
+      const identity = observedDelegationIdentityInput("native", child.runAttemptId, data.providerChildId);
+      if (data.provider !== "native" || data.parentDelegationId !== owner.id || id === owner.id ||
+          id !== "dlg_" + createHash("sha256").update(identity).digest("hex") || data.childTurnId !== id + "_1")
+        throw conflict("Invalid nested worker identity");
+      const previous = roster.get(id);
+      // A late disposition can resolve a queue receipt without reopening the worker.
+      const receipts = previous?.receipts ?? new Map<string, Receipt["state"]>();
+      if (data.inboxReceipt) {
+        const { messageId, state } = data.inboxReceipt;
+        const prior = receipts.get(messageId);
+        if (!prior || prior === "queued") receipts.set(messageId, state);
+        if (receipts.size > 96) throw conflict("Nested inbox receipt limit exceeded");
+      }
+      // Match transitions by the original ID only inside this assignment.
+      // A sequence is sufficient as the display key. Never expose raw call IDs.
+      const operations = previous?.operations ?? new Map<string, Operation>();
+      const operation = data.workerAction ?? data.inspection;
+      if (operation) {
+        const prior = operations.get(operation.id);
+        if (!prior || (prior.state === "running" && prior.tool === operation.tool)) {
+          operations.set(operation.id, { ...operation, id: prior?.id ?? String(event.sequence) });
+          if (operations.size > 16) operations.delete(operations.keys().next().value!);
+        }
+      }
+      if (previous && previous.status === data.status && data.undeliveredMessages !== undefined)
+        previous.undeliveredMessages = data.undeliveredMessages;
+      if (previous && (data.childTurnStarted || data.status === "unknown" ||
+          (previous.status !== "working" && previous.status !== "unknown"))) continue;
+      roster.set(id, {
+        receipts, operations, undeliveredMessages: data.undeliveredMessages ?? previous?.undeliveredMessages,
+        ownerTurnId: child.turnId, parentDelegationId: owner.id, delegationId: id,
+        name: data.reportedAgentNickname ?? data.title, status: data.status,
+        reportedModel: data.reportedModel, reportedReasoningEffort: data.reportedReasoningEffort,
+        startedAt: previous?.startedAt ?? event.createdAt, updatedAt: event.createdAt, sequence: event.sequence,
+      });
+      if (roster.size > MAX_NESTED_WORKERS) throw conflict("Nested worker limit exceeded");
+    }
+    return [...roster.values()].map(({ receipts, operations, ...entry }) => {
+      const delivery = { queued: 0, applied: 0, cancelled: 0, uncertain: 0 };
+      for (const state of receipts.values()) delivery[state]++;
+      return { ...entry, delivery, inspections: [...operations.values()] };
+    });
+  }
+
   /** Bounded private custody view. Pre-projection roots require a separate recovery path. */
   async readGraph(
     value: RootInput,
@@ -602,25 +719,14 @@ export class LocalChildResults {
           if (row.result_id && (!result || !same(result.input.binding, binding)))
             throw conflict("Graph result has no exact canonical input");
           const thread = readLocalOwnedThread(this.database, binding.child, false);
-          const { run, userMessage } = this.requireAdmission(binding.child);
-          const configuration = LocalTurnConfigurationSchema.safeParse(
-            userMessage.type === "user_message" ? userMessage.content.configuration : undefined,
-          );
           const member = readMember(row, binding.child, childWorkerId);
-          // Eviction ends supervision without appending a turn terminal.
-          const latest = isTerminalEvidence(member.executionEvidence) ? this.latest(binding.child) : null;
-          // Only use the verified final answer for this exact child, never a
-          // provider preview, task input or an unscoped thread message.
-          const answer = member.executionEvidence === "completed" && result
-            ? readChildResultArtifact(this.database, binding, result.input.artifact).trimStart()
-            : "";
-          const replyPreview = answer.slice(0, 240).split(/[\r\n]/, 1)[0]?.trim() || undefined;
+          const display = this.graphDisplay(binding.child, childWorkerId,
+            isTerminalEvidence(member.executionEvidence) ? member.latestEventId : null);
+          if (["completed", "failed", "interrupted"].includes(member.executionEvidence) && !display.settledAt)
+            throw conflict("Graph terminal does not match the admitted worker");
           return {
-            binding, name: thread.title, modelId: run.modelId,
-            reasoningEffort: configuration.data?.reasoningEffort,
-            startedAt: thread.createdAt,
-            settledAt: isTerminal(latest) ? latest.createdAt : undefined,
-            ...member, result, replyPreview,
+            binding, name: thread.title, startedAt: thread.createdAt, ...display,
+            ...member, result, nested: this.readNestedRoster(exact, binding, member.sequence),
           };
         }),
         next: graph.next,

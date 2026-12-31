@@ -1,3 +1,4 @@
+import { validLocalRoster } from "../workflow/local-subagent-roster.js";
 import { AppServerClientError, type AppServerClient } from "./app-server-client.js";
 import { AppServerTransportError } from "./app-server-http-transport.js";
 
@@ -34,7 +35,7 @@ function canRetry(error: unknown): boolean {
 function validGraph(page: GraphPage, scope: Scope, after: GraphParams["after"]): boolean {
   const root = page.root.scope;
   const { children, next, revision } = page;
-  return root.workspaceId === scope.workspaceId && root.threadId === scope.threadId &&
+  return validLocalRoster(page) && root.workspaceId === scope.workspaceId && root.threadId === scope.threadId &&
     root.runId === scope.runId && root.turnId === scope.turnId && root.runAttemptId === scope.runAttemptId &&
     new Set(children.map((child) => child.delegationId)).size === children.length &&
     children.every((child, index) => child.scope.workspaceId === scope.workspaceId &&
@@ -97,6 +98,7 @@ export function followLocalSubagentGraph(options: {
   let requestFailures = 0;
   let pending: Action | undefined;
   let generation = 0;
+  let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function publishPage(loading: boolean) {
@@ -161,11 +163,16 @@ export function followLocalSubagentGraph(options: {
             next = cached;
           }
           if (next.status === "available") {
-            if (!validGraph(next, scope, after) || (graph?.status === "available" && next.revision < graph.revision))
+            if (next.revision < revision) {
+              publishPage(false);
+              return;
+            }
+            if (!validGraph(next, scope, after))
               throw new Error("Invalid subagent graph page");
             if ((next.pendingRequests !== undefined) !== (combined && !retried) ||
                 (next.pendingRequests?.status === "available" && !validRequests(next.pendingRequests, next, null)))
               throw new Error("Invalid embedded subagent request page");
+            revision = next.revision;
             if (retried) legacy = true;
             if (!after) first = next;
             graphAfter = after;
@@ -250,7 +257,11 @@ export function followLocalSubagentGraph(options: {
     refresh: () => schedule(0),
     visibilityChanged() {
       generation++;
-      if (!visible()) pending = undefined;
+      pending = undefined;
+      if (visible()) {
+        paused = false;
+        failures = requestFailures = 0;
+      }
       schedule(0);
     },
     close() {
