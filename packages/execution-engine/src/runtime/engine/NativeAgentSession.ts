@@ -11,6 +11,7 @@ type Remaining = WorkerBudget["remaining"];
 type SavedWorker = { identity: ObservedDelegation; generation: number; remaining: Remaining };
 
 export interface HostedWorkerStore {
+  permissionsCurrent(): boolean;
   list(): Promise<(SavedWorker & { resumable: boolean })[]>;
   create(identity: ObservedDelegation, remaining: Remaining): Promise<boolean>;
   resume(id: string, previous: number): Promise<(SavedWorker & {
@@ -32,6 +33,8 @@ export function bindHostedWorkerStore(gateway: Batch["gateway"], store: HostedWo
 
 type Worker = {
   restored?: boolean;
+  permissionsCurrent?: HostedWorkerStore["permissionsCurrent"];
+  checkpointUnavailable?: boolean;
   claiming?: boolean;
   identity: ObservedDelegation;
   budget: CloudChildControls["budget"];
@@ -52,6 +55,7 @@ type Worker = {
 
 function canFollowUp(worker: Worker) {
   return !worker.closed && !worker.claiming && !worker.unread && worker.result?.status === "completed" &&
+    !worker.checkpointUnavailable && worker.permissionsCurrent?.() !== false &&
     worker.exhaustedGeneration !== worker.generation && worker.budget.available;
 }
 
@@ -100,7 +104,7 @@ export class NativeAgentSession {
           max_output_tokens: remaining.output_tokens, max_delegations: remaining.delegations,
         });
         this.workers.set(identity.delegationId, {
-          identity, budget, generation, restored: true, controller: new AbortController(),
+          identity, budget, generation, permissionsCurrent: store.permissionsCurrent, restored: true, controller: new AbortController(),
           history: [], inbox: [], unread: false, closed: false,
           result: { status: "completed", agent_id: identity.delegationId, name: identity.title },
         });
@@ -118,7 +122,7 @@ export class NativeAgentSession {
   }
 
   hasName(name: string) { return Boolean(this.lookup(name)); }
-  get hasRoom() { return this.workers.size < MAX_DIRECT_WORKERS; }
+  get hasRoom() { return this.store?.permissionsCurrent() !== false && this.workers.size < MAX_DIRECT_WORKERS; }
   get pending() {
     return [...this.workers.values()].some(worker => !worker.closed && (!worker.result || worker.unread));
   }
@@ -170,6 +174,8 @@ export class NativeAgentSession {
     await this.restore(batch.gateway);
     this.check();
     batch.signal?.throwIfAborted();
+    if (this.store && !this.store.permissionsCurrent())
+      return { error: "Worker permissions changed. Start a new turn to delegate." };
     const reserve = this.reservation;
     if (!reserve || (batch.cloud.reserve && batch.cloud.reserve !== reserve))
       throw new Error("Worker reservation unavailable");
@@ -190,7 +196,7 @@ export class NativeAgentSession {
       if (!this.hasRoom || this.workers.has(identity.delegationId) || this.lookup(task.name) ||
           this.launches.has(batch.callId)) return { error: "Duplicate assignment or worker limit reached." };
       if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
-      worker = { identity, budget: batch.cloud.budget, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
+      worker = { identity, permissionsCurrent: this.store?.permissionsCurrent, budget: batch.cloud.budget, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
         history: [], inbox: [], unread: false, closed: false };
       identity.reportedAgentNickname = task.name;
       identity.reportedAgentRole = role;
@@ -213,7 +219,7 @@ export class NativeAgentSession {
           await current.job;
           this.check();
           batch.signal?.throwIfAborted();
-          if (current.exhaustedGeneration === current.generation)
+          if (current.checkpointUnavailable || current.exhaustedGeneration === current.generation)
             return { error: "Worker report unavailable. This generation cannot resume." };
           const saved = await store.resume(id, current.generation);
           if (!saved || saved.generation !== current.generation + 1 || saved.identity.delegationId !== id)
@@ -280,7 +286,7 @@ export class NativeAgentSession {
       if (result.status === "completed" && current.exhaustedGeneration !== generation) {
         const confirm = async () => {
           if (store && !await store.finish(id, generation, current.budget.remaining, JSON.stringify(task), !!current.editor)) {
-            current.exhaustedGeneration = generation;
+            current.checkpointUnavailable = true;
             return;
           }
           current.history = cloud.history;
@@ -315,7 +321,7 @@ export class NativeAgentSession {
         agents: direct.map(describe).concat(this.commands.listNested(),
           [...this.lost].map(agent_id => ({ agent_id, status: "non_resumable", can_follow_up: false }))),
         direct_active: active, concurrency_remaining: MAX_DIRECT_WORKERS - active,
-        new_workers_remaining: MAX_DIRECT_WORKERS - direct.length,
+        new_workers_remaining: this.hasRoom ? MAX_DIRECT_WORKERS - direct.length : 0,
         followups_started: this.followups,
       };
     }

@@ -1,5 +1,5 @@
 import { bindHostedWorkerStore } from "@legioncode/execution-engine/runtime/engine/NativeAgentSession";
-import { hostedWorkerStore } from "./HostedWorkerStore";
+import { hostedWorkerStore, type HostedWorkerClaim } from "./HostedWorkerStore";
 import { personalSkills } from "../services/workspaces/PersonalSkills";
 import { loadPersonalSkills, personalInstructions } from "@repo/platform-protocol/skills";
 import { HostedWorkerLeases } from "./task-workspaces/HostedWorkerLeases";
@@ -63,14 +63,14 @@ export async function prepareRuntimeExecutionResources(
   assertCanStartCheckout?: () => void,
   attemptSignal?: AbortSignal,
   onPhase?: (phase: PreparationPhase) => void,
-  claimId?: string,
+  workerClaim?: HostedWorkerClaim,
 ): Promise<RuntimeExecutionResources> {
   let exposurePossible = false;
   try {
     const reportSender = cloudReportSender(admission.clientMessageId) ?? cloudReportSender(admission.originalPromptId ?? "");
     return await prepareOwnedRuntimeResources(ctx, env, payload, nativeCredentials, {
       expose: () => { exposurePossible = true; }, closed: receipt => failureCleanup?.(receipt),
-    }, assertCanStartCheckout, attemptSignal, onPhase, reportSender, claimId);
+    }, assertCanStartCheckout, attemptSignal, onPhase, reportSender, workerClaim);
   } catch (error) {
     if (!exposurePossible) failureCleanup?.({ kind: "no_exposure" });
     throw error;
@@ -85,7 +85,7 @@ async function prepareOwnedRuntimeResources(
   attemptSignal?: AbortSignal,
   onPhase?: (phase: PreparationPhase) => void,
   reportSender?: string | null,
-  claimId?: string,
+  workerClaim?: HostedWorkerClaim,
 ): Promise<RuntimeExecutionResources> {
   const { identity, userId, workspaceId, sessionId, runId } = payload;
   if (!identity || !userId || !workspaceId)
@@ -294,8 +294,8 @@ async function prepareOwnedRuntimeResources(
     });
     if (workers) {
       const gateway = dependencies.runEngineDeps.llmGateway;
-      if (!gateway || !claimId || !attemptSignal) throw new Error("Hosted worker owner unavailable");
-      bindHostedWorkerStore(gateway, await hostedWorkerStore(env, binding, claimId, payload,
+      if (!gateway || !workerClaim || !attemptSignal) throw new Error("Hosted worker owner unavailable");
+      bindHostedWorkerStore(gateway, await hostedWorkerStore(env, binding, workerClaim, payload,
         selection, authority, attemptSignal, workers));
     }
     const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
