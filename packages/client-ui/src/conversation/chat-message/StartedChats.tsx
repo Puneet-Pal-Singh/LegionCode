@@ -2,6 +2,7 @@ import { projectConversationHistoryMessages, startedChats, type AppServerClient,
 import { useEffect, useRef, useState } from "react";
 import { chatAnswerPreview } from "../hosted/chatExchange.js";
 import { pausedWorkerLabel, type LocalPeer } from "../hosted/cloudDispatch.js";
+import { linkedSessions, usePublishLinkedWorkers, useWorkerLinks } from "../workflow/linkedWorkers.js";
 import { useChatDirectory } from "./ChatLink.js";
 import { StartedChatLabel, type StartedChatInfo } from "./StartedChatLabel.js";
 import { replyActionsClass, replyCardClass, replyOpenClass, replyRowClass } from "./replyCardStyles.js";
@@ -28,8 +29,9 @@ async function latestAnswer(reader: NonNullable<Row["reader"]>, id: string, sign
 }
 
 function ChatRow({ id, reader, title, location, phase, open, preview: savedPreview }: Row) {
+  const inspect = useWorkerLinks()(location, id);
   const button = useRef<HTMLButtonElement>(null);
-  const [preview, setPreview] = useState<{ reader: Row["reader"]; text: string }>();
+  const [preview, setPreview] = useState<{ id: string; reader: Row["reader"]; text: string }>();
   useEffect(() => {
     if (!reader || !button.current) return;
     const controller = new AbortController();
@@ -38,19 +40,19 @@ function ChatRow({ id, reader, title, location, phase, open, preview: savedPrevi
       observer.disconnect();
       void latestAnswer(reader, id, controller.signal).then(answer => {
         const text = chatAnswerPreview(answer);
-        if (!controller.signal.aborted && text) setPreview({ reader, text });
+        if (!controller.signal.aborted && text) setPreview({ id, reader, text });
       }).catch(() => { /* Keep the authoritative status if history is unavailable. */ });
     });
     observer.observe(button.current);
     return () => { controller.abort(); observer.disconnect(); };
   }, [id, reader]);
-  const answer = reader && preview?.reader === reader ? preview.text : savedPreview;
-  return <button ref={button} type="button" onClick={open} aria-label={"Open chat " + title + " · " + location}
+  const answer = reader && preview?.id === id && preview.reader === reader ? preview.text : savedPreview;
+  return <button ref={button} type="button" onClick={inspect ?? open} aria-label={(inspect ? "View worker " : "Open chat ") + title + " · " + location}
     title={answer || title + " · " + location}
     className={replyRowClass + " group hover:bg-current/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"}>
     <StartedChatLabel title={title} location={location} phase={phase} preview={answer} />
     <span className={replyActionsClass + " group-hover:bg-current/5 group-focus-visible:bg-current/5"}>
-      <span className={replyOpenClass}>Open</span>
+      <span className={replyOpenClass}>{inspect ? "View" : "Open"}</span>
     </span>
   </button>;
 }
@@ -69,6 +71,7 @@ function LaunchList({ projection }: { projection: LifecycleProjection }) {
 function launchRows(projection: LifecycleProjection, { host, local, related, byId }: ReturnType<typeof useChatDirectory>,
   chats: ReturnType<typeof useStartedChats>) {
   const rows = new Map<string, Row>();
+  const allowed = new Set(linkedSessions(host).map(row => row.id));
   for (const { request } of projection.items) {
     for (const { id, local: isLocal } of startedChats(request)) {
       if (rows.has(id)) continue;
@@ -87,7 +90,7 @@ function launchRows(projection: LifecycleProjection, { host, local, related, byI
         if (!chat) continue;
         const session = related.find(s => s.id === id);
         const dispatch = session?.dispatch;
-        if (!host || !session || !dispatch || dispatch.source.kind !== host.source.kind ||
+        if (!host || !session || !allowed.has(id) || !dispatch || dispatch.source.kind !== host.source.kind ||
             dispatch.source.id !== host.source.id || dispatch.turnId !== projection.turnId ||
             dispatch.attemptId !== projection.runtimeAttempt?.runAttemptId || dispatch.proposalId !== request?.requestId) continue;
         const phase = session.status === "paused" ? pausedWorkerLabel(session) :
@@ -106,10 +109,13 @@ function launchRows(projection: LifecycleProjection, { host, local, related, byI
 export function ConversationChats({ entries }: { entries: readonly ChatInterfaceEntry[] }) {
   const chats = useStartedChats();
   const directory = useChatDirectory();
+  usePublishLinkedWorkers(directory.host);
   if (!chats.length) return null;
   const rows = new Map<string, Row>();
   const { local } = directory;
+  const allowed = new Set(linkedSessions(directory.host).map(row => row.id));
   for (const chat of chats) {
+    if (chat.location === "Cloud" && !allowed.has(chat.id)) continue;
     const canRead = chat.location === "Local" && (chat.phase === "Completed" || chat.phase === "Idle") &&
       local?.rows.some(row => row.id === chat.id && row.parentThreadId === local.peer.sourceId && !row.busy);
     rows.set(chat.id, { ...chat, reader: canRead ? local?.peer : undefined });

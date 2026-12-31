@@ -38,6 +38,7 @@ function latestPreview(agent: Subagent) {
 }
 
 function CurrentActivity({ agent }: { agent: Subagent }) {
+  if (agent.chat) return agent.chat.phase;
   if (agent.stopping) return "Stopping…";
   if (agent.activeRequest) return agent.activeRequest === "approval" ? "Awaiting approval" : "Waiting for input";
   const operation = agent.report.inspections?.find(item => item.state === "running");
@@ -227,6 +228,7 @@ function LastActivity({ at, now }: { at?: string; now: number }) {
 }
 
 function parentOf(agents: readonly Subagent[], child: Subagent) {
+  if (child.chat) return;
   if (child.localRoot) return agents.find(row => row.id === child.parentId &&
     row.localRoot?.turnId === child.localRoot?.turnId && row.localRoot?.runAttemptId === child.localRoot?.runAttemptId);
   const { parentDelegationId, reportedAgentPath, provider } = child.report;
@@ -284,7 +286,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           <h4 key={group} className="mb-2 mt-2 px-2 text-base font-normal text-zinc-500">{group} · {agents.length}</h4>,
           ...agents.sort((a, b) => (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0)).map(agent => {
             const parent = ancestry(workspace.agents, agent);
-            const preview = group === "Done" && latestPreview(agent);
+            const preview = agent.chat && group !== "Active" ? agent.chat.phase : group === "Done" && latestPreview(agent);
             return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
               onClick={() => workspace.open(agent.id)}
               className="flex w-full items-center min-h-[64px] gap-[12px] rounded-lg px-2 py-2 text-left text-base leading-5 hover:bg-white/5 focus-visible:outline-2">
@@ -342,7 +344,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           </button>}
         </div>
         <div role="status" className="flex items-center gap-2 pl-9 text-xs text-zinc-400">
-          {report.status === "working" ? <CurrentActivity agent={current} /> : outcome(current)}
+          {current.chat ? current.chat.phase : report.status === "working" ? <CurrentActivity agent={current} /> : outcome(current)}
           <Elapsed agent={current} />
           {current.reportUnconfirmed && <span className="text-amber-200">Report delivery unconfirmed</span>}
         </div>

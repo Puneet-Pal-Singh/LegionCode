@@ -15,6 +15,7 @@ export interface Subagent {
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
+  chat?: { id: string; location: "Local" | "Cloud"; phase: string };
   activeRequest?: "approval" | "user_input";
   threadId?: string;
   attemptId?: string;

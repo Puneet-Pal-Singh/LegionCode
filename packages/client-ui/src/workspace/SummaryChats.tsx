@@ -1,9 +1,19 @@
 import { Cloud, Laptop } from "lucide-react";
+import { useWorkerLinks } from "../conversation/workflow/linkedWorkers.js";
 import { useStartedChats } from "../conversation/hosted/StartedChatDirectory.js";
 import { SummarySection, summaryActionClass, summaryRowClass } from "./SummaryRows.js";
 
 export function SummaryChats({ close }: { close: () => void }) {
-  const chats = useStartedChats();
+  const link = useWorkerLinks();
+  const seen = new Set<string>();
+  const chats = useStartedChats().flatMap(chat => {
+    const key = chat.location + chat.id;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    const inspect = link(chat.location, chat.id);
+    if (!inspect && chat.location === "Cloud") return [];
+    return [{ ...chat, open: inspect ?? chat.open }];
+  });
   if (!chats.length) return null;
   return <SummarySection label="Created chats" count={chats.length}>
     <div className="max-h-60 overflow-y-auto overscroll-contain">
