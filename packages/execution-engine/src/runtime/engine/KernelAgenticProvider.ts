@@ -645,14 +645,17 @@ export class KernelAgenticProvider implements ProviderPort {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
       ...this.chat.tools,
-      ...(!pair && this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
     };
+    // A named chat exchange cannot authorize new Cloud work. One proposal
+    // covers the complete batch, even if its review receipt is lost.
+    if (this.options.input.mode === "build" && !Object.keys(this.chat.tools).length &&
+        !this.lastToolArgsByName.has("propose_cloud_work")) tools.propose_cloud_work = cloudProposalTool;
+    else delete tools.propose_cloud_work;
     if (this.chat.dispatched) {
       delete tools[chatLaunchTool];
       delete tools[chatSendTool];
     }
     if (pair) {
-      delete tools.propose_cloud_work;
       delete tools.spawn_agent;
       delete tools.spawn_agents;
       delete tools.subagent_spawn;
@@ -1813,7 +1816,7 @@ export class KernelAgenticProvider implements ProviderPort {
     return calls.map(call => {
       const privateWorker = hosted ? isAgentTool(call.toolName)
         : call.toolName === "send_message" || call.toolName === "followup_task";
-      return privateWorker || isChatTool(call.toolName)
+      return privateWorker || isChatTool(call.toolName) || call.toolName === "propose_cloud_work"
         ? { id: call.id, toolName: call.toolName, args: {} } : call;
     });
   }
