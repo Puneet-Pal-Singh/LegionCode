@@ -147,21 +147,18 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
 
 const STOP_CONFIRM_MS = 3500;
 
-// Mounted only for the visible popup and keyed to the specific run.
-function StopChat({ title, onConfirm }: { title: string; onConfirm: () => Promise<void> }) {
+export function useStopConfirmation(onConfirm: () => void) {
   const [deadline, setDeadline] = useState(0);
   useEffect(() => {
     if (!deadline) return;
     const timer = setTimeout(() => setDeadline(0), Math.max(0, deadline - performance.now()));
     return () => clearTimeout(timer);
   }, [deadline]);
-  return <button type="button" aria-label={(deadline ? "Confirm stop " : "Stop ") + title}
-    className={"absolute right-0 inline-flex h-7 min-w-12 cursor-pointer items-center justify-center rounded-md px-2 text-[13px] font-medium focus-visible:outline-2 " +
-      (deadline ? "bg-red-400/20 text-red-400 hover:bg-red-400/30" :
-        "pointer-events-none bg-white/10 text-zinc-100 opacity-0 hover:bg-white/20 group-hover/chat:pointer-events-auto group-hover/chat:opacity-100 group-focus-within/chat:pointer-events-auto group-focus-within/chat:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100")}
-    onBlur={() => setDeadline(0)}
-    onKeyDown={event => { if (event.repeat) event.preventDefault(); }}
-    onClick={event => {
+  return {
+    armed: deadline > 0,
+    onBlur: () => setDeadline(0),
+    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => { if (event.repeat) event.preventDefault(); },
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
       event.currentTarget.focus({ preventScroll: true });
       const now = performance.now();
       if (now >= deadline) {
@@ -170,5 +167,16 @@ function StopChat({ title, onConfirm }: { title: string; onConfirm: () => Promis
       }
       setDeadline(0);
       void onConfirm();
-    }}>{deadline ? "Stop?" : "Stop"}</button>;
+    },
+  };
+}
+
+// Mounted only for the visible popup and keyed to the specific run.
+function StopChat({ title, onConfirm }: { title: string; onConfirm: () => Promise<void> }) {
+  const { armed, ...confirmation } = useStopConfirmation(onConfirm);
+  return <button type="button" aria-label={(armed ? "Confirm stop " : "Stop ") + title}
+    className={"absolute right-0 inline-flex h-7 min-w-12 cursor-pointer items-center justify-center rounded-md px-2 text-[13px] font-medium focus-visible:outline-2 " +
+      (armed ? "bg-red-400/20 text-red-400 hover:bg-red-400/30" :
+        "pointer-events-none bg-white/10 text-zinc-100 opacity-0 hover:bg-white/20 group-hover/chat:pointer-events-auto group-hover/chat:opacity-100 group-focus-within/chat:pointer-events-auto group-focus-within/chat:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100")}
+    {...confirmation}>{armed ? "Stop?" : "Stop"}</button>;
 }
