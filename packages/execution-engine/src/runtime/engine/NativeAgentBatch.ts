@@ -156,7 +156,8 @@ function visibleReply(response: LLMTextResponse, id: string) {
 }
 
 export async function runChild(batch: Batch, task: WorkerAssignment, index: number, parent: AbortSignal,
-  worker?: { identity: ObservedDelegation; controller: AbortController }): Promise<JsonRecord> {
+  worker?: { identity: ObservedDelegation; controller: AbortController },
+  report?: { prepare(): Promise<void>; beginPublication(): void }): Promise<JsonRecord> {
   const checked = checkAssignment(batch, task);
   const route = { ...batch.route };
   if (!("error" in checked)) route.reasoningEffort = checked.reasoningEffort;
@@ -202,7 +203,7 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
     const count = outstanding + (batch.cloud?.inbox.length ?? 0);
     return count ? { undeliveredMessages: count } : {};
   };
-  let reply;
+  let reply: ReturnType<typeof visibleReply>;
   let fatal = false;
   let openingCheckout = false;
   try {
@@ -304,15 +305,32 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
     await assertNativeRunNotCancelled(batch.isRunCancelled);
     assertSignalNotAborted(signal);
     reply = visibleReply(response, receipt);
+    // Keep the direct worker registered for Stop until preparation settles.
+    // Nested calls share its mailbox but never inherit the preparation callback.
+    if (reply && report) {
+      if (!worker || !workspace?.mailbox || batch.nestedArchive || parentDelegationId || batch.inlineNestedReport)
+        throw new Error("Invalid hosted report destination");
+      await report.prepare();
+      assertSignalNotAborted(signal);
+      await assertNativeRunNotCancelled(batch.isRunCancelled);
+      assertSignalNotAborted(signal);
+      // No yield between the last permission/Stop fence and the first write.
+      report.beginPublication();
+    }
   } catch (error) {
     if (batch.cloud) batch.cloud.sealed = true;
     // Only a root abort settles the entire journal. A nested owner's signal
     // can be cancelled while the root still needs its completion barrier.
-    if (inbox && (batch.cloud?.local || !batch.signal?.aborted)) outstanding = await inbox.close();
+    // A final reply already passed the inbox barrier. A second storage
+    // failure here must not prevent settlement of a preparation error.
+    if (!reply && inbox && (batch.cloud?.local || !batch.signal?.aborted)) outstanding = await inbox.close();
     if (fatal) throw error;
     const status = signal.aborted || error instanceof NativeRunCancelledError ? "interrupted" : "failed";
     await batch.observe({ ...child, status, ...undelivered() });
-    if (error instanceof LLMUnusableResponseError && error.usage) await batch.account(error.usage);
+    // A failed preparation leaves the lease or durable balance uncertain.
+    // Propagate it after settlement without charging provider usage again.
+    if (reply && status === "failed") throw error;
+    if (!reply && error instanceof LLMUnusableResponseError && error.usage) await batch.account(error.usage);
     if (parent.aborted || (status === "interrupted" && !controller.signal.aborted) ||
         error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError) throw error;
     return { ...handle, status, ...undelivered(), ...(openingCheckout && status === "failed"
@@ -329,6 +347,8 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
   // Observation errors still belong to the lifecycle owner and must propagate.
   const mailbox = worker ? batch.cloud?.workspace.mailbox : batch.resultMailbox;
   const destination = batch.nestedArchive ?? mailbox;
+  // The journal may commit even when every write receipt is lost. Once
+  // publication starts, preserve completion and the mailbox's recovery path.
   const saved = !destination || await destination.saveReport(child.delegationId, receipt,
     reply.text, reply.truncated, !batch.nestedArchive, signal, batch.signal);
   await batch.observe({ ...child, status: "completed" });

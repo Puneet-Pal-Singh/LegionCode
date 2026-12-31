@@ -649,11 +649,14 @@ export class KernelAgenticProvider implements ProviderPort {
         this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(1)) {
       tools.spawn_agents = nativeAgentTool;
     }
+    // A permission revision revokes steering, including follow-ups, but
+    // management stays available for workers already admitted in this turn.
+    const continuations = this.options.childResultInference?.hasContinuations?.();
     if (this.execution.usage && this.options.childResultInference?.control &&
-        (this.localAssignments.length || this.options.childResultInference.hasContinuations?.())) {
+        (this.localAssignments.length || this.localFollowups || continuations)) {
       tools.list_agents = agentControls.list_agents;
-      tools.send_message = agentControls.send_message;
-      if (this.options.childResultInference.followup && !("error" in this.workerCapabilities()) &&
+      if (continuations) tools.send_message = agentControls.send_message;
+      if (continuations && this.options.childResultInference.followup && !("error" in this.workerCapabilities()) &&
           this.localFollowups < MAX_DIRECT_WORKERS &&
           this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(this.localWaits.length + 2)) {
         tools.followup_task = {
