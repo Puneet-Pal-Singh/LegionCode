@@ -91,8 +91,8 @@ export function usePublishSubagents(agents?: readonly Subagent[]) {
 // Transcript replay can display the roster but cannot register a second directory.
 export const NestedReports = createContext<readonly Subagent[] | null>(null);
 
-export function useSubagents(projection: WorkerProjection, show: boolean, live: boolean) {
-  const target = useParentTarget();
+export function useSubagents(projection: WorkerProjection, show: boolean) {
+  const target = useParentTarget(projection);
   const { turnId, runtimeAttempt } = projection;
   const reports = show ? projection.delegations : undefined;
   const threadId = runtimeAttempt?.threadId;
@@ -103,7 +103,7 @@ export function useSubagents(projection: WorkerProjection, show: boolean, live: 
       const title = report.reportedAgentNickname ?? (path ? path.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()) : report.title);
       const count = (counts.get(title) ?? 0) + 1;
       counts.set(title, count);
-      const permissions = workerPermissions(projection, report, live ? target : undefined);
+      const permissions = workerPermissions(projection, report, target);
       return {
         permissions, activeRequest: permissions.some(item => item.review) ? "approval" as const : undefined,
         threadId: runtimeAttempt?.runAttemptId === report.runAttemptId ? threadId : undefined,
@@ -113,7 +113,7 @@ export function useSubagents(projection: WorkerProjection, show: boolean, live: 
         report,
       };
     });
-  }, [reports, runtimeAttempt, threadId, turnId, live, projection, target]);
+  }, [reports, runtimeAttempt, threadId, turnId, projection, target]);
   const nested = useContext(NestedReports);
   usePublishSubagents(nested ? undefined : agents);
   return nested ?? agents;

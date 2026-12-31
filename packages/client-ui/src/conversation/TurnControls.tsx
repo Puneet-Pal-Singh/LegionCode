@@ -26,7 +26,7 @@ export function TurnControls({ client, scope, projection, cloudScope, children }
     projection.turnId === cloudScope.turnId && attempt && attempt.threadId === cloudScope.threadId &&
     attempt.runAttemptId === cloudScope.runAttemptId;
   useCloudChildOwner(client, verified ? cloudScope : cloudScope === undefined ? undefined : null, projection?.delegations);
-  const parent = useParentControls(verified ? projection : cloudScope === undefined ? undefined : null, children);
+  const parent = useParentControls(verified ? projection : cloudScope === undefined ? undefined : null);
   // Cloud replay can expose the reservation before the kernel accepts live
   // permission reads. Keep the locked composer mode until execution begins.
   const ready = projection === undefined || (projection && projection.turnId === scope?.turnId &&

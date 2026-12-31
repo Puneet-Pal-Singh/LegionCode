@@ -6,7 +6,7 @@ type Target = {
   panel: HTMLElement;
   // Desktop local controls mount only the active admission's dock. Hosted
   // controls additionally supply their verified canonical projection.
-  hosted?: LifecycleProjection;
+  hosted?: string;
 };
 type Register = (target: Target) => () => void;
 const RegisterParent = createContext<Register | null>(null);
@@ -23,30 +23,52 @@ export function ParentApprovals({ scope, children }: { scope: string; children: 
   </RegisterParent.Provider>;
 }
 
-export function useParentControls(projection: LifecycleProjection | null | undefined, children: ReactNode) {
+function identity(projection: WorkerProjection) {
+  const { pendingApproval: pending, runtimeAttempt: attempt } = projection;
+  if (!pending || !attempt || pending.decidedAt || pending.decision || projection.terminal || projection.recovery) return;
+  return JSON.stringify([attempt.threadId, projection.turnId, attempt.runAttemptId, pending.itemId, pending.approvalId]);
+}
+
+export function useParentControls(projection: LifecycleProjection | null | undefined) {
   const register = useContext(RegisterParent);
   const container = useRef<HTMLDivElement>(null);
+  const current = useRef<{ target: Target; release: () => void } | null>(null);
+  const hosted = projection && identity(projection);
+  // Local controls don't pass a projection. Check the mounted dock after
+  // commit, but publish only changes of element or typed approval identity.
   useLayoutEffect(() => {
-    if (!register || projection === null || (projection && !projection.pendingApproval)) return;
-    // Focus only. Decisions, options and Stop stay with the existing dock.
-    const panel = container.current?.querySelector<HTMLElement>('[data-testid="lifecycle-approval"]');
-    if (panel) return register({ panel, hosted: projection });
-  }, [register, projection, children]);
+    const panel = projection === undefined || hosted
+      ? container.current?.querySelector<HTMLElement>('[data-testid="lifecycle-approval"]') : null;
+    if (panel && current.current?.target.panel === panel && current.current.target.hosted === hosted) return;
+    current.current?.release();
+    current.current = null;
+    if (panel && register) {
+      const target = { panel, hosted: hosted ?? undefined };
+      current.current = { target, release: register(target) };
+    }
+  });
+  useLayoutEffect(() => () => {
+    current.current?.release();
+    current.current = null;
+  }, [register]);
   return container;
 }
 
-export const useParentTarget = () => useContext(Parent);
+// Steers move the roster's visual anchor, never the active parent attempt.
+export const ApprovalParent = createContext<LifecycleProjection | null>(null);
+export function useParentTarget(projection: WorkerProjection) {
+  const target = useContext(Parent);
+  const parent = useContext(ApprovalParent);
+  const key = parent && identity(parent);
+  if (key && key === identity(projection) && (!target?.hosted || target.hosted === key)) return target;
+}
 
 export function workerPermissions(projection: WorkerProjection, report: WorkflowDelegation, target?: Target) {
   const attempt = projection.runtimeAttempt;
   const pending = projection.pendingApproval;
-  const hosted = target?.hosted;
   const current = target && pending && !pending.decidedAt && !pending.decision && attempt && attempt.runAttemptId === report.runAttemptId &&
     !projection.terminal && !projection.recovery && !report.parentEnded && !report.attemptEnded &&
-    (report.status === "working" || report.status === "unknown") &&
-    (!hosted || (hosted.turnId === projection.turnId && hosted.runtimeAttempt?.threadId === attempt.threadId &&
-      hosted.runtimeAttempt.runAttemptId === attempt.runAttemptId &&
-      hosted.pendingApproval?.approvalId === pending?.approvalId && hosted.pendingApproval?.itemId === pending?.itemId));
+    (report.status === "working" || report.status === "unknown");
   return projection.items.flatMap(({ itemId, request, kind, status }) => {
     const worker = request?.worker;
     if (!request || !worker || kind !== "approval_request" || worker.delegationId !== report.delegationId ||

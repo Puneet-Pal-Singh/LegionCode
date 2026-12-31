@@ -51,6 +51,7 @@ import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
 import { WorkflowImageRow } from "../workflow/WorkflowImageRow.js";
 import { lifecyclePhaseLabel } from "@legioncode/sdk";
+import { ApprovalParent } from "../workflow/ParentApproval.js";
 import { CanonicalWorkflowSurface, type TurnDisclosure } from "../workflow/CanonicalWorkflowSurface.js";
 import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
 import {
@@ -268,7 +269,10 @@ export const ChatInterfaceView = forwardRef<
                 Array.from(props.localReportIds?.values() ?? []).some(id => id.startsWith("agent-report-thr_")) ||
                 props.chatEntries.some(entry => entry.projection?.items.some(item => item.request?.form?.chatExchange))
               ) ? props.localReportPeer : undefined}>
-                <Transcript {...props} />
+                <ApprovalParent.Provider value={props.continuation?.status === "stopped" ||
+                  !props.lifecycleProjection?.pendingApproval ? null : props.lifecycleProjection}>
+                  <Transcript {...props} />
+                </ApprovalParent.Provider>
               </ChatSources>
             ) : null}
           </div>
