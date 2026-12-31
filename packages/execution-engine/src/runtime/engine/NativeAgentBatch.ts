@@ -1,3 +1,4 @@
+import { nestedAncestry } from "./NestedWorkerLineage.js";
 import { isPrivateWorkerHistory } from "./WorkerHistory.js";
 import { preflightWorker, type WorkerAdmission, type WorkerOptions } from "./NativeWorkerPreflight.js";
 import { workerRouteMatches } from "./WorkerProviderCapabilities.js";
@@ -28,6 +29,11 @@ import {
 
 export interface Batch {
   cloud?: CloudChildControls;
+  // The local assignment owns recovery, but each launch binds a new sender,
+  // original call ID and generation through KernelAgenticProvider's adapter.
+  // Set only by the private inspection loop for a local second hop.
+  inlineNestedReport?: true;
+  nestedResultMailbox?: (launch: Batch) => Promise<CloudChildControls["workspace"]["mailbox"]>;
   nestedArchive?: CloudChildControls["workspace"]["mailbox"];
   resultMailbox?: CloudChildControls["workspace"]["mailbox"];
   workerAdmission?: WorkerAdmission;
@@ -149,14 +155,6 @@ function visibleReply(response: LLMTextResponse, id: string) {
   };
 }
 
-function ancestry(parentDelegationId: ObservedDelegation["delegationId"], child: ObservedDelegation) {
-  return {
-    parentDelegationId,
-    reportedAgentNickname: child.title,
-    reportedAgentPath: `/root/${parentDelegationId.replace(/-/gu, "_")}/${child.delegationId}`,
-  };
-}
-
 export async function runChild(batch: Batch, task: WorkerAssignment, index: number, parent: AbortSignal,
   worker?: { identity: ObservedDelegation; controller: AbortController }): Promise<JsonRecord> {
   const checked = checkAssignment(batch, task);
@@ -167,10 +165,11 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
   if (!("error" in checked) && batch.cloud && route.reasoningEffort && /^[a-z0-9_-]{1,48}$/u.test(route.reasoningEffort))
     identity.reportedReasoningEffort = route.reasoningEffort;
   const parentDelegationId = batch.cloud?.parentDelegationId;
+  if (parentDelegationId && batch.cloud?.generation !== 1) throw new Error("Invalid nested worker generation");
   // Attach ancestry before editor.reset so queued actions use the same owner as inspections.
   const child: ObservedDelegation = {
     ...identity,
-    ...(parentDelegationId ? ancestry(parentDelegationId, identity) : {}),
+    ...(parentDelegationId ? nestedAncestry(batch.cloud?.ancestors ?? [parentDelegationId], identity) : {}),
   };
   // Only workspace children open a nested checkout. Evidence-only reviews
   // keep the gateway of the owner that supplied their evidence.
@@ -193,7 +192,7 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
   // Register Stop immediately. The composer cannot take a slot ahead of
   // older updates while the successor is confirming their durable handoff.
   const unregister = inbox && workspace?.register(child.delegationId, receipt, controller,
-    (messageId, text) => !signal.aborted && !batch.cloud?.deferred?.length &&
+    (messageId, text) => !signal.aborted && !batch.cloud?.inspectionOnly && !batch.cloud?.deferred?.length &&
       batch.cloud?.messagingCurrent?.() !== false && inbox.enqueue(messageId, text),
     parentDelegationId ? { name: child.title, parent: parentDelegationId } : undefined);
   // Terminal children return directly to their caller, bypassing NativeAgentSession.
@@ -244,7 +243,7 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
     if (cloud && inbox) {
       cloud.contact = cloud.workspace.mailbox.connect(child.delegationId, {
         name: child.title,
-        receive: (text, messageId) => inbox.enqueue(messageId, text),
+        receive: (text, messageId) => !cloud.inspectionOnly && inbox.enqueue(messageId, text),
       }, messageTarget => observe({ ...child, messageTarget }), parentDelegationId);
       openingCheckout = true;
       await cloud.workspace.open(child.delegationId, signal);
@@ -252,15 +251,40 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
     }
     const response = cloud
       ? await inspectIndependently(cloud, child, task, request, signal, observe, generate, async (assignment, id, nestedCloud) => {
-          const nestedBatch = { ...batch, route,
+          signal.throwIfAborted();
+          const ancestors = [...(cloud.ancestors ?? (parentDelegationId ? [parentDelegationId] : [])), child.delegationId];
+          if (cloud.inspectionOnly || ancestors.length > 2) throw new Error("Terminal worker cannot delegate");
+          if (nestedCloud) {
+            const lineage = nestedCloud.ancestors ?? [nestedCloud.parentDelegationId];
+            if (nestedCloud.parentDelegationId !== child.delegationId || nestedCloud.generation !== 1 ||
+                lineage.length !== ancestors.length || lineage.some((ancestor, i) => ancestor !== ancestors[i]) ||
+                ((parentDelegationId || nestedCloud.parentTurn) && nestedCloud.parentTurn !== receipt) ||
+                !!nestedCloud.local !== !!cloud.local || nestedCloud.budget === cloud.budget ||
+                nestedCloud.workspace.mailbox !== cloud.workspace.mailbox)
+              throw new Error("Invalid nested worker lease");
+          }
+          // Evidence uses the bare review call ID and the owner's gateway.
+          // Only a reserved checkout carries the nested: identity namespace.
+          const nestedBatch: Batch = { ...batch, route, cloud: nestedCloud, resultMailbox: undefined,
             workerAdmission: batch.workerAdmission && { catalog: batch.workerAdmission.catalog },
             nestedArchive: cloud.local ? undefined : cloud.workspace.mailbox,
             tasks: [assignment], callId: ToolCallIdSchema.parse(id), observe, account };
-          if (nestedCloud) return runChild({ ...nestedBatch, cloud: nestedCloud }, assignment, 0, signal);
+          if (cloud.local) {
+            if (!batch.nestedResultMailbox) throw new Error("Missing local descendant mailbox");
+            const mailbox = await batch.nestedResultMailbox(nestedBatch);
+            if (!mailbox || mailbox === batch.resultMailbox || mailbox === cloud.workspace.mailbox)
+              throw new Error("Invalid local descendant mailbox");
+            nestedBatch.resultMailbox = mailbox;
+            // SQLite retains the grandchild for replay without waking the root.
+            // Its immediate owner receives the result in this loop only.
+            nestedBatch.inlineNestedReport = true;
+            signal.throwIfAborted();
+          }
+          if (nestedCloud) return runChild(nestedBatch, assignment, 0, signal);
           cloud.countStep();
           return runChild({
-            ...nestedBatch, cloud: undefined,
-            observe: event => observe({ ...event, ...ancestry(child.delegationId, event),
+            ...nestedBatch,
+            observe: event => observe({ ...event, ...nestedAncestry(ancestors, event),
               reportedAgentRole: "Review for " + child.title }),
             gateway: { generateText: nested => cloud.budget.generate(nested, async bounded => {
               await cloud.reserve.acquire(assignment, 1, bounded);
@@ -310,7 +334,7 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
   await batch.observe({ ...child, status: "completed" });
   batch.cloud?.history?.push({ role: "assistant", content: reply.text });
   return { ...handle, status: "completed", truncated: reply.truncated,
-    ...(!mailbox ? { reply: reply.text } : {}),
+    ...(!mailbox || batch.inlineNestedReport ? { reply: reply.text } : {}),
     ...(!saved ? { reportUnconfirmed: true } : {}) };
 }
 

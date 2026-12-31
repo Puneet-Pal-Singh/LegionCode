@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { matchesGrant } from "./local-worker-quota.js";
 import { idleMessage, type IdleMessage } from "@legioncode/execution-engine/runtime/engine/IdleWorkerMessages";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -7,7 +9,7 @@ import {
 import { isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
 import {
-  ArtifactIdSchema, MAX_DIRECT_WORKERS, DelegationIdSchema, EventIdSchema, LocalSubagentAssignmentSchema, RunAttemptIdSchema, RunIdSchema,
+  ArtifactIdSchema, WorkerBudgetSnapshotSchema, MAX_DIRECT_WORKERS, DelegationIdSchema, EventIdSchema, LocalSubagentAssignmentSchema, RunAttemptIdSchema, RunIdSchema,
   ThreadIdSchema, TurnIdSchema, type TurnAdmission,
 } from "@repo/platform-protocol";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
@@ -35,7 +37,7 @@ const handoff = z.object({
     fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
   })).min(1).max(4),
 }).strict();
-const checkpoint = lease.extend({
+const envelope = lease.extend({
   delivery: z.object({
     kind: z.enum(["consumed", "transport_recovery"]),
     parentTerminal: EventIdSchema, artifactId: ArtifactIdSchema,
@@ -45,11 +47,26 @@ const checkpoint = lease.extend({
   name: LocalSubagentAssignmentSchema.shape.title,
   role: LocalSubagentAssignmentSchema.shape.role,
   effort: LocalSubagentAssignmentSchema.shape.reasoning_effort,
+});
+// Recognize the old seal only to retire a settled identity. It cannot
+// establish the original ceiling, generation or prior nested spend.
+const legacy = envelope.extend({
   remaining: z.object({
     steps: z.number().int().min(0).max(31), tools: z.number().int().min(0).max(48),
     output_tokens: z.number().int().min(0).max(65536), delegations: z.number().int().min(0).max(2),
   }).strict(),
 });
+const checkpoint = envelope.extend({
+  grant: LocalSubagentAssignmentSchema.shape.budget.unwrap().required(),
+  rootGeneration: z.number().int().positive().max(MAX_DIRECT_WORKERS + 1),
+  remaining: WorkerBudgetSnapshotSchema,
+}).refine(({ generation, grant, remaining: r }) =>
+  matchesGrant(grant, grant) && generation <= r.lifetimeGeneration &&
+  r.steps + r.lifetimeGeneration <= grant.max_steps && r.tools <= grant.max_tools &&
+  r.output_tokens <= grant.max_output_tokens && r.depth <= grant.max_depth && r.fanout <= grant.max_fanout &&
+  r.followups + r.lifetimeGeneration - 1 === grant.max_followups &&
+  r.admitted.workspace + r.admitted.evidence + r.delegations === grant.max_delegations);
+const stored = z.union([checkpoint, legacy]);
 export type WorkerCheckpoint = z.infer<typeof checkpoint>;
 export type WorkerLease = z.infer<typeof lease>;
 
@@ -161,6 +178,32 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   }
 
   const key = (owner: WorkerLease) => digest(owner.id) + "." + owner.generation;
+
+  // Each new root starts a fresh SQLite sequence. Its generations must
+  // extend the same lifetime without replenishing any account.
+  function checkLineage(record: WorkerCheckpoint) {
+    let current = record;
+    while (current.generation > 1) {
+      const prefix = digest(current.id) + "." + (current.generation - 1);
+      const prior = read(prefix + ".seal", checkpoint);
+      const held = read(prefix + ".lease", lease);
+      const before = prior.remaining;
+      const after = current.remaining;
+      if (key(prior) !== prefix || key(held) !== prefix || prior.token !== held.token ||
+          prior.root !== held.root || prior.attempt !== held.attempt || prior.root === current.root ||
+          prior.name !== current.name || prior.role !== current.role || prior.effort !== current.effort ||
+          !isDeepStrictEqual(prior.grant, current.grant) ||
+          before.lifetimeGeneration + current.rootGeneration !== after.lifetimeGeneration ||
+          before.steps < after.steps + current.rootGeneration || before.tools < after.tools ||
+          before.output_tokens < after.output_tokens || before.depth < after.depth || before.fanout < after.fanout ||
+          before.admitted.workspace > after.admitted.workspace || before.admitted.evidence > after.admitted.evidence)
+        throw new Error("Worker quota lineage changed");
+      current = prior;
+    }
+    if (current.rootGeneration !== current.remaining.lifetimeGeneration)
+      throw new Error("Invalid initial worker generation");
+  }
+
   const mailPrefix = (owner: WorkerLease, bindingId: string) =>
     key(owner) + "." + digest([owner.token, bindingId]) + ".";
 
@@ -315,8 +358,9 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       throw new Error("Worker session storage full");
     if (prior && (prior.id !== id || prior.root === turn.id || latest.get(digest(id)) !== prior.generation ||
         !ready.has(key(prior) + ".ready") ||
-        read(key(prior) + ".seal", checkpoint).token !== prior.token))
+        !isDeepStrictEqual(read(key(prior) + ".seal", checkpoint), prior)))
       throw new Error("Invalid worker predecessor");
+    if (prior) checkLineage(prior);
     const owner = lease.parse({ id, generation: (prior?.generation ?? 0) + 1, token: randomUUID(),
       root: turn.id, attempt: runAttemptId });
     available = undefined;
@@ -359,12 +403,13 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
           continue;
         }
         directory(join(path, prefix + ".ready"));
-        const record = read(prefix + ".seal", checkpoint);
+        const record = read(prefix + ".seal", stored);
         if (key(owner) !== prefix || key(record) !== prefix || record.token !== owner.token ||
             record.root !== owner.root || record.attempt !== owner.attempt) throw new Error("Worker lease mismatch");
-        if (record.remaining.steps && record.remaining.output_tokens && generation < MAX_GENERATIONS)
+        if ("grant" in record && generation < MAX_GENERATIONS) {
+          checkLineage(record);
           saved.push(record);
-        else if (settled) retire(owner, files);
+        } else if (settled) retire(owner, files);
       } catch {
         // A torn or unreadable latest generation still occupies a slot.
         // Never fall back to an older generation of this identity.
@@ -410,6 +455,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     },
     seal(record: WorkerCheckpoint) {
       const saved = checkpoint.parse(record);
+      checkLineage(saved);
       const owner = read(key(saved) + ".lease", lease);
       if (!owned.has(owner.token) || owner.token !== saved.token || owner.root !== turn.id || owner.attempt !== runAttemptId ||
           saved.root !== turn.id || saved.attempt !== runAttemptId) throw new Error("Stale worker lease");

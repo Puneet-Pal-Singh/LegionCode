@@ -2,6 +2,7 @@ import { type ObservedDelegation, LocalSubagentAssignmentSchema, WorkerShellComm
 import type { ProviderCallInput } from "@repo/runtime-kernel";
 import { z } from "zod";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
+import type { TransferAction } from "./WorkerGrants.js";
 import type { ExecutionBudgetTracker } from "./NativeProviderStepBudget.js";
 
 export const requestEdit = {
@@ -38,11 +39,12 @@ export type WorkerEditor = {
   verify: (args: unknown, signal: AbortSignal) => Promise<string>;
   paths: readonly string[];
   read: (path: string) => void;
-  reset: (owner: ObservedDelegation) => void;
+  reset: (owner: ObservedDelegation, transfer?: TransferAction) => void;
   submit: (args: unknown, signal: AbortSignal) => Promise<string>;
 };
 
 type Pending = {
+  transfer: TransferAction;
   owner: ObservedDelegation;
   observe?: (event: ObservedDelegation) => Promise<void>;
   claim: () => void;
@@ -125,12 +127,13 @@ export class WorkerEdits {
     let remainingEdits = 12;
     let remainingCommands = 6;
     const build = (paths: readonly string[], command?: WorkerEditor["verification"],
-      observe?: Pending["observe"], active = () => true): WorkerEditor => {
+      observe?: Pending["observe"], active = () => true, inherited?: TransferAction): WorkerEditor => {
       const reads = new Set<string>();
       // The assignment already excludes case aliases. Exact subset checks
       // keep every fork and pending parent write on those same path keys.
       const busy = new Set<string>();
       let owner: ObservedDelegation | undefined;
+      let transfer: TransferAction | undefined;
       let used = false;
       return {
         paths, verification: command,
@@ -143,7 +146,7 @@ export class WorkerEdits {
           if (owned.some(path => busy.has(path)))
             return { error: "An assigned file is already reserved for editing. Choose disjoint paths. No worker started." };
           let released = false;
-          const editor = build(owned, undefined, report, () => !released);
+          const editor = build(owned, undefined, report, () => !released, transfer);
           for (const path of owned) busy.add(path);
           return { editor, release: () => {
             if (released) return;
@@ -156,14 +159,18 @@ export class WorkerEdits {
           if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !remainingCommands)
             return "Command unavailable or allowance exhausted. Do not retry.";
           remainingCommands--;
-          return this.enqueue(owner, { toolName: "bash", input: parsed.data, shell: true }, signal, observe);
+          return this.enqueue(owner, transfer, { toolName: "bash", input: parsed.data, shell: true }, signal, observe);
         } : undefined,
         verify: async (args, signal) => {
           if (!owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
           used = true;
-          return this.enqueue(owner, { toolName: "bash", input: { command } }, signal);
+          return this.enqueue(owner, transfer, { toolName: "bash", input: { command } }, signal);
         },
-        reset: assignment => { owner = assignment; reads.clear(); },
+        reset: (assignment, credit) => {
+          owner = assignment;
+          transfer = inherited ?? credit;
+          reads.clear();
+        },
         read: path => { if (paths.includes(path)) reads.add(path); },
         submit: async (args, signal) => {
           const parsed = requestEdit.parameters.safeParse(args);
@@ -176,7 +183,7 @@ export class WorkerEdits {
           remainingEdits--;
           busy.add(path);
           try {
-            return await this.enqueue(owner, { toolName: "edit_file", input: parsed.data }, signal, observe);
+            return await this.enqueue(owner, transfer, { toolName: "edit_file", input: parsed.data }, signal, observe);
           } finally {
             busy.delete(path);
           }
@@ -186,11 +193,12 @@ export class WorkerEdits {
     return build(paths, verification.parse(args.verification));
   }
 
-  private enqueue(owner: ObservedDelegation, action: Pending["action"], signal: AbortSignal, observe?: Pending["observe"]) {
+  private enqueue(owner: ObservedDelegation, transfer: TransferAction | undefined, action: Pending["action"], signal: AbortSignal, observe?: Pending["observe"]) {
+    if (!transfer) return Promise.resolve(action.toolName === "bash" ? unverified : denied);
     return new Promise<string>(resolve => {
       const abort = () => entry.settle(action.toolName === "bash" ? unverified : denied);
       const entry: Pending = {
-        owner, signal, action, observe,
+        owner, transfer, signal, action, observe,
         // Once claimed, the kernel withdraws pending approvals and settles
         // in-flight writes before the worker can publish its final report.
         claim: () => signal.removeEventListener("abort", abort),
@@ -230,8 +238,8 @@ export class WorkerEdits {
         let output: string | undefined;
         const shell = entry.action.toolName === "bash" && entry.action.shell;
         try {
-          if (input.executeWorkerAction && !entry.signal.aborted && budget.hasToolCapacity(reserved + 1) &&
-              budget.admitBatch([call.toolCallId]) === "admitted") {
+          if (input.executeWorkerAction && !entry.signal.aborted && entry.transfer(() =>
+              budget.hasToolCapacity(reserved + 1) && budget.admitBatch([call.toolCallId]) === "admitted")) {
             applied = await input.executeWorkerAction(call, entry.signal, entry.owner, {
               observe: entry.observe,
               onShellOutput: shell ? value => { output = value; } : undefined,
