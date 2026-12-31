@@ -3,6 +3,7 @@ import type { ProviderCallInput } from "@repo/runtime-kernel";
 import { z } from "zod";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { agentControls } from "../tools/NativeAgentTool.js";
+import type { TransferAction } from "./WorkerGrants.js";
 import type { ExecutionBudgetTracker } from "./NativeProviderStepBudget.js";
 
 export const requestEdit = {
@@ -39,11 +40,12 @@ export type WorkerEditor = {
   verify: (args: unknown, signal: AbortSignal) => Promise<string>;
   paths: readonly string[];
   read: (path: string) => void;
-  reset: (owner: ObservedDelegation) => void;
+  reset: (owner: ObservedDelegation, transfer?: TransferAction) => void;
   submit: (args: unknown, signal: AbortSignal) => Promise<string>;
 };
 
 type Pending = {
+  transfer: TransferAction;
   owner: ObservedDelegation;
   observe?: (event: ObservedDelegation) => Promise<void>;
   claim: () => void;
@@ -157,7 +159,7 @@ export class WorkerEdits {
     let remainingCommands = 6;
     const reservation = new AbortController();
     const build = (paths: readonly string[], commands: { shell: boolean; verification: WorkerEditor["verification"] } | undefined,
-      observe?: Pending["observe"], lifetime = reservation.signal): WorkerEditor => {
+      observe?: Pending["observe"], lifetime = reservation.signal, inherited?: TransferAction): WorkerEditor => {
       const command = commands?.verification;
       const active = () => !lifetime.aborted;
       const reads = new Set<string>();
@@ -167,6 +169,7 @@ export class WorkerEdits {
       let owner: ObservedDelegation | undefined;
       let generation = new AbortController();
       const bound = (signal: AbortSignal) => AbortSignal.any([signal, generation.signal, lifetime]);
+      let transfer: TransferAction | undefined;
       let used = false;
       return {
         paths: Object.freeze(paths), verification: command,
@@ -180,7 +183,7 @@ export class WorkerEdits {
             return { error: "An assigned file is already reserved for editing. Choose disjoint paths. No worker started." };
           const fork = new AbortController();
           // Nested assignments transfer file ownership only, never command grants.
-          const editor = build(owned, undefined, report, AbortSignal.any([lifetime, fork.signal]));
+          const editor = build(owned, undefined, report, AbortSignal.any([lifetime, fork.signal]), transfer);
           for (const path of owned) {
             reads.delete(path);
             busy.add(path);
@@ -196,20 +199,21 @@ export class WorkerEdits {
           if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !remainingCommands)
             return "Command unavailable or allowance exhausted. Do not retry.";
           remainingCommands--;
-          return this.enqueue(owner, { toolName: "bash", input: parsed.data, shell: true }, bound(signal), observe);
+          return this.enqueue(owner, transfer, { toolName: "bash", input: parsed.data, shell: true }, bound(signal), observe);
         } : undefined,
         verify: async (args, signal) => {
           if (!active() || !owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
           used = true;
           reads.clear();
-          return this.enqueue(owner, { toolName: "bash", input: { command } }, bound(signal));
+          return this.enqueue(owner, transfer, { toolName: "bash", input: { command } }, bound(signal));
         },
-        reset: assignment => {
+        reset: (assignment, credit) => {
           if (!active() || this.closed || (owner && owner.delegationId !== assignment.delegationId))
             throw new Error("Worker assignment unavailable");
           generation.abort();
           generation = new AbortController();
           owner = assignment;
+          transfer = inherited ?? credit;
           reads.clear();
         },
         read: path => { if (active() && !busy.has(path) && paths.includes(path)) reads.add(path); },
@@ -224,7 +228,7 @@ export class WorkerEdits {
           remainingEdits--;
           busy.add(path);
           try {
-            return await this.enqueue(owner, { toolName: "edit_file", revision, input: parsed.data }, bound(signal), observe);
+            return await this.enqueue(owner, transfer, { toolName: "edit_file", revision, input: parsed.data }, bound(signal), observe);
           } finally {
             busy.delete(path);
           }
@@ -236,11 +240,12 @@ export class WorkerEdits {
     return editor;
   }
 
-  private enqueue(owner: ObservedDelegation, action: Pending["action"], signal: AbortSignal, observe?: Pending["observe"]) {
+  private enqueue(owner: ObservedDelegation, transfer: TransferAction | undefined, action: Pending["action"], signal: AbortSignal, observe?: Pending["observe"]) {
+    if (!transfer) return Promise.resolve(action.toolName === "bash" ? unverified : denied);
     return new Promise<string>(resolve => {
       const abort = () => entry.settle(action.toolName === "bash" ? unverified : denied);
       const entry: Pending = {
-        owner, signal, action, observe,
+        owner, transfer, signal, action, observe,
         // Once claimed, the kernel withdraws pending approvals and settles
         // in-flight writes before the worker can publish its final report.
         claim: () => signal.removeEventListener("abort", abort),
@@ -288,7 +293,7 @@ export class WorkerEdits {
             agentControls.review_worker_edit.parameters.safeParse({ edit: this.proposals.length + 1 }).success;
           const edit = entry.action.toolName === "edit_file" ? this.proposals.length + 1 : undefined;
           if (reviewable && input.executeWorkerAction && !entry.signal.aborted &&
-              this.budget.admitWorkerAction(call.toolCallId, reserved, edit)) {
+              entry.transfer(() => this.budget.admitWorkerAction(call.toolCallId, reserved, edit))) {
             heldEdit = edit;
             applied = await input.executeWorkerAction(call, entry.signal, entry.owner, {
               reservedToolCalls: reserved + this.budget.reservedReviews,
