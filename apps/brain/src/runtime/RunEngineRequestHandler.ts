@@ -1312,7 +1312,8 @@ export class RunEngineRequestHandler {
             workspaceIdFromExternalId(workspaceId) !== workspaceIdFromExternalId(identity.workspaceId))
           return runEngineErrorResponse(request, this.env, "Turn not found", 404);
         if (privateReview.review === "chat") {
-          const result = !identity.pendingInterruptReason && privateReview.action === "send_message_to_chat" &&
+          const result = !identity.pendingInterruptReason && this.nativeTurnOwners.has(privateReview.turnId) &&
+            privateReview.action === "send_message_to_chat" &&
             NativeUserInput.claimChat({
               ...identity, workspaceId: workspaceIdFromExternalId(workspaceId), userId: userIdFromExternalId(account),
             }, privateReview);
@@ -2180,7 +2181,16 @@ export class RunEngineRequestHandler {
           this.contextCompactionRegistry.register(turnId, async () => {
             await runtimeRunner.compact(turnId);
           });
-          this.userInputResponses.register(turnId, input => runtimeRunner.respondUserInput(input));
+          this.userInputResponses.register(turnId, async input => {
+            // Recheck after replay, immediately before live delivery. An
+            // already committed answer can still be confirmed after Stop.
+            const current = this.turnRuntimeIdentities.get(turnId);
+            if (input.response.answers.chatExchange && (!current || current.pendingInterruptReason ||
+                current.runAttemptId !== runAttemptId || current.threadId !== threadId ||
+                attemptController.signal.aborted || this.nativeTurnOwners.get(turnId) !== runtimeRunner))
+              throw new Error("Question owner unavailable");
+            await runtimeRunner.respondUserInput(input);
+          });
           if (nativeObserver && resources.runEngineDeps.aiService && !attemptController.signal.aborted) {
             await scheduleClaimedInitialThreadTitle(this.env, {
               admission: claimedAdmission, identity, prompt: effectivePayload.input.prompt,
