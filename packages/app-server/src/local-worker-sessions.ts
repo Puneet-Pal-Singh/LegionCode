@@ -1,0 +1,309 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
+  opendirSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync,
+} from "node:fs";
+import { isAbsolute, join, sep } from "node:path";
+import { z } from "zod";
+import {
+  ArtifactIdSchema, DelegationIdSchema, EventIdSchema, LocalSubagentAssignmentSchema, RunAttemptIdSchema, RunIdSchema,
+  ThreadIdSchema, TurnIdSchema, type TurnAdmission,
+} from "@repo/platform-protocol";
+import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+
+// Per thread, context boundary and authority. Reserve room for every
+// lifetime generation, including incomplete claims, without evicting fences.
+const MAX_SESSIONS = 64;
+const MAX_GENERATIONS = 32;
+const MAX_ENTRIES = MAX_SESSIONS * MAX_GENERATIONS * 3;
+const MAX_RECORD_BYTES = 8192;
+// The exclusive local writer may be releasing a terminal attempt while its
+// successor reads history. Keep those publications protected until settled.
+const publishing = new Set<string>();
+const epoch = z.number().int().positive().max(MAX_GENERATIONS);
+const lease = z.object({
+  id: DelegationIdSchema, generation: epoch, token: z.string().uuid(),
+  root: TurnIdSchema, attempt: RunAttemptIdSchema,
+}).strict();
+const checkpoint = lease.extend({
+  delivery: z.object({
+    kind: z.enum(["consumed", "transport_recovery"]),
+    parentTerminal: EventIdSchema, artifactId: ArtifactIdSchema,
+  }).strict(),
+  bindingId: z.string().uuid(), delegationId: DelegationIdSchema,
+  threadId: ThreadIdSchema, turnId: TurnIdSchema, runId: RunIdSchema, runAttemptId: RunAttemptIdSchema,
+  name: LocalSubagentAssignmentSchema.shape.title,
+  role: LocalSubagentAssignmentSchema.shape.role,
+  effort: LocalSubagentAssignmentSchema.shape.reasoning_effort,
+  remaining: z.object({
+    steps: z.number().int().min(0).max(31), tools: z.number().int().min(0).max(48),
+    output_tokens: z.number().int().min(0).max(65536), delegations: z.number().int().min(0).max(2),
+  }).strict(),
+});
+export type WorkerCheckpoint = z.infer<typeof checkpoint>;
+export type WorkerLease = z.infer<typeof lease>;
+
+function digest(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+function syncDirectory(path: string) {
+  const fd = openSync(path, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+function directory(path: string) {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isDirectory() || stat.uid !== BigInt(process.geteuid!()) ||
+      (stat.mode & 0o077n) !== 0n || realpathSync(path) !== path)
+    throw new Error("Unsafe worker session directory");
+  return stat;
+}
+
+// Each generation gets one exclusive claim and at most one immutable seal.
+// A crash with an outstanding claim fences the old checkpoint permanently.
+// The profile contains only references to canonical private child outcomes.
+export function workerSessions(binding: LocalWorkspaceExecutionBinding, admission: TurnAdmission,
+    authority: unknown, contextStart: TurnAdmission["turn"]["id"],
+    terminalAttempts: ReadonlyMap<TurnAdmission["turn"]["id"], TurnAdmission["runAttemptId"]>) {
+  const host = binding.workerCheckout;
+  if (!host) throw new Error("Worker profile unavailable");
+  const { storageDirectory: parent, anchor } = host;
+  const { run, turn, runAttemptId } = admission;
+  const owned = new Set<string>();
+  // Discovery uses the last complete inventory. Claims always recheck it
+  // synchronously on the same exclusive writer before creating a lease.
+  let available: number | undefined;
+  const scope = digest([run.userId, run.workspaceId, run.threadId, contextStart, run.workerId,
+    run.providerId, run.modelId, run.permissionProfileId, run.mode, binding.workspace.grantedAt,
+    binding.workspace.repositoryIdentity, binding.metadataIdentity, authority]);
+  const path = join(parent, "worker-sessions-v2-" + scope);
+  function checkParent() {
+    binding.assertCurrent();
+    const root = binding.filesystemRoot;
+    if (!isAbsolute(parent) || !isAbsolute(root) || root === sep || parent === root ||
+        parent.startsWith(root + sep) || root.startsWith(parent + sep)) throw new Error("Invalid worker profile");
+    const stat = directory(parent);
+    if (stat.dev.toString(16) !== anchor.device || stat.ino.toString(16) !== anchor.inode ||
+        stat.birthtimeNs.toString(16) !== anchor.birthtimeNs) throw new Error("Worker profile changed");
+  }
+  let original: ReturnType<typeof directory> | undefined;
+  function check() {
+    checkParent();
+    if (!original) {
+      mkdirSync(path, { mode: 0o700, recursive: true });
+      original = directory(path);
+      syncDirectory(parent);
+    }
+    const stat = directory(path);
+    if (stat.dev !== original.dev || stat.ino !== original.ino || stat.birthtimeNs !== original.birthtimeNs)
+      throw new Error("Worker session directory changed");
+  }
+  function insert(name: string, value: unknown) {
+    check();
+    const bytes = Buffer.from(JSON.stringify(value));
+    if (bytes.length > MAX_RECORD_BYTES) throw new Error("Worker session record exceeds limit");
+    const fd = openSync(join(path, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
+      constants.O_NOFOLLOW, 0o600);
+    try {
+      writeFileSync(fd, bytes);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    syncDirectory(path);
+  }
+  function read<T>(name: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>) {
+    check();
+    const fd = openSync(join(path, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.uid !== process.geteuid!() || stat.nlink !== 1 ||
+          (stat.mode & 0o077) || !stat.size || stat.size > MAX_RECORD_BYTES)
+        throw new Error("Invalid worker session record");
+      const bytes = Buffer.alloc(stat.size + 1);
+      if (readSync(fd, bytes, 0, bytes.length, 0) !== stat.size)
+        throw new Error("Worker session record changed");
+      return schema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, stat.size))));
+    } finally { closeSync(fd); }
+  }
+
+  function inventory() {
+    check();
+    const latest = new Map<string, number>();
+    const ready = new Set<string>();
+    const entries = new Map<string, string[]>();
+    const folder = opendirSync(path);
+    try {
+      let count = 0;
+      for (let item = folder.readSync(); item; item = folder.readSync()) {
+        if (++count > MAX_ENTRIES) throw new Error("Worker session directory limit exceeded");
+        const match = /^([a-f0-9]{64})\.([1-9]\d?)\.(lease|seal|ready)$/u.exec(item.name);
+        if (!match || Number(match[2]) > MAX_GENERATIONS) throw new Error("Unexpected worker session entry");
+        const hash = match[1]!;
+        const names = entries.get(hash) ?? [];
+        names.push(item.name);
+        entries.set(hash, names);
+        if (match[3] === "ready") ready.add(item.name);
+        if (match[3] === "lease") latest.set(hash, Math.max(latest.get(hash) ?? 0, Number(match[2])));
+        if (latest.size > MAX_SESSIONS) throw new Error("Worker session count exceeded");
+      }
+      return { latest, ready, count, entries };
+    } finally { folder.closeSync(); }
+  }
+
+  const key = (owner: WorkerLease) => digest(owner.id) + "." + owner.generation;
+  // Retire a whole identity, never an individual generation. First remove
+  // every continuation capability durably, then unlink the data, retaining
+  // the newest fence until its predecessors are durably gone.
+  function retire(owner: WorkerLease, files: ReturnType<typeof inventory>) {
+    check();
+    const hash = digest(owner.id);
+    const fence = key(owner) + ".lease";
+    if (files.latest.get(hash) !== owner.generation || read(fence, lease).token !== owner.token)
+      throw new Error("Stale worker retirement");
+    const names = files.entries.get(hash)!;
+    for (const name of names) {
+      const entry = join(path, name);
+      if (name.endsWith(".ready")) {
+        directory(entry);
+        rmdirSync(entry);
+      } else {
+        const stat = lstatSync(entry);
+        if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.geteuid!() || (stat.mode & 0o077))
+          throw new Error("Unsafe worker session entry");
+      }
+    }
+    syncDirectory(path);
+    check();
+    for (const name of names) {
+      if (name !== fence && !name.endsWith(".ready")) unlinkSync(join(path, name));
+    }
+    syncDirectory(path);
+    check();
+    unlinkSync(join(path, fence));
+    syncDirectory(path);
+  }
+
+  function claim(id: WorkerLease["id"], prior?: WorkerCheckpoint) {
+    const { latest, ready, count } = inventory();
+    if (!prior && latest.has(digest(id))) throw new Error("Worker identity already claimed");
+    if (count + 3 > MAX_ENTRIES || (!prior && latest.size >= MAX_SESSIONS))
+      throw new Error("Worker session storage full");
+    if (prior && (prior.id !== id || prior.root === turn.id || latest.get(digest(id)) !== prior.generation ||
+        !ready.has(key(prior) + ".ready") ||
+        read(key(prior) + ".seal", checkpoint).token !== prior.token))
+      throw new Error("Invalid worker predecessor");
+    const owner = lease.parse({ id, generation: (prior?.generation ?? 0) + 1, token: randomUUID(),
+      root: turn.id, attempt: runAttemptId });
+    available = undefined;
+    insert(key(owner) + ".lease", owner);
+    if (prior) {
+      // Consume the predecessor exactly once. A delayed claimant cannot
+      // reuse a removed generation even if it read the old seal earlier.
+      rmdirSync(join(path, key(prior) + ".ready"));
+      syncDirectory(path);
+    }
+    available = MAX_SESSIONS - latest.size - (prior ? 0 : 1);
+    owned.add(owner.token);
+    publishing.add(owner.token);
+    return owner;
+  }
+
+  function list() {
+    if (!existsSync(path)) {
+      available = MAX_SESSIONS;
+      return [];
+    }
+    // Never authorize from a partial directory scan. A later unseen
+    // lease could have consumed an otherwise valid checkpoint.
+    const files = inventory();
+    const { latest, ready } = files;
+    // A crash or failed rollback may leave a visible but unconfirmed marker.
+    // Re-establish durability before exposing any observed checkpoint.
+    syncDirectory(path);
+    const saved: WorkerCheckpoint[] = [];
+    let unavailable = false;
+    for (const [hash, generation] of latest) {
+      const prefix = hash + "." + generation;
+      try {
+        const owner = read(prefix + ".lease", lease);
+        if (key(owner) !== prefix) throw new Error("Worker lease mismatch");
+        if (publishing.has(owner.token)) continue;
+        const settled = terminalAttempts.get(owner.root) === owner.attempt;
+        if (!ready.has(prefix + ".ready")) {
+          if (settled) retire(owner, files);
+          continue;
+        }
+        directory(join(path, prefix + ".ready"));
+        const record = read(prefix + ".seal", checkpoint);
+        if (key(owner) !== prefix || key(record) !== prefix || record.token !== owner.token ||
+            record.root !== owner.root || record.attempt !== owner.attempt) throw new Error("Worker lease mismatch");
+        if (record.remaining.steps && record.remaining.output_tokens && generation < MAX_GENERATIONS)
+          saved.push(record);
+        else if (settled) retire(owner, files);
+      } catch {
+        // A torn or unreadable latest generation still occupies a slot.
+        // Never fall back to an older generation of this identity.
+        unavailable = true;
+      }
+    }
+    if (unavailable) console.error("Some local worker sessions could not be recovered.");
+    available = MAX_SESSIONS - inventory().latest.size;
+    return saved;
+  }
+
+  function discard(owner: WorkerLease) {
+    if (!owned.has(owner.token)) return;
+    available = undefined;
+    try {
+      const files = inventory();
+      retire(owner, files);
+      available = MAX_SESSIONS - files.latest.size + 1;
+    } finally {
+      publishing.delete(owner.token);
+      owned.delete(owner.token);
+    }
+  }
+  return {
+    list() {
+      try { return list(); }
+      catch {
+        available = undefined;
+        console.error("Local worker session inventory unavailable. Continuations disabled.");
+        return [];
+      }
+    },
+    get capacity() { return available ?? 0; },
+    get unavailable() { return available === undefined; },
+    claim, discard,
+    close(prior: WorkerCheckpoint) {
+      discard(claim(prior.id, prior));
+    },
+    release() {
+      for (const token of owned) publishing.delete(token);
+      owned.clear();
+    },
+    seal(record: WorkerCheckpoint) {
+      const saved = checkpoint.parse(record);
+      const owner = read(key(saved) + ".lease", lease);
+      if (!owned.has(owner.token) || owner.token !== saved.token || owner.root !== turn.id || owner.attempt !== runAttemptId ||
+          saved.root !== turn.id || saved.attempt !== runAttemptId) throw new Error("Stale worker lease");
+      insert(key(saved) + ".seal", saved);
+      check();
+      const marker = join(path, key(saved) + ".ready");
+      mkdirSync(marker, { mode: 0o700 });
+      try {
+        syncDirectory(path);
+      } catch (cause) {
+        // Revoke only our own empty marker. Never retry an exclusive seal.
+        try {
+          check();
+          rmdirSync(marker);
+          syncDirectory(path);
+        } catch (rollback) {
+          throw new AggregateError([cause, rollback], "Worker checkpoint publication uncertain");
+        }
+        throw cause;
+      }
+    },
+  };
+}

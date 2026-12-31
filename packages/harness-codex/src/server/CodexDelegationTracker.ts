@@ -51,7 +51,8 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       const next = update.childTurnId;
       if (next) {
         if (update.childTurnStarted) {
-          if (known.seenTurns.has(next)) return;
+          if (known.seenTurns.has(next) &&
+              (current.childTurnId !== next || current.status !== "unknown")) return;
         } else if ((current.childTurnId && current.childTurnId !== next) ||
             (!current.childTurnId && current.status !== "working" && current.status !== "unknown")) {
           // A late terminal also rules out a subsequent replay of its start.
@@ -98,9 +99,11 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
         ? prior.status : incoming.status,
       reportedModel: incoming.reportedModel ?? prior?.reportedModel ?? null,
     };
-    let replyIds = childTurnStarted ? [] : child?.replyIds ?? [];
-    const replyDigests = childTurnStarted ? [] : child?.replyDigests ?? [];
-    let waitDigest = childTurnStarted ? undefined : child?.waitDigest;
+    const followup = childTurnStarted && prior?.childTurnId !== incoming.childTurnId &&
+      (prior?.childTurnId || settled);
+    let replyIds = followup ? [] : child?.replyIds ?? [];
+    const replyDigests = followup ? [] : child?.replyDigests ?? [];
+    let waitDigest = followup ? undefined : child?.waitDigest;
     // A wait can repeat a directly delivered message under a different ID.
     // Keep distinct native messages with identical text and separate IDs.
     const digest = reportedReply && createHash("sha256")
@@ -126,7 +129,6 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
     if (evidence.childTurnId) rememberTurn(seenTurns, evidence.childTurnId);
     await emit({ ...evidence, ...(childTurnStarted ? { childTurnStarted } : {}),
       ...(reply ? { reportedReply: reply } : {}) });
-    const followup = childTurnStarted && (prior?.childTurnId || settled);
     children.set(providerChildId, {
       evidence, seenTurns,
       generation: (child?.generation ?? 0) + (followup ? 1 : 0),
@@ -142,9 +144,21 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
     const child = children.get(id);
     if (!child) {
       const prior = deferred.get(id);
-      if ((!prior && deferred.size < 256) ||
-          (prior && prior.event.status === event.status && !prior.event.reportedReply && event.reportedReply))
-        deferred.set(id, result);
+      if (prior) {
+        if ((prior.event.status === "working" && event.status !== "working") ||
+            (prior.event.status === event.status && !prior.event.reportedReply && event.reportedReply))
+          deferred.set(id, result);
+        return;
+      }
+      if (deferred.size >= 256) {
+        // A provisional snapshot is replaceable. Never evict a terminal
+        // or acknowledge one we cannot retain until lineage is verified.
+        if (event.status === "working") return;
+        const provisional = Array.from(deferred).find(([, item]) => item.event.status === "working");
+        if (!provisional) throw new Error("Codex deferred terminal limit exceeded");
+        deferred.delete(provisional[0]);
+      }
+      deferred.set(id, result);
       return;
     }
     const { status, childTurnId } = child.evidence;
@@ -203,6 +217,12 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       const result = deferred.get(id);
       deferred.delete(id);
       if (result) await acceptResult(result);
+      // A spawn snapshot belongs to the original assignment. An early
+      // start or message may already have scoped it, and an early terminal
+      // or follow-up must still win over the snapshot.
+      if (event.status !== "unknown") {
+        await acceptResult({ event, generation: 0, wait: false });
+      }
     },
     observeResult(event: ObservedDelegation) {
       // Unscoped activity cannot establish which follow-up completed.

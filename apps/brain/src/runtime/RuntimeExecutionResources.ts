@@ -1,3 +1,5 @@
+import { bindHostedWorkerStore } from "@legioncode/execution-engine/runtime/engine/NativeAgentSession";
+import { hostedWorkerStore, type HostedWorkerClaim } from "./HostedWorkerStore";
 import { personalSkills } from "../services/workspaces/PersonalSkills";
 import { loadPersonalSkills, personalInstructions } from "@repo/platform-protocol/skills";
 import { HostedWorkerLeases } from "./task-workspaces/HostedWorkerLeases";
@@ -61,13 +63,14 @@ export async function prepareRuntimeExecutionResources(
   assertCanStartCheckout?: () => void,
   attemptSignal?: AbortSignal,
   onPhase?: (phase: PreparationPhase) => void,
+  workerClaim?: HostedWorkerClaim,
 ): Promise<RuntimeExecutionResources> {
   let exposurePossible = false;
   try {
     const reportSender = cloudReportSender(admission.clientMessageId) ?? cloudReportSender(admission.originalPromptId ?? "");
     return await prepareOwnedRuntimeResources(ctx, env, payload, nativeCredentials, {
       expose: () => { exposurePossible = true; }, closed: receipt => failureCleanup?.(receipt),
-    }, assertCanStartCheckout, attemptSignal, onPhase, reportSender);
+    }, assertCanStartCheckout, attemptSignal, onPhase, reportSender, workerClaim);
   } catch (error) {
     if (!exposurePossible) failureCleanup?.({ kind: "no_exposure" });
     throw error;
@@ -82,6 +85,7 @@ async function prepareOwnedRuntimeResources(
   attemptSignal?: AbortSignal,
   onPhase?: (phase: PreparationPhase) => void,
   reportSender?: string | null,
+  workerClaim?: HostedWorkerClaim,
 ): Promise<RuntimeExecutionResources> {
   const { identity, userId, workspaceId, sessionId, runId } = payload;
   if (!identity || !userId || !workspaceId)
@@ -104,7 +108,7 @@ async function prepareOwnedRuntimeResources(
     threadId: identity.threadId, turnId: identity.turnId, runAttemptId: identity.runAttemptId };
   // Validate the stored binding against the actual execution tuple, then ensure
   // its private context names that same tuple. Context echoes grant no authority.
-  parseNativeProviderBindingForAdmission(nativeCredentials.binding, expectedScope);
+  const binding = parseNativeProviderBindingForAdmission(nativeCredentials.binding, expectedScope);
   parseNativeProviderBindingForAdmission(nativeCredentials.binding, nativeCredentials.scope);
   const claimedExecutionScope = Object.freeze({ ...nativeCredentials.scope });
   const session = await withTranscriptRepository(
@@ -288,6 +292,12 @@ async function prepareOwnedRuntimeResources(
       pullRequestRepository: session.repository,
       nativeProviderCredentials: nativeCredentials,
     });
+    if (workers) {
+      const gateway = dependencies.runEngineDeps.llmGateway;
+      if (!gateway || !workerClaim || !attemptSignal) throw new Error("Hosted worker owner unavailable");
+      bindHostedWorkerStore(gateway, await hostedWorkerStore(env, binding, workerClaim, payload,
+        selection, authority, attemptSignal, workers));
+    }
     const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
     // The lease, GitHub grant and immutable revision are already verified. Only
     // fresh development checkouts with observer-only hooks can defer file I/O.

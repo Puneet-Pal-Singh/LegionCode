@@ -47,6 +47,7 @@ import { antigravityHarnessMigration } from "./0047-antigravity-harness.js";
 import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
 import { sessionActivityReviewMigration } from "./0053-session-activity-review.js";
 import { workerDeliveryMigration } from "./0059-worker-delivery.js";
+import { hostedWorkersMigration } from "./0060-hosted-workers.js";
 import { cloudDispatchMigration } from "./0058-cloud-dispatch.js";
 import { reviewedHandoffsMigration } from "./0057-reviewed-handoffs.js";
 import { sidebarPreferencesMigration } from "./0056-sidebar-preferences.js";
@@ -152,4 +153,5 @@ export const persistenceMigrations = [
   reviewedHandoffsMigration,
   cloudDispatchMigration,
   workerDeliveryMigration,
+  hostedWorkersMigration,
 ] as const;
