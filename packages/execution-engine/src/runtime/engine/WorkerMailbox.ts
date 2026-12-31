@@ -420,13 +420,18 @@ export class WorkerMailbox {
   // The caller resolves names and owns the active root lease and local
   // SQLite binding. This operation never opens a checkout or starts a turn.
   async sendFromRoot(id: Id, turn: string, callId: string, args: unknown, active: () => boolean,
-    local?: (content: string) => boolean): Promise<JsonRecord> {
+    local?: (content: string) => boolean, nestedOwner?: string): Promise<JsonRecord> {
     const parsed = agentControls.send_message.parameters.safeParse(args);
     if (!parsed.success || !callId || callId.length > 512) return { error: "Invalid worker message." };
     if (parsed.data.mode === "new_turn") return { error: "Unsupported mode for active queue: new_turn." };
     const worker = this.active.get(id);
     const target = parsed.data.target;
-    if (!worker || worker.parent || worker.endpoint.turn !== turn || !turn || !active() ||
+    // Root steering does not grant a nested child a route past its owner.
+    if (nestedOwner !== undefined && ((parsed.data.kind ?? "message") !== "message" ||
+        (parsed.data.mode ?? "queue_only") !== "queue_only"))
+      return { error: "Nested workers support queue_only steering. Route questions through their owner." };
+    if (!worker || worker.parent?.endpoint.id !== nestedOwner || worker.endpoint.turn !== turn || !turn || !active() ||
+        (nestedOwner !== undefined && target !== id) ||
         (target !== id && (DelegationIdSchema.safeParse(target).success ||
           target.toLowerCase() !== worker.name.toLowerCase())))
       return { error: "Inactive or mismatched worker." };
@@ -434,7 +439,7 @@ export class WorkerMailbox {
     const messageId = await workerMessageId("root", "root", callId);
     return this.questions.send({
       sender: this.questions.root, recipient: worker.endpoint, target: id, input: parsed.data, messageId,
-      active: current, enqueue: content => local ? local(content) :
+      active: current, contentLimit: local ? 2048 : 16384, enqueue: content => local ? local(content) :
         worker.directed?.enqueue(messageId, content, current) ?? false,
     });
   }
