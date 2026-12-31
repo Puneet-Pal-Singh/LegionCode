@@ -63,7 +63,9 @@ export function localWorkerQuota(signal: AbortSignal) {
     const result = {
       steps: room.steps - used.steps, tools: room.tools - used.tools,
       output_tokens: room.output_tokens - used.output_tokens,
-      delegations: Math.min(MAX_NESTED_WORKERS, host.ceiling.max_delegations ?? 0) - used.delegations,
+      // The lifetime allowance belongs to one direct branch. Siblings
+      // share the execution window without spending one another's grants.
+      delegations: Math.min(MAX_NESTED_WORKERS, host.ceiling.max_delegations ?? 0),
     };
     if (validWindow(result) && result.delegations >= 0) return result;
   }
@@ -73,7 +75,7 @@ export function localWorkerQuota(signal: AbortSignal) {
     if (!room || !host) return;
     const owner = host.ceiling;
     const decision = decideDirectGrants(room, admitted, slots, requests.map(request => ({ request, owner })));
-    if (!decision.ok || decision.value.reduce((n, grant) => n + grant.max_delegations, 0) > room.delegations) return;
+    if (!decision.ok || decision.value.some(grant => grant.max_delegations > room.delegations)) return;
     return decision.value;
   }
 

@@ -1377,7 +1377,7 @@ export class KernelAgenticProvider implements ProviderPort {
         : undefined;
       const grants = resume ? [] : assignments.map(call => limitsSchema.safeParse(call.args.budget));
       const requested = grants.reduce((sum, grant) => sum + (grant.success ? grant.data?.max_delegations ?? 0 : 0), 0);
-      const free = Math.max(0, MAX_NESTED_WORKERS - this.execution.charged.delegations);
+      const free = assignments.length * (this.workerCeiling().max_delegations ?? 0);
       const grantIssue = requested > free
         ? "Nested delegations requested " + requested + ", available " + free + ", shortfall " + (requested - free) + "."
         : undefined;
