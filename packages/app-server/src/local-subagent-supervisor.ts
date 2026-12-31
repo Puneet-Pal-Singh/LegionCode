@@ -1,7 +1,7 @@
 import {
   deliverIdle, idleQuestion, idleQuestions, idleReceipt, prepareIdle, type IdleHeader, type IdleMessage,
 } from "@legioncode/execution-engine/runtime/engine/IdleWorkerMessages";
-import { checkpointDelivery, workerContinuation } from "./local-worker-continuation.js";
+import { pendingDelivery, sameWorkerAuthority, workerContinuation } from "./local-worker-continuation.js";
 import type { workerSessions, WorkerLease, WorkerCheckpoint } from "./local-worker-sessions.js";
 import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
@@ -118,11 +118,8 @@ export function createSubagentSupervisor(options: Options) {
   const saved = new Map<string, WorkerCheckpoint>();
   for (const record of options.sessions?.list() ?? []) {
     const prior = priorRoots.get(record.root);
-    if (prior && prior.runAttemptId === record.attempt && prior.run.userId === admission.run.userId &&
-        prior.run.workspaceId === admission.run.workspaceId && prior.run.threadId === admission.run.threadId &&
-        prior.run.workerId === admission.run.workerId && prior.run.permissionProfileId === admission.run.permissionProfileId &&
-        prior.run.mode === admission.run.mode && prior.run.providerId === admission.run.providerId &&
-        prior.run.modelId === admission.run.modelId) saved.set(record.id, record);
+    if (prior && prior.runAttemptId === record.attempt && sameWorkerAuthority(prior, admission))
+      saved.set(record.id, record);
   }
   // Cache only routing metadata. The protected profile is authoritative
   // for admission and is re-read immediately before each successor claim.
@@ -274,7 +271,6 @@ export function createSubagentSupervisor(options: Options) {
   let opened = false;
   let stopping = false;
   let finishing = false;
-  let transportRecovery = false;
 
   function assertActive() {
     signal.throwIfAborted();
@@ -579,8 +575,17 @@ export function createSubagentSupervisor(options: Options) {
   }
 
   const drain = async () => (await Promise.all(jobs)).every(Boolean);
-  let publication: Promise<void> | undefined;
-  async function publish() {
+  async function drainResources() {
+    const released = await drain();
+    for (const worker of live.values()) worker.channel.privateContext.length = 0;
+    if (!released) return false;
+    const results = await Promise.allSettled([...checkouts].map(async checkout => {
+      await checkout.close();
+      checkouts.delete(checkout);
+    }));
+    return results.every(result => result.status === "fulfilled");
+  }
+  async function stageCheckpoints(transportRecovery: boolean) {
     if (!opened || !options.sessions || !options.policyUnchanged() || stopping || childLifetime.aborted) return;
     const graph = await results.readGraph(scope, { limit: MAX_DIRECT_WORKERS * 2, after: null });
     if (graph.status !== "available" || stopping || childLifetime.aborted || !options.policyUnchanged()) return;
@@ -588,12 +593,12 @@ export function createSubagentSupervisor(options: Options) {
     for (const worker of live.values()) {
       const { lease, binding, channel } = worker;
       if (!lease || worker.interrupted || worker.closed ||
-          worker.active || !channel.history || !channel.budget.available) continue;
-      const delivery = checkpointDelivery(graph, binding.bindingId, transportRecovery);
+          worker.active || !worker.released || !channel.history || !channel.budget.available) continue;
+      const delivery = pendingDelivery(graph, binding.bindingId, transportRecovery);
       if (!delivery) continue;
       const { turnId, threadId, runId, runAttemptId } = binding.child;
       try {
-        options.sessions.seal({
+        options.sessions.stage({
           ...lease, delivery, turnId, threadId, runId, runAttemptId, bindingId: binding.bindingId,
           delegationId: binding.delegationId, name: worker.name, role: worker.role,
           effort: worker.reasoningEffort, remaining: channel.budget.remaining,
@@ -658,19 +663,9 @@ export function createSubagentSupervisor(options: Options) {
   };
   return {
     delegate,
-    async drain() {
-      const released = await drain();
-      for (const worker of live.values()) worker.channel.privateContext.length = 0;
-      if (!released) return false;
-      const results = await Promise.allSettled([...checkouts].map(async checkout => {
-        await checkout.close();
-        checkouts.delete(checkout);
-      }));
-      return results.every(result => result.status === "fulfilled");
-    },
-    // Retain the original failure across repeated release checks. Never
-    // retry an exclusive write after an uncertain filesystem outcome.
-    publishCheckpoints: () => publication ??= publish().finally(() => options.sessions?.release()),
+    drain: drainResources,
+    releaseSessions: () => options.sessions?.release(),
+    revokePending: () => options.sessions?.revokePending(),
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
       // Provider tool discovery must also work before a new root spawns
@@ -818,10 +813,16 @@ export function createSubagentSupervisor(options: Options) {
         // Both paths await physical settlement, with Stop still authoritative.
         if (recoverTransport !== true)
           await Promise.all(interruptActive("Parent execution ended"));
-        await drain();
+        const released = options.sessions ? await drainResources() : await drain();
         if (stopping || signal.aborted) return;
         await results.sealRoot({ ...scope, reason: "finalizing" });
-        transportRecovery = recoverTransport === true && !stopping && !signal.aborted;
+        // The kernel awaits finish before appending the parent terminal.
+        // Leave physical release independently retryable on cleanup failure.
+        if (released && options.sessions) {
+          await stageCheckpoints(recoverTransport === true).catch(() => {
+            console.error("Local worker checkpoint preparation failed. Affected continuations are unavailable.");
+          });
+        }
       },
     },
     stop,

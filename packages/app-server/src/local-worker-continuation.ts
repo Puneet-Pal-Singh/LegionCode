@@ -6,6 +6,14 @@ import type { WorkerCheckpoint } from "./local-worker-sessions.js";
 
 type Graph = Extract<Awaited<ReturnType<LocalPersistence["childResults"]["readGraph"]>>, { status: "available" }>;
 
+export function sameWorkerAuthority(prior: TurnAdmission, current: TurnAdmission) {
+  const { run } = current;
+  return prior.run.userId === run.userId && prior.run.workspaceId === run.workspaceId &&
+    prior.run.threadId === run.threadId && prior.run.workerId === run.workerId &&
+    prior.run.permissionProfileId === run.permissionProfileId && prior.run.mode === run.mode &&
+    prior.run.providerId === run.providerId && prior.run.modelId === run.modelId;
+}
+
 // An in-turn follow-up keeps the session lease but replaces the binding.
 // Even a failed or interrupted successor fences every earlier answer.
 function latestMember(graph: Graph, bindingId: string) {
@@ -17,9 +25,23 @@ function latestMember(graph: Graph, bindingId: string) {
   return member;
 }
 
+// At finalization the parent terminal does not exist yet. Only a kernel
+// transport decision can nominate an unconsumed result for later validation.
+export function pendingDelivery(graph: Graph, bindingId: string,
+    recoverTransport: boolean): Omit<WorkerCheckpoint["delivery"], "parentTerminal"> | undefined {
+  if (graph.root.seal !== "finalizing") return;
+  const member = latestMember(graph, bindingId);
+  const result = member?.result;
+  if (member?.executionEvidence !== "completed" || result?.input.status !== "completed") return;
+  const { artifactId } = result.input.artifact;
+  if (result.state === "consumed" && result.disposition === null) return { artifactId, kind: "consumed" };
+  if (recoverTransport && (result.state === "pending" || result.state === "consuming") && result.disposition === null)
+    return { artifactId, kind: "transport_recovery" };
+}
+
 // The kernel's explicit recovery decision is sealed against the exact parent
 // terminal and child artifact. A failed parent alone never grants recovery.
-export function checkpointDelivery(graph: Graph, bindingId: string,
+function checkpointDelivery(graph: Graph, bindingId: string,
     recoverTransport: boolean): WorkerCheckpoint["delivery"] | undefined {
   const { root } = graph;
   if (root.seal !== "finalizing" || !root.latestEventId ||
@@ -35,9 +57,9 @@ export function checkpointDelivery(graph: Graph, bindingId: string,
     return { ...evidence, kind: "transport_recovery" };
 }
 
-// Only resolve a private answer for an explicit new assignment. No old tool
-// calls, queued messages, approvals, edits or parent history are re-dispatched.
-export async function workerContinuation(saved: WorkerCheckpoint, parent: TurnAdmission,
+// Discovery verifies routing and delivery without reading the private report.
+// An unavailable graph is retryable. A canonical rejection spends the lease.
+export async function checkpointMember(saved: WorkerCheckpoint, parent: TurnAdmission,
     results: LocalPersistence["childResults"]) {
   const { run, turn, runAttemptId } = parent;
   const root = { userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
@@ -46,10 +68,11 @@ export async function workerContinuation(saved: WorkerCheckpoint, parent: TurnAd
   const unavailable = () => new Error("Worker checkpoint unavailable");
   if (turn.id !== saved.root || runAttemptId !== saved.attempt) throw unavailable();
   const graph = await results.readGraph(scope, { limit: MAX_DIRECT_WORKERS * 2, after: null });
-  if (graph.status !== "available") throw unavailable();
+  if (graph.status !== "available" || graph.next !== null) throw unavailable();
+  if (graph.root.seal === "stopped" || graph.root.executionEvidence === "interrupted") return;
   const delivery = checkpointDelivery(graph, saved.bindingId, saved.delivery.kind === "transport_recovery");
   if (!delivery || delivery.kind !== saved.delivery.kind || delivery.parentTerminal !== saved.delivery.parentTerminal ||
-      delivery.artifactId !== saved.delivery.artifactId) throw unavailable();
+      delivery.artifactId !== saved.delivery.artifactId) return;
   const member = graph.children.find(item => item.binding.bindingId === saved.bindingId);
   if (!member || (saved.generation === 1 && member.binding.worker?.id !== saved.id) ||
       member.name !== saved.name || member.modelId !== run.modelId ||
@@ -59,6 +82,18 @@ export async function workerContinuation(saved: WorkerCheckpoint, parent: TurnAd
   if (child.turnId !== saved.turnId || child.runAttemptId !== saved.runAttemptId ||
       child.threadId !== saved.threadId || child.runId !== saved.runId || delegationId !== saved.delegationId ||
       results.resolveGraphTranscript(scope, child, delegationId)?.bindingId !== saved.bindingId) throw unavailable();
+  return member;
+}
+
+// Only resolve a private answer for an explicit new assignment. No old tool
+// calls, queued messages, approvals, edits or parent history are re-dispatched.
+export async function workerContinuation(saved: WorkerCheckpoint, parent: TurnAdmission,
+    results: LocalPersistence["childResults"]) {
+  const unavailable = () => new Error("Worker checkpoint unavailable");
+  const member = await checkpointMember(saved, parent, results);
+  if (member?.result?.input.status !== "completed") throw unavailable();
+  const { child } = member.binding;
+  const { run } = parent;
   const artifact = member.result.input.artifact;
   const tail = await results.forBinding(member.binding).replay({
     turnId: saved.turnId, afterSequence: member.sequence - 3,
