@@ -61,7 +61,7 @@ export class ToolExecutionCoordinator {
   }>();
   constructor(
     private readonly worker: WorkerProtocolPort,
-    private readonly authorization: ToolAuthorizationPort,
+    private readonly authorization: ToolAuthorizationPort & { authorizeWorker?: ToolAuthorizationPort["authorize"] },
     private readonly approvals: ApprovalCoordinator,
     private readonly lifecycle: RuntimeLifecycleCoordinator,
     private readonly beforeDispatch?: () => Promise<void>,
@@ -161,9 +161,17 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
     child?: WorkerDispatch,
   ): Promise<ToolResult> {
-    const permissions = child && this.authorization.workerPermissions?.();
+    // Bind admission and every live policy recheck to the same grant-free
+    // authorizer. A parent-only port cannot authorize private checkout work.
+    const authority: ToolAuthorizationPort = child ? {
+      workerPermissions: () => this.authorization.workerPermissions?.(),
+      authorize: async (input): Promise<ToolAuthorizationResult> => this.authorization.authorizeWorker?.(input) ?? {
+        status: "rejected", code: "tool_policy_denied", reason: "Private worker authorization unavailable",
+      },
+    } : this.authorization;
+    const permissions = child && authority.workerPermissions?.();
     const requested = child && workerActionIdentity(toolCall);
-    let authorization = await this.authorization.authorize({
+    let authorization = await authority.authorize({
       run,
       itemId,
       toolCall,
@@ -183,7 +191,7 @@ export class ToolExecutionCoordinator {
         }
       }
       const policy = permissions && authorization.status !== "rejected"
-        ? bindWorkerPolicy(this.authorization, run, itemId, authorization, permissions, child.signal, signal) : undefined;
+        ? bindWorkerPolicy(authority, run, itemId, authorization, permissions, child.signal, signal) : undefined;
       this.children.set(toolCall.toolCallId, { ...child, policy, invalidated: permissions?.invalidated });
     }
     try {
