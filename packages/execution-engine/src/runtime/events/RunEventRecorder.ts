@@ -228,7 +228,8 @@ export class RunEventRecorder {
     },
   ): Promise<void> {
     // The worker transcript owns the private prompt. Do not mirror it in activity.
-    if (role === "user" && isReviewedCloudRun(this.runId)) return;
+    if (role === "user" && (isReviewedCloudRun(this.runId) ||
+        (typeof metadata?.clientMessageId === "string" && metadata.clientMessageId.startsWith("agent-report-")))) return;
     if (!content.trim()) {
       return;
     }

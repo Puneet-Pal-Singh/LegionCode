@@ -5,7 +5,7 @@ import {
 import { RuntimeKernelError } from "./errors.js";
 
 type Owner = { userId: string; threadId: string; turnId: string; runAttemptId: string };
-type Pending = { owner: Owner; result: PrivateReviewResult; signal: AbortSignal };
+type Pending = { result: PrivateReviewResult; signal: AbortSignal };
 
 // The active question, not a browser tab or worker session, owns the private
 // copy. Only the original attempt can read it. No durable event contains it.
@@ -20,10 +20,15 @@ export function openCloudReview(owner: Owner, requestId: string, refs: string[],
     throw new RuntimeKernelError("invalid_tool_input", "Invalid Cloud proposal");
   const { threadId, turnId, runAttemptId } = owner;
   const result = PrivateReviewResultSchema.parse({ threadId, turnId, runAttemptId, requestId, refs, assignments: tasks.data });
-  const entry = { owner, result, signal };
+  const entry = { result, signal };
   pending.set(id, entry);
+  const release = () => { if (pending.get(id) === entry) pending.delete(id); };
+  signal.addEventListener("abort", release, { once: true });
   return {
-    close() { if (pending.get(id) === entry) pending.delete(id); },
+    close() {
+      signal.removeEventListener("abort", release);
+      release();
+    },
     accepts(value: string | undefined) {
       const choice = result.decision;
       if (!choice || !value) return false;

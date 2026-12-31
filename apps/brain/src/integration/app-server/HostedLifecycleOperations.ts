@@ -1,3 +1,5 @@
+import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
+import { withWorkspaceRepository } from "../../services/workspaces/WorkspacePersistenceFactory";
 import {
   AppServerOperationError,
   type AppServerComposition,
@@ -90,6 +92,16 @@ export function composeHostedLifecycleOperations(
         const runId = runIdFromTurnId(params.turnId);
         const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
         if (!run?.workspaceId || run.userId !== userId) throw notFound("Turn not found");
+        const workspaceId = run.workspaceId;
+        const parent = await withTranscriptRepository(env, async store =>
+          (await store.listSessions(userId, run.sessionId)).sessions.find(row => row.id === run.sessionId));
+        if (!parent || parent.userId !== userId || parent.archivedAt || parent.workspaceId !== workspaceId ||
+            parent.threadId !== params.threadId || (parent.dispatch && params.reserve?.target))
+          throw notFound("Parent unavailable");
+        const active = await withWorkspaceRepository(env, async store =>
+          (await store.listWorkspaces(userId, workspaceId)).some(({ workspace }) =>
+            workspace.id === workspaceId && workspace.userId === userId && workspace.status === "active"));
+        if (!active) throw notFound("Workspace unavailable");
         const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
           method: "POST", path: "/lifecycle-user-input", signal: request.signal,
           headers: { "Content-Type": "application/json" },

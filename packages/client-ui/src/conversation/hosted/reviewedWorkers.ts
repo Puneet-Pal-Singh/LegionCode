@@ -39,8 +39,10 @@ export async function reviewedWorkers(host: CloudHost | null, decision: CloudRev
   if (!target) return true;
   const workers = slots.flatMap(slot => "dispatch" in slot ? [slot] : []);
   if (!host || target.owner !== host.owner || target.workspaceId !== host.workspaceId ||
-      workers.some(({ dispatch }) => dispatch.source.id !== host.source.id || dispatch.source.kind !== host.source.kind))
-    throw new Error("Original Cloud project unavailable.");
+      workers.some(({ dispatch }) => dispatch.source.id !== host.source.id || dispatch.source.kind !== host.source.kind)) {
+    if (launch) throw new Error("Original Cloud project unavailable.");
+    return false;
+  }
   const retryable = new Set<string>();
   await Promise.allSettled(workers.map(async ({ sessionId, dispatch }) => {
     if (admitted.has(sessionId)) return;

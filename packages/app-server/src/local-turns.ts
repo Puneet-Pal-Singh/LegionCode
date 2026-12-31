@@ -718,6 +718,10 @@ export class LocalTurnService {
 
   async cloudReview(params: PrivateReviewRequest) {
     const { run, runAttemptId } = await this.getTurn(params.turnId);
+    const thread = await this.options.threads.get(run.threadId);
+    if (thread.archivedAt || thread.status !== "active" || thread.userId !== run.userId ||
+        thread.workspaceId !== run.workspaceId || (thread.parentThreadId && params.reserve?.target))
+      throw new AppServerOperationError(403, "forbidden", "Parent unavailable.");
     const result = NativeUserInput.cloudReview({
       userId: run.userId, threadId: run.threadId, turnId: params.turnId, runAttemptId,
     }, params, { kind: "local" });
