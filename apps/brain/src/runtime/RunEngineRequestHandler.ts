@@ -1031,10 +1031,11 @@ export class RunEngineRequestHandler {
             { kind: "hosted", account: dispatch.owner, sessionId: identity.sessionId, workspaceId });
           return saved ? publishReviewedPrompt(this.env, worker, saved) : false;
         };
-        // Order publication with Stop and parent responses. Catch inside the
-        // gate so a rejected publication cannot reset the parent object.
+        // The object gate orders Stop. The proposal reservation also covers
+        // response handlers already in flight when this gate closes.
         const result = worker.admission
-          ? await this.ctx.blockConcurrencyWhile(() => verify().catch(() => false))
+          ? await this.ctx.blockConcurrencyWhile(() => this.userInputResponses
+            .withWorkerPublication(dispatch.turnId, dispatch.attemptId, dispatch.proposalId, verify).catch(() => false))
           : await verify();
         return runEngineJsonResponse(request, this.env, result, result ? 200 : 409);
       }
@@ -1069,7 +1070,9 @@ export class RunEngineRequestHandler {
     const result = await this.userInputResponses.submit(input, identity, this.lifecycleStore, undefined, async scope => {
       const saved = NativeUserInput.cloudReview({ ...identity, userId: userIdFromExternalId(account) },
         scope, { kind: "hosted", account, sessionId: identity.sessionId, workspaceId: identity.workspaceId });
-      if (saved) return withAdmissionEvidence(this.env, saved);
+      if (!saved || this.turnRuntimeIdentities.get(input.turnId)?.pendingInterruptReason) return;
+      const review = await withAdmissionEvidence(this.env, saved);
+      if (this.turnRuntimeIdentities.get(input.turnId) === identity) return review;
     });
     if (result.ok) return runEngineJsonResponse(request, this.env, result.event);
     return runEngineJsonResponse(request, this.env, {
