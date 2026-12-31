@@ -7,7 +7,7 @@ import { ICON_BUTTON, PRIMARY_BUTTON, REQUEST_PANEL, SECONDARY_BUTTON } from "./
 
 import { CloudWorkerHost, DispatchReview } from "../hosted/CloudWorkers.js";
 import { ChatExchangeRequest } from "../hosted/ChatExchangeRequest.js";
-import type { CloudHost, LocalPeer } from "../hosted/cloudDispatch.js";
+import { confirmedWorkers, type CloudHost, type LocalPeer } from "../hosted/cloudDispatch.js";
 
 interface Props {
   localPeer?: LocalPeer;
@@ -44,7 +44,7 @@ export function QuestionDock({ projection, client, canRespond, onStop, workerHos
   if (request.form.cloudAssignments) return <CloudQuestion
     key={JSON.stringify([projection.turnId, projection.runtimeAttempt, pending.itemId, request.requestId])}
     client={client} projection={projection} workerHost={workerHost === undefined ? context : workerHost} itemId={pending.itemId}
-    assignments={request.form.cloudAssignments} requestId={request.requestId} canRespond={canRespond} />;
+    onStop={onStop} localPeer={localPeer} assignments={request.form.cloudAssignments} requestId={request.requestId} canRespond={canRespond} />;
   return <QuestionForm key={JSON.stringify([projection.turnId, projection.runtimeAttempt, pending.itemId, request.requestId])}
     client={client} projection={projection} itemId={pending.itemId} form={request.form}
     requestId={request.requestId} canRespond={canRespond} onStop={onStop} />;
@@ -243,7 +243,7 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
 
 // The model may propose text. Only the host resolves the destination and
 // returns identifiers after an explicit human action and confirmed admission.
-function CloudQuestion({ workerHost: host, client, projection, assignments, requestId, itemId, canRespond }: Props & {
+function CloudQuestion({ workerHost: host, client, projection, assignments, requestId, itemId, canRespond, onStop, localPeer }: Props & {
   projection: LifecycleProjection; assignments: string[]; requestId: string; itemId: ItemId;
 }) {
   const attempt = projection.runtimeAttempt;
@@ -252,7 +252,7 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
   const sending = useRef(false);
   const parent = host?.source.kind === "hosted" ? host.sessions.find(s => s.id === host.source.id) : undefined;
   const unavailable = !host?.owner ? "Connect a Cloud account to delegate work."
-    : !host.workspaceId ? "Link this project to a Cloud repository before requesting workers."
+    : !host.workspaceId && host.source.kind !== "local" ? "Link this project to a Cloud repository before requesting workers."
     : parent?.dispatch ? "A Cloud worker cannot delegate further."
     : !attempt || (host.source.kind === "local" ? host.source.id !== attempt.threadId :
         !parent || parent.archivedAt || parent.userId !== host.owner || parent.workspaceId !== host.workspaceId ||
@@ -271,8 +271,24 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
     session.dispatch.turnId === projection.turnId && session.dispatch.attemptId === attempt?.runAttemptId &&
     session.dispatch.proposalId === requestId);
   const [reviewing, setReviewing] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [retained, setRetained] = useState<number[]>([]);
+  const live = useRef<AbortController | null>(null);
+  const [stopError, setStopError] = useState(false);
+  const allowed = useRef(canRespond);
+  allowed.current = canRespond;
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    live.current = controller;
+    setChecking(false);
+    return () => controller.abort();
+  }, [client, identity]);
+  const stop = onStop && (() => {
+    live.current?.abort();
+    void Promise.resolve().then(onStop).catch(() => setStopError(true));
+  });
   const answer = async (value: string) => {
-    if (sending.current || !canRespond()) return;
+    if (sending.current || live.current?.signal.aborted !== false || !allowed.current()) return;
     sending.current = true;
     setReply(value);
     setError(false);
@@ -291,28 +307,58 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       setError(true);
     }
   };
+  if (stopError) return <div className={REQUEST_PANEL} role="alert">
+    Stop unconfirmed. Check this turn and worker activity in Recents.
+    {stop && <button type="button" onClick={stop}>Retry Stop</button>}
+  </div>;
   if (reply) return <div className={REQUEST_PANEL} role="status">
     {error ? <button type="button" onClick={() => void answer(reply)}>Retry sending the result to this chat</button> : "Returning the result to this chat…"}
   </div>;
   const decline = () => void answer("Declined. Do not start this work.");
   const issue = unavailable ?? (original !== identity
     ? "Return to the original Cloud account and project to review this proposal." : undefined);
+  if (!host && attempt && localPeer?.sourceId === attempt.threadId && !original) return <div className={REQUEST_PANEL}>
+    <p>Cloud unavailable. Select original assignments to keep in this local chat. All others will be skipped.</p>
+    {stop && <button type="button" onClick={stop}>Stop parent</button>}
+    {assignments.map((text, i) => <label key={i} className="block [overflow-wrap:anywhere]">
+      <input type="checkbox" checked={retained.includes(i)} onChange={event =>
+        setRetained(event.target.checked ? [...retained, i] : retained.filter(index => index !== i))} /> {text}
+    </label>)}
+    <button type="button" className={PRIMARY_BUTTON} onClick={() => void answer(cloudReviewReceipt(assignments, [], {
+      admitted: new Set(), routes: assignments.map((_, i) => retained.includes(i) ? "local" : "skip"),
+    }))}>Confirm choices</button>
+  </div>;
   if (!host || !attempt || issue) return <div className={REQUEST_PANEL}>
     <p role="alert">{issue}</p>
     <button type="button" onClick={() => void answer("Cloud unavailable. " + issue + " Do not start this work.")}>
       Continue without workers
     </button>
   </div>;
-  if (!reviewing && existing?.length) return <div className={REQUEST_PANEL}>
-    <p>This proposal already has a Cloud request. Review its status in Recents.</p>
-    <button type="button" onClick={() => void answer(cloudReviewReceipt(assignments,
-      existing.flatMap(s => s.dispatch ? [{ sessionId: s.id, dispatch: s.dispatch }] : [])))}>
-      Return existing requests to this chat
-    </button>
-  </div>;
-  return <DispatchReview host={host} review={{ key: requestId, original: "", count: assignments.length === 2 ? 2 : 1,
+  if (!reviewing && existing?.length) {
+    const saved = existing[0]?.dispatch?.review;
+    const retainedSlots = assignments.filter((_, index) => saved?.[index]?.route === "local");
+    const recover = async () => {
+      if (checking || !allowed.current()) return;
+      const signal = live.current?.signal;
+      setChecking(true);
+      const admitted = await confirmedWorkers(host, existing);
+      if (!signal || signal.aborted) return;
+      setChecking(false);
+      await answer(cloudReviewReceipt(assignments,
+        existing.flatMap(s => s.dispatch ? [{ sessionId: s.id, dispatch: s.dispatch }] : []), { admitted }));
+    };
+    return <div className={REQUEST_PANEL}>
+      <p>This proposal already has a Cloud request. Check existing admissions without starting new work.</p>
+      {retainedSlots.map(text => <p key={text} className="[overflow-wrap:anywhere]">Keep in this local chat · {text}</p>)}
+      <button type="button" disabled={checking || (!!retainedSlots.length && localPeer?.sourceId !== attempt.threadId)}
+        onClick={() => void recover()}>{checking ? "Checking…" : retainedSlots.length ?
+          "Confirm local choices and return existing requests" : "Return existing requests to this chat"}</button>
+      {stop && <button type="button" onClick={stop}>Stop parent</button>}
+    </div>;
+  }
+  return <DispatchReview host={host} review={{ key: requestId, original: "", count: assignments.length,
     assignments, proposal: { turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId } }}
-    onDispatch={() => setReviewing(true)} canSend={canRespond}
+    onDispatch={() => setReviewing(true)} canSend={() => live.current?.signal.aborted === false && allowed.current()} stop={stop}
     close={receipt => receipt ? void answer(receipt) : decline()}
     accepted={receipt => void answer(receipt)} />;
 }
