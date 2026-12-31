@@ -106,7 +106,7 @@ export function useSubagents(projection: WorkerProjection, show: boolean) {
       counts.set(title, count);
       const permissions = workerPermissions(projection, report, target);
       return {
-        permissions, activeRequest: permissions.some(item => item.review) ? "approval" as const : undefined,
+        permissions, activeRequest: permissions.some(item => item.active) ? "approval" as const : undefined,
         threadId: runtimeAttempt?.runAttemptId === report.runAttemptId ? threadId : undefined,
         turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
         id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),

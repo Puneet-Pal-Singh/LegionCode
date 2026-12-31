@@ -336,7 +336,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   const state = subagentState(current);
   const status = outcome(current);
   const approval = current.permissions?.find(permission => permission.review);
-  const history = current.permissions?.filter(permission => !permission.review);
+  const history = current.permissions?.filter(permission => !permission.active);
   const parent = parents.get(current);
   const children = workspace?.agents.filter(agent => parents.get(agent) === current);
   const goBack = () => parent ? workspace?.open(parent.id) : workspace?.back();
