@@ -64,6 +64,7 @@ import { parseExecuteRunRequest } from "./parsing/RunEngineRequestParser";
 import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/InitialThreadTitleScheduler";
 import { prepareRuntimeExecutionResources } from "./RuntimeExecutionResources";
+import { StartupHandoff } from "./StartupHandoff";
 import { RunAdmissionService, settledAdmissionRejection } from "./RunAdmissionService";
 import type { NativeAttemptObserver, NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
 import { resolveNativeAdmissionExecutionInput } from "./NativeAdmissionExecutionInput";
@@ -325,7 +326,22 @@ export class RunEngineRequestHandler {
             this.nativeTurnOwners.has(identity.turnId)) return;
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
         if (!sameRuntimeAdmission(identity, admission) || admission.harnessSelection?.selection != null) return;
-        if (admission.executionState === "running") {
+        if (admission.executionState === "pending") {
+          if (!identity.preparing || !admission.workspaceId) return;
+          // A wake may complete rollback settlement, never resume execution.
+          try {
+            const repaired = await new StartupHandoff(this.env, this.ctx.storage).reconcilePending({
+              turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId,
+              threadId: identity.threadId, runId: identity.runId, sessionId: identity.sessionId,
+              userId: admission.userId, workspaceId: admission.workspaceId,
+            });
+            if (repaired?.status !== "rolled_back") return;
+          } catch {
+            console.warn("[run/admission] Startup handoff reconciliation remains unresolved");
+            return;
+          }
+        }
+        if (admission.executionState === "running" || admission.executionState === "pending") {
           // An expired lease or a missing registry entry cannot authorize
           // takeover. Fence the exact claim and leave physical closure unknown.
           const fenced = await withTurnAdmissionRepository(this.env, repository =>
@@ -354,12 +370,13 @@ export class RunEngineRequestHandler {
           }
           return;
         }
-        // Preparation never handed the claim to the runtime.
+        // Preserve a Stop that arrived while the locked readback was in flight.
+        const stopReason = this.turnRuntimeIdentities.get(identity.turnId)?.pendingInterruptReason;
         await settleEmptyRuntimeLifecycle({
           store: this.lifecycleStore,
           identity: settlementIdentity(identity),
-          outcome: identity.pendingInterruptReason
-            ? { type: "interrupted", reason: identity.pendingInterruptReason }
+          outcome: stopReason
+            ? { type: "interrupted", reason: stopReason }
             : { type: "failed", failure: {
                 code: "workspace_prepare_failed", retryable: false, correlationId: null, details: null,
                 message: "Cloud workspace setup stopped before the agent started. Check the environment and start a new task.",
@@ -1542,6 +1559,7 @@ export class RunEngineRequestHandler {
     // Clear the receipt synchronously before handing capability to that owner.
     let preparationCleanup: NativePreparationCleanupReceipt | undefined = { kind: "no_exposure" };
     let retainedOwnerClaimed = false;
+    let unusedGrantReleased = false;
     let startupPhase = "provider-binding";
     let startupOwner = false;
     const attemptController = new AbortController();
@@ -1690,28 +1708,23 @@ export class RunEngineRequestHandler {
           await this.persistTurnToRunMap();
         }
         const claimable = sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) && pendingAdmission.executionState === "pending";
-        const claimResult = claimable ? await withTurnAdmissionRepository(
-          this.env,
-          (repository) =>
-            repository.claimExecution({
-              turnId,
-              runAttemptId,
-              runId: payload.runId,
-              sessionId: payload.sessionId,
-              userId: payload.userId!,
-              workspaceId: workspaceId.data,
-              threadId,
-              claimId,
-            }, () => new RunAdmissionService(this.env).claimAttempt(
-              runAttemptId, payload.admissionLease, claimId, payload.correlationId,
-            )),
-        ) : {
+        const claimResult = claimable ? await new StartupHandoff(this.env, this.ctx.storage).claim({
+          turnId, runAttemptId, threadId, claimId, runId: payload.runId,
+          sessionId: payload.sessionId, userId: payload.userId, workspaceId: workspaceId.data,
+        }, payload.admissionLease, payload.correlationId) : {
           status: !sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) ? "conflict" as const
             : pendingAdmission.executionState === "settled" ? "settled" as const
             : pendingAdmission.executionState === "recovery_required" ? "recovery_required" as const : "already_claimed" as const,
           admission: pendingAdmission,
         };
-        if (claimResult.status !== "claimed") {
+        if (claimResult.status === "rolled_back") {
+          // The repair claim authorizes only canonical no-exposure settlement.
+          executionClaim = { turnId, claimId };
+          unusedGrantReleased = true;
+          startupInterruptReason = this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ?? null;
+          throw new DomainError("RUN_HANDOFF_ROLLED_BACK", "The run could not start. Please try again.", 503, true, payload.correlationId);
+        }
+        if (claimResult.status !== "claimed" && claimResult.status !== "committed") {
           const rejected = claimResult.status === "settled" && claimResult.admission?.workspaceId
             ? settledAdmissionRejection({ userId: claimResult.admission.userId, workspaceId: claimResult.admission.workspaceId,
                 sessionId: claimResult.admission.sessionId, runId: claimResult.admission.runId,
@@ -2139,7 +2152,7 @@ export class RunEngineRequestHandler {
       // Binding validation precedes the observer ACK. A committed claim now
       // owns its exact grant even if validation fails before any exposure.
       const unacknowledged = executionClaim as { claimId: string } | null;
-      if (preparationCleanup && unacknowledged && !retainedOwnerClaimed && payload.identity) {
+      if (preparationCleanup && unacknowledged && !unusedGrantReleased && !retainedOwnerClaimed && payload.identity) {
         await new RunAdmissionService(this.env).releaseAttempt(
           payload.identity.runAttemptId, payload.admissionLease, unacknowledged.claimId, payload.correlationId,
         ).catch(() => console.warn("[run/admission] Unacknowledged claim release remains unresolved"));

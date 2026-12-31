@@ -44,6 +44,10 @@ const ClaimConcurrencyRequestSchema = StartupOwnerRequestSchema.extend({
   claimId: z.string().min(1).max(256),
 });
 
+const ReconcileHandoffSchema = ClaimConcurrencyRequestSchema.extend({
+  state: z.enum(["pending", "committed"]),
+}).strict();
+
 type AcquireConcurrencyRequest = z.infer<typeof AcquireConcurrencyRequestSchema>;
 type ReleaseConcurrencyRequest = z.infer<typeof ReleaseConcurrencyRequestSchema>;
 type ConcurrencyBucket = z.infer<typeof ConcurrencyConstraintSchema>["bucket"];
@@ -132,6 +136,23 @@ export class RunAdmissionLimiter extends DurableObject {
             : lease?.generation === payload.expectedGeneration &&
               lease.ownerClaimId === null && lease.expiresAt > Date.now();
           return jsonResponse({ allowed }, 200);
+        }
+
+        if (url.pathname === "/reconcile-handoff") {
+          const payload = ReconcileHandoffSchema.parse(await request.json());
+          const lease = await this.readLease(payload.leaseId);
+          if (!lease || lease.generation !== payload.expectedGeneration)
+            return jsonResponse({ confirmed: false }, 200);
+          const transferred = lease.ownerClaimId === payload.claimId;
+          if (payload.state === "committed") {
+            // A commit readback can verify ownership but never create or release it.
+            return jsonResponse({ confirmed: transferred && lease.expiresAt > Date.now() }, 200);
+          }
+          // The caller holds the PG attempt lock and confirmed rollback. The
+          // transfer may have failed before or after changing the limiter owner.
+          if (!transferred && lease.ownerClaimId !== null)
+            return jsonResponse({ confirmed: false }, 200);
+          return jsonResponse({ confirmed: await this.releaseLease(payload.leaseId) }, 200);
         }
 
         if (url.pathname === "/claim-concurrency") {
