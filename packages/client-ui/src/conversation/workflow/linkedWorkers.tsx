@@ -1,4 +1,4 @@
-import { cloudLinkedChat, linkedChatKey, linkedChatPresentation } from "@legioncode/sdk";
+import { cloudLinkedChat, linkedChatKey, linkedChatPresentation, type LinkedChatBinding } from "@legioncode/sdk";
 import { LinkedWorkerStop } from "./LinkedWorkerStop.js";
 import { useMemo } from "react";
 import type { useChatDirectory } from "../chat-message/ChatLink.js";
@@ -10,7 +10,6 @@ import { useStartedChats, workerBinding } from "../hosted/StartedChatDirectory.j
 import { usePublishSubagents, useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 
 type Chat = ReturnType<typeof useStartedChats>[number];
-type Location = Chat["location"];
 const empty: readonly Chat[] = [];
 
 function linkedChat(chat: Chat, session?: HostedSession): Subagent {
@@ -73,8 +72,9 @@ export function usePublishLinkedWorkers({ host, local }: ReturnType<typeof useCh
 
 export function useWorkerLinks() {
   const directory = useSubagentWorkspace();
-  return (location: Location, id: string) => {
-    const worker = directory?.agents.find(row => row.chat?.id === id && row.chat.location === location);
+  return (binding: LinkedChatBinding) => {
+    const key = linkedChatKey(binding);
+    const worker = directory?.agents.find(row => row.chat && row.id === key);
     return worker && directory ? () => directory.open(worker.id) : undefined;
   };
 }

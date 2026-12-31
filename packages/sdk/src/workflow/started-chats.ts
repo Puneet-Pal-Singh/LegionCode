@@ -193,9 +193,11 @@ startedChats.links = (request: WorkflowRequest, verified: ReadonlyMap<string, Ho
       ? unansweredWorkers(request, verified.values()).map(id => ({ id, local: false }))
       : startedChats(request);
   const links = candidates.filter(({ id, local }) => {
-    if (local) return true;
-    const dispatch = verified.get(id)?.dispatch;
-    if (!dispatch || !launch || threadId !== launch.threadId || dispatch.proposalId !== request.requestId ||
+    if (local) return !!launch?.runAttemptId && launch.threadId === threadId && id !== threadId;
+    const session = verified.get(id);
+    const dispatch = session?.dispatch;
+    if (!session || session.id !== id || session.archivedAt || !dispatch || dispatch.owner !== session.userId ||
+        !launch?.runAttemptId || threadId !== launch.threadId || dispatch.proposalId !== request.requestId ||
         dispatch.turnId !== launch.turnId || dispatch.attemptId !== launch.runAttemptId ||
         (dispatch.source.kind === "local" && dispatch.source.id !== threadId)) return false;
     if (!review) return true;

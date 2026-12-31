@@ -1,5 +1,7 @@
+import type { useChatDirectory } from "../chat-message/ChatLink.js";
+import type { useStartedChats } from "../hosted/StartedChatDirectory.js";
 import { createContext, createElement, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { startedChats, type LifecycleProjection, type WorkflowRequest } from "@legioncode/sdk";
+import { cloudLinkedChat, linkedChatKey, startedChats, type LinkedChat, type LifecycleProjection, type WorkflowRequest } from "@legioncode/sdk";
 import type { HostedSession } from "@repo/platform-protocol";
 import type { ChatInterfaceEntry } from "../chat-interface/chatEntries.js";
 import { cloudChildren, type CloudHost } from "../hosted/cloudDispatch.js";
@@ -142,8 +144,30 @@ function linkedSessions(host: CloudHost | null) {
 }
 
 export function launchLinks(request: WorkflowRequest, sessions: ReadonlyMap<string, HostedSession>,
-  { host, origin }: { host: CloudHost | null; origin: HostedSession | undefined }) {
-  return startedChats.links(request, sessions, host?.source.kind === "local" ? host.source.id : origin?.threadId);
+  { host, origin, local }: ReturnType<typeof useChatDirectory>, chats: ReturnType<typeof useStartedChats>) {
+  const thread = host?.source.kind === "hosted" ? origin?.threadId : host?.source.id ?? local?.peer.sourceId;
+  const receipt = startedChats.links(request, sessions, thread);
+  const links: { id: string; local: boolean; linked: LinkedChat }[] = [];
+  for (const link of receipt.links) {
+    const { id } = link;
+    if (link.local) {
+      if (host?.source.kind === "hosted") continue;
+      const peer = local?.rows.find(row => row.id === id && row.parentThreadId === thread)?.linked;
+      const saved = chats.find(row => row.id === id && row.linked.binding.location === "Local" &&
+        row.linked.binding.parentThreadId === thread)?.linked;
+      if (peer && saved && linkedChatKey(peer.binding) !== linkedChatKey(saved.binding)) continue;
+      const linked = saved ?? peer;
+      if (linked?.binding.location === "Local" && linked.binding.id === id && linked.binding.parentThreadId === thread)
+        links.push({ ...link, linked });
+    } else {
+      const session = sessions.get(id);
+      const linked = session && cloudLinkedChat(session);
+      if (!host || !linked || linked.binding.owner !== host.owner || linked.binding.workspaceId !== host.workspaceId) continue;
+      const { source } = linked.binding.dispatch;
+      if (source.kind === host.source.kind && source.id === host.source.id) links.push({ ...link, linked });
+    }
+  }
+  return { links, unconfirmed: receipt.unconfirmed };
 }
 
 export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterfaceEntry[],
@@ -164,11 +188,16 @@ export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterf
     if (!session.dispatch?.proposalId) verify(session);
   }
   const projections = new Map<string, LifecycleProjection>();
-  for (const { projection } of entries) {
-    if (projection && projection.lastSequence > (projections.get(projection.turnId)?.lastSequence ?? -1))
-      projections.set(projection.turnId, projection);
+  function include(projection: LifecycleProjection) {
+    const attempt = projection.runtimeAttempt;
+    if (!attempt) return;
+    const key = JSON.stringify([attempt.threadId, projection.turnId, attempt.runAttemptId]);
+    if (projection.lastSequence >= (projections.get(key)?.lastSequence ?? -1)) projections.set(key, projection);
   }
-  if (active) projections.set(active.turnId, active);
+  for (const { projection } of entries) {
+    if (projection) include(projection);
+  }
+  if (active) include(active);
   const thread = host.source.kind === "local" ? host.source.id :
     host.sessions.find(row => row.id === host.source.id)?.threadId;
   for (const projection of projections.values()) {

@@ -38,13 +38,14 @@ export function useChatDirectory() {
     ? !!origin.repository && s.repository === origin.repository
     : host?.source.kind === "local" && s.dispatch?.source.kind === "local" && s.dispatch.source.id === host.source.id));
 
-  function byId(id: string): ChatDestination | null {
+  function byId(id: string, location?: "Local" | "Cloud"): ChatDestination | null {
     const session = related.find(s => s.id === id);
-    if (host && session) return {
+    if (location !== "Local" && host && session) return {
       title: session.title || "Cloud chat",
       detail: [session.repository, session.status.replaceAll("_", " ")].filter(Boolean).join(" · "),
       open: () => host.open(session.id),
     };
+    if (location === "Cloud") return null;
     const row = local?.rows.find(r => r.id === id && r.id !== local.peer.sourceId);
     return row && local ? {
       title: row.title || "Local chat", detail: row.busy ? "Local chat · running" : "Local chat",

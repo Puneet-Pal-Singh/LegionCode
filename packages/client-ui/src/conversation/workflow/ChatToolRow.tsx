@@ -1,4 +1,5 @@
-import { chatToolLabel, type WorkflowItem, type WorkflowRequest } from "@legioncode/sdk";
+import { useStartedChats } from "../hosted/StartedChatDirectory.js";
+import { linkedChatKey, chatToolLabel, type WorkflowItem, type WorkflowRequest } from "@legioncode/sdk";
 import { runIdFromTurnId } from "@repo/platform-protocol";
 import { Clock, MessageCircle } from "lucide-react";
 import { launchLinks, useCloudSessions } from "./cloudRoster.js";
@@ -55,20 +56,21 @@ export function chatToolIcon(item: WorkflowItem) {
 export function ChatToolRow({ item, className }: { item: WorkflowItem; className: string }) {
   const directory = useChatDirectory();
   const link = useWorkerLinks();
+  const chats = useStartedChats();
   const sessions = useCloudSessions();
   const action = chatToolLabel(item);
   if (!action || !item.request) return null;
   if (item.request.form?.chatExchange?.action === "start_child_chats") {
     const { local, byId } = directory;
     const request = item.request;
-    const links = launchLinks(request, sessions, directory).links.filter(({ id, local: isLocal }) =>
+    const links = launchLinks(request, sessions, directory, chats).links.filter(({ id, local: isLocal }) =>
       !isLocal || local?.rows.some(row => row.parentThreadId === local.peer.sourceId && row.id === id));
     return <div className={cn("flex min-w-0 flex-wrap gap-x-3 text-zinc-400", className)}>
       <span>{action}</span>
-      {links.map(({ id, local }) => {
-        const chat = byId(id);
-        const open = link(local ? "Local" : "Cloud", id);
-        return chat && open && <ChatLink key={id} chat={{ ...chat, open }} />;
+      {links.map(({ id, linked }) => {
+        const chat = byId(id, linked.binding.location);
+        const open = link(linked.binding);
+        return chat && open && <ChatLink key={linkedChatKey(linked.binding)} chat={{ ...chat, open }} />;
       })}
     </div>;
   }
@@ -86,9 +88,10 @@ export function ChatToolRow({ item, className }: { item: WorkflowItem; className
 export function CreatedChats({ request, className }: { request: WorkflowRequest; className: string }) {
   const directory = useChatDirectory();
   const link = useWorkerLinks();
+  const chats = useStartedChats();
   const sessions = useCloudSessions();
   const result = request.answers[0]?.value ?? "";
-  const { links, unconfirmed } = launchLinks(request, sessions, directory);
+  const { links, unconfirmed } = launchLinks(request, sessions, directory, chats);
   const workers = links.filter(chat => !chat.local).sort((a, b) =>
     (sessions.get(a.id)?.dispatch?.worker ?? 0) - (sessions.get(b.id)?.dispatch?.worker ?? 0));
   const status = request.state === "pending" ? "Review Cloud assignments" :
@@ -98,9 +101,9 @@ export function CreatedChats({ request, className }: { request: WorkflowRequest;
   return <div className={cn("flex flex-wrap items-center gap-x-3 text-zinc-400", className)}>
     <span>{status}</span>
     {workers.map(s => {
-      const chat = directory.byId(s.id);
-      const open = link("Cloud", s.id);
-      return chat && open && <ChatLink key={s.id} chat={{ ...chat, open }} />;
+      const chat = directory.byId(s.id, "Cloud");
+      const open = link(s.linked.binding);
+      return chat && open && <ChatLink key={linkedChatKey(s.linked.binding)} chat={{ ...chat, open }} />;
     })}
   </div>;
 }
