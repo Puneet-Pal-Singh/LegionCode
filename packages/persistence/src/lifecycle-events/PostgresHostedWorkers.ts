@@ -1,23 +1,13 @@
-import { transitionWorkerDelivery } from "@repo/event-store";
 import {
-  DelegationIdSchema, MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, ObservedDelegationSchema,
+  DelegationIdSchema, MAX_DIRECT_WORKERS, ObservedDelegationSchema,
   observedDelegationIdentityInput, type ObservedDelegation,
 } from "@repo/platform-protocol";
 import { z } from "zod";
 import type { SqlClient, SqlRow } from "../sql.js";
 import type { NativeProviderBindingScope } from "../turn-admissions/native-provider-binding.js";
 import { lockCanonicalLifecycleTurn } from "./PostgresLifecycleEventStore.js";
+import { history, pendingCheckpoint, quota, type Remaining } from "./HostedWorkerCheckpoint.js";
 
-const quota = z.object({
-  steps: z.number().int().min(0).max(32),
-  tools: z.number().int().min(0).max(48),
-  output_tokens: z.number().int().min(0).max(65536),
-  delegations: z.number().int().min(0).max(MAX_NESTED_WORKERS),
-}).strict();
-type Remaining = z.infer<typeof quota>;
-const history = z.array(z.object({
-  role: z.enum(["user", "assistant"]), content: z.string().min(1).max(65536),
-}).strict()).max(64);
 const idleEntry = z.object({
   id: z.string().regex(/^toolcall_[a-f0-9]{64}$/u),
   kind: z.enum(["message", "question"]),
@@ -209,33 +199,31 @@ export class PostgresHostedWorkers {
     });
   }
 
-  finish(id: string, current: number, remaining: Remaining, assignment: string, writable: boolean) {
+  prepareReport(id: string, current: number, remaining: Remaining, assignment: string, writable: boolean) {
     return this.run(async (tx, scope) => {
-      const { rows } = await tx.query(`SELECT w.remaining, d.entries FROM hosted_workers w
-        LEFT JOIN private_worker_deliveries d ON d.turn_id=w.turn_id AND d.run_attempt_id=w.attempt_id
-        WHERE w.worker_id=$1 AND w.turn_id=$2 AND w.attempt_id=$3 AND w.generation=$4 FOR UPDATE OF w`,
-        [id, this.owner.turnId, this.owner.runAttemptId, current]);
+      const params = [...scope, DelegationIdSchema.parse(id), generation.parse(current)];
+      const { rows } = await tx.query(`SELECT remaining FROM hosted_workers WHERE ${authorized} AND ${leased}
+        AND worker_id=$9 AND generation=$10 AND state='running' FOR UPDATE`, params);
       const before = quota.parse(rows[0]?.remaining);
       const after = quota.parse(remaining);
       if (after.steps >= before.steps || after.tools > before.tools || after.output_tokens > before.output_tokens ||
           after.delegations > before.delegations) throw new Error("Invalid worker allowance");
-      const report = transitionWorkerDelivery(rows[0]?.entries ?? [], null).entries.find(e =>
-        e.workerId === id && e.childTurnId === id + "_" + current && e.kind === "result" && e.messageId === "final");
-      // A completed observation proves the work finished, not that its report
-      // is durable. Never construct a reply from in-memory provider output.
       const available = after.steps > 0 && after.output_tokens > 0 && current < 32;
-      const pair = report && available && history.parse([
-        { role: "user", content: assignment }, { role: "assistant", content: report.content },
-      ]);
-      const result = await tx.query(`UPDATE hosted_workers SET state=$11,
-        checkpoint=CASE WHEN $12::jsonb IS NULL THEN '[]'::jsonb ELSE checkpoint || $12::jsonb END,
-        remaining=$13::jsonb, updated_at=now() WHERE ${authorized} AND ${leased}
-        AND worker_id=$9 AND generation=$10 AND state='running' AND idle_messages='[]'::jsonb`, [...scope, id, current,
-        !pair ? "non_resumable" : writable ? "checkout_required" : "ready",
-        pair ? JSON.stringify(pair) : null, JSON.stringify(after)]);
-      if (!result.rowCount) throw new Error("Hosted worker completion fenced");
-      // Report delivery remains independent of future execution capacity.
-      return Boolean(report);
+      const pending = pendingCheckpoint.parse({ assignment, remaining: after,
+        state: !available ? "non_resumable" : writable ? "checkout_required" : "ready" });
+      const result = await tx.query(`UPDATE hosted_workers SET checkpoint=checkpoint || $11::jsonb
+        WHERE ${authorized} AND ${leased} AND worker_id=$9 AND generation=$10 AND state='running'
+          AND idle_messages='[]'::jsonb AND jsonb_array_length(checkpoint)=2*(generation-1)`,
+        [...params, JSON.stringify([pending])]);
+      if (result.rowCount !== 1) throw new Error("Hosted worker report preparation fenced");
+    });
+  }
+
+  confirmReport(id: string, current: number) {
+    return this.run(async (tx, scope) => {
+      const result = await tx.query(`SELECT 1 FROM hosted_workers WHERE ${authorized} AND ${leased}
+        AND worker_id=$9 AND generation=$10 AND state IN ('ready','checkout_required')`, [...scope, id, current]);
+      return result.rowCount === 1;
     });
   }
 

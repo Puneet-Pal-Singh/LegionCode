@@ -158,7 +158,8 @@ function ancestry(parentDelegationId: ObservedDelegation["delegationId"], child:
 }
 
 export async function runChild(batch: Batch, task: WorkerAssignment, index: number, parent: AbortSignal,
-  worker?: { identity: ObservedDelegation; controller: AbortController }): Promise<JsonRecord> {
+  worker?: { identity: ObservedDelegation; controller: AbortController },
+  prepareReport?: () => Promise<void>): Promise<JsonRecord> {
   const checked = checkAssignment(batch, task);
   const route = { ...batch.route };
   if (!("error" in checked)) route.reasoningEffort = checked.reasoningEffort;
@@ -305,6 +306,9 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
   // Observation errors still belong to the lifecycle owner and must propagate.
   const mailbox = worker ? batch.cloud?.workspace.mailbox : batch.resultMailbox;
   const destination = batch.nestedArchive ?? mailbox;
+  // Only the direct session owner can prepare a hosted checkpoint. Nested
+  // calls share the mailbox but never inherit this callback.
+  if (prepareReport && !signal.aborted) await prepareReport();
   const saved = !destination || await destination.saveReport(child.delegationId, receipt,
     reply.text, reply.truncated, !batch.nestedArchive, signal, batch.signal);
   await batch.observe({ ...child, status: "completed" });

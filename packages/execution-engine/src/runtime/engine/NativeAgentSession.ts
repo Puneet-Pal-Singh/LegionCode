@@ -30,7 +30,8 @@ export interface HostedWorkerStore {
   confirmHandoff(id: string, generation: number, entries: readonly IdleMessage[]): Promise<void>;
   check(id: string, generation: number): Promise<void>;
   assertLease(id: string, generation: number, checkoutId: string): Promise<void>;
-  finish(id: string, generation: number, remaining: Remaining, assignment: string, writable: boolean): Promise<boolean>;
+  prepareReport(id: string, generation: number, remaining: Remaining, assignment: string, writable: boolean): Promise<boolean>;
+  confirmReport(id: string, generation: number): Promise<boolean>;
   retire(id: string, generation: number, state: "closed" | "stopped" | "non_resumable"): Promise<void>;
 }
 
@@ -431,13 +432,24 @@ export class NativeAgentSession {
           (event.status === "failed" || event.status === "interrupted"))
         await store.retire(id, generation, event.status === "failed" ? "non_resumable" : "stopped");
     };
+    const prepareReport = store && (async () => {
+      if (current.closed || current.controller.signal.aborted || signal.aborted) return;
+      current.checkpointing = true;
+      try {
+        const assignment = JSON.stringify({ ...task, reasoning_effort: current.effort });
+        if (!await store.prepareReport(id, generation, current.budget.remaining, assignment, !!current.editor))
+          current.checkpointUnavailable = true;
+      } finally {
+        current.checkpointing = false;
+      }
+    });
     const job = runChild({
       ...batch, cloud, gateway: gatewayFor(id), observe,
       nestedCheckoutGateway: (owner, checkout) => {
         if (owner !== id || checkout === id) throw new Error("Invalid nested checkout owner");
         return gatewayFor(checkout);
       },
-    }, task, 0, signal, current);
+    }, task, 0, signal, current, prepareReport);
     current.acceptsMessage = () => !deferred.length && !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
     current.job = job.then(async result => {
       if (result.status === "completed" && current.exhaustedGeneration !== generation) {
@@ -447,7 +459,7 @@ export class NativeAgentSession {
           if (signal.aborted || current.closed || current.controller.signal.aborted) return;
           current.checkpointing = true;
           try {
-            if (store && !await store.finish(id, generation, current.budget.remaining, JSON.stringify({ ...task, reasoning_effort: current.effort }), !!current.editor)) {
+            if (current.checkpointUnavailable || (store && !await store.confirmReport(id, generation))) {
               current.checkpointUnavailable = true;
               return;
             }
@@ -621,8 +633,8 @@ export class NativeAgentSession {
     try {
       if (drain) {
         // No further parent inference will collect these reports. Retry only
-        // private storage and let finish verify the durable generation. Do
-        // not claim a parent acknowledgement or launch a new assignment.
+        // private storage and verify the durable generation without claiming
+        // a parent acknowledgement or launching a new assignment.
         await this.commands.mailbox.retryReports();
         for (const worker of this.workers.values()) {
           if (worker.confirmReport && !worker.closed && !worker.controller.signal.aborted)
