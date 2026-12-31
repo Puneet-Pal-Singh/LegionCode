@@ -53,7 +53,7 @@ function WorkerCard({ host, session, report }: {
   const evidence = useCloudWorkerEvidence(host.client, session);
   const phase = evidence.phase;
   // A failed tool call does not end the run or remove its Stop action.
-  const display = phase === "Completed" && (evidence.error || evidence.issue) ? "Needs review" : phase;
+  const display = phase === "Completed" && evidence.result && evidence.issue ? "Needs review" : phase;
   const { id, activeRunId } = session;
   const { stop, result } = evidence;
   const binding = workerBinding(session);

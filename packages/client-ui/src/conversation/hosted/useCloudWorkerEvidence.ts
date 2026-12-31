@@ -47,25 +47,32 @@ function retryAdmission(error: unknown) {
     (error instanceof Error && (error.name === "TimeoutError" || error.name === "NetworkError"));
 }
 
+// A saved run has already had its admission window. Allow one further
+// missing lookup for metadata lag, with a separate budget for transport errors.
+const MAX_READ_ATTEMPTS = 6;
+const HISTORY_MISSES = 2;
+
 // Only initial reads can wait for admission. Stop always rechecks once
 // and fails closed if the attempt is no longer available.
 async function admission(client: AppServerClient, worker: WorkerBinding, signal: AbortSignal,
-  waiting: (missing: boolean) => void) {
-  let delay = 500;
-  while (true) {
+  history: boolean, waiting: (missing: boolean) => void) {
+  let misses = 0;
+  for (let attempt = 1; ; attempt++) {
     signal.throwIfAborted();
     try {
       const scope = await readWorkerScope(client, worker, signal);
       if (scope) return scope;
+      misses++;
+      if ((history && misses >= HISTORY_MISSES) || attempt >= MAX_READ_ATTEMPTS) return null;
       waiting(true);
     } catch (error) {
       signal.throwIfAborted();
-      if (!retryAdmission(error)) throw error;
+      if (!retryAdmission(error) || attempt >= MAX_READ_ATTEMPTS) throw error;
       waiting(false);
     }
     signal.throwIfAborted();
     await new Promise<void>(resolve => {
-      const timer = setTimeout(done, delay);
+      const timer = setTimeout(done, 500 * 2 ** (attempt - 1));
       function done() {
         clearTimeout(timer);
         signal.removeEventListener("abort", done);
@@ -73,7 +80,6 @@ async function admission(client: AppServerClient, worker: WorkerBinding, signal:
       }
       signal.addEventListener("abort", done, { once: true });
     });
-    delay = Math.min(delay * 2, 30_000);
   }
 }
 
@@ -152,36 +158,55 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     } finally {
       stopping = false;
       if (!signal.aborted && !activity.terminal) {
-        if (!recovery) {
-          following.abort();
-          following = new AbortController();
-          canStop = false;
-          show(null, "Reconnecting");
-          void read();
-        } else show("Worker recovery required.", "Recovery required");
+        if (!recovery) restart();
+        else show("Worker recovery required.", "Recovery required");
       }
     }
+  }
+
+  function restart() {
+    following.abort();
+    following = new AbortController();
+    canStop = false;
+    show(null, "Reconnecting");
+    void read();
+  }
+
+  // A paired wait may own the stream before the tray learns of settlement.
+  function settle() {
+    if (settled) return;
+    settled = true;
+    canStop = false;
+    if (!activity.terminal && !recovery && !stopping && lastPhase !== "Unavailable") restart();
   }
 
   async function read() {
     const tail = following.signal;
     try {
       const reconnect = () => show("Could not read worker activity.", "Reconnecting");
-      const verified = await admission(client, worker, signal, missing =>
-        missing ? show(null, "Preparing") : reconnect());
-      signal.throwIfAborted();
+      const verified = await admission(client, worker, tail, settled, missing =>
+        missing && !settled ? show(null, "Preparing") : reconnect());
+      tail.throwIfAborted();
+      if (!verified) return show("Worker admission is unavailable.", "Unavailable");
+      let failures = 0;
+      function retryReplay() {
+        tail.throwIfAborted();
+        if (++failures >= MAX_READ_ATTEMPTS) throw new Error("Worker replay unavailable.");
+        reconnect();
+      }
       const pinned = scope ?? expected;
       if (pinned && !sameConversationScope(pinned, verified)) throw new Error("Worker attempt changed.");
       scope = verified;
       const lifecycle = workerLifecycle(client, scope, worker.userId);
       // Bound duplicate tracking during history replay to a validated page.
-      while (!signal.aborted) {
+      while (!tail.aborted) {
         const order = createLifecycleOrderingState(scope.turnId, cursor, scope);
         const page = acceptLifecycleReplayPage(await replayLifecycleEventsWithRetry({
           replay: lifecycle.replayLifecycleEvents,
-          options: { signal, onLifecycleContinuationStatus: reconnect },
+          options: { signal: tail, onLifecycleContinuationStatus: retryReplay },
         }, { turnId: scope.turnId, afterSequence: cursor, limit: 128 }), order);
-        if (signal.aborted) return;
+        if (tail.aborted) return;
+        failures = 0;
         for (const event of page.events) activity.accept(event);
         cursor = order.lastSequence;
         recovery ||= !!page.recovery;
@@ -204,8 +229,11 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
         onLifecycleContinuationStatus(status) {
           if (tail.aborted || recovery || activity.terminal) return;
           canStop = status === "following" && !!worker.activeRunId && typeof client.interruptTurn === "function";
-          if (status === "reconnecting") show("Could not read worker activity.", "Reconnecting");
-          if (status === "following") show(canStop ? null : "Stopping is unavailable on this client.");
+          if (status === "reconnecting") retryReplay();
+          if (status === "following") {
+            failures = 0;
+            show(canStop ? null : "Stopping is unavailable on this client.");
+          }
         },
       });
       for await (const event of events) {
@@ -232,7 +260,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
   }
 
   void read();
-  return dispose;
+  return { dispose, settle };
 }
 
 // Share admission, replay and live continuation, whichever consumer mounts
@@ -240,7 +268,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
 type Stream = {
   listeners: Set<Listener>;
   last?: [Snapshot, WorkerScope | null];
-  dispose: () => void;
+  control: ReturnType<typeof monitor>;
 };
 const streams = new WeakMap<AppServerClient, Map<string, Stream>>();
 
@@ -254,7 +282,7 @@ function subscribe(client: AppServerClient, worker: WorkerBinding, settled: bool
     const listeners = new Set<Listener>();
     const created: Stream = {
       listeners,
-      dispose: monitor(client, worker, settled, (value, scope) => {
+      control: monitor(client, worker, settled, (value, scope) => {
         created.last = [value, scope];
         for (const listener of listeners) listener(value, scope);
       }, expected),
@@ -262,12 +290,13 @@ function subscribe(client: AppServerClient, worker: WorkerBinding, settled: bool
     directory.set(key, created);
     stream = created;
   }
+  if (settled) stream.control.settle();
   stream.listeners.add(listen);
   if (stream.last) listen(...stream.last);
   return () => {
     if (!stream.listeners.delete(listen) || stream.listeners.size) return;
     directory.delete(key);
-    stream.dispose();
+    stream.control.dispose();
   };
 }
 
@@ -297,10 +326,10 @@ export async function waitForCloudWorker(client: AppServerClient, userId: string
 }
 
 export function savedWorkerPhase(session: HostedSession) {
+  if (session.status === "completed") return "Completed";
+  if (session.status === "failed") return "Failed";
   if (session.waitingForInputTurnId) return "Waiting for input";
   switch (session.status) {
-    case "completed": return "Completed";
-    case "failed": return "Failed";
     case "waiting_for_approval": return "Waiting for approval";
     case "paused": return pausedWorkerLabel(session);
     case "running": return "Working";
@@ -335,7 +364,7 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
 
   const fallback = savedWorkerPhase(session);
   const value = result?.owner === owner ? result.value : null;
-  const useSessionPhase = !value || (settled && value.error && value.phase !== "Recovery required") ||
+  const useSessionPhase = !value || (settled && !value.result && value.phase !== "Recovery required") ||
     (value.phase === "Queued" && !value.history.length && (status === "paused" || status === "waiting_for_approval"));
   return {
     result: value?.result,
