@@ -133,6 +133,12 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
             await projectAssistantMessageDelta(tx, appended, admission);
           }
           if (isTerminalLifecycleEventType(appended.type)) {
+            // Fence unfinished generations in the same transaction as terminal replay.
+            // A transient parent failure leaves independent read-only checkpoints intact.
+            await tx.query(`UPDATE hosted_workers SET state=$3, checkpoint='[]', updated_at=now()
+              WHERE turn_id=$1 AND attempt_id=$2 AND (state IN ('running','checkout_required')
+                OR (state='ready' AND $3='stopped'))`, [appended.turnId, appended.runAttemptId,
+              appended.type === "turn.interrupted" ? "stopped" : "non_resumable"]);
             await updateDelivery(tx, appended.turnId, appended.runAttemptId, null, appended.type === "turn.completed");
             const settledCurrent = await projectTerminalStatus(tx, appended, admission);
             await projectUndeliveredThreadInputs(tx, appended, admission, settledCurrent);

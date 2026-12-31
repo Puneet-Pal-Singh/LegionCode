@@ -1,3 +1,4 @@
+export { PostgresHostedWorkers, type HostedWorkerOwner } from "./lifecycle-events/PostgresHostedWorkers.js";
 export { workspaceConfigurationVersionMigration } from "./migrations/0041-workspace-configuration-version.js";
 export type { SqlClient, SqlQueryResult, SqlRow, SqlValue } from "./sql.js";
 export {

@@ -1,0 +1,149 @@
+import { transitionWorkerDelivery } from "@repo/event-store";
+import {
+  DelegationIdSchema, MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, ObservedDelegationSchema,
+  observedDelegationIdentityInput, type ObservedDelegation,
+} from "@repo/platform-protocol";
+import { z } from "zod";
+import type { SqlClient, SqlRow } from "../sql.js";
+import type { NativeProviderBindingScope } from "../turn-admissions/native-provider-binding.js";
+import { lockCanonicalLifecycleTurn } from "./PostgresLifecycleEventStore.js";
+
+const quota = z.object({
+  steps: z.number().int().min(0).max(32),
+  tools: z.number().int().min(0).max(48),
+  output_tokens: z.number().int().min(0).max(65536),
+  delegations: z.number().int().min(0).max(MAX_NESTED_WORKERS),
+}).strict();
+type Remaining = z.infer<typeof quota>;
+const history = z.array(z.object({
+  role: z.enum(["user", "assistant"]), content: z.string().min(1).max(65536),
+}).strict()).max(64);
+const generation = z.number().int().min(1).max(32);
+
+export type HostedWorkerOwner = NativeProviderBindingScope & { claimId: string; authority: string };
+
+function header(row: SqlRow) {
+  const identity = ObservedDelegationSchema.parse(row.identity_json);
+  if (identity.provider !== "native" || identity.parentDelegationId || identity.delegationId !== row.worker_id ||
+      identity.status !== "working" || identity.childTurnId || identity.title !== identity.reportedAgentNickname)
+    throw new Error("Invalid hosted worker identity");
+  return { identity, generation: generation.parse(row.generation), remaining: quota.parse(row.remaining) };
+}
+
+// The turn lock serializes against terminal replay and the session lock serializes
+// capacity decisions. No database transaction spans provider or sandbox work.
+export class PostgresHostedWorkers {
+  constructor(private readonly client: SqlClient, private readonly owner: HostedWorkerOwner) {}
+
+  private run<T>(operation: (tx: SqlClient, scope: string[]) => Promise<T>) {
+    const o = this.owner;
+    return this.client.transaction(async tx => {
+      await lockCanonicalLifecycleTurn(tx, o.turnId);
+      const scope = [o.sessionId, o.userId, o.workspaceId, o.threadId, o.authority,
+        o.turnId, o.runAttemptId, o.claimId];
+      const parent = await tx.query(`SELECT 1 FROM canonical_turn_admissions a
+        JOIN sessions s ON s.id=a.session_id AND s.active_run_id=a.run_id AND s.current_turn_id=a.turn_id
+        WHERE s.id=$1 AND s.user_id=$2 AND s.workspace_id::text=$3 AND s.thread_id=$4
+          AND a.workspace_id=$3 AND a.thread_id=$4 AND a.turn_id=$5 AND a.run_attempt_id=$6
+          AND a.execution_claim_id=$7 AND a.run_id=$8 AND a.admission_state='admitted'
+          AND a.execution_state='running' AND a.native_provider_binding_json IS NOT NULL FOR UPDATE OF s,a`,
+        [o.sessionId, o.userId, o.workspaceId, o.threadId, o.turnId, o.runAttemptId, o.claimId, o.runId]);
+      if (parent.rowCount !== 1) throw new Error("Hosted worker execution fenced");
+      return operation(tx, scope);
+    });
+  }
+
+  list() {
+    return this.run(async (tx, scope) => {
+      const { rows } = await tx.query(`SELECT worker_id, identity_json, generation, remaining, state
+        FROM hosted_workers WHERE ${authorized} AND state IN ('ready','non_resumable','stopped') AND attempt_id<>$6
+        ORDER BY (state='ready') DESC, updated_at DESC, worker_id LIMIT $7`, [...scope.slice(0, 5), this.owner.runAttemptId, MAX_DIRECT_WORKERS]);
+      return rows.map(row => ({ ...header(row), resumable: row.state === "ready" }));
+    });
+  }
+
+  async create(identity: ObservedDelegation, remaining: Remaining) {
+    const { delegationId, providerChildId, title, reportedModel, reportedAgentRole } = identity;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
+      observedDelegationIdentityInput("native", this.owner.runAttemptId, providerChildId)));
+    const expected = "dlg_" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+    if (delegationId !== expected || identity.parentDelegationId || identity.provider !== "native" ||
+        providerChildId.startsWith("nested:")) throw new Error("Invalid direct worker ancestry");
+    const direct = ObservedDelegationSchema.parse({ delegationId, providerChildId, title, reportedModel,
+      reportedAgentRole, reportedAgentNickname: title, provider: "native", status: "working" });
+    return this.run(async (tx, scope) => {
+      const { rows } = await tx.query(`SELECT 1 FROM hosted_workers WHERE session_id=$1
+        AND (attempt_id=$2 OR state IN ('running','ready','checkout_required')) LIMIT $3`,
+        [this.owner.sessionId, this.owner.runAttemptId, MAX_DIRECT_WORKERS]);
+      if (rows.length >= MAX_DIRECT_WORKERS) return false;
+      const result = await tx.query(`INSERT INTO hosted_workers
+        (session_id,user_id,workspace_id,thread_id,authority,turn_id,attempt_id,claim_id,worker_id,
+         name_key,identity_json,remaining,generation,state,checkpoint)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,1,'running','[]')
+        ON CONFLICT DO NOTHING`, [...scope, delegationId, title.normalize("NFKC").toLowerCase(),
+        JSON.stringify(direct), JSON.stringify(quota.parse(remaining))]);
+      return result.rowCount === 1;
+    });
+  }
+
+  resume(id: string, previous: number) {
+    return this.run(async (tx, scope) => {
+      const { rows } = await tx.query(`UPDATE hosted_workers SET turn_id=$6, attempt_id=$7, claim_id=$8,
+        generation=generation+1, state='running', updated_at=now()
+        WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
+        AND (state='ready' OR (state='checkout_required' AND ${leased}))
+        RETURNING worker_id, identity_json, generation, remaining, checkpoint`,
+        [...scope, DelegationIdSchema.parse(id), generation.parse(previous)]);
+      const row = rows[0];
+      if (!row) return;
+      const saved = header(row);
+      const messages = history.parse(row.checkpoint);
+      if (messages.length !== previous * 2 || messages.some((m, i) => m.role !== (i % 2 ? "assistant" : "user")) ||
+          !saved.remaining.steps || !saved.remaining.output_tokens) throw new Error("Invalid worker checkpoint");
+      return { ...saved, messages };
+    });
+  }
+
+  check(id: string, current: number) {
+    return this.run(async (tx, scope) => {
+      const result = await tx.query(`SELECT 1 FROM hosted_workers WHERE ${authorized} AND ${leased}
+        AND worker_id=$9 AND generation=$10 AND state='running'`, [...scope, id, current]);
+      if (!result.rowCount) throw new Error("Hosted worker lease lost");
+    });
+  }
+
+  finish(id: string, current: number, remaining: Remaining, assignment: string, writable: boolean) {
+    return this.run(async (tx, scope) => {
+      const { rows } = await tx.query(`SELECT w.remaining, d.entries FROM hosted_workers w
+        JOIN private_worker_deliveries d ON d.turn_id=w.turn_id AND d.run_attempt_id=w.attempt_id
+        WHERE w.worker_id=$1 AND w.turn_id=$2 AND w.attempt_id=$3 AND w.generation=$4 FOR UPDATE OF w`,
+        [id, this.owner.turnId, this.owner.runAttemptId, current]);
+      const before = quota.parse(rows[0]?.remaining);
+      const after = quota.parse(remaining);
+      if (after.steps >= before.steps || after.tools > before.tools || after.output_tokens > before.output_tokens ||
+          after.delegations > before.delegations) throw new Error("Invalid worker allowance");
+      const report = transitionWorkerDelivery(rows[0]?.entries, null).entries.find(e =>
+        e.workerId === id && e.childTurnId === id + "_" + current && e.kind === "result" && e.messageId === "final");
+      if (!report) throw new Error("Missing private worker result");
+      const pair = history.parse([{ role: "user", content: assignment }, { role: "assistant", content: report.content }]);
+      const result = await tx.query(`UPDATE hosted_workers SET state=$11, checkpoint=checkpoint || $12::jsonb,
+        remaining=$13::jsonb, updated_at=now() WHERE ${authorized} AND ${leased}
+        AND worker_id=$9 AND generation=$10 AND state='running'`, [...scope, id, current,
+        writable ? "checkout_required" : "ready", JSON.stringify(pair), JSON.stringify(after)]);
+      if (!result.rowCount) throw new Error("Hosted worker completion fenced");
+    });
+  }
+
+  retire(id: string, current: number, state: "closed" | "stopped" | "non_resumable") {
+    return this.run(async (tx, scope) => {
+      const result = await tx.query(`UPDATE hosted_workers SET state=$11, checkpoint='[]', updated_at=now()
+        WHERE ${authorized} AND worker_id=$9 AND generation=$10
+        AND (${leased} OR (state='ready' AND $11 IN ('closed','stopped')))`,
+        [...scope, id, current, state]);
+      if (!result.rowCount) throw new Error("Hosted worker retirement fenced");
+    });
+  }
+}
+
+const authorized = "session_id=$1 AND user_id=$2 AND workspace_id=$3 AND thread_id=$4 AND authority=$5";
+const leased = "turn_id=$6 AND attempt_id=$7 AND claim_id=$8";
