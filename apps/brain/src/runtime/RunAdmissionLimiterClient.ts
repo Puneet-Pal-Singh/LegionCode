@@ -139,6 +139,15 @@ export class RunAdmissionLimiterClient {
     return parseResponse(z.object({ allowed: z.boolean() }), result, correlationId).allowed;
   }
 
+  async reconcileHandoff(lease: StartupLease, claimId: string, state: "pending" | "committed", correlationId: string): Promise<void> {
+    const response = await this.post("/reconcile-handoff", {
+      leaseId: lease.leaseId, expectedGeneration: lease.generation, claimId, state,
+    }, correlationId);
+    if (!parseResponse(z.object({ confirmed: z.boolean() }).strict(), response, correlationId).confirmed) {
+      throw new DomainError("RUN_STARTUP_OWNERSHIP_LOST", "Startup ownership could not be confirmed.", 409, true, correlationId);
+    }
+  }
+
   async transferToRuntime(lease: RunAdmissionLease, claimId: string, correlationId: string): Promise<void> {
     if (!lease.generation) throw new DomainError("RUN_ADMISSION_LEASE_OWNERSHIP_UNKNOWN", "Admission ownership is unknown.", 409, false, correlationId);
     const result = parseResponse(ClaimDecisionSchema, await this.post("/claim-concurrency", {
@@ -185,7 +194,7 @@ export class RunAdmissionLimiterClient {
   }
 
   private async post(
-    path: "/enforce" | "/startup-owner" | "/acquire-concurrency" | "/claim-concurrency" | "/release-concurrency" | "/retain-checkout",
+    path: "/enforce" | "/reconcile-handoff" | "/startup-owner" | "/acquire-concurrency" | "/claim-concurrency" | "/release-concurrency" | "/retain-checkout",
     body: Record<string, unknown>,
     correlationId: string,
   ): Promise<unknown> {
