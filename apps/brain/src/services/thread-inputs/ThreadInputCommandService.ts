@@ -264,6 +264,7 @@ export class ThreadInputCommandService {
           repository: resumed.repository,
           onStartupFailure: async (error) => {
             const settled = await settleUnclaimedStartupFailure({
+              admissionLease: grant.lease,
               env: this.env,
               userId: input.userId,
               sessionId: input.sessionId,
@@ -296,6 +297,7 @@ export class ThreadInputCommandService {
     } catch (error) {
       if (startupFailure && !dispatchStarted) {
         const settled = await settleUnclaimedStartupFailure({
+          admissionLease: grant.lease,
           env: this.env,
           userId: input.userId,
           sessionId: input.sessionId,
@@ -570,6 +572,7 @@ export class ThreadInputCommandService {
           modelMetadata,
           onStartupFailure: async (error) => {
             const settled = await settleUnclaimedStartupFailure({
+              admissionLease: grant.lease,
               env: this.env,
               userId: input.userId,
               sessionId: input.sessionId,
@@ -594,6 +597,7 @@ export class ThreadInputCommandService {
     } catch (error) {
       if (startupFailure && !dispatchStarted) {
         const settled = await settleUnclaimedStartupFailure({
+          admissionLease: grant.lease,
           env: this.env,
           userId: input.userId,
           sessionId: input.sessionId,

@@ -55,12 +55,21 @@ export class RunAdmissionService {
     return { lease };
   }
 
-  /** Preparation can outlive its grant. A committed prompt alone conveys no startup rights. */
-  async assertStartupOwner(runAttemptId: string, lease: StartupLease, correlationId: string): Promise<void> {
-    this.requireAttemptLease(runAttemptId, lease, correlationId);
-    if (lease.created !== true || !await this.limiterClient.ownsStartup(lease, correlationId)) {
+  /** Called under the SQL startup lock. Only timeout recovery lacks a grant. */
+  async confirmStartupSettlement(runAttemptId: string, lease: RunAdmissionLease | undefined, correlationId: string): Promise<void> {
+    const { leaseId } = runAdmissionLeaseForAttempt(runAttemptId);
+    const generation = lease ? this.requireStartupGeneration(runAttemptId, lease, correlationId) : null;
+    if (!await this.limiterClient.canSettleStartup(leaseId, generation, correlationId)) {
       throw new DomainError("RUN_STARTUP_OWNERSHIP_LOST", "Check the saved status of this attempt.", 409, true, correlationId);
     }
+  }
+
+  private requireStartupGeneration(runAttemptId: string, lease: RunAdmissionLease | undefined, correlationId: string): string {
+    const owned = this.requireAttemptLease(runAttemptId, lease, correlationId);
+    if (owned.created !== true || !owned.generation) {
+      throw new DomainError("RUN_ADMISSION_LEASE_OWNERSHIP_UNKNOWN", "Startup ownership could not be confirmed.", 409, false, correlationId);
+    }
+    return owned.generation;
   }
 
   async release(
@@ -79,10 +88,17 @@ export class RunAdmissionService {
     }
   }
 
-  /** Transfer only after the canonical PG claim and before acknowledging or executing it. */
+  /** Transfer the provisional claim before PG commit. A lost ACK can retry the same claim ID. */
   async claimAttempt(runAttemptId: string, lease: RunAdmissionLease | undefined, claimId: string, correlationId: string): Promise<void> {
-    const owned = this.requireAttemptLease(runAttemptId, lease, correlationId);
-    await this.limiterClient.transferToRuntime(owned, claimId, correlationId);
+    const generation = this.requireStartupGeneration(runAttemptId, lease, correlationId);
+    const owned = { ...runAdmissionLeaseForAttempt(runAttemptId), generation };
+    const transfer = () => this.limiterClient.transferToRuntime(owned, claimId, correlationId);
+    try {
+      await transfer();
+    } catch (error) {
+      if (error instanceof DomainError && !error.retryable) throw error;
+      await transfer();
+    }
   }
 
   /** A retained review checkout still owns its physical capacity. */

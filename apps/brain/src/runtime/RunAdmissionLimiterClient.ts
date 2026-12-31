@@ -134,11 +134,9 @@ export class RunAdmissionLimiterClient {
     return Object.freeze({ leaseId, generation: decision.generation, created: true });
   }
 
-  async ownsStartup(lease: StartupLease, correlationId: string): Promise<boolean> {
-    const result = await this.post("/startup-owner", {
-      leaseId: lease.leaseId, expectedGeneration: lease.generation,
-    }, correlationId);
-    return parseResponse(z.object({ owned: z.boolean() }), result, correlationId).owned;
+  async canSettleStartup(leaseId: string, expectedGeneration: string | null, correlationId: string): Promise<boolean> {
+    const result = await this.post("/startup-owner", { leaseId, expectedGeneration }, correlationId);
+    return parseResponse(z.object({ allowed: z.boolean() }), result, correlationId).allowed;
   }
 
   async transferToRuntime(lease: RunAdmissionLease, claimId: string, correlationId: string): Promise<void> {

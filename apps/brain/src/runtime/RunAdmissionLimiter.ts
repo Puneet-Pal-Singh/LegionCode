@@ -37,6 +37,9 @@ const StartupOwnerRequestSchema = z.object({
   leaseId: z.string().min(1).max(256),
   expectedGeneration: z.string().min(1).max(256),
 });
+const SettlementRequestSchema = StartupOwnerRequestSchema.extend({
+  expectedGeneration: StartupOwnerRequestSchema.shape.expectedGeneration.nullable(),
+});
 const ClaimConcurrencyRequestSchema = StartupOwnerRequestSchema.extend({
   claimId: z.string().min(1).max(256),
 });
@@ -121,11 +124,14 @@ export class RunAdmissionLimiter extends DurableObject {
         }
 
         if (url.pathname === "/startup-owner") {
-          const payload = StartupOwnerRequestSchema.parse(await request.json());
+          const payload = SettlementRequestSchema.parse(await request.json());
           const lease = await this.readLease(payload.leaseId);
-          const owned = lease?.generation === payload.expectedGeneration &&
-            lease.ownerClaimId === null && lease.expiresAt > Date.now();
-          return jsonResponse({ owned }, 200);
+          // Timeout recovery has no grant and must yield to every live owner.
+          const allowed = payload.expectedGeneration === null
+            ? !lease || lease.expiresAt <= Date.now()
+            : lease?.generation === payload.expectedGeneration &&
+              lease.ownerClaimId === null && lease.expiresAt > Date.now();
+          return jsonResponse({ allowed }, 200);
         }
 
         if (url.pathname === "/claim-concurrency") {

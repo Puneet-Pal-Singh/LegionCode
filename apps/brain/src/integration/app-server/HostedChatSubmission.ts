@@ -193,7 +193,8 @@ export async function submitHostedChat(
         clientMessageId: body.clientMessageId ?? null,
       }),
     );
-    await admissionService.assertStartupOwner(identity.runAttemptId, admissionGrant.lease, correlationId);
+    // The runtime fences the SQL claim. No separate limiter read can strand
+    // a committed ordinary prompt between publication and dispatch.
     // Transfer before transport: a lost ACK can still leave a claimed attempt.
     nativeOwnershipTransferred = true;
     const doResponse = await executeViaRunEngineDurableObject(
@@ -238,10 +239,8 @@ export async function submitHostedChat(
     return withEngineHeaders(req, env, doResponse, runId, runtimeTarget);
   } catch (error) {
     if (workerCommitted && admissionGrant && !nativeOwnershipTransferred) {
-      // Publication proves admission only. Recheck the original generation
-      // before competing for the pending SQL claim, including after a lost ACK.
-      await admissionService.assertStartupOwner(identity.runAttemptId, admissionGrant.lease, correlationId);
       await settleUnclaimedStartupFailure({
+        admissionLease: admissionGrant.lease,
         env, userId, sessionId, workspaceId, identity, run: { id: runId }, correlationId,
         error: new Error("The admitted Cloud worker could not start."),
       });

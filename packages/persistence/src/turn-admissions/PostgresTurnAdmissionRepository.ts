@@ -803,7 +803,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     threadId: string;
     claimId: string;
     purpose?: "execute" | "no_exposure_settlement";
-  }): Promise<{ status: "claimed" | "already_claimed" | "recovery_required" | "settled" | "conflict"; admission: TurnAdmissionRecord | null }> {
+  }, confirmOwnership: () => Promise<void>): Promise<{ status: "claimed" | "already_claimed" | "recovery_required" | "settled" | "conflict"; admission: TurnAdmissionRecord | null }> {
     input = structuredClone(input);
     return await this.client.transaction(async (tx) => {
       await lockStartup(tx, input.runAttemptId);
@@ -843,7 +843,11 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         input.turnId,
         input.claimId,
       ]);
-      return { status: "claimed", admission: mapAdmission(requiredRow(claimed.rows[0])) };
+      const receipt = mapAdmission(requiredRow(claimed.rows[0]));
+      // The update is provisional. A failed generation check or transfer rolls
+      // it back. No replacement can acquire the attempt until commit/rollback.
+      await confirmOwnership();
+      return { status: "claimed", admission: receipt };
     });
   }
 
