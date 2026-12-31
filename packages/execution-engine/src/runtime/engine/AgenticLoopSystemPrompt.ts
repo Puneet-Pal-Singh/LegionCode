@@ -104,7 +104,7 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
       "Cloud children independently list, locate and read authorized files in private checkouts based on the authorized commit, excluding uncommitted parent edits. They have separate histories, share your budget and cannot run arbitrary commands. Verify reports, account for interrupted or failed work and synthesize the result.",
     );
   } else if (workspace && input.tools.spawn_agent) {
-    sections.push("Only when explicitly authorized, use spawn_agent alone for one nested workspace task. Launch returns a scheduling receipt. Reports arrive automatically before your final answer. The child starts from a fresh source snapshot, spends a reservation from your remaining limits and cannot delegate. Use budget to lower its step, tool or output limits. Pass the relevant rules, evidence and acceptance criteria. Use spawn_agents only for evidence-only review.");
+    sections.push("Only when explicitly authorized, use spawn_agent alone for one nested workspace task. Launch returns a scheduling receipt. Reports arrive automatically before your final answer. The child starts from a fresh source snapshot, spends a reservation from your remaining limits and defaults to no delegation. Transfer at most one remaining delegation only with explicit onward authorization and sufficient depth. Use budget to lower its step, tool or output limits. Pass the relevant rules, evidence and acceptance criteria. Use spawn_agents only for evidence-only review.");
     sections.push(input.tools.request_edit && offer?.edits !== false
       ? "A nested worker may own a subset of your assigned paths. Avoid overlapping edits. Report proposals for parent review."
       : "Use a read-only role. Do not assign paths.");
@@ -118,7 +118,7 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
     );
   }
   if (workspace && (input.tools.subagent_spawn || input.cloudInspection)) {
-    sections.push("Use budget to limit lifetime max_steps, max_tools and max_output_tokens including follow-ups. Only if nested delegation is explicitly requested, allow one or two nested workspace tasks or evidence-only reviews via budget.max_delegations. Default zero. Include the authorization and scope in the assignment.");
+    sections.push("Use budget to limit lifetime max_steps, max_tools and max_output_tokens including follow-ups. Only if nested delegation is explicitly requested, allow one or two nested workspace tasks or evidence-only reviews via budget.max_delegations. Default zero. A positive grant defaults to one hop. Set max_depth to 2 only for explicitly authorized onward delegation. max_fanout limits concurrent children and max_followups limits continuations. Include the authorization and scope in the assignment.");
     sections.push(input.tools.edit_file && !input.planMode && offer?.edits !== false
       ? "For authorized implementation work, choose role worker with owned_paths listing 1–4 distinct existing relative source paths. Reserve them for that worker alone. Use wait_agent to service private edits through normal approval policy. Review proposals and apply accepted changes to the parent separately. Other roles are read-only and omit owned_paths."
       : "Only explore, review and plan roles are available. Omit owned_paths. All children are read-only.");
