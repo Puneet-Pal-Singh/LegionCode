@@ -85,6 +85,7 @@ export interface HandleChatRequestInput {
   pricing?: BYOKModelPricing;
   reasoningEffort?: ReasoningEffort;
   proactiveDelegation?: boolean;
+  shareParentHistory?: boolean;
   tools?: Record<string, SerializableToolDefinition>;
   providerRuntimeRoute?: ProviderModelRuntimeRoute;
   modelCapabilities?: BYOKModelCapability;
@@ -235,6 +236,7 @@ export class HandleChatRequest {
           message: lastUserMessage,
           mode,
           proactiveDelegation: input.proactiveDelegation,
+          shareParentHistory: input.shareParentHistory,
           providerId: input.providerId ?? null,
           modelId: input.modelId ?? null,
           branch: repositoryBranch ?? null,
@@ -280,7 +282,8 @@ export class HandleChatRequest {
 
       // Only the typed request can opt in. Never derive intent from transcript content.
       const promptId = persistedAdmission?.clientMessageId ?? input.preAdmitted?.promptMessageId;
-      const proactiveDelegation = input.proactiveDelegation === true && agentType === "coding" &&
+      const eligibleParent = (input.proactiveDelegation === true || input.shareParentHistory === true) &&
+        agentType === "coding" &&
         !!promptId && !promptId.startsWith("agent-report-") && !isCloudExploreRun(runId) &&
         !identity.originalPromptId?.startsWith("agent-report-") &&
         await this.persistenceService.isIndependentSession(userId, sessionId, identity.workspaceId, identity.threadId);
@@ -314,7 +317,8 @@ export class HandleChatRequest {
             ...(contextWindowTokens ? { contextWindowTokens } : {}),
             ...(input.pricing ? { pricing: input.pricing } : {}),
             ...(input.modelCapabilities ? { modelCapabilities: input.modelCapabilities } : {}),
-            ...(proactiveDelegation ? { proactiveDelegation: true } : {}),
+            ...(eligibleParent && input.proactiveDelegation === true ? { proactiveDelegation: true } : {}),
+            ...(eligibleParent && input.shareParentHistory === true ? { shareParentHistory: true } : {}),
             ...(input.reasoningEffort
               ? { reasoningEffort: input.reasoningEffort }
               : {}),

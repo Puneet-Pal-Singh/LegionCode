@@ -46,6 +46,7 @@ export interface AdmittedTurnExecution {
     readonly providerId?: string | null;
     readonly modelId?: string | null;
     readonly proactiveDelegation?: boolean;
+    readonly shareParentHistory?: boolean;
     readonly reasoningEffort?: import("@repo/shared-types").ReasoningEffort;
     readonly productMode?: import("@repo/shared-types").ProductMode;
     readonly harnessId?: "cloudflare-sandbox" | "local-sandbox";
@@ -115,6 +116,8 @@ export async function dispatchAdmittedTurn(
           reasoningEffort: input.configuration.reasoningEffort,
           // Queue and resume admissions can replace the original client ID.
           proactiveDelegation: input.configuration.proactiveDelegation === true &&
+            !input.sourceCommandId.startsWith("agent-report-"),
+          shareParentHistory: input.configuration.shareParentHistory === true &&
             !input.sourceCommandId.startsWith("agent-report-"),
           contextWindowTokens: modelMetadata.contextWindow,
           pricing: modelMetadata.pricing,
