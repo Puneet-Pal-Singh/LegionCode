@@ -223,7 +223,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private stepsExecuted = 0;
   private delegated = false;
   private agents?: NativeAgentSession;
-  private readonly edits = new WorkerEdits();
+  private readonly edits: WorkerEdits;
   private wakeLocalWait?: () => void;
   private readonly scheduled = new Map<string, {
     wait: AgenticLoopToolCall; assignment: AgenticLoopToolCall; resume?: string; editor?: WorkerEditor;
@@ -363,6 +363,7 @@ export class KernelAgenticProvider implements ProviderPort {
       }
     }
     this.execution = new ExecutionBudgetTracker(options, settled);
+    this.edits = new WorkerEdits(this.execution);
     this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
@@ -414,6 +415,13 @@ export class KernelAgenticProvider implements ProviderPort {
     this.threadInputBuffer.enqueue(input);
     this.agents?.wake();
     this.wakeLocalWait?.();
+  }
+
+  reservedWorkerReviews() { return this.execution.reservedReviews; }
+
+  private reviewSlots(calls: readonly AgenticLoopToolCall[]) {
+    return calls.map(call => call.toolName === "review_worker_edit"
+      ? agentControls.review_worker_edit.parameters.safeParse(call.args).data?.edit : undefined);
   }
 
   hasQueuedToolCalls(): boolean {
@@ -487,7 +495,11 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     if ((this.agents?.hasHandles || this.localAssignments.length || this.localFollowups ||
         this.options.childResultInference?.hasContinuations?.()) &&
-        (!this.execution.canRequestModel(this.spent + 1) || !this.execution.hasToolCapacity(1))) return {};
+        !this.execution.canRequestModel(this.spent + 1)) return {};
+    if (!this.execution.hasToolCapacity(1) && this.execution.reservedReviews)
+      return { review_worker_edit: agentControls.review_worker_edit };
+    if (!this.execution.hasToolCapacity(1) && (this.agents?.hasHandles || this.localAssignments.length ||
+        this.localFollowups || this.options.childResultInference?.hasContinuations?.())) return {};
     // A dispatch-only parent has no workspace assignment. Once launch has
     // been attempted (including uncertain delivery), only synthesis remains.
     if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
@@ -675,7 +687,7 @@ export class KernelAgenticProvider implements ProviderPort {
           try {
             const result = this.agents.control(call, input.signal, this.options.isRunCancelled,
               () => this.threadInputBuffer.hasPending(), this.collectingLastReports);
-            return waiting ? await this.edits.duringWait(result, input, this.execution, 1) : await result;
+            return waiting ? await this.edits.duringWait(result, input, 1) : await result;
           } finally {
             this.collectingLastReports = false;
           }
@@ -1130,7 +1142,7 @@ export class KernelAgenticProvider implements ProviderPort {
       // a response to synthesize the results. Never partially execute a batch.
       const reserved = this.localWaits.length + (this.agents?.pending ? 1 : 0);
       if (reserved && (!this.execution.canRequestModel(this.spent + 1) ||
-          !this.execution.hasToolCapacity(reserved + toolCalls.length))) {
+          !this.execution.hasToolCapacity(reserved + toolCalls.length, this.reviewSlots(toolCalls)))) {
         // The host will issue collection calls below. Never let synthesis
         // mistake the model's replaced batch for work that actually ran.
         if (toolCalls.length && !(toolCalls.length === 1 && toolCalls[0]?.toolName === "wait_agent")) {
@@ -1213,7 +1225,7 @@ export class KernelAgenticProvider implements ProviderPort {
               if (mailbox.pending) this.wakeLocalWait?.();
             }
             if (this.threadInputBuffer.hasPending()) this.wakeLocalWait?.();
-            await this.edits.duringWait(Promise.race([ready, steer]), input, this.execution, this.localWaits.length);
+            await this.edits.duringWait(Promise.race([ready, steer]), input, this.localWaits.length);
           } finally {
             if (mailbox) mailbox.onProgress = undefined;
             this.wakeLocalWait = undefined;
@@ -1301,7 +1313,7 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     await this.checkCost();
     const admission = this.execution.admitBatch(
-      toolCalls.map((call) => toProtocolId("toolcall", call.id)),
+      toolCalls.map((call) => toProtocolId("toolcall", call.id)), this.reviewSlots(toolCalls),
     );
     if (admission === "limit") this.stopAtLimit("tool_loop_limit_exceeded");
     if (admission === "duplicate") {
@@ -1656,6 +1668,7 @@ export class KernelAgenticProvider implements ProviderPort {
     const nextResults = results.slice(this.consumedToolResults);
     this.consumedToolResults = results.length;
     for (const result of nextResults) {
+      this.execution.settleReviewCall(result.toolCallId);
       const toolName = this.findToolName(result.toolCallId);
       // Only a confirmed spawn creates a claim on a child report. A steer
       // can cancel any subset of a proposed batch before dispatch.

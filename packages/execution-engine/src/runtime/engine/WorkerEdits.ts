@@ -63,7 +63,7 @@ export class WorkerEdits {
   private readonly reservations = new WeakMap<WorkerEditor, AbortController>();
   private readonly pending = new Set<Pending>();
   private parentRevision = 0;
-  private readonly awaitingReview = new Set<number>();
+  constructor(private readonly budget: ExecutionBudgetTracker) {}
   private readonly proposals: { revision: number; agent_id: string; path: string; oldText: string; newText: string }[] = [];
 
   get hasProposals() { return this.proposals.length > 0; }
@@ -71,7 +71,7 @@ export class WorkerEdits {
   review(edit: number): Record<string, string | number> {
     const proposal = this.proposals[edit - 1];
     if (!proposal) return { error: "Unknown worker edit." };
-    this.awaitingReview.delete(edit);
+    this.budget.releaseReview(edit);
     const { revision, ...replacement } = proposal;
     const related = this.proposals.flatMap((other, index) =>
       other.path === proposal.path && other.agent_id !== proposal.agent_id ? [index + 1] : []);
@@ -254,7 +254,7 @@ export class WorkerEdits {
     });
   }
 
-  async duringWait<T>(ready: Promise<T>, input: ProviderCallInput, budget: ExecutionBudgetTracker, reserved: number): Promise<T> {
+  async duringWait<T>(ready: Promise<T>, input: ProviderCallInput, reserved: number): Promise<T> {
     if (!this.owners.size) return ready;
     let done = false;
     const finish = () => { done = true; this.wake?.(); };
@@ -278,25 +278,24 @@ export class WorkerEdits {
         });
         let applied = false;
         let output: string | undefined;
+        let heldEdit: number | undefined;
         const shell = entry.action.toolName === "bash" && entry.action.shell;
         try {
           // Never publish a replacement that the parent cannot address for review.
           const reviewable = entry.action.toolName === "bash" ||
             agentControls.review_worker_edit.parameters.safeParse({ edit: this.proposals.length + 1 }).success;
-          // Keep one tool call per unread proposal, including this prospective
-          // edit. Neither a later shell request nor verification can spend it.
-          // Collection is reserved by the caller alongside its synthesis step.
-          const reviews = this.awaitingReview.size + Number(entry.action.toolName === "edit_file");
+          const edit = entry.action.toolName === "edit_file" ? this.proposals.length + 1 : undefined;
           if (reviewable && input.executeWorkerAction && !entry.signal.aborted &&
-              budget.hasToolCapacity(reserved + 1 + reviews) &&
-              budget.admitBatch([call.toolCallId]) === "admitted") {
+              this.budget.admitWorkerAction(call.toolCallId, reserved, edit)) {
+            heldEdit = edit;
             applied = await input.executeWorkerAction(call, entry.signal, entry.owner, {
-              reservedToolCalls: reserved + reviews,
+              reservedToolCalls: reserved + this.budget.reservedReviews,
               observe: entry.observe,
               onShellOutput: shell ? value => { output = value; } : undefined,
             });
           }
         } finally {
+          if (!applied && heldEdit !== undefined) this.budget.releaseReview(heldEdit);
           if (shell) {
             entry.settle(applied && output !== undefined ? output : "Command unavailable or declined. Do not retry.");
           } else if (entry.action.toolName === "bash") {
@@ -307,7 +306,6 @@ export class WorkerEdits {
           } else {
             if (applied) {
               this.proposals.push({ revision: entry.action.revision, agent_id: entry.owner.delegationId, ...entry.action.input });
-              this.awaitingReview.add(this.proposals.length);
               const check = this.checks.get(entry.owner.delegationId);
               if (check?.result === "passed") check.result = "outdated";
             }

@@ -111,6 +111,9 @@ export class ExecutionBudgetTracker {
   private readonly maxToolCalls: number;
   private calls = 0;
   private batches = 0;
+  // A queued review is already charged in calls. Unclaimed slots remain
+  // unavailable to every other batch, including concurrent inspections.
+  private readonly reviews = new Map<number, string | null>();
 
   constructor(budget: ExecutionBudget, settled: Iterable<string> = []) {
     this.maxSteps = stepLimit.parse(budget.maxSteps);
@@ -122,12 +125,38 @@ export class ExecutionBudgetTracker {
     return stepsExecuted < this.maxSteps;
   }
 
-  hasToolCapacity(count: number): boolean {
-    return this.calls + count <= this.maxToolCalls;
+  get reservedReviews() {
+    let held = 0;
+    for (const claim of this.reviews.values()) if (claim === null) held++;
+    return held;
   }
 
-  admitBatch(ids: readonly string[]): "admitted" | "duplicate" | "limit" {
-    if (!this.hasToolCapacity(ids.length)) return "limit";
+  hasToolCapacity(count: number, edits: readonly (number | undefined)[] = []): boolean {
+    const claimed = new Set(edits.filter(edit => edit !== undefined && this.reviews.get(edit) === null));
+    return edits.length <= count && this.calls + count + this.reservedReviews - claimed.size <= this.maxToolCalls;
+  }
+
+  admitWorkerAction(id: string, collection: number, edit?: number): boolean {
+    if (edit !== undefined && this.reviews.has(edit)) return false;
+    if (!this.hasToolCapacity(collection + 1 + Number(edit !== undefined)) ||
+        this.admitBatch([id]) !== "admitted") return false;
+    if (edit !== undefined) this.reviews.set(edit, null);
+    return true;
+  }
+
+  releaseReview(edit: number) {
+    this.reviews.delete(edit);
+  }
+
+  // Steering can settle a queued call without consuming its proposal.
+  settleReviewCall(id: string) {
+    for (const [edit, claim] of this.reviews) {
+      if (claim === id) this.reviews.set(edit, null);
+    }
+  }
+
+  admitBatch(ids: readonly string[], edits: readonly (number | undefined)[] = []): "admitted" | "duplicate" | "limit" {
+    if (!this.hasToolCapacity(ids.length, edits)) return "limit";
     if (
       new Set(ids).size !== ids.length ||
       ids.some((id) => this.seen.has(id))
@@ -135,6 +164,9 @@ export class ExecutionBudgetTracker {
       return "duplicate";
     }
     for (const id of ids) this.seen.add(id);
+    edits.forEach((edit, index) => {
+      if (edit !== undefined && this.reviews.get(edit) === null) this.reviews.set(edit, ids[index]!);
+    });
     this.calls += ids.length;
     if (ids.length) this.batches += 1;
     return "admitted";
