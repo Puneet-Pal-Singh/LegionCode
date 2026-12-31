@@ -1,5 +1,6 @@
 import { accountForWorkers, nestedCoordination, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
 import { workerMessageGuidance, workerMessageTools, type WorkerContact, type WorkerInbox } from "./WorkerMailbox.js";
+import { canDrainOnProviderLoss } from "./NativeProviderRequestRecovery.js";
 import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { projectVisibleTranscriptText, type ObservedDelegation } from "@repo/platform-protocol";
@@ -126,10 +127,20 @@ export async function inspectIndependently(
   delegate: (task: NativeAssignment, id: string, nested?: CloudChildControls) => Promise<unknown>,
 ): Promise<LLMTextResponse> {
   const workers = new HostedNestedWorkers(signal);
+  let drain = false;
   try {
-    return await runInspection(workers, controls, child, task, base, workers.signal, observe, generate, delegate);
+    return await runInspection(workers, controls, child, task, base, workers.signal, observe, async request => {
+      try {
+        return await generate(request);
+      } catch (error) {
+        drain = canDrainOnProviderLoss(error);
+        throw error;
+      }
+    }, delegate);
   } finally {
-    await workers.drain(true);
+    // runInspection releases its provider reservation before we join the jobs.
+    // Their linked signal still interrupts the whole subtree on explicit Stop.
+    await workers.drain(!drain || signal.aborted);
   }
 }
 

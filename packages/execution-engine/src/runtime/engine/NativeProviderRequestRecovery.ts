@@ -74,6 +74,13 @@ export async function runWithProviderRequestRecovery<T>(
   }
 }
 
+/** Keep admitted children running only for a transport failure. A cooldown
+ * forbids replaying this request but does not revoke another job's lease. */
+export function canDrainOnProviderLoss(error: unknown): boolean {
+  return (error instanceof ProviderError && error.code === "PROVIDER_COOLDOWN") ||
+    diagnoseProviderFailure(error).retryable;
+}
+
 /** Interpret HTTP, adapter and SDK evidence once. Do not carry vendor
  * messages, raw request bodies or credentials into public diagnostics. */
 function diagnoseProviderFailure(error: unknown) {
