@@ -42,6 +42,7 @@ export class NestedScheduler {
       lease.settle();
       throw new Error("Nested scheduler closed or full");
     }
+    const finish = lease.budget.beginJob(this.signal);
     dispatched.add(lease.budget);
     this.admitted++;
     const job = Promise.resolve().then(() => {
@@ -55,6 +56,7 @@ export class NestedScheduler {
       this.stop.abort(cause);
     }).finally(() => {
       try {
+        finish();
         lease.settle();
       } catch (cause) {
         this.failure ??= { cause };

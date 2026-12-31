@@ -44,7 +44,10 @@ export class WorkerBudget {
   private admissions = { workspace: 0, evidence: 0 };
   private inspecting = false;
   private busy = false;
+  private stopped = false;
   private closed = false;
+  private leased = false;
+  private scheduled = false;
 
   constructor(request?: WorkerLimits, owner?: WorkerLimits) {
     const grant = normalizeWorkerGrant(request, owner);
@@ -88,7 +91,8 @@ export class WorkerBudget {
 
   get partition() {
     return { ...this.remaining, depth: this.depth, fanout: this.fanout, active: this.children.size,
-      followups: this.followups, lifetimeGeneration: this.generation, admitted: { ...this.admissions }, closed: this.closed };
+      followups: this.followups, lifetimeGeneration: this.generation, admitted: { ...this.admissions },
+      stopped: this.stopped, closed: this.closed };
   }
 
   get heldSteps(): number {
@@ -97,7 +101,7 @@ export class WorkerBudget {
     return held;
   }
 
-  get available() { return !this.closed && !this.busy && !this.inspecting && this.steps > 0 && this.output > 0; }
+  get available() { return !this.stopped && !this.closed && !this.busy && !this.inspecting && this.steps > 0 && this.output > 0; }
   get canContinue() { return this.available && this.steps > 1 && this.output >= 2 * reply && this.tools > 0; }
   private get hasSlot() { return this.delegations > 0 && this.children.size < this.fanout; }
   private capacity(window: WorkerWindow): WorkerWindow {
@@ -163,7 +167,7 @@ export class WorkerBudget {
     if (!plan) return;
     const child = new WorkerBudget(plan.grant);
     this.inspecting = mode === "inspection";
-    child.admissions = this.admissions;
+    child.leased = true;
     this.admissions.workspace++;
     this.delegations--;
     this.steps -= child.steps;
@@ -173,21 +177,42 @@ export class WorkerBudget {
     return { budget: child, settle: () => this.release(child) };
   }
 
+  // Cancellation fences admission only. The host owns physical cancellation
+  // and must drain transports, checkout and editor releases before settlement.
+  stop() {
+    this.stopped = true;
+    for (const child of this.children) child.stop();
+  }
+
+  // The scheduler holds the reservation even between model calls. Editor
+  // wrappers retain the same budget identity across their settlement hooks.
+  beginJob(signal: AbortSignal) {
+    if (!this.leased || this.scheduled || !this.available || signal.aborted)
+      throw new Error("Nested reservation unavailable");
+    this.scheduled = true;
+    const cancel = () => this.stop();
+    signal.addEventListener("abort", cancel, { once: true });
+    return () => {
+      signal.removeEventListener("abort", cancel);
+      this.scheduled = false;
+    };
+  }
+
   private release(child: WorkerBudget) {
-    if (!this.children.delete(child)) return;
-    // Fold descendants bottom-up once. Late settlement cannot credit an
-    // already released account, even if a transport is still unwinding.
+    if (!this.children.has(child)) return;
+    if (child.scheduled || child.busy) throw new Error("Nested worker still running");
+    child.leased = false;
     const unused = child.close();
+    this.children.delete(child);
     this.inspecting = false;
     this.steps += unused.steps;
     this.tools += unused.tools;
     this.output += unused.output_tokens;
-    this.delegations += unused.delegations;
   }
 
   close(): WorkerBudget["remaining"] {
+    if (this.leased || this.busy || this.children.size) throw new Error("Worker budget still in use");
     this.closed = true;
-    for (const child of this.children) this.release(child);
     const unused = this.remaining;
     this.steps = this.tools = this.output = this.delegations = this.followups = 0;
     return unused;
@@ -218,13 +243,13 @@ export class WorkerBudget {
     this.output -= cap;
     try {
       const response = await send({ ...request, tools, maxOutputTokens: cap });
-      if (this.closed) {
-        await rejected?.(response);
-        throw new Error("Worker budget closed");
-      }
       const used = response.usage.completionTokens;
       if (Number.isSafeInteger(used) && used >= 0)
         this.output = Math.max(0, this.output + cap - used);
+      if (this.stopped || request.signal?.aborted) {
+        await rejected?.(response);
+        throw new Error("Worker budget stopped");
+      }
       const count = response.toolCalls?.length ?? 0;
       if (count > room.tools || (count && !tools)) {
         this.tools = 0;
