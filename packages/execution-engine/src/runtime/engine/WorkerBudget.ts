@@ -1,29 +1,38 @@
+import { MAX_DIRECT_WORKERS } from "@repo/platform-protocol";
 import {
-  LocalSubagentAssignmentSchema, MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, type LocalSubagentAssignment,
-} from "@repo/platform-protocol";
+  coordination, limitsSchema, normalizeWorkerGrant, replyTokens as reply, validWindow, WorkerBudgetSnapshotSchema,
+  type WorkerBudgetSnapshot, type WorkerLimits, type WorkerWindow,
+} from "./WorkerGrants.js";
+export type { WorkerLimits } from "./WorkerGrants.js";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 
-export type WorkerLimits = NonNullable<LocalSubagentAssignment["budget"]>;
+// Generations refer to the lifetime budget. Hosts verify the corresponding
+// binding/receipt before reporting completion and collection.
+export interface FollowupAdmission {
+  completedGeneration: number | undefined;
+  collectedGeneration: number | undefined;
+  startedThisAttempt: number;
+  window: WorkerWindow;
+  signal: AbortSignal;
+}
 export interface WorkspaceReservation {
   budget: WorkerBudget;
   settle(): void;
 }
 
-const limitsSchema = LocalSubagentAssignmentSchema.shape.budget;
-const reply = 256;
-// After spawn, retain a coordination reply, collection and final synthesis.
-const parent = { steps: 3, tools: 2, output: 3 * reply };
+const parent = { ...coordination, output: coordination.output_tokens };
 const synthesis = { steps: 1, tools: 0, output: reply };
 const inspection = { steps: 2, tools: 1, output: 2 * reply };
 
 /** One serial model stream. Cost remains with the run/session provider.
- * Only trusted owner policy may opt a direct assignment into a second hop. */
+ * Checkpoint restoration never creates a fresh assignment allowance. */
 export class WorkerBudget {
   private steps: number;
   private tools: number;
   private output: number;
   private delegations: number;
   private followups: number;
+  private generation = 1;
   private readonly depth: number;
   private readonly fanout: number;
   private readonly children = new Set<WorkerBudget>();
@@ -32,17 +41,39 @@ export class WorkerBudget {
   private closed = false;
 
   constructor(request?: WorkerLimits, owner?: WorkerLimits) {
-    const limits = limitsSchema.parse(request);
-    const ceiling = limitsSchema.parse(owner);
-    this.steps = Math.min(limits?.max_steps ?? 32, ceiling?.max_steps ?? 32);
-    this.tools = Math.min(limits?.max_tools ?? 48, ceiling?.max_tools ?? 48);
-    this.output = Math.min(limits?.max_output_tokens ?? 65536, ceiling?.max_output_tokens ?? 65536);
-    this.followups = Math.min(limits?.max_followups ?? MAX_DIRECT_WORKERS, ceiling?.max_followups ?? MAX_DIRECT_WORKERS);
-    // Existing single-argument callers can grant one hop only.
-    this.delegations = Math.min(limits?.max_delegations ?? 0, ceiling ? ceiling.max_delegations ?? 0 : MAX_NESTED_WORKERS);
-    this.depth = Math.min(limits?.max_depth ?? 1, ceiling?.max_depth ?? 1, this.delegations);
-    this.fanout = Math.min(limits?.max_fanout ?? MAX_NESTED_WORKERS, ceiling?.max_fanout ?? MAX_NESTED_WORKERS, this.delegations);
-    if (!this.depth || !this.fanout) this.delegations = 0;
+    const grant = normalizeWorkerGrant(request, owner);
+    this.steps = grant.max_steps;
+    this.tools = grant.max_tools;
+    this.output = grant.max_output_tokens;
+    this.followups = grant.max_followups;
+    this.delegations = grant.max_delegations;
+    this.depth = grant.max_depth;
+    this.fanout = grant.max_fanout;
+  }
+
+  static restore(value: unknown, owner: WorkerLimits) {
+    const saved = WorkerBudgetSnapshotSchema.parse(value);
+    const ceiling = limitsSchema.unwrap().parse(owner);
+    const spent = saved.admitted.workspace + saved.admitted.evidence;
+    const budget = new WorkerBudget({
+      max_steps: saved.steps, max_tools: saved.tools, max_depth: saved.depth, max_fanout: saved.fanout,
+      max_delegations: Math.min(saved.delegations, Math.max(0, (ceiling.max_delegations ?? 0) - spent)),
+      max_followups: Math.min(saved.followups, Math.max(0, (ceiling.max_followups ?? MAX_DIRECT_WORKERS) -
+        (saved.lifetimeGeneration - 1))),
+    }, ceiling);
+    budget.output = Math.min(saved.output_tokens, budget.output);
+    budget.generation = saved.lifetimeGeneration;
+    budget.admissions = saved.admitted;
+    return budget;
+  }
+
+  // Call only after physical drain and verification of terminal evidence.
+  snapshot(): WorkerBudgetSnapshot | undefined {
+    if (!this.available || this.children.size || !this.followups || this.steps > 31) return;
+    return WorkerBudgetSnapshotSchema.parse({
+      ...this.remaining, depth: Math.min(this.depth, this.delegations), fanout: Math.min(this.fanout, this.delegations),
+      followups: this.followups, lifetimeGeneration: this.generation, admitted: this.admissions,
+    });
   }
 
   get remaining() {
@@ -51,7 +82,7 @@ export class WorkerBudget {
 
   get partition() {
     return { ...this.remaining, depth: this.depth, fanout: this.fanout, active: this.children.size,
-      followups: this.followups, admitted: { ...this.admissions }, closed: this.closed };
+      followups: this.followups, lifetimeGeneration: this.generation, admitted: { ...this.admissions }, closed: this.closed };
   }
 
   get heldSteps(): number {
@@ -74,19 +105,27 @@ export class WorkerBudget {
       this.tools >= 1 + parent.tools + inspection.tools && this.output >= reply + parent.output + inspection.output;
   }
 
-  takeFollowup() {
-    if (!this.available || this.children.size || !this.followups) return false;
+  canFollowup(input: FollowupAdmission) {
+    return this.available && !this.children.size && this.followups > 0 && !input.signal.aborted &&
+      input.completedGeneration === this.generation && input.collectedGeneration === this.generation &&
+      Number.isSafeInteger(input.startedThisAttempt) && input.startedThisAttempt >= 0 &&
+      input.startedThisAttempt < MAX_DIRECT_WORKERS && validWindow(input.window) &&
+      input.window.steps > 0 && input.window.output_tokens > 0;
+  }
+
+  // Consume synchronously alongside the host's unique call and attempt count.
+  takeFollowup(input: FollowupAdmission) {
+    if (!this.canFollowup(input)) return false;
+    this.generation++;
     this.followups--;
     return true;
   }
 
-  // Spawn has spent its own step and tool. Debit the admission and any
-  // explicitly requested onward share together, before publishing the lease.
+  // Spawn has already spent its own step and tool. Nested workers are terminal.
   reserveWorkspace(steps: number, request?: WorkerLimits): WorkspaceReservation | undefined {
     if (!this.available || !this.hasSlot || !Number.isSafeInteger(steps)) return;
     const limits = limitsSchema.parse(request);
-    const share = limits?.max_delegations ?? 0;
-    if (share && (this.depth < 2 || share >= this.delegations || limits?.max_depth === 0 || limits?.max_fanout === 0)) return;
+    if (limits?.max_delegations) return;
     const room = Math.min(steps, this.steps);
     if (room < parent.steps + inspection.steps || this.tools < parent.tools + inspection.tools ||
         this.output < parent.output + inspection.output) return;
@@ -94,15 +133,13 @@ export class WorkerBudget {
       max_steps: Math.min(limits?.max_steps ?? Math.ceil(room / 2), room - parent.steps),
       max_output_tokens: Math.min(limits?.max_output_tokens ?? Math.floor(this.output / 2), this.output - parent.output),
       max_tools: Math.min(limits?.max_tools ?? Math.ceil(this.tools / 2), this.tools - parent.tools),
-      max_delegations: share,
-      max_depth: Math.min(limits?.max_depth ?? 1, this.depth - 1),
-      max_fanout: Math.min(limits?.max_fanout ?? this.fanout, this.fanout),
+      max_delegations: 0,
       max_followups: 0,
     });
     if (!child.canContinue) return;
     child.admissions = this.admissions;
     this.admissions.workspace++;
-    this.delegations -= 1 + share;
+    this.delegations--;
     this.steps -= child.steps;
     this.tools -= child.tools;
     this.output -= child.output;
