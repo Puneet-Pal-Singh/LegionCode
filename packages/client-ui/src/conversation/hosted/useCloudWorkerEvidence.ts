@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import {
   ConversationScopeHttpError,
   PlatformClientOperationError,
@@ -8,6 +8,7 @@ import {
   replayLifecycleEventsWithRetry,
   sameConversationScope,
   type AppServerClient,
+  type ConversationScope,
 } from "@legioncode/sdk";
 import { acceptLifecycleReplayPage } from "@legioncode/sdk/platform/lifecycle-ordering";
 import { ProtocolTimestampSchema, type HostedSession } from "@repo/platform-protocol";
@@ -65,12 +66,14 @@ async function admission(client: AppServerClient, worker: WorkerBinding, signal:
   }
 }
 
-function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolean,
-  publish: (value: Evidence) => void) {
+type Snapshot = Omit<Evidence, "stop"> & { stop: ((owner: AbortSignal) => Promise<void>) | null };
+type Listener = (value: Snapshot, scope: WorkerScope | null) => void;
+
+function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolean, publish: Listener, expected?: ConversationScope) {
   const controller = new AbortController();
   const { signal } = controller;
   const activity = new CloudWorkerActivity();
-  const following = new AbortController();
+  let following = new AbortController();
   let scope: WorkerScope | null = null;
   let cursor = 0;
   let recovery = false;
@@ -102,24 +105,25 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
       phase: display,
       error,
       stop: enabled ? stop : null,
-    });
+    }, scope);
   }
 
-  async function stop() {
+  async function stop(owner: AbortSignal) {
+    owner.throwIfAborted();
     if (activity.terminal) return;
     if (!scope || !canStop || stopping || signal.aborted) throw new Error("Worker is no longer active.");
     stopping = true;
     show();
     try {
-      const current = await readWorkerScope(client, worker, signal);
-      signal.throwIfAborted();
+      const command = AbortSignal.any([owner, signal]);
+      const current = await readWorkerScope(client, worker, command);
+      command.throwIfAborted();
       if (activity.terminal) return;
       if (!current || !sameConversationScope(current, scope) || !canStop) {
         canStop = false;
         throw new Error("Worker attempt changed.");
       }
-      // Hand the validated cursor to settlement. The tray refreshes once
-      // after success or rejection and owns the next evidence subscription.
+      // Settlement temporarily owns the stream, including for paired waits.
       following.abort();
       canStop = false;
       const lifecycle = workerLifecycle(client, current, worker.userId);
@@ -134,15 +138,30 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
       }, current, () => { canStop = false; });
     } catch (error) {
       if (!activity.terminal) throw error;
+    } finally {
+      stopping = false;
+      if (!signal.aborted && !activity.terminal) {
+        if (!recovery) {
+          following.abort();
+          following = new AbortController();
+          canStop = false;
+          show(null, "Reconnecting");
+          void read();
+        } else show("Worker recovery required.", "Recovery required");
+      }
     }
   }
 
   async function read() {
+    const tail = following.signal;
     try {
       const reconnect = () => show("Could not read worker activity.", "Reconnecting");
-      scope = await admission(client, worker, signal, missing =>
+      const verified = await admission(client, worker, signal, missing =>
         missing ? show(null, "Preparing") : reconnect());
       signal.throwIfAborted();
+      const pinned = scope ?? expected;
+      if (pinned && !sameConversationScope(pinned, verified)) throw new Error("Worker attempt changed.");
+      scope = verified;
       const lifecycle = workerLifecycle(client, scope, worker.userId);
       // Bound duplicate tracking during history replay to a validated page.
       while (!signal.aborted) {
@@ -163,7 +182,6 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
 
       // Let the SDK hold the live tail and own transport retry. Re-enable
       // Stop only after it has drained replay for this exact attempt.
-      const tail = following.signal;
       const events = lifecycle.followTurnLifecycle({ turnId: scope.turnId, afterSequence: cursor, replayLimit: 128 }, {
         signal: tail, expectedLifecycleAttempt: scope, waitForLifecycleChange: true,
         onLifecycleRecovery() {
@@ -187,7 +205,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
         if (!recovery) show();
       }
     } catch (error) {
-      if (following.signal.aborted) return;
+      if (tail.aborted) return;
       canStop = false;
       if (recovery) return show("Worker recovery required.", "Recovery required");
       if (error instanceof ConversationScopeHttpError && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED") {
@@ -206,6 +224,67 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
   return dispose;
 }
 
+// Share admission, replay and live continuation, whichever consumer mounts
+// first. Only mounted consumers retain the latest private snapshot.
+type Stream = {
+  listeners: Set<Listener>;
+  last?: [Snapshot, WorkerScope | null];
+  dispose: () => void;
+};
+const streams = new WeakMap<AppServerClient, Map<string, Stream>>();
+
+function subscribe(client: AppServerClient, worker: WorkerBinding, settled: boolean, listen: Listener, expected?: ConversationScope) {
+  const run = worker.activeRunId ?? worker.latestRunId;
+  const key = JSON.stringify([worker.userId, worker.workspaceId, worker.id, worker.threadId, run, worker.latestRunId ?? run]);
+  const directory = streams.get(client) ?? new Map<string, Stream>();
+  streams.set(client, directory);
+  let stream = directory.get(key);
+  if (!stream) {
+    const listeners = new Set<Listener>();
+    const created: Stream = {
+      listeners,
+      dispose: monitor(client, worker, settled, (value, scope) => {
+        created.last = [value, scope];
+        for (const listener of listeners) listener(value, scope);
+      }, expected),
+    };
+    directory.set(key, created);
+    stream = created;
+  }
+  stream.listeners.add(listen);
+  if (stream.last) listen(...stream.last);
+  return () => {
+    if (!stream.listeners.delete(listen) || stream.listeners.size) return;
+    directory.delete(key);
+    stream.dispose();
+  };
+}
+
+// A paired receipt permits waiting only. Never expose a command or an
+// answer from a replacement attempt, even when the run ID is unchanged.
+export async function waitForCloudWorker(client: AppServerClient, userId: string, expected: ConversationScope,
+  signal: AbortSignal): Promise<WorkerResult | undefined> {
+  signal.throwIfAborted();
+  const worker = { id: expected.sessionId, userId, workspaceId: expected.workspaceId,
+    threadId: expected.threadId, activeRunId: expected.runId, latestRunId: expected.runId };
+  let release: (() => void) | undefined;
+  let cancel: () => void = () => undefined;
+  try {
+    return await new Promise<WorkerResult | undefined>(resolve => {
+      cancel = () => resolve(undefined);
+      signal.addEventListener("abort", cancel, { once: true });
+      release = subscribe(client, worker, false, (value, scope) => {
+        if (signal.aborted || (scope && !sameConversationScope(scope, expected))) return cancel();
+        if (value.result && scope) resolve(value.result);
+        else if (value.phase === "Recovery required" || value.phase === "Unavailable") cancel();
+      }, expected);
+    });
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    release?.();
+  }
+}
+
 export function savedWorkerPhase(session: HostedSession) {
   if (session.waitingForInputTurnId) return "Waiting for input";
   switch (session.status) {
@@ -218,25 +297,29 @@ export function savedWorkerPhase(session: HostedSession) {
   }
 }
 
-export function useCloudWorkerEvidence(client: AppServerClient, session: HostedSession): Evidence & { refresh: () => void } {
+export function useCloudWorkerEvidence(client: AppServerClient, session: HostedSession): Evidence {
   const { id, userId, workspaceId, threadId, activeRunId, latestRunId, status, archivedAt } = session;
   const settled = status === "completed" || status === "failed" || !activeRunId;
   const terminalId = session.lastTerminalTurnId;
   const requestId = session.dispatch?.requestId;
   const runId = session.dispatch?.runId;
-  const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision(value => value + 1), []);
   // Fresh host objects and timestamps must not restart the same long poll.
   const owner = useMemo(() => ({
-    client, revision, settled, archivedAt, terminalId, requestId, runId,
+    client, settled, archivedAt, terminalId, requestId, runId,
     worker: { id, userId, workspaceId, threadId, activeRunId, latestRunId },
-  }), [client, revision, settled, archivedAt, terminalId, requestId, runId, id, userId, workspaceId, threadId, activeRunId, latestRunId]);
+  }), [client, settled, archivedAt, terminalId, requestId, runId, id, userId, workspaceId, threadId, activeRunId, latestRunId]);
   const [result, setResult] = useState<{ owner: typeof owner; value: Evidence } | null>(null);
   const missing = typeof client.getTurnScope !== "function" || typeof client.replayLifecycleEvents !== "function";
   const ready = !missing && !archivedAt && workspaceId && threadId && (activeRunId ?? latestRunId);
   useLayoutEffect(() => {
     if (!ready) return;
-    return monitor(owner.client, owner.worker, owner.settled, value => setResult({ owner, value }));
+    const controller = new AbortController();
+    const release = subscribe(owner.client, owner.worker, owner.settled, snapshot => {
+      const command = snapshot.stop;
+      const stop = !owner.settled && command ? () => command(controller.signal) : null;
+      setResult({ owner, value: { ...snapshot, stop } });
+    });
+    return () => { controller.abort(); release(); };
   }, [owner, ready]);
 
   const fallback = savedWorkerPhase(session);
@@ -254,6 +337,5 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
     updatedAt: value?.updatedAt || ProtocolTimestampSchema.safeParse(session.updatedAt).data || "",
     error: missing ? "Worker activity is unavailable on this client." : value?.error ?? null,
     stop: value?.stop ?? null,
-    refresh,
   };
 }
