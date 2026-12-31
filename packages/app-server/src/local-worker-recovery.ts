@@ -303,15 +303,29 @@ async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorks
     const original = await inspect(parent, BigInt("0x" + anchor.device));
     if (!original.isDirectory() || identity(original) !== [anchor.device, anchor.inode, anchor.birthtimeNs].join(":"))
       throw invalid();
-    const budget = { remaining: maxEntries, checkpoint };
+    // Keep the open directory iterator as the continuation. Replenish the
+    // pass budget without restarting at the first retained journal.
+    let descendants = 0;
+    async function nextPass() {
+      await delay(250, undefined, { signal });
+      if (identity(await inspect(parent, original.dev)) !== identity(original)) throw invalid();
+      descendants = scanned = candidates = 0;
+    }
     let scanned = 0;
     let candidates = 0;
     for await (const entry of await opendir(parent)) {
       await checkpoint();
-      if (++scanned > 8192 || budget.remaining <= 0) break;
+      if (scanned >= 8192 || candidates >= 32) await nextPass();
+      scanned++;
       const match = recordName.exec(entry.name);
       if (!match || !entry.isFile()) continue;
-      if (++candidates > 32) break;
+      candidates++;
+      // An individual checkout still has its own hard traversal ceiling.
+      const budget = { remaining: maxEntries, async checkpoint() {
+        if (descendants >= maxEntries) await nextPass();
+        descendants++;
+        await checkpoint();
+      } };
       try { await recover(join(parent, match[1]!), original, budget, signal, retire); }
       catch {
         if (signal.aborted) return;
