@@ -39,8 +39,15 @@ export interface AccountedReservation {
 }
 
 export class WorkerBudgetError extends Error {
-  constructor(readonly reason: BudgetReason) {
+  // Terminal refusals have no later synthesis request. Expose a private
+  // disposition per call without copying provider arguments into errors.
+  readonly refusals: readonly { index: number; scope: "workspace" | "evidence" | "tool"; reason: BudgetReason }[];
+
+  constructor(readonly reason: BudgetReason, calls: LLMTextResponse["toolCalls"] = []) {
     super("Worker budget denied: " + reason);
+    this.refusals = calls.map(({ toolName }, index) => ({
+      index, reason, scope: toolName === "spawn_agent" ? "workspace" : toolName === "spawn_agents" ? "evidence" : "tool",
+    }));
   }
 }
 
@@ -375,16 +382,16 @@ export class WorkerBudget {
         this.output = Math.max(0, this.output + cap - used);
       if (this.stopped || request.signal?.aborted) {
         await rejected?.(response);
-        throw new WorkerBudgetError("stopped");
+        throw new WorkerBudgetError("stopped", response.toolCalls);
       }
       const count = response.toolCalls?.length ?? 0;
-      const protectedTools = dispatch?.protectReply && room.tools > 1 ? 1 : 0;
+      const protectedTools = dispatch?.protectReply && room.tools ? 1 : 0;
       if (count > room.tools - protectedTools || (count && !tools)) {
         // Deny the complete batch. A review has no tools and cannot wipe
         // out its owner's unrelated allowance. Preserve future windows.
         if (tools) this.tools -= Math.min(count, room.tools - protectedTools);
         await rejected?.(response);
-        throw new WorkerBudgetError("tools");
+        throw new WorkerBudgetError("tools", response.toolCalls);
       }
       this.tools -= count;
       this.dispatched = true;

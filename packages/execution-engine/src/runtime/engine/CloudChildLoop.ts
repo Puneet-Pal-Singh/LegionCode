@@ -344,9 +344,9 @@ async function runInspection(workers: HostedNestedWorkers,
       controls.sealed = true;
       return response;
     }
-    if (final || calls.length > 48) throw new WorkerBudgetError("tools");
+    if (final || calls.length > 48) throw new WorkerBudgetError("tools", calls);
     const first = calls[0]!;
-    const refuse = (reason: string) => {
+    const refuse = (reason: "tools" | "call_alone" | "batch_limit" | "invalid_owner" | "unsupported") => {
       messages.push(buildAssistantMessage("", calls.map(call => ({ ...call, args: {} }))),
         buildToolResultMessage(calls.map(call => ({
           toolId: call.id, toolName: call.toolName, result: JSON.stringify({
