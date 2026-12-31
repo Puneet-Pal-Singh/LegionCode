@@ -420,6 +420,8 @@ export class KernelAgenticProvider implements ProviderPort {
 
   reservedWorkerReviews() { return this.execution.reservedReviews; }
 
+  cancelQueuedWorkerReview(id: string) { return this.execution.cancelQueuedReview(id); }
+
   private reviewSlots(calls: readonly AgenticLoopToolCall[]) {
     return calls.map(call => call.toolName === "review_worker_edit"
       ? agentControls.review_worker_edit.parameters.safeParse(call.args).data?.edit : undefined);
@@ -1693,7 +1695,6 @@ export class KernelAgenticProvider implements ProviderPort {
     const nextResults = results.slice(this.consumedToolResults);
     this.consumedToolResults = results.length;
     for (const result of nextResults) {
-      this.execution.settleReviewCall(result.toolCallId);
       const toolName = this.findToolName(result.toolCallId);
       // Only a confirmed spawn creates a claim on a child report. A steer
       // can cancel any subset of a proposed batch before dispatch.

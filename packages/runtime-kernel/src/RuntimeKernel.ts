@@ -713,6 +713,7 @@ export class RuntimeKernel {
     // A child may report a dispatched tool in a subsequent iteration.
     // All callbacks must share one counter rather than a per-iteration binding.
     let toolCallCount = 0;
+    let refundedReviews = 0;
     for (; toolCallCount <= this.maxToolCalls; toolCallCount += 1) {
       prepared.executionSignal.throwIfAborted();
       const refreshContext = async (): ReturnType<ContextAssemblyPort["assemble"]> => {
@@ -931,7 +932,7 @@ export class RuntimeKernel {
           }
           await lifecycle.appendAssistantReasoning(
             ItemIdSchema.parse(
-              `itm_${turn.id.slice(4)}_reasoning_${toolCallCount}`,
+              `itm_${turn.id.slice(4)}_reasoning_${toolCallCount + refundedReviews}`,
             ),
             step.reasoning.text,
             step.reasoning.displaySafe,
@@ -973,7 +974,7 @@ export class RuntimeKernel {
         }
         await lifecycle.appendAssistantCommentary(
           ItemIdSchema.parse(
-            `itm_${turn.id.slice(4)}_commentary_${toolCallCount}`,
+            `itm_${turn.id.slice(4)}_commentary_${toolCallCount + refundedReviews}`,
           ),
           step.commentary,
         );
@@ -988,7 +989,7 @@ export class RuntimeKernel {
         }
         await lifecycle.appendAssistantReasoning(
           ItemIdSchema.parse(
-            `itm_${turn.id.slice(4)}_reasoning_${toolCallCount}`,
+            `itm_${turn.id.slice(4)}_reasoning_${toolCallCount + refundedReviews}`,
           ),
           step.reasoning.text,
           step.reasoning.displaySafe,
@@ -1008,6 +1009,11 @@ export class RuntimeKernel {
         }
         if (providerInput.steeringPending() && step.content.toolName !== "list_agents" &&
             step.content.toolName !== "wait_agent") {
+          if (provider.cancelQueuedWorkerReview?.(step.content.toolCallId)) {
+            // Refund the loop increment without reusing durable item IDs.
+            toolCallCount--;
+            refundedReviews++;
+          }
           toolResults.push({ toolCallId: step.content.toolCallId, output: {
             cancelled: true, reason: "steering_received",
           } });

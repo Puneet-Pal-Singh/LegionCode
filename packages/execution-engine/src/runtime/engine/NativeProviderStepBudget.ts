@@ -149,10 +149,15 @@ export class ExecutionBudgetTracker {
   }
 
   // Steering can settle a queued call without consuming its proposal.
-  settleReviewCall(id: string) {
+  cancelQueuedReview(id: string): boolean {
     for (const [edit, claim] of this.reviews) {
-      if (claim === id) this.reviews.set(edit, null);
+      if (claim !== id) continue;
+      // Keep the identity spent so replay cannot claim the refund twice.
+      this.reviews.set(edit, null);
+      this.calls--;
+      return true;
     }
+    return false;
   }
 
   admitBatch(ids: readonly string[], edits: readonly (number | undefined)[] = []): "admitted" | "duplicate" | "limit" {
