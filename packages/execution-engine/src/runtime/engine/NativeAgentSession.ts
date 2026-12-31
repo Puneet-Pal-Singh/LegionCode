@@ -90,7 +90,7 @@ export class NativeAgentSession {
     await (this.restoring ??= store.list().then(saved => {
       this.check();
       for (const { identity, generation, remaining, resumable } of saved) {
-        if (!resumable) {
+        if (!resumable || !remaining.steps || !remaining.output_tokens || generation >= 32) {
           this.lost.add(identity.delegationId);
           continue;
         }

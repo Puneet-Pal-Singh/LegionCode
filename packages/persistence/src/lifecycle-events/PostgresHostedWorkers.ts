@@ -65,6 +65,12 @@ export class PostgresHostedWorkers {
 
   list() {
     return this.run(async (tx, scope) => {
+      // Retire spent handles before selecting the bounded page so they
+      // cannot hide usable workers or reserve names in the next attempt.
+      await tx.query(`UPDATE hosted_workers SET state='non_resumable', checkpoint='[]'
+        WHERE ${authorized} AND state='ready' AND ${settled}
+          AND (generation>=32 OR (remaining->>'steps')::int<=0 OR (remaining->>'output_tokens')::int<=0)`,
+        scope.slice(0, 5));
       const { rows } = await tx.query(`SELECT worker_id, identity_json, generation, remaining, state
         FROM hosted_workers WHERE ${authorized} AND state IN ('ready','non_resumable','stopped')
           AND attempt_id<>$6 AND ${settled}
@@ -138,7 +144,8 @@ export class PostgresHostedWorkers {
         e.workerId === id && e.childTurnId === id + "_" + current && e.kind === "result" && e.messageId === "final");
       // A completed observation proves the work finished, not that its report
       // is durable. Never construct a reply from in-memory provider output.
-      const pair = report && history.parse([
+      const available = after.steps > 0 && after.output_tokens > 0 && current < 32;
+      const pair = report && available && history.parse([
         { role: "user", content: assignment }, { role: "assistant", content: report.content },
       ]);
       const result = await tx.query(`UPDATE hosted_workers SET state=$11,
@@ -148,7 +155,8 @@ export class PostgresHostedWorkers {
         !pair ? "non_resumable" : writable ? "checkout_required" : "ready",
         pair ? JSON.stringify(pair) : null, JSON.stringify(after)]);
       if (!result.rowCount) throw new Error("Hosted worker completion fenced");
-      return Boolean(pair);
+      // Report delivery remains independent of future execution capacity.
+      return Boolean(report);
     });
   }
 
