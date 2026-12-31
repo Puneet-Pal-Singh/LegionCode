@@ -514,7 +514,7 @@ export class NativeAgentSession {
       } finally {
         // Even an ambiguous terminal append must fence the generation.
         // Parent Stop and explicit worker controls own their own retirement.
-        if (store && direct && !signal.aborted && !current.closed &&
+        if (store && direct && !signal.aborted && !current.closed && !current.checkpointUnavailable &&
             (event.status === "failed" || event.status === "interrupted"))
           await store.retire(id, generation, event.status === "failed" ? "non_resumable" : "stopped");
       }
@@ -524,8 +524,11 @@ export class NativeAgentSession {
       current.reportPhase = "preparing";
       try {
         const assignment = JSON.stringify({ ...task, reasoning_effort: current.effort });
-        if (!await store.prepareReport(id, generation, current.budget.balance, assignment, !!current.editor))
+        if (!await store.prepareReport(id, generation, current.budget.balance, assignment, !!current.editor)) {
+          // The host already retired this generation when its grant changed.
           current.checkpointUnavailable = true;
+          throw new Error("Hosted worker report refused");
+        }
       } finally {
         current.reportPhase = undefined;
       }

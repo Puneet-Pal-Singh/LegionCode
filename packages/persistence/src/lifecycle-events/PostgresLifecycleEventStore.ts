@@ -548,8 +548,10 @@ async function updateDelivery(tx: SqlClient, turn: string, attempt: string, comm
       : "INSERT INTO private_worker_deliveries(turn_id,run_attempt_id,entries) VALUES ($1,$2,$3::jsonb)", args);
   }
   // Use only the validated insert. A duplicate receipt has no new message.
-  if (command?.type === "enqueue" && command.stageReport && messages[0])
+  if (command?.type === "enqueue" && messages[0]?.kind === "result" && messages[0].messageId === "final") {
+    if (!command.stageReport) throw new Error("Worker final must be staged");
     await commitWorkerReport(tx, turn, attempt, messages[0]);
+  }
   return messages;
 }
 
