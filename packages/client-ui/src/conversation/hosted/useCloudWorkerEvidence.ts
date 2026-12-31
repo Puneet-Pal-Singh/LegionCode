@@ -14,7 +14,7 @@ import {
   type ConversationScope,
 } from "@legioncode/sdk";
 import { acceptLifecycleReplayPage } from "@legioncode/sdk/platform/lifecycle-ordering";
-import { ProtocolTimestampSchema, runIdFromTurnId, type HostedSession } from "@repo/platform-protocol";
+import { ProtocolTimestampSchema, runIdFromTurnId, type HostedSession, type LifecycleEvent } from "@repo/platform-protocol";
 import { CloudWorkerActivity } from "./cloudWorkerActivity.js";
 import { readWorkerScope, workerLifecycle, type WorkerBinding, type WorkerScope } from "./cloudWorkerScope.js";
 
@@ -100,7 +100,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
   publish: (value: Snapshot) => void, refresh: () => void) {
   const controller = new AbortController();
   const { signal } = controller;
-  const activity = new CloudWorkerActivity();
+  let activity = new CloudWorkerActivity();
   let following = new AbortController();
   let settled: boolean | undefined;
   let cursor = 0;
@@ -165,24 +165,74 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
       following.abort();
       canStop = false;
       const lifecycle = workerLifecycle(client, current, worker.userId);
-      const afterSequence = cursor;
+      let direct: LifecycleEvent | undefined;
       await interruptAndAwaitTerminal({
-        interruptTurn: request => client.interruptTurn(request),
-        followTurnLifecycle: (request, options) => lifecycle.followTurnLifecycle({ ...request, afterSequence, replayLimit: 128 }, {
-          ...options,
-          signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
-          waitForLifecycleChange: true,
-        }),
+        async interruptTurn(request) {
+          const response = await client.interruptTurn(request);
+          direct = response.terminalEvent ?? undefined;
+          return response;
+        },
+        async *followTurnLifecycle(request, options) {
+          direct = undefined;
+          const tail = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
+          const events = lifecycle.followTurnLifecycle({ ...request, afterSequence: cursor, replayLimit: 128 }, {
+            ...options, signal: tail, waitForLifecycleChange: true,
+          });
+          for await (const event of events) {
+            tail.throwIfAborted();
+            activity.accept(event);
+            cursor = event.sequence;
+            yield event;
+          }
+        },
       }, current, () => { canStop = false; });
+      signal.throwIfAborted();
+      // The SDK returns without following only for an exact terminal receipt.
+      if (direct) await acceptSettlement(direct);
+      show();
     } catch (error) {
       if (!activity.terminal) throw error;
     } finally {
       stopping = false;
       if (!signal.aborted && !activity.terminal) {
-        if (!recovery) refresh();
-        else show("Worker recovery required.", "recovery");
+        if (recovery) show("Worker recovery required.", "recovery");
+        else {
+          refresh();
+          // A detached tray cannot restart a pinned reader's continuation.
+          if (!signal.aborted) restart();
+        }
       }
     }
+  }
+
+  async function acceptSettlement(terminal: LifecycleEvent) {
+    if (terminal.sequence <= cursor) throw new Error("Worker settlement sequence changed.");
+    // A completion can win the race with Stop. Fill any gap before exposing
+    // answer text. Missing replay cannot invalidate the confirmed outcome.
+    if (terminal.type === "turn.completed" && terminal.sequence > cursor + 1) {
+      const replay = workerLifecycle(client, scope, worker.userId);
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+      try {
+        for (let page = 0; page < MAX_READ_ATTEMPTS && cursor + 1 < terminal.sequence; page++) {
+          const order = createLifecycleOrderingState(scope.turnId, cursor, scope);
+          const saved = acceptLifecycleReplayPage(await replay.replayLifecycleEvents({
+            turnId: scope.turnId, afterSequence: cursor, limit: 128,
+          }, { signal: deadline }), order);
+          for (const event of saved.events) {
+            if (event.sequence >= terminal.sequence) break;
+            activity.accept(event);
+            cursor = event.sequence;
+          }
+          if (saved.nextSequence === null) break;
+        }
+      } catch {
+        signal.throwIfAborted();
+        // Only the terminal receipt is authoritative when replay fails.
+      }
+      if (cursor + 1 !== terminal.sequence || activity.terminal) activity = new CloudWorkerActivity();
+    }
+    activity.accept(terminal);
+    cursor = terminal.sequence;
   }
 
   function restart() {
