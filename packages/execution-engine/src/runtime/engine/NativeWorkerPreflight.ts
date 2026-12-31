@@ -2,7 +2,7 @@ import { LocalSubagentAssignmentSchema } from "@repo/platform-protocol";
 import type { z } from "zod";
 import type { ILLMGateway } from "../llm/types.js";
 import { isPrivateWorkerHistory } from "./WorkerHistory.js";
-import { workerProviderCapabilities, type WorkerCatalog, type WorkerRoute } from "./WorkerProviderCapabilities.js";
+import { workerProviderCapabilities, type WorkerCatalog, type WorkerCapabilities, type WorkerDecision, type WorkerRoute } from "./WorkerProviderCapabilities.js";
 
 // Share these fields with strict spawn schemas. Only the caller supplies the
 // admission, never the tool, repository, previous worker or conversation.
@@ -53,7 +53,12 @@ function admittedHistory(access: WorkerAccess, admission?: WorkerAdmission) {
 }
 
 /** Safe for tool descriptions. Never include endpoint, credentials or history. */
-export function workerOffer(parent: WorkerRoute, access: WorkerAccess, admission?: WorkerAdmission) {
+export function workerOffer(parent: WorkerRoute, access: WorkerAccess, admission?: WorkerAdmission):
+  WorkerDecision<WorkerCapabilities & {
+    readonly edits: boolean;
+    readonly commands: Extract<WorkerAccess, { kind: "workspace" }>["commands"];
+    readonly history: boolean;
+  }> {
   const provider = workerProviderCapabilities(parent, admission?.catalog);
   if ("error" in provider) return provider;
   if (access.kind === "workspace") {
@@ -72,7 +77,11 @@ export function workerOffer(parent: WorkerRoute, access: WorkerAccess, admission
 /** Pass only workerOptions fields from the parsed assignment. Ownership,
  * capacity, command permissions and continuation claims stay with their hosts. */
 export function preflightWorker(parent: WorkerRoute, access: WorkerAccess,
-  input: WorkerOptions, admission?: WorkerAdmission) {
+  input: WorkerOptions, admission?: WorkerAdmission): WorkerDecision<{
+    readonly role: WorkerOptions["role"];
+    readonly reasoningEffort: WorkerRoute["reasoningEffort"];
+    readonly history: string | undefined;
+  }> {
   const offer = workerOffer(parent, access, admission);
   if ("error" in offer) return offer;
   const parsed = workerOptions.safeParse(input);
