@@ -10,6 +10,7 @@ import type {
   Turn,
 } from "@repo/platform-protocol";
 import type { WorkspaceManifest } from "@repo/workspace-core";
+import { prepareWorkerApproval } from "./WorkerApproval.js";
 import { ApprovalCoordinator, WorkerApprovalWithdrawn } from "./ApprovalCoordinator.js";
 import { RuntimeKernelError, toProtocolError } from "./errors.js";
 import { isPlanInspectionTool } from "./ports.js";
@@ -46,6 +47,7 @@ function failedToolResult(
 
 export class ToolExecutionCoordinator {
   private preparation?: Promise<void>;
+  private readonly reviews = new Map<string, NonNullable<ReturnType<typeof prepareWorkerApproval>>>();
   private readonly children = new Map<string, { signal: AbortSignal; checkout: ObservedDelegation["delegationId"] }>();
   constructor(
     private readonly worker: WorkerProtocolPort,
@@ -163,16 +165,24 @@ export class ToolExecutionCoordinator {
         if (!sameScope || approved.toolName !== toolCall.toolName || approved.toolCallId !== toolCall.toolCallId)
           throw new RuntimeKernelError("tool_policy_denied", "Worker scope changed during authorization");
       }
-      // Approval presentations are durable. Never ask for a blind approval
-      // or publish the private action to make it reviewable.
-      if (authorization.status === "approval_required")
-        authorization = { status: "rejected", code: "tool_policy_denied", reason: "Private review unavailable" };
+      if (authorization.status === "approval_required") {
+        const prepared = prepareWorkerApproval(run, turn, runAttemptId, authorization.request,
+          child.checkout, authorization.toolCall);
+        if (!prepared) {
+          authorization = { status: "rejected", code: "tool_policy_denied", reason: "Private review unavailable" };
+        } else {
+          this.reviews.set(toolCall.toolCallId, prepared);
+        }
+      }
       this.children.set(toolCall.toolCallId, child);
     }
     try {
       return await this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
     } finally {
-      if (child) this.children.delete(toolCall.toolCallId);
+      if (child) {
+        this.children.delete(toolCall.toolCallId);
+        this.reviews.delete(toolCall.toolCallId);
+      }
     }
   }
 
@@ -347,9 +357,11 @@ export class ToolExecutionCoordinator {
     request: ApprovalRequestedPayload,
     signal?: AbortSignal,
   ): Promise<WorkerToolApproval> {
+    const prepared = this.reviews.get(toolCallId);
     const requestMetadata = Object.freeze({ ...request.metadata });
     const resolution = await this.approvals.requestAndWait(
-      run, runAttemptId, turn, itemId, request, signal, false, this.children.get(toolCallId)?.signal,
+      run, runAttemptId, turn, itemId, prepared?.projected ?? request, signal, false,
+      this.children.get(toolCallId)?.signal, prepared?.review,
     );
     return Object.freeze({
       ...resolution, runId: run.id, turnId: turn.id, runAttemptId, toolCallId, requestMetadata,

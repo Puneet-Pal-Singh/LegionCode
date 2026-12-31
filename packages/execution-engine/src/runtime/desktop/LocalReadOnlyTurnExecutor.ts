@@ -526,6 +526,9 @@ export class LocalTurnExecutor<
     }
   }
 
+  readonly readWorkerApproval = async (scope: import("@repo/platform-protocol").WorkerApprovalScope) =>
+    (await this.requireKernel(scope.turnId)).readWorkerApproval(scope);
+
   readonly resolveApproval: RuntimeKernel["resolveApproval"] = async (
     turnId,
     approvalId,
@@ -637,6 +640,7 @@ function trackCapturedWorker(
     leasedFileReads: worker.leasedFileReads,
     awaitQuiescence: (input) => worker.awaitQuiescence(input),
     executeTool: async (input) => {
+      if (input.workerCheckout !== undefined) return worker.executeTool(input);
       tracker.recordToolStarted(input.toolCall);
       try {
         const result = await worker.executeTool(input);

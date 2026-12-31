@@ -64,7 +64,6 @@ export class WorkerEdits {
   private readonly pending = new Set<Pending>();
   private parentRevision = 0;
   private readonly awaitingReview = new Set<number>();
-  private dispatchingPrivateAction = false;
   private readonly proposals: { revision: number; agent_id: string; path: string; oldText: string; newText: string }[] = [];
 
   get hasProposals() { return this.proposals.length > 0; }
@@ -94,9 +93,6 @@ export class WorkerEdits {
   }>();
 
   invalidateChecks() {
-    // Local capture also reports starts through the parent tracker. The
-    // serialized wait loop cannot dispatch a parent action during this call.
-    if (this.dispatchingPrivateAction) return;
     this.parentRevision++;
     for (const check of this.checks.values()) {
       if (check.result === "passed") check.result = "outdated";
@@ -294,14 +290,12 @@ export class WorkerEdits {
           if (reviewable && input.executeWorkerAction && !entry.signal.aborted &&
               budget.hasToolCapacity(reserved + 1 + reviews) &&
               budget.admitBatch([call.toolCallId]) === "admitted") {
-            this.dispatchingPrivateAction = true;
             applied = await input.executeWorkerAction(call, entry.signal, entry.owner, {
               observe: entry.observe,
               onShellOutput: shell ? value => { output = value; } : undefined,
             });
           }
         } finally {
-          this.dispatchingPrivateAction = false;
           if (shell) {
             entry.settle(applied && output !== undefined ? output : "Command unavailable or declined. Do not retry.");
           } else if (entry.action.toolName === "bash") {

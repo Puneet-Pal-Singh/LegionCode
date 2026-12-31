@@ -1,4 +1,5 @@
 import {
+  WorkerApprovalScopeSchema,
   LifecycleEventSchema,
   ToolCallItemContentSchema,
   type LifecycleEvent,
@@ -63,7 +64,22 @@ export async function assertLocalToolApproved(options: LocalToolApprovalOptions)
     input.toolCall.toolName,
     parsed,
   );
-  const metadata = request.payload.metadata;
+  let metadata = request.payload.metadata;
+  if (input.workerCheckout !== undefined) {
+    const marker = WorkerApprovalScopeSchema.safeParse(
+      metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata.workerReview : undefined,
+    );
+    if (!marker.success || marker.data.userId !== run.userId || marker.data.workspaceId !== run.workspaceId ||
+        marker.data.threadId !== run.threadId || marker.data.turnId !== input.turnId ||
+        marker.data.runAttemptId !== input.runAttemptId || marker.data.delegationId !== input.workerCheckout ||
+        marker.data.toolCallId !== input.toolCall.toolCallId || marker.data.toolName !== input.toolCall.toolName ||
+        marker.data.approvalId !== request.approvalId || marker.data.itemId !== request.itemId ||
+        approval.decidedBy !== run.userId || approval.grantScope || approval.reason !== null ||
+        approval.runId !== run.id || approval.turnId !== input.turnId || approval.runAttemptId !== input.runAttemptId ||
+        approval.toolCallId !== input.toolCall.toolCallId) throw new Error("Private approval scope changed");
+    // The exact matcher stays on the in-process receipt. Replay carries only the marker.
+    metadata = { ...approval.requestMetadata };
+  }
   if (
     typeof metadata !== "object" ||
     metadata === null ||
@@ -291,7 +307,7 @@ async function readCanonicalLocalToolRequest(
   }
   if (input.workerCheckout !== undefined) {
     const marker = recorded.payload.input;
-    if (requireApproval || !marker || typeof marker !== "object" || Array.isArray(marker) ||
+    if (!marker || typeof marker !== "object" || Array.isArray(marker) ||
         marker.checkout !== "private" || marker.delegationId !== input.workerCheckout ||
         !RuntimeLifecycleCoordinator.claimPrivateToolCall(input.toolCall, input.workerCheckout,
           tool.itemId, input.turnId, input.runAttemptId))

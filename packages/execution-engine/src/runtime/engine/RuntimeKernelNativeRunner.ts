@@ -626,6 +626,12 @@ export class RuntimeKernelNativeRunner {
     await active.kernel.respondUserInput(input);
   }
 
+  readWorkerApproval(scope: import("@repo/platform-protocol").WorkerApprovalScope) {
+    const active = this.activeTurn;
+    if (!active || active.turnId !== scope.turnId || active.abortController.signal.aborted) return;
+    return active.kernel?.readWorkerApproval(scope);
+  }
+
   async resolveApproval(
     turnId: Turn["id"],
     approvalId: ApprovalRequestedPayload["approvalId"],
