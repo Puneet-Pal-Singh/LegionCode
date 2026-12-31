@@ -1,8 +1,8 @@
 import { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 export { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema, type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "./local-subagent-graph-schema.js";
-import { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema } from "./local-subagent-graph-schema.js";
-export { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, type LocalSubagentGraphParams, type LocalSubagentGraphResult, type LocalSubagentRequestsParams, type LocalSubagentRequestsResult } from "./local-subagent-graph-schema.js";
-import { CloudInspectionSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
+import { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema as GraphPageSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema } from "./local-subagent-graph-schema.js";
+export { LocalSubagentGraphParamsSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, type LocalSubagentGraphParams, type LocalSubagentRequestsParams, type LocalSubagentRequestsResult } from "./local-subagent-graph-schema.js";
+import { DelegationIdSchema, MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, CloudInspectionSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
 import { LocalSkillsParamsSchema, LocalSkillsResultSchema } from "./skills/contract.js";
 export { LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult } from "./skills/contract.js";
 import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessGenerateRequestSchema, HarnessGenerateResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
@@ -769,6 +769,35 @@ const WorkerRepliesResult = WorkerRepliesQuery.omit({ childTurnIds: true }).exte
   }).strict()).max(16),
 });
 export type WorkerRepliesResponse = z.infer<typeof WorkerRepliesResult>;
+
+const nestedWorker = z.object({
+  ownerTurnId: TurnIdSchema,
+  parentDelegationId: DelegationIdSchema,
+  delegationId: DelegationIdSchema,
+  name: z.string().min(1).max(256),
+  status: z.enum(["working", "completed", "failed", "interrupted", "unknown"]),
+  reportedModel: z.string().min(1).max(192).nullable(),
+  reportedReasoningEffort: z.string().max(48).optional(),
+  startedAt: z.string().datetime({ offset: true }),
+  updatedAt: z.string().datetime({ offset: true }),
+  sequence: z.number().int().positive().safe(),
+}).strict();
+
+// Validate the original strict page separately so only available snapshots
+// can carry roster metadata. Each worker shares its quota across follow-ups.
+export const LocalSubagentGraphResultSchema = z.object({
+  nested: z.array(nestedWorker).max(MAX_DIRECT_WORKERS * MAX_NESTED_WORKERS).optional(),
+}).passthrough().transform(({ nested, ...value }, ctx) => {
+  const page = GraphPageSchema.safeParse(value);
+  if (page.success) {
+    if (page.data.status !== "available" && !nested) return page.data;
+    if (page.data.status === "available" && nested && page.data.children.every(child => child.replyPreview === undefined))
+      return { ...page.data, nested };
+  }
+  ctx.addIssue({ code: "custom", message: "Invalid subagent roster" });
+  return z.NEVER;
+});
+export type LocalSubagentGraphResult = z.infer<typeof LocalSubagentGraphResultSchema>;
 
 const LocalTranscript = LocalSubagentLifecycleEventsParamsSchema.pick({
   workspaceId: true, threadId: true, runId: true, turnId: true, runAttemptId: true, child: true,
