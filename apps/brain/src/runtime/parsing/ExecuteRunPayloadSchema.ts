@@ -5,6 +5,7 @@
  */
 
 import { z } from "zod";
+import { isPrivateWorkerHistory } from "@legioncode/execution-engine/runtime/engine/WorkerHistory";
 import { ResumeWorkspaceSnapshotRefSchema, RunIdSchema, TurnScopeBootstrapSchema } from "@repo/platform-protocol";
 import {
   ApprovalDecisionKindSchema,
@@ -181,8 +182,7 @@ export const ExecuteRunPayloadSchema = z.object({
       }
     }),
   // Private execution input only. Keep excerpts out of run metadata and public events.
-  privateWorkerHistory: z.string().min(1).max(4096)
-    .refine(value => new TextEncoder().encode(value).length <= 4096).optional(),
+  privateWorkerHistory: z.string().refine(isPrivateWorkerHistory).optional(),
   messages: z.array(CoreMessageSchema).min(1),
   tools: z.record(SerializableToolDefinitionSchema).optional(),
 }).superRefine((payload, context) => {

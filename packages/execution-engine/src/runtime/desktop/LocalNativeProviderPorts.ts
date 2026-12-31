@@ -1,3 +1,4 @@
+import { isPrivateWorkerHistory } from "../engine/WorkerHistory.js";
 import { isLocalChildTool } from "./LocalChildTools.js";
 import { selectLocalCapturedTools } from "./LocalCapturedExecution.js";
 import { commandReadiness } from "./LocalCommandEnvironment.js";
@@ -146,6 +147,20 @@ export function createLocalNativeProviderPorts(options: {
   // admitted turn. WorkerBudget charges nested work and provider attempts.
   const remaining = options.childChannel?.budget.remaining;
   const maxToolCalls = Math.min(remaining?.tools ?? Infinity, executionBudget.maxToolCalls);
+  // The supervisor supplies only the assignment, optionally preceded by
+  // authorized history on a new child. Keep the latter out of compaction,
+  // transcript snapshots and continuation history. Only provider I/O restores it.
+  let messages = options.messages;
+  if (options.childInspection && messages.length > 1) {
+    const [context, assignment] = messages;
+    const channel = options.childChannel;
+    if (!channel || channel.history || channel.privateContext.length || messages.length !== 2 ||
+        context?.role !== "user" || !isPrivateWorkerHistory(context.content) || assignment?.role !== "user") {
+      throw new Error("Invalid private worker context");
+    }
+    channel.privateContext.push({ before: 0, content: context.content });
+    messages = [assignment];
+  }
   const Provider = options.childInspection ? ChildInspectionProvider : KernelAgenticProvider;
   const provider = new Provider({
     localChildren: !options.childInspection,
@@ -154,7 +169,7 @@ export function createLocalNativeProviderPorts(options: {
     agentType: input.agentType,
     input,
     childChannel: options.childChannel,
-    messages: [...(options.childChannel?.history ?? []), ...options.messages],
+    messages: [...(options.childChannel?.history ?? []), ...messages],
     settledCallIds: options.settledCallIds,
     tools,
     workspaceReadiness: [
