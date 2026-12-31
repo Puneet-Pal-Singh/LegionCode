@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
-  opendirSync, readSync, realpathSync, writeFileSync,
+  opendirSync, readSync, realpathSync, rmdirSync, writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
@@ -44,6 +44,11 @@ function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+function syncDirectory(path: string) {
+  const fd = openSync(path, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
 function directory(path: string) {
   const stat = lstatSync(path, { bigint: true });
   if (!stat.isDirectory() || stat.uid !== BigInt(process.geteuid!()) ||
@@ -80,6 +85,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     if (!original) {
       mkdirSync(path, { mode: 0o700, recursive: true });
       original = directory(path);
+      syncDirectory(parent);
     }
     const stat = directory(path);
     if (stat.dev !== original.dev || stat.ino !== original.ino || stat.birthtimeNs !== original.birthtimeNs)
@@ -95,8 +101,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       writeFileSync(fd, bytes);
       fsyncSync(fd);
     } finally { closeSync(fd); }
-    const folder = openSync(path, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
-    try { fsyncSync(folder); } finally { closeSync(folder); }
+    syncDirectory(path);
   }
   function read<T>(name: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>) {
     check();
@@ -153,6 +158,9 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     // Never authorize from a partial directory scan. A later unseen
     // lease could have consumed an otherwise valid checkpoint.
     const { latest, ready } = inventory();
+    // A crash or failed rollback may leave a visible but unconfirmed marker.
+    // Re-establish durability before exposing any observed checkpoint.
+    syncDirectory(path);
     const saved: WorkerCheckpoint[] = [];
     for (const [hash, generation] of latest) {
       const prefix = hash + "." + generation;
@@ -182,12 +190,22 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       if (owner.token !== saved.token || owner.root !== turn.id || owner.attempt !== runAttemptId ||
           saved.root !== turn.id || saved.attempt !== runAttemptId) throw new Error("Stale worker lease");
       insert(key(saved) + ".seal", saved);
-      // Publish only after both the seal and its directory entry are
-      // durable. A torn write must never resurrect an earlier generation.
-      // Make readiness the final exclusive operation. A failed write or
-      // sync must not leave a visible marker for an incomplete publication.
       check();
-      mkdirSync(join(path, key(saved) + ".ready"), { mode: 0o700 });
+      const marker = join(path, key(saved) + ".ready");
+      mkdirSync(marker, { mode: 0o700 });
+      try {
+        syncDirectory(path);
+      } catch (cause) {
+        // Revoke only our own empty marker. Never retry an exclusive seal.
+        try {
+          check();
+          rmdirSync(marker);
+          syncDirectory(path);
+        } catch (rollback) {
+          throw new AggregateError([cause, rollback], "Worker checkpoint publication uncertain");
+        }
+        throw cause;
+      }
     },
   };
 }
