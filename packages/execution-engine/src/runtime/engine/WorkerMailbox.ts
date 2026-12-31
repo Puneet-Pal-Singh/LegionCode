@@ -165,6 +165,7 @@ type InboxReceipt = NonNullable<ObservedDelegation["inboxReceipt"]>;
 // outside this queue so later messages can still wake the next step.
 export class WorkerInbox {
   onApplied?: (messageId: string) => void;
+  onUnconfirmed?: (messageId: string) => void;
   private tail = Promise.resolve();
   private waiting = 0;
   private pending = false;
@@ -294,8 +295,10 @@ export class WorkerInbox {
     this.sealed = true;
     return this.serialize(async () => {
       const remaining = await this.delivery({ type: "closeInbox", recipient: this.recipient });
-      for (const { messageId, disposition } of remaining)
+      for (const { messageId, disposition } of remaining) {
+        if (disposition !== "cancelled") this.onUnconfirmed?.(messageId);
         await this.record({ messageId, state: disposition ?? "uncertain" });
+      }
       return remaining.length;
     });
   }
@@ -486,7 +489,8 @@ export class WorkerMailbox {
         (target !== id && (DelegationIdSchema.safeParse(target).success ||
           target.toLowerCase() !== worker.name.toLowerCase())))
       return { error: "Inactive or mismatched worker." };
-    const current = () => this.active.get(id) === worker && available(worker) && active();
+    const current = () => this.active.get(id) === worker && available(worker) && active() &&
+      (!!deferred || worker.receiving?.() !== false);
     const messageId = deferred?.id ?? await workerMessageId("root", "root", callId);
     return this.questions.send({
       sender: this.questions.root, recipient: worker.endpoint, target: id, input: parsed.data, messageId,
@@ -526,7 +530,8 @@ export class WorkerMailbox {
     const child = this.active.get(id);
     if (!sender || !turn || sender.endpoint.turn !== turn || !child || child.parent !== sender || child.directed !== inbox)
       return { error: "Inactive nested worker or owner." };
-    const current = () => active() && available(child) && this.active.get(owner) === sender && this.active.get(id) === child;
+    const current = () => active() && available(child) && child.receiving?.() !== false &&
+      this.active.get(owner) === sender && this.active.get(id) === child;
     const messageId = await workerMessageId(owner, turn, callId);
     return this.questions.send({
       sender: sender.endpoint, recipient: child.endpoint, target: id, input: parsed.data, messageId,
@@ -559,7 +564,10 @@ export class WorkerMailbox {
       connection.directed = directed;
       connection.permitted = permitted;
       connection.receiving = receiving;
-      if (directed) directed.onApplied = applied;
+      if (directed) {
+        directed.onApplied = applied;
+        directed.onUnconfirmed = messageId => this.questions.unconfirmed(connection.endpoint, messageId);
+      }
       lifetime = signal;
       if (signal.aborted) disconnect();
       else signal.addEventListener("abort", disconnect, { once: true });

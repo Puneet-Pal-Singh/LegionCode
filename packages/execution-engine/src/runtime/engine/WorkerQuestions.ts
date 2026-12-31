@@ -68,6 +68,11 @@ export class WorkerQuestions {
     if (item?.recipient === recipient) item.applied = true;
   }
 
+  unconfirmed(recipient: Endpoint, messageId: string) {
+    const item = this.receipts.get(messageId);
+    if (item?.recipient === recipient && !item.applied) item.uncertain = true;
+  }
+
   disconnect(endpoint: Endpoint) {
     for (const item of this.receipts.values()) {
       if (item.sender === endpoint || item.recipient === endpoint) item.expired = true;

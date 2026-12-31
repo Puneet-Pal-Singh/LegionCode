@@ -306,6 +306,7 @@ export function createSubagentSupervisor(options: Options) {
     const source = previous?.lease ?? prior;
     const deferred = source && update && options.sessions ? options.sessions.idle(source, update.bindingId) : [];
     if (wake) {
+      if (deferred.some(entry => entry.id === wake.id)) throw new Error("Conflicting queued identity");
       if (deferred.length >= 4) throw new Error("Private worker inbox full");
       deferred.push(wake);
     }
@@ -358,7 +359,7 @@ export function createSubagentSupervisor(options: Options) {
       const inbox = localInbox(results.workerInbox(receipt.binding), () => {
         assertActive();
         childLifetime.throwIfAborted();
-        if (live.get(agentId)?.turnId !== child.turn.id) throw new Error("Stale worker generation");
+        if (!options.policyUnchanged() || live.get(agentId)?.turnId !== child.turn.id) throw new Error("Stale worker generation");
       });
       const worker: Worker = {
         binding: receipt.binding, inbox, lease,
@@ -426,6 +427,9 @@ export function createSubagentSupervisor(options: Options) {
           attempt: scopeOf(child), binding: bound, childInspection: true, ...checkout().reader(worker.permits),
         }),
         async createKernelPorts(_, _bound, childSignal) {
+          childSignal.throwIfAborted();
+          const contact = worker.channel.contact;
+          if (contact) childSignal.addEventListener("abort", contact.disconnect, { once: true });
           if (editor && !checkout().commandAvailable) editor.shell = undefined;
           const workspaceManifests = new MemoryWorkspaceManifestRepository();
           await workspaceManifests.create(parseWorkspaceManifest({
@@ -688,7 +692,10 @@ export function createSubagentSupervisor(options: Options) {
         assertAccepting();
         const agents = [...live].map(([agent_id, worker]) => ({
           ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
-          queued_messages: waiting.get(worker.binding.bindingId)?.length ?? 0,
+          queued_messages: worker.closed || worker.interrupted ? 0 : waiting.get(worker.binding.bindingId)?.length ?? 0,
+          ...(worker.closed || worker.interrupted ? {
+            expired_messages: (waiting.get(worker.binding.bindingId) ?? []).map(entry => entry.id),
+          } : {}),
           can_follow_up: !!eligible(worker) && options.policyUnchanged(),
           agent_id: worker.lease?.id ?? agent_id, route_id: agent_id, delegation_id: worker.binding.delegationId, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
@@ -745,7 +752,8 @@ export function createSubagentSupervisor(options: Options) {
             return { error: "Worker session closure could not be confirmed." };
           }
           saved.delete(prior.id);
-          return { name: prior.name, status: "closed" };
+          return { name: prior.name, status: "closed",
+            expired_messages: (waiting.get(prior.bindingId) ?? []).map(entry => entry.id) };
         }
         if (!worker || worker.closed) return { error: "Unknown or closed agent." };
         if (name === "send_message") {
