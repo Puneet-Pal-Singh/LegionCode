@@ -1,4 +1,4 @@
-import { recoverWorkerStorage } from "./local-worker-recovery.js";
+import { workerStorageRecovery } from "./local-worker-recovery.js";
 import { readProfileAnchor } from "./local-workspace-remount.js";
 import { LocalSkills } from "./skills/service.js";
 import { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
@@ -102,8 +102,6 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
   try {
     const createProbeExecution = options?.createProbeExecution;
     const profileAnchor = await readProfileAnchor(config.storageDirectory);
-    if (config.nativeFilesystemHelperPath && profileAnchor)
-      await recoverWorkerStorage(config.storageDirectory, profileAnchor);
     const workspaceService = new LocalWorkspaceService({
       profileAnchor,
       workerCheckout: config.nativeFilesystemHelperPath ? {
@@ -191,8 +189,11 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     const server = createServer((request, response) => {
       void requests.track(() => handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, workspaceGitReads, turnService, providerPreferences, artifactReads, imageReads, artifactCommits, threadInputs, harnessOperations, skills?.request, () => requests.stopping));
     });
+    const recovery = config.nativeFilesystemHelperPath && profileAnchor
+      ? workerStorageRecovery(config.storageDirectory, profileAnchor) : undefined;
+    if (recovery) server.once("listening", recovery.start);
     const owner = attachLocalServerShutdown(
-      server, persistence, combineLocalShutdownOwners(turnService, artifactCommits, workspaceGitReads, worktreeSource, options?.workspaceTerminals, requests),
+      server, persistence, combineLocalShutdownOwners(turnService, artifactCommits, workspaceGitReads, worktreeSource, options?.workspaceTerminals, requests, recovery),
       () => workspaceService.hasUnsettledResources,
     );
     // Attach the actual shutdown owner before invoking metadata recovery. Its

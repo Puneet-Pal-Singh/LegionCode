@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { constants, lstatSync, realpathSync, rmdirSync, unlinkSync, type BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath, unlink } from "node:fs/promises";
@@ -93,9 +94,10 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
   }
 }
 
-type Budget = { remaining: number };
+type Budget = { remaining: number; checkpoint?: () => Promise<void> };
 async function visit(root: string, path: string, device: bigint, budget: Budget,
     accept: (name: string, stat: BigIntStats) => void, depth = 0): Promise<void> {
+  await budget.checkpoint?.();
   if (--budget.remaining < 0 || depth > 64) throw invalid();
   const name = join(root, path);
   const git = path.startsWith(".git/");
@@ -138,7 +140,8 @@ async function recover(root: string, parent: BigIntStats, budget: Budget) {
     if (!checkout.isDirectory() || header[2] !== binding(root, parent, checkout, journal, pid) || !expired(pid)) return;
     let busy = false;
     const owned = new Set<string>();
-    for (const line of lines) {
+    for (const [index, line] of lines.entries()) {
+      if (index % 256 === 0) await budget.checkpoint?.();
       if (line === "busy" && !busy) busy = true;
       else if (line === "idle" && busy) busy = false;
       else if (/^[a-f0-9]{64}$/u.test(line)) owned.add(line);
@@ -169,6 +172,7 @@ async function recover(root: string, parent: BigIntStats, budget: Budget) {
       await checkJournal();
     };
     for (const name of [...entries.keys()].reverse()) {
+      await budget.checkpoint?.();
       await checkParent();
       current(".");
       const directory = dirname(name);
@@ -177,28 +181,59 @@ async function recover(root: string, parent: BigIntStats, budget: Budget) {
       if (current(name).isDirectory()) rmdirSync(target);
       else unlinkSync(target);
     }
+    await budget.checkpoint?.();
     await checkParent();
     await unlink(path);
   } finally { await file.close(); }
 }
 
-// Only during startup, after LocalPersistence acquires the profile writer
-// lock and before the first workspace binding or worker can be issued.
-export async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorkspaceIdentity) {
+// Start after listening. The shutdown drain retains LocalPersistence's
+// exclusive writer until the current filesystem operation has returned.
+export function workerStorageRecovery(parent: string, anchor: LocalFilesystemWorkspaceIdentity) {
+  const stop = new AbortController();
+  let pending: Promise<void> | undefined;
+  return {
+    start() {
+      if (!stop.signal.aborted) pending ??= recoverWorkerStorage(parent, anchor, stop.signal);
+    },
+    async shutdown() {
+      stop.abort();
+      await pending;
+    },
+  };
+}
+
+async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorkspaceIdentity, signal: AbortSignal) {
+  // Resume the same iterator after each time slice. On process loss the
+  // journal survives until the last entry and missing receipts are harmless.
+  let deadline = 0;
+  async function checkpoint() {
+    signal.throwIfAborted();
+    if (performance.now() < deadline) return;
+    await delay(25, undefined, { signal });
+    deadline = performance.now() + 10;
+  }
   try {
+    await checkpoint();
     const original = await inspect(parent, BigInt("0x" + anchor.device));
     if (!original.isDirectory() || identity(original) !== [anchor.device, anchor.inode, anchor.birthtimeNs].join(":"))
       throw invalid();
-    const budget = { remaining: maxEntries };
+    const budget = { remaining: maxEntries, checkpoint };
     let scanned = 0;
     let candidates = 0;
     for await (const entry of await opendir(parent)) {
+      await checkpoint();
       if (++scanned > 8192 || budget.remaining <= 0) break;
       const match = recordName.exec(entry.name);
       if (!match || !entry.isFile()) continue;
       if (++candidates > 32) break;
       try { await recover(join(parent, match[1]!), original, budget); }
-      catch { console.error("Private worker checkout retained for safety."); }
+      catch {
+        if (signal.aborted) return;
+        console.error("Private worker checkout retained for safety.");
+      }
     }
-  } catch { console.error("Private worker checkout recovery unavailable."); }
+  } catch {
+    if (!signal.aborted) console.error("Private worker checkout recovery unavailable.");
+  }
 }
