@@ -4,7 +4,7 @@ import { AppServerOperationError, type AppServerComposition } from "@legioncode/
 import { ReviewedHandoffResponse, SidebarPreferencesSchema } from "@legioncode/app-server/protocol";
 import { withSharedPersistenceClient } from "../../services/sessions/TranscriptPersistenceFactory";
 import { PostgresReviewedHandoffs, PostgresSidebarPreferences, SessionReadReceiptError, type SessionRecord } from "@repo/persistence";
-import type { HostedSessionWorkspaceContextRequest } from "@repo/platform-protocol";
+import { CloudDispatchSchema, type HostedSessionWorkspaceContextRequest } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
 import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
@@ -115,7 +115,7 @@ export function composeHostedSessionMetadata(
         );
         if (!authorized) throw new AppServerOperationError(404, "not_found", "Workspace not found", "CLOUD_DESTINATION_WORKSPACE");
       }
-      const dispatch = params.dispatch;
+      const dispatch = params.dispatch && CloudDispatchSchema.parse(params.dispatch);
       const lookup = (id: string) => withTranscriptRepository(env, async repository =>
         (await repository.listSessions(userId, id)).sessions.find(session => session.id === id));
       if (!dispatch && (await lookup(params.sessionId))?.dispatch) {

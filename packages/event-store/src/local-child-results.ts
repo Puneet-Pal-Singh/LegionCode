@@ -105,9 +105,22 @@ export class LocalChildResults {
             throw conflict("Invalid worker sender");
           source = from.child.turnId;
         }
-        // Nested identities are bound by the owning checkout, without a separate turn admission.
-        return this.inbox.enqueue(target, message, !sibling && message.kind !== "parent"
-          ? JSON.stringify([target.bindingId, message.sender, message.kind]) : source);
+        if (!sibling && message.kind !== "parent") {
+          const { root, rootEpoch } = target;
+          const { entries, launches } = this.readNestedRoster({ root, rootEpoch }, target);
+          const launch = launches.get(message.sender);
+          const sender = entries.find(entry => entry.delegationId === message.sender);
+          if (!launch?.turn || !sender || (sender.status !== "working" &&
+              !(message.kind === "report" && sender.status === "completed")))
+            throw conflict("Invalid nested inbox sender");
+          const indirect = sender.parentDelegationId !== target.worker?.id;
+          if (indirect && message.kind !== "report") throw conflict("Invalid nested peer");
+          if (message.kind === "report" && message.id !== launch.call)
+            throw conflict("Invalid nested report call");
+          const senderKey = JSON.stringify([target.bindingId, message.sender, message.kind]);
+          return this.inbox.enqueue(target, message, senderKey, indirect);
+        }
+        return this.inbox.enqueue(target, message, source);
       }),
       snapshot: () => active(() => {
         const entries = this.inbox.pending(target);
@@ -300,8 +313,9 @@ export class LocalChildResults {
     const configuration = LocalTurnConfigurationSchema.safeParse(
       childAdmission.userMessage.type === "user_message" ? childAdmission.userMessage.content.configuration ?? {} : {},
     );
-    if (!configuration.success || configuration.data.proactiveDelegation === true)
-      throw conflict("A child cannot inherit proactive delegation");
+    if (!configuration.success || configuration.data.proactiveDelegation === true ||
+        configuration.data.shareParentHistory === true)
+      throw conflict("A child cannot inherit proactive delegation or parent history consent");
     if (!same(root, parent) || parent.threadId === child.threadId ||
         parent.userId !== child.userId || parent.workspaceId !== child.workspaceId ||
         parentAdmission.run.providerId !== childAdmission.run.providerId ||
@@ -531,22 +545,11 @@ export class LocalChildResults {
       const binding = this.readBinding(bindingKey(child.turnId));
       if (!admitted || !binding?.worker || binding.bindingId !== admitted.bindingId ||
           nested === binding.worker.id || generation !== nested + "_1") return null;
-      // A report is enqueued before completion is published. Never expose it
-      // on the strength of delivery state alone.
-      const row = this.database.prepare(`SELECT event_json FROM events WHERE family='lifecycle'
-        AND stream_type='turn' AND stream_id=? AND json_extract(event_json,'$.type')='delegation.observed'
-        AND json_extract(event_json,'$.payload.delegationId')=?
-        AND json_extract(event_json,'$.payload.childTurnId')=?
-        AND json_extract(event_json,'$.payload.status')='completed' LIMIT 1`)
-        .get(child.turnId, nested, generation) as { event_json: string } | undefined;
-      if (!row) return null;
-      const event = LifecycleEventSchema.parse(JSON.parse(row.event_json));
-      if (event.type !== "delegation.observed" || event.producer.kind !== "runtime_kernel" ||
-          event.producer.id !== admitted.workerId || event.threadId !== child.threadId ||
-          event.turnId !== child.turnId || event.runAttemptId !== child.runAttemptId ||
-          event.payload.provider !== "native" || event.payload.parentDelegationId !== binding.worker.id ||
-          event.payload.delegationId !== nested || event.payload.childTurnId !== generation ||
-          event.payload.status !== "completed") return null;
+      // Transcript admission checks the canonical tail inside this transaction.
+      // Apply the same bounded ancestry and first-terminal rules as the graph.
+      const { entries, launches } = this.readNestedRoster(input, binding);
+      if (launches.get(nested)?.turn !== generation ||
+          !entries.some(entry => entry.delegationId === nested && entry.status === "completed")) return null;
       return this.inbox.readReport(binding, nested);
     })());
   }
@@ -578,11 +581,14 @@ export class LocalChildResults {
   }
 
   // Read on the graph transaction and only through the admitted owner's watermark.
-  // Both local batch reviews and workspace workers issue a single _1 receipt.
-  private readNestedRoster(root: RootInput, binding: LocalChildResultBinding, sequence: number) {
+  // Launch receipts stay private. Only entries cross the graph boundary.
+  private readNestedRoster(root: RootInput, binding: LocalChildResultBinding, sequence?: number) {
+    const launches = new Map<string, {
+      call: ToolCallId; turn: string | undefined; workspace: boolean; canParent: boolean;
+    }>();
     const owner = binding.worker;
     const child = binding.child;
-    if (!owner || !sequence) return [];
+    if (!owner || sequence === 0) return { entries: [], launches };
     const admitted = this.resolveGraphTranscript(root, child, binding.delegationId);
     if (!admitted || admitted.bindingId !== binding.bindingId) throw conflict("Invalid nested worker owner");
 
@@ -600,15 +606,17 @@ export class LocalChildResults {
       sequence: number;
     };
     const roster = new Map<string, Entry>();
+
     const limit = 512;
     const rows = this.database.prepare(`SELECT sequence, event_id,
       json_remove(json_replace(event_json, '$.payload.cloudTask', 'Private worker assignment'),
         '$.payload.reportedReply', '$.payload.cloudPreview',
         '$.payload.messageTarget', '$.payload.messagesApplied') AS metadata
       FROM events WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? AND thread_id=?
-        AND sequence<=? AND json_extract(event_json,'$.type')='delegation.observed'
-        AND json_extract(event_json,'$.payload.parentDelegationId')=?
-      ORDER BY sequence LIMIT ?`).iterate(child.turnId, child.threadId, sequence, owner.id, limit + 1) as
+        AND sequence<=COALESCE(?, (SELECT MAX(sequence) FROM events WHERE family='lifecycle'
+          AND stream_type='turn' AND stream_id=?)) AND json_extract(event_json,'$.type')='delegation.observed'
+        AND json_extract(event_json,'$.payload.parentDelegationId') IS NOT NULL
+      ORDER BY sequence LIMIT ?`).iterate(child.turnId, child.threadId, sequence ?? null, child.turnId, limit + 1) as
       Iterable<{ sequence: number; event_id: string; metadata: string }>;
     let count = 0;
     for (const row of rows) {
@@ -621,10 +629,39 @@ export class LocalChildResults {
       const data = event.payload;
       const id = data.delegationId;
       const identity = observedDelegationIdentityInput("native", child.runAttemptId, data.providerChildId);
-      if (data.provider !== "native" || data.parentDelegationId !== owner.id || id === owner.id ||
-          id !== "dlg_" + createHash("sha256").update(identity).digest("hex") || data.childTurnId !== id + "_1")
+      const parent = data.parentDelegationId;
+      if (data.provider !== "native" || !parent || id === owner.id || id === binding.delegationId ||
+          id !== "dlg_" + createHash("sha256").update(identity).digest("hex") ||
+          (data.childTurnId !== id + "_1" && (data.childTurnId !== undefined || data.cloudTask || parent !== owner.id)))
         throw conflict("Invalid nested worker identity");
       const previous = roster.get(id);
+      const launch = launches.get(id);
+      if (launch && (previous?.parentDelegationId !== parent || launch.turn !== data.childTurnId ||
+          launch.workspace !== !!data.cloudTask)) throw conflict("Nested worker changed ownership");
+      // Older first-hop reviews have no receipt, and older checkouts used
+      // bare call IDs. Neither can prove a further delegation.
+      const namespace = "nested:" + parent + ":";
+      const scoped = !!data.cloudTask && data.providerChildId.startsWith(namespace);
+      const call = ToolCallIdSchema.parse(data.providerChildId.slice(scoped ? namespace.length : 0, -2));
+      if (!data.providerChildId.endsWith(":1")) throw conflict("Invalid nested worker index");
+      if (!launch) launches.set(id, {
+        call, turn: data.childTurnId, workspace: !!data.cloudTask,
+        canParent: scoped && parent === owner.id && data.childTurnStarted === true,
+      });
+      if (parent !== owner.id) {
+        const intermediate = roster.get(parent);
+        // Only a previously opened workspace in this exact stream can own
+        // a second hop. A late receipt may settle after its parent has ended.
+        if (!intermediate || intermediate.parentDelegationId !== owner.id || !launches.get(parent)?.canParent ||
+            (!previous && (intermediate.status !== "working" ||
+              (!data.childTurnStarted && data.status !== "interrupted" && data.status !== "failed"))))
+          throw conflict("Invalid intermediate worker");
+        const prefix = "toolcall_" + parent + "_1_";
+        const suffix = data.cloudTask ? "_spawn" : "_review";
+        if (scoped !== !!data.cloudTask || !call.startsWith(prefix) || !call.endsWith(suffix) ||
+            !/^(?:0|[1-9][0-9]*)$/u.test(call.slice(prefix.length, -suffix.length)))
+          throw conflict("Invalid descendant launch");
+      }
       // A late disposition can resolve a queue receipt without reopening the worker.
       const receipts = previous?.receipts ?? new Map<string, Receipt["state"]>();
       if (data.inboxReceipt) {
@@ -650,18 +687,19 @@ export class LocalChildResults {
           (previous.status !== "working" && previous.status !== "unknown"))) continue;
       roster.set(id, {
         receipts, operations, undeliveredMessages: data.undeliveredMessages ?? previous?.undeliveredMessages,
-        ownerTurnId: child.turnId, parentDelegationId: owner.id, delegationId: id,
+        ownerTurnId: child.turnId, parentDelegationId: parent, delegationId: id,
         name: data.reportedAgentNickname ?? data.title, status: data.status,
         reportedModel: data.reportedModel, reportedReasoningEffort: data.reportedReasoningEffort,
         startedAt: previous?.startedAt ?? event.createdAt, updatedAt: event.createdAt, sequence: event.sequence,
       });
       if (roster.size > MAX_NESTED_WORKERS) throw conflict("Nested worker limit exceeded");
     }
-    return [...roster.values()].map(({ receipts, operations, ...entry }) => {
+    const entries = [...roster.values()].map(({ receipts, operations, ...entry }) => {
       const delivery = { queued: 0, applied: 0, cancelled: 0, uncertain: 0 };
       for (const state of receipts.values()) delivery[state]++;
       return { ...entry, delivery, inspections: [...operations.values()] };
     });
+    return { entries, launches };
   }
 
   /** Bounded private custody view. Pre-projection roots require a separate recovery path. */
@@ -726,7 +764,7 @@ export class LocalChildResults {
             throw conflict("Graph terminal does not match the admitted worker");
           return {
             binding, name: thread.title, startedAt: thread.createdAt, ...display,
-            ...member, result, nested: this.readNestedRoster(exact, binding, member.sequence),
+            ...member, result, nested: this.readNestedRoster(exact, binding, member.sequence).entries,
           };
         }),
         next: graph.next,

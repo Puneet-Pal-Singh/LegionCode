@@ -12,6 +12,7 @@ export const LocalTurnConfigurationSchema = z.object({
   productMode: ProductModeSchema.default(PRODUCT_MODES.ASK_ALWAYS),
   reasoningEffort: ReasoningEffortSchema.optional(),
   proactiveDelegation: z.boolean().optional(),
+  shareParentHistory: z.boolean().optional(),
   contextAction: z.enum(["clear", "compact"]).optional(),
   // Omitted uses the confirmed device catalog. An empty list disables MCP on this turn.
   personalSkills: z.array(skillDocument).max(skillContextLimits.instructions).optional(),
@@ -29,6 +30,7 @@ const LocalQueuedInputConfigurationSchema = z.object({
   productMode: ProductModeSchema.optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
   proactiveDelegation: z.boolean().optional(),
+  shareParentHistory: z.boolean().optional(),
   providerId: ProviderIdSchema.optional(),
   modelId: ModelIdSchema.optional(),
 }).strict().superRefine((value, context) => {
@@ -52,6 +54,7 @@ export function parseLocalQueuedInputConfiguration(value: unknown): LocalQueuedI
     configuration: Object.freeze(LocalTurnConfigurationSchema.parse({
       mode: captured.mode === "auto_edit" ? "build" : "plan", productMode: captured.productMode,
       ...(captured.proactiveDelegation !== undefined ? { proactiveDelegation: captured.proactiveDelegation } : {}),
+      ...(captured.shareParentHistory !== undefined ? { shareParentHistory: captured.shareParentHistory } : {}),
       ...(captured.reasoningEffort !== undefined ? { reasoningEffort: captured.reasoningEffort } : {}),
     })),
     ...(captured.providerId !== undefined && captured.modelId !== undefined ? {

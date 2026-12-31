@@ -11,7 +11,7 @@ export async function createPersistedSession(
   userId: string,
   env: Env,
 ): Promise<SessionRecord> {
-  const { dispatch } = body;
+  const dispatch = body.dispatch && CloudDispatchSchema.parse(body.dispatch);
   if (dispatch?.review && dispatch.source.kind === "hosted" && body.workspaceId)
     await checkParent(env, body.sessionId, body.workspaceId, dispatch);
   // Preflight first, then claim the unique SQL slot before writing its pin.

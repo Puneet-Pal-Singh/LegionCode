@@ -86,6 +86,7 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
       mode: configuration.mode,
       productMode: configuration.productMode,
       ...(configuration.proactiveDelegation === true ? { proactiveDelegation: true } : {}),
+      ...(configuration.shareParentHistory === true ? { shareParentHistory: true } : {}),
       ...(configuration.reasoningEffort ? { reasoningEffort: configuration.reasoningEffort } : {}),
       providerId: provider.providerId,
       modelId: ModelIdSchema.parse(provider.modelId),
@@ -124,9 +125,9 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
         onUseSelectedModel={async (item) => {
           const selection = await client.getProviderSelection();
           if (!selection) throw new Error("Select a provider and model before updating this message.");
-          const { mode, productMode, proactiveDelegation } = item.configuration;
+          const { mode, productMode, proactiveDelegation, shareParentHistory } = item.configuration;
           return queue.update(item.itemId, item.version, item.text, {
-            mode, productMode, proactiveDelegation, providerId: selection.providerId, modelId: ModelIdSchema.parse(selection.modelId),
+            mode, productMode, proactiveDelegation, shareParentHistory, providerId: selection.providerId, modelId: ModelIdSchema.parse(selection.modelId),
           });
         }}
         onRemove={queue.remove}

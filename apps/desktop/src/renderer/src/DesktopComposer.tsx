@@ -70,6 +70,7 @@ export interface DesktopComposerProps {
   recoveredPrompt?: { clientRequestId: string; prompt: string; imageIds: readonly string[] } | null;
   viewActive?: boolean;
   submissionUnavailableReason?: string;
+  reportParent?: import("./useDesktopCloudWorkers").ReportParent;
   onCloudReport?: (
     text: string, requestId: string, provider: NonNullable<DesktopComposerProps["pendingSelection"]>, device?: HarnessNextSelection,
   ) => Promise<void>;
@@ -144,6 +145,7 @@ function ThreadComposer({
   viewActive = true,
   submissionUnavailableReason,
   onCloudReport,
+  reportParent,
   onSubmit,
   canFollowUp = false,
   onStop,
@@ -187,7 +189,7 @@ function ThreadComposer({
     for (const id of recoveredPrompt.imageIds) removeImage?.(id);
   }, [recoveredPrompt, updateDraft, browserDraft, removeImage, outstanding]);
   const initialMode = desktopDraftMode(configurationOptions, initialConfiguration);
-  const { newChatAgent, newChatPermissions, proactiveDelegation } = useDevicePreferences();
+  const { newChatAgent, newChatPermissions, proactiveDelegation, shareParentHistory } = useDevicePreferences();
   useEffect(() => {
     if (draft !== unboundDraft || draft.value.configurationTouched) return;
     updateDraft(current => seedLocalDraft(current, configurationOptions, initialMode));
@@ -322,7 +324,7 @@ function ThreadComposer({
     ? (text: string, requestId: string) => onCloudReport(text, requestId, selectedRoute) : undefined;
   const workers = useDesktopCloudWorkers("local", workspaceId, threadId,
     viewActive && !isHidden && !!threadId, input, changeInput, reportLocal,
-    !localChoice && showNativeRoute && selectedRoute ? selectedRoute : undefined, localChats);
+    !localChoice && showNativeRoute && selectedRoute ? selectedRoute : undefined, localChats, reportParent);
   const cloudReview = !configurationLocked && !submitting && !deliveryPending && !imageDraft?.isReading &&
     !imageDraft?.attachments.length && !browserDraft?.entries.length && !attached?.length && !contextAction
     ? workers.review ? () => workers.review?.(configuration.mode !== "build" || Boolean(goal)) : undefined
@@ -430,6 +432,7 @@ function ThreadComposer({
         device ? { mode: "plan", productMode: "ask_always" } : pendingConfiguration ?? {
           ...configuration,
           proactiveDelegation: proactiveDelegation === true ? true : undefined,
+          shareParentHistory: shareParentHistory === true ? true : undefined,
           ...(attached ? { mcpTools: attached } : {}),
           ...(selectedEffort !== undefined ? { reasoningEffort: selectedEffort } : {}),
         },

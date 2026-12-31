@@ -436,7 +436,12 @@ export function DesktopHostedConversation({
     ? { status: controller.continuationStatus, onRetry: controller.reload } : null;
   const stopPendingTurn = () => {
     const selected = current.current;
-    if (!selected.active || selected.scopeKey !== scopeKey || !selected.controller.canStop) return;
+    const scope = selected.controller.scope;
+    if (!selected.active || selected.scopeKey !== scopeKey || selected.client !== client ||
+        !selected.controller.canStop || !selected.controller.isMutationAllowed() || !scope ||
+        scope.turnId !== projection?.turnId || scope.runAttemptId !== projection.runtimeAttempt?.runAttemptId ||
+        scope.threadId !== projection.runtimeAttempt.threadId)
+      throw new Error("The Cloud turn changed before Stop.");
     return selected.controller.stop();
   };
 

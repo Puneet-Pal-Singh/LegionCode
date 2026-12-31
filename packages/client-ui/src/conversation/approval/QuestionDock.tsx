@@ -374,9 +374,9 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
         // The device cannot attest a remote admission in its own history.
         // Its scoped Cloud client can still supervise independently verified workers.
         const confirmed = currentHost?.source.kind === "local" ? new Set(admitted.current) : verified;
-        if (currentHost?.source.kind === "hosted" && winner.target?.report)
+        if (currentHost && winner.target?.report)
           settleReviewBatch(currentHost, winner, confirmed, false);
-        onReceipt.current = currentHost && winner.target?.report
+        onReceipt.current = currentHost?.source.kind === "hosted" && winner.target?.report
           ? () => settleReviewBatch(currentHost, winner, confirmed) : undefined;
         await answer(cloudReviewReceipt(result.assignments, winner, verified));
       } else setNotice("Some launches are unconfirmed. Retry the original requests or return their current status.");

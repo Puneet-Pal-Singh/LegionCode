@@ -1,3 +1,4 @@
+import { settleUnclaimedStartupFailure } from "../../services/thread-inputs/AdmittedTurnExecutionService";
 import { PersistenceService } from "../../services/PersistenceService";
 import { ValidationError } from "../../domain/errors";
 import type { AgentType } from "@legioncode/execution-engine/runtime";
@@ -79,6 +80,7 @@ export async function submitHostedChat(
   } = chatRequest;
   const admissionService = new RunAdmissionService(env);
   let nativeOwnershipTransferred = false;
+  let workerCommitted = false;
   let admissionGrant:
     | Awaited<ReturnType<RunAdmissionService["enforce"]>>
     | undefined;
@@ -169,9 +171,11 @@ export async function submitHostedChat(
         modelInputModalities: trustedModelMetadata.inputModalities,
         reasoningEffort: body.reasoningEffort,
         proactiveDelegation: body.proactiveDelegation,
+        shareParentHistory: body.shareParentHistory,
         tools: body.tools,
         identity,
         backgroundTaskOwner,
+        onWorkerCommitted: () => { workerCommitted = true; },
       },
       req.headers.get("Origin") || undefined,
     );
@@ -232,6 +236,15 @@ export async function submitHostedChat(
 
     return withEngineHeaders(req, env, doResponse, runId, runtimeTarget);
   } catch (error) {
+    if (workerCommitted && !nativeOwnershipTransferred) {
+      // The same SQL claim arbitrates against any concurrent execution owner.
+      // Do not issue a second dispatch, or settle after handing off the lease.
+      await settleUnclaimedStartupFailure({
+        env, userId, sessionId, workspaceId, identity, run: { id: runId }, correlationId,
+        error: new Error("The admitted Cloud worker could not start."),
+      });
+      throw new ValidationError("Cloud worker startup could not be confirmed.", "CLOUD_STARTUP_UNCONFIRMED", correlationId);
+    }
     console.error(
       formatDiagnosticLogLine("chat/runtime", "run-engine-failed", {
         correlationId,

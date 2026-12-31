@@ -12,7 +12,7 @@ function readyReport({ host, sessions, results }: Props) {
   for (const batch of cloudBatches(host)) {
     if (!batch[0]) continue;
     const verified = reportSessions(host, sessions, batch[0].id, batch.map(row => row.id));
-    if (host.source.kind === "hosted" && verified[0]?.dispatch?.review && !batch[0].settled) continue;
+    if (verified[0]?.dispatch?.review && !batch[0].settled) continue;
     if (verified.length !== batch.length || batch.some((ticket, i) =>
       ticket.id !== verified[i]?.id || ticket.request !== verified[i]?.dispatch?.requestId)) continue;
     const rows = batch.flatMap(({ id, request }) => {
@@ -48,7 +48,7 @@ export function CloudReports(props: Props) {
         parent.waitingForInputTurnId || parent.status === "running" || parent.status === "paused" ||
         parent.status === "waiting_for_approval" : !host.reportLocal) return;
     const pending = readyReport(current.current);
-    if (!pending && host.source.kind === "hosted" && parent) {
+    if (!pending && (host.source.kind === "hosted" ? parent : host.reportParent)) {
       for (const batch of cloudBatches(host)) {
         if (batch[0]?.settled) continue;
         const worker = current.current.sessions.find(session => session.dispatch?.review &&
@@ -57,14 +57,20 @@ export function CloudReports(props: Props) {
         busy.current = true;
         void reconcileReview(host, parent, worker).catch(() => {
           if (mounted.current) setState("failed");
-        }).finally(() => { busy.current = false; });
+        }).finally(() => {
+          busy.current = false;
+          if (mounted.current) update(n => n + 1);
+        });
         return;
       }
     }
     if (!pending) return;
     const { ticket, rows } = pending;
     const active = () => mounted.current && current.current.host.owner === host.owner &&
-      current.current.host.source.kind === host.source.kind && current.current.host.source.id === host.source.id && current.current.host.workspaceId === host.workspaceId;
+      current.current.host.source.kind === host.source.kind && current.current.host.source.id === host.source.id &&
+      current.current.host.workspaceId === host.workspaceId &&
+      current.current.host.reportParent?.thread.userId === host.reportParent?.thread.userId &&
+      current.current.host.reportParent?.thread.workspaceId === host.reportParent?.thread.workspaceId;
     busy.current = true;
     setState("sending");
     void (async () => {

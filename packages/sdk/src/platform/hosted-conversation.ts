@@ -42,7 +42,7 @@ export interface HostedTextDraft {
     branch: string;
   }>;
   readonly configuration: Pick<ChatRequestBody,
-    "providerId" | "modelId" | "mode" | "productMode" | "reasoningEffort" | "proactiveDelegation">;
+    "providerId" | "modelId" | "mode" | "productMode" | "reasoningEffort" | "proactiveDelegation" | "shareParentHistory">;
 }
 
 export class HostedFirstTurnRepositoryMismatchError extends Error {
@@ -169,6 +169,7 @@ export function hostedChatRequest(
     mode: draft.configuration.mode,
     productMode: draft.configuration.productMode,
     ...(draft.configuration.proactiveDelegation === true ? { proactiveDelegation: true } : {}),
+    ...(draft.configuration.shareParentHistory === true ? { shareParentHistory: true } : {}),
     ...(draft.configuration.reasoningEffort ? { reasoningEffort: draft.configuration.reasoningEffort } : {}),
     clientMessageId: draft.id,
     sessionId: scope.sessionId,

@@ -547,12 +547,14 @@ export function useChatCore(
       repositoryFields: Pick<ChatRequestBody, "repositoryOwner" | "repositoryName" | "repositoryBranch" | "repositoryBaseUrl">,
       harnessId: ReturnType<typeof resolveRuntimeHarnessId>,
       proactiveDelegation: boolean,
+      shareParentHistory: boolean,
     ): ChatRequestBody =>
       parseChatRequestBody({
         sessionId: identity.sessionId,
         runId: identity.runId,
         clientMessageId,
         ...(proactiveDelegation ? { proactiveDelegation: true } : {}),
+        ...(shareParentHistory ? { shareParentHistory: true } : {}),
         mode,
         productMode,
         harnessId,
@@ -723,8 +725,8 @@ export function useChatCore(
           }
         : {};
       const harnessId = resolveRuntimeHarnessId(sessionId);
-      const proactiveDelegation = readDevicePreferences().proactiveDelegation === true &&
-        !message.id?.startsWith("agent-report-");
+      const preferences = readDevicePreferences();
+      const userSubmission = !message.id?.startsWith("agent-report-");
       const intentFingerprint = JSON.stringify({
         sessionId,
         content: message.content,
@@ -781,7 +783,8 @@ export function useChatCore(
           clientMessageId: message.id,
           intentKey,
           intentFingerprint,
-          proactiveDelegation,
+          proactiveDelegation: userSubmission && preferences.proactiveDelegation === true,
+          shareParentHistory: userSubmission && preferences.shareParentHistory === true,
           lifecycleClient,
           readAdmission: resumeConversationScope,
           resolveProviderConfig: async () => {
@@ -909,6 +912,7 @@ export function useChatCore(
               repositoryFields,
               harnessId,
               attempt.proactiveDelegation === true,
+              attempt.shareParentHistory === true,
             );
             logClientEvent("chat/submit", "provider-resolved", {
               runId,

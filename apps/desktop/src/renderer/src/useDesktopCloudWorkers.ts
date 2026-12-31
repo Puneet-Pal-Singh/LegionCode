@@ -3,16 +3,22 @@ import type { DesktopLocalPeer } from "./useDesktopLocalPeer";
 import type { Thread, ThreadId } from "@repo/platform-protocol";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 
+export interface ReportParent {
+  thread: Pick<Thread, "id" | "userId" | "workspaceId">;
+  client: Pick<import("@legioncode/sdk").AppServerClient, "replayLifecycleEvents">;
+}
+
 export function useDesktopCloudWorkers(
   location: "local" | "cloud", workspace: string | null, thread: ThreadId | null,
   enabled: boolean, input: string, write: (text: string) => void,
   reportLocal?: (text: string, requestId: string) => Promise<void>,
   selection?: import("@legioncode/sdk").CloudModel,
   localChats?: readonly SpawnedChat[],
+  reportParent?: ReportParent,
 ) {
   const host = useDesktopWorkerHost(location, workspace, thread, enabled);
-  return useCloudWorkers(input, write, host && location === "local" && reportLocal
-    ? { ...host, reportLocal } : host, selection, localChats);
+  return useCloudWorkers(input, write, host && location === "local"
+    ? { ...host, reportLocal, reportParent } : host, selection, localChats);
 }
 
 export function useDesktopWorkerHost(

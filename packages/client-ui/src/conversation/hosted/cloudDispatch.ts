@@ -46,6 +46,10 @@ export interface CloudHost {
   open: (id: string) => void;
   refresh: (id: string) => Promise<void>;
   chooseProject?: () => void;
+  reportParent?: {
+    thread: Pick<import("@repo/platform-protocol").Thread, "id" | "userId" | "workspaceId">;
+    client: Pick<AppServerClient, "replayLifecycleEvents">;
+  };
   reportLocal?: (text: string, requestId: string) => Promise<void>;
 }
 

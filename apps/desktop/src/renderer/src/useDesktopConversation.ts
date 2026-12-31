@@ -32,6 +32,7 @@ export function useDesktopConversation(
   enabled: boolean,
   onAdmissionConfirmed?: (admission: TurnAdmission) => void,
   refreshHarnessSelection?: () => void,
+  cloud?: { owner: string; workspaceId?: string | null; client: Pick<AppServerClient, "closeDeviceSlot"> } | null,
 ) {
   const account = useAppAccount();
   const admissionConfirmed = useRef(onAdmissionConfirmed);
@@ -523,10 +524,43 @@ export function useDesktopConversation(
 
   async function stop(): Promise<void> {
     const controller = scope.current;
-    if (!enabled || !scopeMatches || !historyReady || loading || !latestPage || nextCursor !== null || body.window?.hasLater || !executionActive || !controller || controller.signal.aborted || !latest || projections[latest.turn.id]?.terminal) return;
+    if (!enabled || !scopeMatches || !historyReady || loading || !latestPage || nextCursor !== null || body.window?.hasLater || !executionActive || !controller || controller.signal.aborted || !latest || projections[latest.turn.id]?.terminal)
+      throw new Error("The local turn changed before Stop.");
     if (stopCommand.current) return stopCommand.current;
     setInterrupting(true);
-    const request = stopLocalAdmission(client, latest).then(() => {
+    const question = activeProjection?.items.find(item => item.kind === "user_input_request" &&
+      item.request?.state === "pending" && item.request.form?.cloudAssignments)?.request;
+    const interrupt = async () => {
+      const refs = question?.form?.cloudAssignments;
+      if (question && refs) {
+        assertScope(latest, thread);
+        if (activeProjection?.turnId !== latest.turn.id || activeProjection.runtimeAttempt?.runAttemptId !== latest.runAttemptId ||
+            activeProjection.runtimeAttempt.threadId !== latest.turn.threadId)
+          throw new Error("The local review changed before Stop.");
+        const saved = await client.cloudReview({
+          review: "cloud", prepareDeviceStop: true, refs, requestId: question.requestId,
+          threadId: latest.turn.threadId, turnId: latest.turn.id, runAttemptId: latest.runAttemptId,
+        }, AbortSignal.timeout(10_000));
+        const target = saved.decision?.target;
+        if (target && saved.decision) {
+          if (!cloud || cloud.owner !== target.owner || cloud.workspaceId !== target.workspaceId)
+            throw new Error("Reconnect the original Cloud project to confirm Stop.");
+          await Promise.all(saved.decision.slots.map(async slot => {
+            if (!("dispatch" in slot)) return;
+            const { dispatch, sessionId } = slot;
+            if (dispatch.source.kind !== "local" || dispatch.source.id !== latest.turn.threadId ||
+                dispatch.turnId !== latest.turn.id || dispatch.attemptId !== latest.runAttemptId ||
+                dispatch.proposalId !== question.requestId) throw new Error("Worker scope changed.");
+            await cloud.client.closeDeviceSlot({
+              review: "close-device-slot", workspaceId: target.workspaceId, sessionId, dispatch,
+            }, AbortSignal.timeout(15_000));
+          }));
+        }
+      }
+      if (controller.signal.aborted || scope.current !== controller) throw new Error("The local turn changed before Stop.");
+      await stopLocalAdmission(client, latest);
+    };
+    const request = interrupt().then(() => {
       if (controller.signal.aborted || scope.current !== controller) return;
       // A receipt requests another canonical read; it never settles the projection.
       active.retry();
@@ -609,6 +643,7 @@ export function useDesktopConversation(
           mode: pendingRequest.current.mode,
           productMode: pendingRequest.current.productMode,
           proactiveDelegation: pendingRequest.current.proactiveDelegation,
+          shareParentHistory: pendingRequest.current.shareParentHistory,
           reasoningEffort: pendingRequest.current.reasoningEffort,
           contextAction: pendingRequest.current.contextAction,
           mcpTools: pendingRequest.current.mcpTools,
@@ -627,7 +662,7 @@ export function assertReceiptMatchesPrompt(admission: TurnAdmission, request: Lo
     ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration)
     : undefined;
   if (request.clientRequestId.startsWith("agent-report-")) {
-    if (admission.run.mode !== "plan" || !configuration || configuration.proactiveDelegation || configuration.mode !== "plan" || configuration.productMode !== "ask_always") {
+    if (admission.run.mode !== "plan" || !configuration || configuration.proactiveDelegation || configuration.shareParentHistory || configuration.mode !== "plan" || configuration.productMode !== "ask_always") {
       throw new Error("The local chat did not confirm read-only delivery.");
     }
   }
@@ -641,6 +676,7 @@ export function assertReceiptMatchesPrompt(admission: TurnAdmission, request: Lo
       admission.userMessage.type !== "user_message" ||
       admission.userMessage.content.text !== request.prompt ||
       configuration?.proactiveDelegation !== request.proactiveDelegation ||
+      configuration?.shareParentHistory !== request.shareParentHistory ||
       configuration?.contextAction !== request.contextAction ||
       JSON.stringify(configuration?.mcpTools)
         !== JSON.stringify(request.mcpTools) ||

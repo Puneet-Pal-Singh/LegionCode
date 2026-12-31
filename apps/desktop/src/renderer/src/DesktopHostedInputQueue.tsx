@@ -262,9 +262,13 @@ export function useDesktopHostedInputQueue(options: DesktopHostedInputQueueOptio
     const target = JSON.stringify([bindingKey, matchingScope, projection.lastSequence]);
     // Keep the same configuration and SDK command ID after an uncertain response.
     if (owner.resumeIntent?.target !== target) {
+      const { proactiveDelegation, shareParentHistory } = readDevicePreferences();
       owner.resumeIntent = {
         target,
-        configuration: readDevicePreferences().proactiveDelegation === true ? { proactiveDelegation: true } : {},
+        configuration: {
+          ...(proactiveDelegation === true ? { proactiveDelegation: true } : {}),
+          ...(shareParentHistory === true ? { shareParentHistory: true } : {}),
+        },
       };
     }
     const { configuration } = owner.resumeIntent;

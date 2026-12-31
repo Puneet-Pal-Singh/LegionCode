@@ -1,4 +1,4 @@
-import type { PrivateReviewRequest, PrivateReviewResult } from "@repo/platform-protocol";
+import type { CloseDeviceSlot, PrivateReviewRequest, PrivateReviewResult } from "@repo/platform-protocol";
 import type { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 import type { LocalSubagentGraphReads } from "./local-subagent-graph-reads.js";
 import { LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES, LOCAL_SUBAGENT_REQUESTS_MAX_RESPONSE_BYTES } from "./local-subagent-graph-schema.js";
@@ -203,6 +203,7 @@ export type AppServerComposition = {
     readWorkerReplies(params: WorkerRepliesRequest): Promise<WorkerRepliesResponse>;
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
+    closeDeviceSlot(params: CloseDeviceSlot): Promise<CloseDeviceSlot>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
     cloudReview(params: PrivateReviewRequest): Promise<PrivateReviewResult>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
@@ -627,7 +628,11 @@ async function dispatch(
       const service = composition.environment === "local"
         ? composition.localTurnService : composition.hostedLifecycleOperationsService;
       if (!service) throw new Error("unsupported");
-      if ("review" in request.params) return service.cloudReview(request.params);
+      if ("review" in request.params) {
+        if (request.params.review === "cloud") return service.cloudReview(request.params);
+        if (composition.environment === "local" || !composition.hostedLifecycleOperationsService) throw new Error("unsupported");
+        return composition.hostedLifecycleOperationsService.closeDeviceSlot(request.params);
+      }
       return service.submitUserInputResponse(request.params);
     }
     case "turn/permissions": {
