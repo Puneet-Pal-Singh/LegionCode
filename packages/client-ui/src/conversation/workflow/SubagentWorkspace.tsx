@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { LinkedWorkerActions } from "./LinkedWorkerStop.js";
 import { ParentApprovals, useParentTarget, workerPermissions, type WorkerProjection } from "./ParentApproval.js";
 import { useWorkerSelection } from "./workerSelection.js";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
@@ -165,7 +166,9 @@ export function SubagentWorkspace({ scope, show, children }: {
                   <Workspace.Provider value={value}>
                     <StartedChatDirectory scope={scope}>
                       <ParentApprovals scope={scope}>
-                        <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+                        <LinkedWorkerActions scope={scope}>
+                          <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+                        </LinkedWorkerActions>
                       </ParentApprovals>
                     </StartedChatDirectory>
                   </Workspace.Provider>

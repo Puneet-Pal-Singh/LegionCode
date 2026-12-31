@@ -5,7 +5,7 @@ import { cloudChildren, workerTitle, type CloudHost } from "./cloudDispatch.js";
 import { savedWorkerPhase, type WorkerResult } from "./useCloudWorkerEvidence.js";
 import { chatAnswerPreview } from "./chatExchange.js";
 
-type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open"> & { location: "Local" | "Cloud"; preview?: string };
+type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open" | "stop"> & { location: "Local" | "Cloud"; preview?: string };
 type Register = (entries: Entry[]) => () => void;
 const RegisterChats = createContext<Register | null>(null);
 const Directory = createContext<readonly Entry[]>([]);
@@ -29,7 +29,7 @@ export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost 
   const register = useContext(RegisterChats);
   useLayoutEffect(() => {
     if (!register) return;
-    const rows: Entry[] = local.map(({ id, title, phase, open }) => ({ id, title, phase, open, location: "Local" }));
+    const rows: Entry[] = local.map(({ id, title, phase, open, stop }) => ({ id, title, phase, open, stop, location: "Local" }));
     if (host) for (const session of sessions ?? cloudChildren(host)) {
       const result = results?.[session.id];
       const answer = session.status === "completed" && result?.outcome === "Completed" &&

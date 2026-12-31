@@ -1,3 +1,4 @@
+import { usePublishWorkerStop } from "../workflow/LinkedWorkerStop.js";
 import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 import {
   ConversationScopeHttpError,
@@ -193,6 +194,7 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
 
   const fallback = savedWorkerPhase(session);
   const value = result?.owner === owner ? result.value : null;
+  usePublishWorkerStop(client, session, value?.stop ?? null, refresh);
   const useSessionPhase = !value || (settled && value.error && value.phase !== "Recovery required") ||
     (value.phase === "Queued" && !value.history.length && (status === "paused" || status === "waiting_for_approval"));
   return {

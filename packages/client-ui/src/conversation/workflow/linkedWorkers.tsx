@@ -1,3 +1,4 @@
+import { LinkedWorkerStop } from "./LinkedWorkerStop.js";
 import { useMemo } from "react";
 import type { HostedSession } from "@repo/platform-protocol";
 import { cloudChildren, workerTitle, type CloudHost } from "../hosted/cloudDispatch.js";
@@ -32,7 +33,7 @@ export function linkedSessions(host: CloudHost | null) {
     (source.kind === "local" || (!!parent?.repository && row.repository === parent.repository)));
 }
 
-function linkedChat(chat: Chat, session?: HostedSession): Subagent {
+function linkedChat(chat: Chat, session?: HostedSession, host?: CloudHost): Subagent {
   const dispatch = session?.dispatch;
   const localStatus = chat.phase === "Working" || chat.phase === "Waiting for approval" ||
     chat.phase === "Waiting for input" ? "working" : chat.phase === "Completed" ? "completed" :
@@ -49,7 +50,8 @@ function linkedChat(chat: Chat, session?: HostedSession): Subagent {
       firstObservedAt: session?.createdAt, lastObservedAt: session?.updatedAt,
     },
     detail: <div className="flex items-center justify-between gap-2 text-sm">
-      <span>{chat.location} · {chat.phase}</span>
+      <span className="mr-auto">{chat.location}</span>
+      <LinkedWorkerStop title={chat.title} session={session} client={host?.client} local={chat.stop} />
       <button type="button" onClick={chat.open} className="shrink-0 rounded-lg px-2 py-1 hover:bg-white/10">
         Open chat
       </button>
@@ -66,7 +68,7 @@ export function usePublishLinkedWorkers(host: CloudHost | null) {
       rows.push(linkedChat({
         id: session.id, title: workerTitle(session), location: "Cloud",
         phase: savedWorkerPhase(session), open: () => host.open(session.id),
-      }, session));
+      }, session, host));
     }
     return rows;
   }, [chats, host]);
