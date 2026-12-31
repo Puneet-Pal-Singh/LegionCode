@@ -358,6 +358,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
           if (settled) retire(owner, files);
           continue;
         }
+        if (!settled) continue;
         directory(join(path, prefix + ".ready"));
         const record = read(prefix + ".seal", checkpoint);
         if (key(owner) !== prefix || key(record) !== prefix || record.token !== owner.token ||

@@ -6,6 +6,17 @@ import type { WorkerCheckpoint } from "./local-worker-sessions.js";
 
 type Graph = Extract<Awaited<ReturnType<LocalPersistence["childResults"]["readGraph"]>>, { status: "available" }>;
 
+// An in-turn follow-up keeps the session lease but replaces the binding.
+// Even a failed or interrupted successor fences every earlier answer.
+function latestMember(graph: Graph, bindingId: string) {
+  if (graph.next !== null) return;
+  const member = graph.children.find(item => item.binding.bindingId === bindingId);
+  const worker = member?.binding.worker;
+  if (!worker || graph.children.some(({ binding }) => binding.worker?.id === worker.id &&
+      binding.bindingId !== bindingId && binding.worker.generation >= worker.generation)) return;
+  return member;
+}
+
 // The kernel's explicit recovery decision is sealed against the exact parent
 // terminal and child artifact. A failed parent alone never grants recovery.
 export function checkpointDelivery(graph: Graph, bindingId: string,
@@ -13,7 +24,7 @@ export function checkpointDelivery(graph: Graph, bindingId: string,
   const { root } = graph;
   if (root.seal !== "finalizing" || !root.latestEventId ||
       (root.executionEvidence !== "completed" && root.executionEvidence !== "failed")) return;
-  const member = graph.children.find(item => item.binding.bindingId === bindingId);
+  const member = latestMember(graph, bindingId);
   const result = member?.result;
   if (member?.executionEvidence !== "completed" || result?.input.status !== "completed") return;
   const evidence = { parentTerminal: EventIdSchema.parse(root.latestEventId), artifactId: result.input.artifact.artifactId };
@@ -40,7 +51,8 @@ export async function workerContinuation(saved: WorkerCheckpoint, parent: TurnAd
   if (!delivery || delivery.kind !== saved.delivery.kind || delivery.parentTerminal !== saved.delivery.parentTerminal ||
       delivery.artifactId !== saved.delivery.artifactId) throw unavailable();
   const member = graph.children.find(item => item.binding.bindingId === saved.bindingId);
-  if (!member || member.name !== saved.name || member.modelId !== run.modelId ||
+  if (!member || (saved.generation === 1 && member.binding.worker?.id !== saved.id) ||
+      member.name !== saved.name || member.modelId !== run.modelId ||
       member.reasoningEffort !== saved.effort || member.binding.worker?.role !== saved.role ||
       member.executionEvidence !== "completed" || member.result?.input.status !== "completed") throw unavailable();
   const { child, delegationId } = member.binding;
