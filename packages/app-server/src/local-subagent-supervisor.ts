@@ -173,6 +173,11 @@ export function createSubagentSupervisor(options: Options) {
     if (finishing) throw new Error("The parent is finalizing.");
   }
 
+  function directCapacity() {
+    const restored = new Set([...continuations.values()].filter(id => !live.has(id)));
+    return MAX_DIRECT_WORKERS - (calls.size - continuations.size) - restored.size;
+  }
+
   function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[], resume?: string,
       assigned?: readonly Worker["channel"]["editor"][], record?: ProviderCallInput["onLocalWorkerMessage"]) {
     assertAccepting();
@@ -183,13 +188,10 @@ export function createSubagentSupervisor(options: Options) {
     if (agentId && !live.has(agentId) && !saved.has(agentId)) throw new Error("Unknown direct worker");
     // A restored session consumes a direct slot once, even if its new
     // attempt subsequently receives several in-turn follow-ups.
-    const attached = new Set([...continuations.values()].filter(id => !live.has(id)));
-    if (agentId && saved.has(agentId)) {
-      if (!options.policyUnchanged() || attached.has(agentId)) throw new Error("Worker continuation unavailable");
-      attached.add(agentId);
-    }
-    const fresh = calls.size - continuations.size + (agentId ? 0 : assignments.length);
-    if (fresh + attached.size > MAX_DIRECT_WORKERS)
+    const restoring = agentId && saved.has(agentId);
+    if (restoring && (!options.policyUnchanged() || [...continuations.values()].includes(agentId)))
+      throw new Error("Worker continuation unavailable");
+    if ((!agentId || restoring) && assignments.length > directCapacity())
       throw new Error("Direct worker limit reached for this turn.");
     // Validate the entire batch before reserving any calls or wait carriers.
     const ids = new Set<ToolCallId>();
@@ -561,6 +563,7 @@ export function createSubagentSupervisor(options: Options) {
     childResultInference: {
       // Provider tool discovery must also work before a new root spawns
       // and after its only assignment was a restored continuation.
+      directCapacity,
       hasContinuations: () => live.size > 0 || (options.policyUnchanged() && saved.size > 0),
       gateway, custody: bindCustody(results, scope, acknowledge), schedule, assignmentIssue, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {
@@ -591,7 +594,7 @@ export function createSubagentSupervisor(options: Options) {
         if (worker) {
           if (worker.closed || worker.interrupted || worker.active || !worker.channel.history ||
               !worker.channel.budget.available || !acknowledged.has(worker.binding.bindingId)) return;
-        } else if (!prior || !options.policyUnchanged()) return;
+        } else if (!prior || !options.policyUnchanged() || directCapacity() <= 0) return;
         const source = worker ?? prior;
         const bindingId = worker?.binding.bindingId ?? prior?.bindingId;
         if (!source || !bindingId) return;
