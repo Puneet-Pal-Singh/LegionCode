@@ -1,4 +1,5 @@
 import { SubagentActivity } from "./SubagentActivity.js";
+import { WorkflowRequestsActive } from "./WorkflowRequestRow.js";
 import { useSubagents } from "./SubagentWorkspace.js";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import {
@@ -75,7 +76,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
-  const agents = useSubagents(projection.turnId, showSubagents ? projection.delegations : undefined);
+  const agents = useSubagents(projection, showSubagents);
   const local = precedingActivity && showSubagents && projection.nativeSubagentSpawnWorkerId && projection.runtimeAttempt
     ? <EarlierLocalActivity turnId={projection.turnId} attempt={projection.runtimeAttempt.runAttemptId} /> : subagents;
   const expandWorkflow = useDevicePreference("expandWorkflow");
@@ -157,6 +158,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
       /> : null}
       {attachments.map(attachment => <AttachedPullRequest key={attachment.url} attachment={attachment} />)}
       {imageActivity}
+      <WorkflowRequestsActive.Provider value={live && !terminal}>
       <WorkflowEdits.Provider value={edits}>
         {before.length > 0 ? (
           <WorkflowDisclosure showThinkingState={false} segments={before} onArtifactOpen={onArtifactOpen} />
@@ -177,6 +179,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         ) : null}
         {(!collapsible || expanded) && workerActivity}
       </WorkflowEdits.Provider>
+      </WorkflowRequestsActive.Provider>
     </section>
   );
 });

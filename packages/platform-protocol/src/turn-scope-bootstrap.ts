@@ -27,6 +27,8 @@ export const TurnScopeBootstrapRequestSchema = z.object({
 });
 
 export const TurnScopeReadQuerySchema = z.object({
+  /** Pin a worker dispatch admission. Omit for the latest turn in the run. */
+  originalRequestId: z.string().uuid().optional(),
   runId: RunIdSchema,
   sessionId: z.string().trim().min(1),
 });

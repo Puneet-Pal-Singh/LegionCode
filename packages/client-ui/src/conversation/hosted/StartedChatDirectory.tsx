@@ -1,14 +1,27 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useState, type ReactNode } from "react";
+import { useCloudSessions } from "../workflow/cloudRoster.js";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { HostedSession } from "@repo/platform-protocol";
 import type { SpawnedChat } from "./ChatPopup.js";
 import { cloudChildren, workerTitle, type CloudHost } from "./cloudDispatch.js";
 import { savedWorkerPhase, type WorkerResult } from "./useCloudWorkerEvidence.js";
 import { chatAnswerPreview } from "./chatExchange.js";
 
-type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open"> & { location: "Local" | "Cloud"; preview?: string };
+export type WorkerView = Pick<SpawnedChat, "phase" | "stop"> & {
+  binding: string; client: CloudHost["client"]; result?: WorkerResult; retry?: () => void;
+};
+
+export function workerBinding(session: HostedSession) {
+  return JSON.stringify([session.userId, session.workspaceId, session.id, session.threadId,
+    session.dispatch?.source.kind, session.dispatch?.source.id, session.dispatch?.turnId, session.dispatch?.attemptId,
+    session.dispatch?.proposalId, session.dispatch?.worker, session.dispatch?.requestId, session.dispatch?.runId,
+    session.activeRunId, session.latestRunId, session.lastTerminalTurnId]);
+}
+
+type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open" | "stop"> & { location: "Local" | "Cloud"; retry?: () => void; preview?: string; binding?: string; client?: CloudHost["client"] };
 type Register = (entries: Entry[]) => () => void;
 const RegisterChats = createContext<Register | null>(null);
-const Directory = createContext<readonly Entry[]>([]);
+const empty: readonly Entry[] = [];
+const Directory = createContext(empty);
 export const useStartedChats = () => useContext(Directory);
 
 // The composer owns the live subscriptions. Share its scoped rows with the
@@ -20,26 +33,64 @@ export function StartedChatDirectory({ scope, children }: { scope: string; child
     return () => setCurrent(last => last?.entries === entries ? undefined : last);
   }, [scope]);
   return <RegisterChats.Provider value={register}>
-    <Directory.Provider value={current?.scope === scope ? current.entries : []}>{children}</Directory.Provider>
+    <Directory.Provider value={current?.scope === scope ? current.entries : empty}>{children}</Directory.Provider>
   </RegisterChats.Provider>;
 }
 
 export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost | undefined,
-  sessions?: readonly HostedSession[], phases?: Record<string, string>, results?: Record<string, WorkerResult | undefined>) {
+  sessions?: readonly HostedSession[], views?: ReadonlyMap<string, WorkerView>) {
   const register = useContext(RegisterChats);
+  const eligible = useCloudSessions();
+  const current = useRef<{ rows: Entry[]; release: () => void } | null>(null);
+  useLayoutEffect(() => () => {
+    current.current?.release();
+    current.current = null;
+  }, [register]);
   useLayoutEffect(() => {
     if (!register) return;
-    const rows: Entry[] = local.map(({ id, title, phase, open }) => ({ id, title, phase, open, location: "Local" }));
+    const rows: Entry[] = local.map(({ id, title, phase, open, stop }) => ({ id, title, phase, open, stop, location: "Local" }));
     if (host) for (const session of sessions ?? cloudChildren(host)) {
-      const result = results?.[session.id];
+      const allowed = eligible.get(session.id);
+      if (!allowed || workerBinding(allowed) !== workerBinding(session)) continue;
+      const view = views?.get(session.id);
+      const result = view?.result;
       const answer = session.status === "completed" && result?.outcome === "Completed" &&
         result.turn === session.lastTerminalTurnId ? result.answer : undefined;
       rows.push({ id: session.id, location: "Cloud", title: workerTitle(session),
         preview: chatAnswerPreview(answer),
-        phase: phases?.[session.id] ?? savedWorkerPhase(session), open: () => host.open(session.id) });
+        binding: workerBinding(session), client: host.client, stop: view?.stop, retry: view?.retry,
+        phase: view?.phase ?? savedWorkerPhase(session), open: () => host.open(session.id) });
     }
-    return register(rows);
-  }, [register, local, host, sessions, phases, results]);
+    // Composer edits recreate host, local and handler objects. Publish only
+    // changed rows and resolve callbacks against the latest mounted snapshot.
+    const previous = current.current;
+    if (previous && rows.length === previous.rows.length && rows.every((row, index) => {
+      const old = previous.rows[index];
+      return old && row.location === old.location && row.id === old.id && row.title === old.title &&
+        row.phase === old.phase && row.preview === old.preview && row.binding === old.binding &&
+        row.client === old.client && row.retry === old.retry && row.stop?.runId === old.stop?.runId &&
+        (row.location === "Local" || row.stop === old.stop);
+    })) {
+      previous.rows = rows;
+      return;
+    }
+    previous?.release();
+    current.current = null;
+    if (!rows.length) return;
+    const snapshot: { rows: Entry[]; release: () => void } = { rows, release: () => undefined };
+    snapshot.release = register(rows.map((row, index) => ({
+      ...row,
+      open: () => {
+        if (current.current === snapshot) snapshot.rows[index]?.open();
+      },
+      stop: row.stop && { runId: row.stop.runId, interrupt: async () => {
+        const stop = current.current === snapshot && snapshot.rows[index]?.stop;
+        if (!stop) throw new Error("Worker is no longer active.");
+        await stop.interrupt();
+      } },
+    })));
+    current.current = snapshot;
+  }, [register, local, host, sessions, views, eligible]);
 }
 
 // An approval can disable the composer. Retain navigation without running

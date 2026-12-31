@@ -3,6 +3,7 @@ import { githubMcpTarget, pullRequestTitle } from "./integration-output.js";
 import { executablePresentation, gitCommandLabel } from "./command-presentation.js";
 import { editExcerpt } from "./edit-excerpt.js";
 import {
+  ItemIdSchema,
   ContextBudgetSnapshotSchema,
   ResumeWorkspaceSnapshotRefSchema,
   TurnDiffPayloadSchema,
@@ -88,6 +89,7 @@ export interface WorkflowItem {
   readonly exitCode?: number;
   readonly outputTruncated?: boolean;
   readonly staged?: boolean;
+  readonly parentItemId?: ItemId;
   readonly toolCallId?: string;
   readonly toolArguments?: Readonly<Record<string, string | number>>;
   readonly integrationTarget?: string;
@@ -107,6 +109,10 @@ export interface WorkflowItem {
 }
 
 export interface WorkflowRequest {
+  readonly launch?: Pick<LifecycleEvent, "threadId" | "turnId" | "runAttemptId"> & {
+    readonly reviewRefs?: readonly string[];
+  };
+  readonly worker?: Pick<WorkflowDelegation, "delegationId" | "runAttemptId" | "childTurnId">;
   readonly form?: UserInputRequest;
   readonly requestId: string;
   /** Request boundaries can be narrower than the enclosing item's lifetime. */
@@ -532,6 +538,8 @@ function createStartedItem(event: LifecycleEvent): WorkflowItem {
     itemId: requireItemId(event),
     sequence: event.sequence,
     kind: readItemKind(payload),
+    ...(payload.kind === "approval_request"
+      ? { parentItemId: ItemIdSchema.safeParse(payload.parentItemId).data } : {}),
     status: "active",
     text: readTextPayload(payload),
     detail: readDisplayDetail(payload),

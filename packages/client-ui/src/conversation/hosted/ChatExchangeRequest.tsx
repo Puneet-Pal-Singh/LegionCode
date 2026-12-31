@@ -1,5 +1,5 @@
 import { PairedDraft, type DraftReview } from "./PairedDraft.js";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
 import type { ItemId, UserInputRequest } from "@repo/platform-protocol";
 import type { CloudHost, LocalPeer } from "./cloudDispatch.js";
@@ -20,10 +20,17 @@ export function ChatExchangeRequest(props: {
   const [review, setReview] = useState<DraftReview>();
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
-  const reply = useRef<string | undefined>(undefined);
   const { projection, requestId, itemId, exchange } = props;
   const { turnId, runtimeAttempt } = projection;
   const identity = JSON.stringify([turnId, runtimeAttempt?.runAttemptId, requestId, itemId]);
+  const waitHost = exchange.launchedPair ? props.host : null;
+  const ticket = exchange.launchedPair ? props.peer?.children?.ticket : undefined;
+  const waitClient = waitHost?.client;
+  const waitOwner = waitHost?.owner;
+  const waitWorkspace = waitHost?.workspaceId;
+  const waitScope = useMemo(() => ({ identity, ticket, waitClient, waitOwner, waitWorkspace }),
+    [identity, ticket, waitClient, waitOwner, waitWorkspace]);
+  const reply = useRef<{ scope: typeof waitScope; value: string } | undefined>(undefined);
   const ready = props.canRespond();
   useEffect(() => {
     setReview(undefined);
@@ -32,6 +39,7 @@ export function ChatExchangeRequest(props: {
     const { signal } = controller;
     const current = latest.current;
     const active = () => !signal.aborted && latest.current.canRespond() &&
+      (!exchange.launchedPair || latest.current.host?.client === waitClient) &&
       latest.current.host?.owner === current.host?.owner && latest.current.host?.source.id === current.host?.source.id &&
       latest.current.peer?.sourceId === current.peer?.sourceId &&
       latest.current.host?.workspaceId === current.host?.workspaceId &&
@@ -40,13 +48,14 @@ export function ChatExchangeRequest(props: {
       if (!active()) return;
       await Promise.resolve();
       if (!active()) return;
-      const value = reply.current ?? await (exchange.action === "start_child_chats" || exchange.launchedPair
+      const saved = reply.current?.scope === waitScope ? reply.current.value : undefined;
+      const value = saved ?? await (exchange.action === "start_child_chats" || exchange.launchedPair
         ? startChildChats(current.host, current.peer, projection, requestId, signal, active, exchange.launchedPair ? "wait_for_chat" : "start_child_chats", setReview)
         : exchangeChat(current.host, current.peer, current.exchange, identity, signal, active,
           JSON.stringify([turnId, runtimeAttempt?.runAttemptId])))
         .catch(() => "Chat operation unconfirmed. Check the destination and permissions. Do not resend automatically.");
       if (!active()) return;
-      reply.current = value;
+      reply.current = { scope: waitScope, value };
       const event = await current.client.submitUserInputResponse({
         turnId, requestId, respondedBy: null, response: { answers: { chatExchange: { answers: [value] } } },
       });
@@ -57,7 +66,7 @@ export function ChatExchangeRequest(props: {
     }
     void run().catch(() => { if (active()) setError(true); });
     return () => controller.abort();
-  }, [identity, ready, retry, turnId, requestId, itemId, runtimeAttempt?.threadId, runtimeAttempt?.runAttemptId]);
+  }, [identity, waitScope, waitClient, ready, retry, turnId, requestId, itemId, runtimeAttempt?.threadId, runtimeAttempt?.runAttemptId]);
   if (ready && review) return <PairedDraft review={review} />;
   const label = { start_child_chats: "Starting", read_chat: "Reading", wait_for_chat: "Waiting for", send_message_to_chat: "Messaging" }[exchange.action];
   return <div className="px-3 py-1 text-sm text-zinc-400" role="status">

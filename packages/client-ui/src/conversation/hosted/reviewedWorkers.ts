@@ -46,7 +46,7 @@ export async function reviewedWorkers(host: CloudHost | null, decision: CloudRev
   await Promise.allSettled(workers.map(async ({ sessionId, dispatch }) => {
     if (admitted.has(sessionId)) return;
     try {
-      const scope = await host.client.getTurnScope({ sessionId, runId: dispatch.runId }, AbortSignal.timeout(10_000));
+      const scope = await host.client.getTurnScope({ sessionId, runId: dispatch.runId, originalRequestId: dispatch.requestId }, AbortSignal.timeout(10_000));
       if (!scope) retryable.add(sessionId);
       else if (scope.workspaceId === target.workspaceId && scope.turnId === turnIdFromRunId(dispatch.runId, dispatch.requestId))
         admitted.add(sessionId);

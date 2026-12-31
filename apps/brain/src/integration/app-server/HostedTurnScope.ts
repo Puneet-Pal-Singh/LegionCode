@@ -161,11 +161,27 @@ async function read(
         "RUN_SCOPE_NOT_FOUND",
       );
     }
+    // A later message can reuse the dispatch run. An exact read must never
+    // fall back to that newer admission, even while the original is reserved.
+    const originalTurnId = query.originalRequestId === undefined
+      ? undefined
+      : turnIdFromRunId(query.runId, query.originalRequestId);
     const admission = await withTurnAdmissionRepository(env, (repository) =>
-      repository.getBySessionAndRunId(query.sessionId, query.runId),
+      originalTurnId === undefined
+        ? repository.getBySessionAndRunId(query.sessionId, query.runId)
+        : repository.getByTurnId(originalTurnId),
     );
     if (
       !admission ||
+      admission.sessionId !== query.sessionId ||
+      admission.runId !== query.runId ||
+      (originalTurnId !== undefined && (
+        admission.turnId !== originalTurnId ||
+        admission.clientMessageId !== query.originalRequestId ||
+        admission.revisionOfTurnId !== null ||
+        admission.continuationOfTurnId !== null ||
+        admission.originalPromptId !== null
+      )) ||
       admission.userId !== scope.userId ||
       admission.workspaceId !== scope.workspaceId ||
       (run.workspaceId !== null && run.workspaceId !== scope.workspaceId)

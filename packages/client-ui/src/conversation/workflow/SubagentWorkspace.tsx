@@ -1,4 +1,6 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { ParentApprovals, useParentTarget, workerPermissions, type WorkerProjection } from "./ParentApproval.js";
+import { useWorkerSelection, workerScope } from "./workerSelection.js";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
 import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
@@ -14,12 +16,20 @@ export interface Subagent {
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
+  chat?: {
+    id: string;
+    location: "Local" | "Cloud";
+    phase: string;
+    source?: { kind: "local" | "hosted"; id: string; workspaceId?: string | null };
+  };
+  permissions?: ReturnType<typeof workerPermissions>;
   activeRequest?: "approval" | "user_input";
+  threadId?: string;
   attemptId?: string;
   turnId?: string;
   delegationId?: string;
   workerId?: string;
-  localRoot?: { turnId: string; runAttemptId: string };
+  localRoot?: { threadId: string; turnId: string; runAttemptId: string };
   parentId?: string;
   localReplyReader?: {
     readWorkerReplies(...args: Parameters<AppServerClient["readWorkerReplies"]>): ReturnType<AppServerClient["readLocalWorkerReplies"]>;
@@ -36,7 +46,8 @@ export const useWorkerReplyReader = () => useContext(ReplyReader);
 const ReplyReaders = createContext<((reader: Reader) => () => void) | null>(null);
 const ChildCommands = createContext<((owner: ChildOwner) => () => void) | null>(null);
 
-export function useCloudChildOwner(client: ChildOwner["client"] & Reader, scope?: ConversationScope | null) {
+export function useCloudChildOwner(client: ChildOwner["client"] & Reader, scope?: ConversationScope | null,
+  reports?: readonly WorkflowDelegation[]) {
   const register = useContext(ChildCommands);
   const registerReader = useContext(ReplyReaders);
   // Hosted controls pass null after settlement. Local controls omit cloudScope.
@@ -44,10 +55,10 @@ export function useCloudChildOwner(client: ChildOwner["client"] & Reader, scope?
   useLayoutEffect(() => hosted ? registerReader?.(client) : undefined, [hosted, registerReader, client]);
   const { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } = scope ?? {};
   useLayoutEffect(() => {
-    if (workspaceId && sessionId && threadId && turnId && runId && runAttemptId) {
-      return register?.({ client, scope: { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } });
+    if (reports?.length && workspaceId && sessionId && threadId && turnId && runId && runAttemptId) {
+      return register?.({ client, reports, scope: { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } });
     }
-  }, [register, client, workspaceId, sessionId, threadId, turnId, runId, runAttemptId]);
+  }, [register, client, reports, workspaceId, sessionId, threadId, turnId, runId, runAttemptId]);
 }
 
 interface Directory {
@@ -62,7 +73,7 @@ type Register = (agents: readonly Subagent[]) => () => void;
 const Registrations = createContext<Register | null>(null);
 const Commands = createContext<ReturnType<typeof useCloudChildCommands>>(undefined);
 export const useWorkerCommands = () => useContext(Commands);
-const TabRequest = createContext(0);
+const TabRequest = createContext({ scope: "", request: 0 });
 export const useSubagentTabRequest = () => useContext(TabRequest);
 const OpenWorker = createContext<Directory["open"] | null>(null);
 export const useOpenWorker = () => useContext(OpenWorker);
@@ -79,7 +90,11 @@ export function usePublishSubagents(agents?: readonly Subagent[]) {
 // Transcript replay can display the roster but cannot register a second directory.
 export const NestedReports = createContext<readonly Subagent[] | null>(null);
 
-export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[]) {
+export function useSubagents(projection: WorkerProjection, show: boolean) {
+  const target = useParentTarget(projection);
+  const { turnId, runtimeAttempt } = projection;
+  const reports = show ? projection.delegations : undefined;
+  const threadId = runtimeAttempt?.threadId;
   const agents = useMemo(() => {
     const counts = new Map<string, number>();
     return reports?.map(report => {
@@ -87,14 +102,17 @@ export function useSubagents(turnId: string, reports?: readonly WorkflowDelegati
       const title = report.reportedAgentNickname ?? (path ? path.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()) : report.title);
       const count = (counts.get(title) ?? 0) + 1;
       counts.set(title, count);
+      const permissions = workerPermissions(projection, report, target);
       return {
+        permissions, activeRequest: permissions.some(item => item.review) ? "approval" as const : undefined,
+        threadId: runtimeAttempt?.runAttemptId === report.runAttemptId ? threadId : undefined,
         turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
         id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
         name: count === 1 ? title : title + " " + count,
         report,
       };
     });
-  }, [reports, turnId]);
+  }, [reports, runtimeAttempt, threadId, turnId, projection, target]);
   const nested = useContext(NestedReports);
   usePublishSubagents(nested ? undefined : agents);
   return nested ?? agents;
@@ -107,19 +125,19 @@ export function SubagentWorkspace({ scope, show, children }: {
   show: () => void;
   children: ReactNode;
 }) {
-  const [reader, setReader] = useState<Reader>();
+  const [reader, setReader] = useState<{ scope: string; client: Reader }>();
   const registerReader = useCallback((next: Reader) => {
-    setReader(next);
-    return () => setReader(last => last === next ? undefined : last);
-  }, []);
-  const [owner, setOwner] = useState<ChildOwner>();
+    const registration = { scope, client: next };
+    setReader(registration);
+    return () => setReader(last => last === registration ? undefined : last);
+  }, [scope]);
+  const [owner, setOwner] = useState<{ scope: string; value: ChildOwner }>();
   const registerOwner = useCallback((next: ChildOwner) => {
-    setOwner(next);
-    return () => setOwner(last => last === next ? undefined : last);
-  }, []);
+    const registration = { scope, value: next };
+    setOwner(registration);
+    return () => setOwner(last => last === registration ? undefined : last);
+  }, [scope]);
   const [groups, setGroups] = useState(new Map<readonly Subagent[], string>());
-  const [selection, setSelection] = useState({ scope, id: null as string | null, request: 0 });
-  if (selection.scope !== scope) setSelection({ scope, id: null, request: 0 });
   const register = useCallback<Register>(agents => {
     setGroups(previous => new Map(previous).set(agents, scope));
     return () => setGroups(previous => {
@@ -128,39 +146,46 @@ export function SubagentWorkspace({ scope, show, children }: {
       return next;
     });
   }, [scope]);
+  const binding = useMemo(() => workerScope(scope), [scope]);
   const agents = useMemo(() => {
     const unique = new Map<string, Subagent>();
     for (const [group, owner] of groups) {
       if (owner !== scope) continue;
-      for (const agent of group) unique.set(agent.id, agent);
+      for (const agent of group) {
+        const thread = agent.localRoot?.threadId ?? agent.threadId;
+        if (thread && thread !== binding?.threadId) continue;
+        if (agent.chat && !binding) continue;
+        const source = agent.chat?.source;
+        if (source?.kind === "hosted" && (!binding || source.id !== binding.source || source.workspaceId !== binding.workspaceId)) continue;
+        if (source?.kind === "local" && source.id !== binding?.threadId) continue;
+        unique.set(agent.id, agent);
+      }
     }
     return [...unique.values()].sort((a, b) =>
       Number(b.report.status === "working") - Number(a.report.status === "working") ||
       (b.report.lastObservedAt ?? "").localeCompare(a.report.lastObservedAt ?? "") || a.id.localeCompare(b.id));
-  }, [scope, groups]);
-  const commands = useCloudChildCommands(scope, owner, agents.find(agent => agent.id === selection.id));
-  const showPanel = useRef(show);
-  useLayoutEffect(() => { showPanel.current = show; }, [show]);
-  const open = useCallback<Directory["open"]>(id => {
-    setSelection(last => ({ scope, id, request: last.request + 1 }));
-    showPanel.current();
-  }, [scope]);
+  }, [scope, groups, binding]);
+  const { id, request, open } = useWorkerSelection(scope, agents, show);
+  const active = owner?.scope === scope && owner.value.scope.workspaceId === binding?.workspaceId &&
+    owner.value.scope.sessionId === binding?.source ? owner.value : undefined;
+  const commands = useCloudChildCommands(scope, active, agents.find(agent => agent.id === id));
+  const tab = useMemo(() => ({ scope, request }), [scope, request]);
   const value = useMemo<Directory>(() => ({
-    open,
-    agents, selected: selection.id, request: selection.request,
-    back() { setSelection(last => ({ ...last, id: null })); },
-  }), [agents, selection, open]);
+    open, agents, selected: id, request, back: () => open(null),
+  }), [agents, id, request, open]);
   return (
     <Registrations.Provider value={register}>
       <ChildCommands.Provider value={registerOwner}>
         <ReplyReaders.Provider value={registerReader}>
-          <ReplyReader.Provider value={reader}>
+          <ReplyReader.Provider value={reader?.scope === scope ? reader.client : undefined}>
             <Commands.Provider value={commands}>
-              <TabRequest.Provider value={selection.request}>
+              <TabRequest.Provider value={tab}>
                 <OpenWorker.Provider value={open}>
                   <Workspace.Provider value={value}>
                     <StartedChatDirectory scope={scope}>
-                      <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+                      <ParentApprovals scope={scope}>
+                        <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+                      </ParentApprovals>
                     </StartedChatDirectory>
                   </Workspace.Provider>
                 </OpenWorker.Provider>

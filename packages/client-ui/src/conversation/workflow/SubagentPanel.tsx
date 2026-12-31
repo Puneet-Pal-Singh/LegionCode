@@ -1,13 +1,12 @@
 import { SectionHeading, summaryActionClass, summaryRowClass } from "../../workspace/SummaryRows.js";
 import { cn } from "../../classnames.js";
-import { MessageActions } from "../chat-message/MessageActions.js";
 import { useWorkerReplies } from "./useWorkerReplies.js";
-import { WorkerUpdates, SubagentReply } from "./SubagentReply.js";
+import { WorkerUpdates, SubagentReply, WorkerReplyFooter } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { CurrentOperation, WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { formatModelDisplayName } from "../../provider/modelDisplayName.js";
 import { activityCounts, rosterSummary, outcome, SubagentActivity } from "./SubagentActivity.js";
 import { formatTurnDuration } from "./workflowPresentation.js";
@@ -38,6 +37,7 @@ function latestPreview(agent: Subagent) {
 }
 
 function CurrentActivity({ agent }: { agent: Subagent }) {
+  if (agent.chat) return agent.chat.phase;
   if (agent.stopping) return "Stopping…";
   if (agent.activeRequest) return agent.activeRequest === "approval" ? "Awaiting approval" : "Waiting for input";
   const operation = agent.report.inspections?.find(item => item.state === "running");
@@ -130,7 +130,7 @@ function PrivateReply({ text, truncated, unconfirmed }: { text: string; truncate
     {truncated !== false && <p className="text-xs text-zinc-400">
       {truncated ? "Reply truncated" : "Reply may be incomplete"}
     </p>}
-    <MessageActions content={text} isUser={false} />
+    <WorkerReplyFooter text={text} />
   </article>;
 }
 
@@ -172,20 +172,16 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
         const completed = report.completedTasks?.find(item => item.childTurnId === turn);
         const text = turn && saved?.get(turn);
         if (!task && !completed && !text && !replies.length) return null;
-        return <div key={JSON.stringify([turn])} className="mb-5">
-          {completed && <details className="text-zinc-400">
-            <summary className="cursor-pointer">Completed</summary>
-            <WorkspaceActivity inspections={completed.inspections} />
-          </details>}
-          {task && <details className="text-zinc-400">
-            <summary className="cursor-pointer">{task.status === "failed" ? "Failed" : "Interrupted"}</summary>
-            <p className="whitespace-pre-wrap">{task.task}</p>
-            {task.undeliveredMessages && <p>Message application unconfirmed · {task.undeliveredMessages}</p>}
-            <WorkspaceActivity inspections={task.inspections} />
-          </details>}
+        const label = task ? task.status === "failed" ? "Failed" : "Interrupted" :
+          completed ? "Completed" : "Reply";
+        return <details key={JSON.stringify([turn])} className="mb-3">
+          <summary className="cursor-pointer text-sm text-zinc-400">Earlier assignment · {label}</summary>
+          {task && <p className="whitespace-pre-wrap">{task.task}</p>}
+          {task?.undeliveredMessages ? <p>Message application unconfirmed · {task.undeliveredMessages}</p> : null}
+          <WorkspaceActivity inspections={task?.inspections ?? completed?.inspections} />
           <Report report={report} replies={replies} turn={turn} />
           {text && <PrivateReply {...text} />}
-        </div>;
+        </details>;
       })}
       <Report report={report} replies={current} nested={nested} current />
       {answer && <PrivateReply {...answer} />}
@@ -216,39 +212,64 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
   );
 }
 
-function LastActivity({ at, now }: { at?: string; now: number }) {
-  if (!at) return null;
-  const minutes = Math.floor((now - Date.parse(at)) / 60_000);
-  if (!Number.isFinite(minutes)) return null;
-  const label = minutes < 1 ? "just now" : minutes < 60 ? minutes + "m ago"
-    : minutes < 1440 ? Math.floor(minutes / 60) + "h ago" : Math.floor(minutes / 1440) + "d ago";
-  return <time dateTime={at} title={new Date(at).toLocaleString()}
-    className="ml-auto shrink-0 text-[length:var(--lc-text-meta)] text-zinc-500 tabular-nums">{label}</time>;
+function LastActivity({ at }: { at?: string }) {
+  if (!at || !Number.isFinite(Date.parse(at))) return null;
+  const date = new Date(at);
+  return <time dateTime={at} title={date.toLocaleString()}
+    className="ml-auto shrink-0 text-[length:var(--lc-text-meta)] text-zinc-500 tabular-nums">
+    {date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
+  </time>;
 }
 
-function owns(parent: Subagent, child: Subagent) {
-  const id = child.report.parentDelegationId;
-  if (!child.turnId || parent === child) return false;
-  if (child.localRoot || parent.localRoot) return child.parentId === parent.id;
-  if (parent.turnId !== child.turnId || parent.attemptId !== child.attemptId) return false;
-  if (id) return parent.delegationId === id;
-  const path = child.report.reportedAgentPath;
-  return child.report.provider === "codex" && parent.report.provider === "codex" &&
-    !!path && parent.report.reportedAgentPath === path.slice(0, path.lastIndexOf("/"));
+function parentIndex(agents: readonly Subagent[]) {
+  const byId = new Map(agents.map(agent => [agent.id, agent]));
+  const index = new Map<string, Subagent | null>();
+  const key = (row: Subagent, kind: string, value: string) =>
+    JSON.stringify([row.turnId, row.attemptId, row.report.provider, kind, value]);
+  for (const agent of agents) {
+    if (agent.chat || agent.localRoot) continue;
+    const add = (id: string) => index.set(id, index.has(id) ? null : agent);
+    if (agent.delegationId) add(key(agent, "id", agent.delegationId));
+    if (agent.report.reportedAgentPath) add(key(agent, "path", agent.report.reportedAgentPath));
+  }
+  const parents = new Map<Subagent, Subagent>();
+  for (const child of agents) {
+    if (child.chat) continue;
+    if (child.localRoot) {
+      const parent = child.parentId && byId.get(child.parentId);
+      if (parent && parent.localRoot?.turnId === child.localRoot.turnId &&
+          parent.localRoot.runAttemptId === child.localRoot.runAttemptId) parents.set(child, parent);
+      continue;
+    }
+    const { parentDelegationId, reportedAgentPath, provider } = child.report;
+    const path = provider === "codex" && reportedAgentPath?.slice(0, reportedAgentPath.lastIndexOf("/"));
+    const parent = parentDelegationId ? index.get(key(child, "id", parentDelegationId)) :
+      path && index.get(key(child, "path", path));
+    if (parent) parents.set(child, parent);
+  }
+  // Resolve each edge once. A chain leading into a cycle is unsafe for Back.
+  const valid = new Map<Subagent, boolean>();
+  for (const agent of agents) {
+    if (valid.has(agent)) continue;
+    const chain = new Set<Subagent>();
+    let row: Subagent | undefined = agent;
+    while (row && !valid.has(row) && !chain.has(row)) {
+      chain.add(row);
+      row = parents.get(row);
+    }
+    const safe = !row || valid.get(row) === true;
+    for (const member of chain) {
+      valid.set(member, safe);
+      if (!safe) parents.delete(member);
+    }
+  }
+  return parents;
 }
 
 export function SubagentPanel({ visible }: { visible: boolean }) {
   const workspace = useSubagentWorkspace();
   const current = workspace?.agents.find(agent => agent.id === workspace.selected);
-  const [now, setNow] = useState(Date.now);
-  const showDirectory = visible && !current && Boolean(workspace?.agents.length);
-  useEffect(() => {
-    if (!showDirectory) return;
-    const tick = () => setNow(Date.now());
-    tick();
-    const timer = window.setInterval(tick, 30_000);
-    return () => window.clearInterval(timer);
-  }, [showDirectory]);
+  const parents = useMemo(() => parentIndex(workspace?.agents ?? []), [workspace?.agents]);
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef<string | undefined>(undefined);
   const returning = useRef<HTMLButtonElement>(null);
@@ -272,18 +293,18 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         return [
           <h4 key={group} className="mb-2 mt-2 px-2 text-base font-normal text-zinc-500">{group} · {agents.length}</h4>,
           ...agents.sort((a, b) => (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0)).map(agent => {
-            const parent = agent.parentId && workspace.agents.find(row => row.id === agent.parentId);
-            const preview = group === "Done" && latestPreview(agent);
+            const parent = parents.get(agent);
+            const preview = agent.chat && group !== "Active" ? agent.chat.phase : group === "Done" && latestPreview(agent);
             return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
               onClick={() => workspace.open(agent.id)}
-              className="flex w-full items-center min-h-[64px] gap-[12px] rounded-lg px-2 py-2 text-left text-base leading-5 hover:bg-white/5 focus-visible:outline-2">
-              <SubagentMark name={agent.id} size={23} />
+              className="flex w-full items-center min-h-[48px] gap-2 rounded-lg px-2 py-2 text-left text-base leading-5 hover:bg-white/5 focus-visible:outline-2">
+              <SubagentMark name={agent.id} size={20} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-center justify-between gap-2">
                   <span className="truncate font-normal">{agent.name}{parent && <span className="text-zinc-500"> · via {parent.name}</span>}</span>
                   {group === "Active" ? (
                     <span className="shrink-0 text-xs text-zinc-400"><Elapsed agent={agent} /></span>
-                  ) : <LastActivity at={agent.report.lastObservedAt} now={now} />}
+                  ) : <LastActivity at={agent.report.lastObservedAt} />}
                 </span>
                 {agent.reportUnconfirmed && <span className="block text-xs text-amber-200">Report delivery unconfirmed</span>}
                 {preview && <span className="mt-0.5 block truncate text-zinc-400">{preview}</span>}
@@ -301,8 +322,10 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   );
 
   const { report } = current;
-  const parent = workspace?.agents.find(agent => owns(agent, current));
-  const children = workspace?.agents.filter(agent => owns(current, agent));
+  const approval = current.permissions?.find(permission => permission.review);
+  const history = current.permissions?.filter(permission => !permission.review);
+  const parent = parents.get(current);
+  const children = workspace?.agents.filter(agent => parents.get(agent) === current);
   const goBack = () => parent ? workspace?.open(parent.id) : workspace?.back();
   const effort = report.reportedReasoningEffort?.replace(/^./, char => char.toUpperCase());
   const modelName = report.reportedModel && formatModelDisplayName({ id: report.reportedModel, name: "" });
@@ -331,13 +354,23 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           </button>}
         </div>
         <div role="status" className="flex items-center gap-2 pl-9 text-xs text-zinc-400">
-          {report.status === "working" ? <CurrentActivity agent={current} /> : outcome(current)}
+          {current.chat ? current.chat.phase : report.status === "working" ? <CurrentActivity agent={current} /> : outcome(current)}
           <Elapsed agent={current} />
           {current.reportUnconfirmed && <span className="text-amber-200">Report delivery unconfirmed</span>}
         </div>
       </header>
+      {approval && <button type="button" onClick={approval.review}
+        className="mx-4 my-2 self-start text-sm text-amber-200 underline">Review approval in parent</button>}
+      {history?.length ? <details className="mx-4 mt-1 max-h-24 overflow-y-auto text-xs text-zinc-400">
+        <summary className="cursor-pointer">Permission history · {history.length}</summary>
+        {history.map(permission => <p key={permission.id}>
+          {permission.state === "pending" ? "Last reported pending" : permission.state.replaceAll("_", " ")}
+        </p>)}
+      </details> : null}
       {current.detail && visible && <div className="min-h-0 flex-1 overflow-auto px-[16px] pb-4 pt-3">{current.detail}</div>}
       {!current.detail && <Replies key={current.id} agent={current} nested={children} />}
+      {!current.chat && !current.localRoot && report.provider !== "native" &&
+        <p className="shrink-0 px-4 pb-2 text-xs text-zinc-500">Read-only · {report.provider === "codex" ? "Codex" : "OpenCode"}</p>}
       <CloudChildComposer agent={current} />
     </section>
   );

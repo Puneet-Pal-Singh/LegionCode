@@ -1,12 +1,15 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import {
+  AppServerTransportError,
   ConversationScopeHttpError,
   PlatformClientOperationError,
   createLifecycleOrderingState,
   interruptAndAwaitTerminal,
   isRetryableLifecycleTransportError,
+  replayLifecycleEventsWithRetry,
   sameConversationScope,
   type AppServerClient,
+  type ConversationScope,
 } from "@legioncode/sdk";
 import { acceptLifecycleReplayPage } from "@legioncode/sdk/platform/lifecycle-ordering";
 import { ProtocolTimestampSchema, type HostedSession } from "@repo/platform-protocol";
@@ -29,119 +32,230 @@ interface Evidence {
   updatedAt: string;
   error: string | null;
   stop: (() => Promise<void>) | null;
+  retry?: () => void;
 }
 
-function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolean,
-  publish: (value: Evidence) => void, refresh: () => void) {
+function retryAdmission(error: unknown) {
+  if (error instanceof ConversationScopeHttpError) {
+    return error.retryable && error.status !== 401 && error.status !== 403 &&
+      error.code !== "TURN_ADMISSION_RECOVERY_REQUIRED";
+  }
+  // turn/scope unwraps fetch errors, but a transport timeout can arrive intact.
+  if (error instanceof AppServerTransportError) {
+    return error.statusCode === undefined && (error.code === "timeout" || error.code === "transport");
+  }
+  return isRetryableLifecycleTransportError(error) || error instanceof TypeError ||
+    (error instanceof Error && (error.name === "TimeoutError" || error.name === "NetworkError"));
+}
+
+// A saved run has already had its admission window. Allow one further
+// missing lookup for metadata lag, with a separate budget for transport errors.
+const MAX_READ_ATTEMPTS = 6;
+const HISTORY_MISSES = 2;
+
+// Only initial reads can wait for admission. Stop always rechecks once
+// and fails closed if the attempt is no longer available.
+async function admission(client: AppServerClient, worker: WorkerBinding, signal: AbortSignal,
+  history: boolean, waiting: (missing: boolean) => void) {
+  let misses = 0;
+  for (let attempt = 1; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      const scope = await readWorkerScope(client, worker, signal);
+      if (scope) return scope;
+      misses++;
+      if ((history && misses >= HISTORY_MISSES) || attempt >= MAX_READ_ATTEMPTS) return null;
+      waiting(true);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!retryAdmission(error) || attempt >= MAX_READ_ATTEMPTS) throw error;
+      waiting(false);
+    }
+    signal.throwIfAborted();
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(done, 500 * 2 ** (attempt - 1));
+      function done() {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
+      }
+      signal.addEventListener("abort", done, { once: true });
+    });
+  }
+}
+
+type Snapshot = Omit<Evidence, "stop"> & { stop: ((owner: AbortSignal) => Promise<void>) | null };
+type Listener = (value: Snapshot, scope: WorkerScope | null) => void;
+
+function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolean, publish: Listener, expected?: ConversationScope) {
   const controller = new AbortController();
   const { signal } = controller;
   const activity = new CloudWorkerActivity();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let delay = 500;
+  let following = new AbortController();
   let scope: WorkerScope | null = null;
   let cursor = 0;
-  let atTail = false;
+  let recovery = false;
   let stopping = false;
   let canStop = false;
+  let lastPhase: string | undefined;
+  let lastError: string | null = null;
+  let lastStop = false;
 
   function dispose() {
     controller.abort();
-    clearTimeout(timer);
+    following.abort();
   }
 
   function show(error: string | null = null, phase?: string) {
     if (signal.aborted) return;
     const view = activity.snapshot();
+    const display = activity.terminal ?? (stopping ? "Stopping" : phase ?? view.phase);
+    const enabled = canStop && !stopping && !activity.terminal;
+    // The tray consumes phase, settlement and Stop, never streaming deltas.
+    if (!activity.terminal && lastPhase === display && lastError === error && lastStop === enabled) return;
+    lastPhase = display;
+    lastError = error;
+    lastStop = enabled;
+    const generation = following;
     publish({
       ...view,
+      retry: display === "Unavailable" ? () => {
+        if (generation === following && !signal.aborted && !activity.terminal && !recovery && !stopping) restart();
+      } : undefined,
       result: activity.terminal && scope ? { turn: scope.turnId, outcome: activity.terminal,
         answer: view.answer, issue: view.issue } : undefined,
-      phase: activity.terminal ?? (stopping ? "Stopping" : phase ?? view.phase),
+      phase: display,
       error,
-      stop: canStop && !stopping && !activity.terminal ? stop : null,
-    });
+      stop: enabled ? owner => stop(owner, generation.signal) : null,
+    }, scope);
   }
 
-  async function stop() {
-    if (!scope || !canStop || stopping || activity.terminal || signal.aborted) return;
+  async function stop(owner: AbortSignal, generation: AbortSignal) {
+    owner.throwIfAborted();
+    generation.throwIfAborted();
+    if (activity.terminal) return;
+    if (!scope || !canStop || stopping || signal.aborted) throw new Error("Worker is no longer active.");
     stopping = true;
     show();
     try {
-      const current = await readWorkerScope(client, worker, signal);
-      if (signal.aborted || activity.terminal) return;
+      const command = AbortSignal.any([owner, generation, signal]);
+      const current = await readWorkerScope(client, worker, command);
+      command.throwIfAborted();
+      if (activity.terminal) return;
       if (!current || !sameConversationScope(current, scope) || !canStop) {
         canStop = false;
-        stopping = false;
-        dispose();
         throw new Error("Worker attempt changed.");
       }
+      // Settlement temporarily owns the stream, including for paired waits.
+      following.abort();
+      canStop = false;
       const lifecycle = workerLifecycle(client, current, worker.userId);
       const afterSequence = cursor;
       await interruptAndAwaitTerminal({
         interruptTurn: request => client.interruptTurn(request),
-        followTurnLifecycle: (request, options) => lifecycle.followTurnLifecycle({ ...request, afterSequence }, {
+        followTurnLifecycle: (request, options) => lifecycle.followTurnLifecycle({ ...request, afterSequence, replayLimit: 128 }, {
           ...options,
           signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
           waitForLifecycleChange: true,
         }),
       }, current, () => { canStop = false; });
-      if (!signal.aborted && !activity.terminal) {
-        dispose();
-        refresh();
-      }
     } catch (error) {
       if (!activity.terminal) throw error;
     } finally {
       stopping = false;
-      show();
+      if (!signal.aborted && !activity.terminal) {
+        if (!recovery) restart();
+        else show("Worker recovery required.", "Recovery required");
+      }
     }
   }
 
-  function schedule() {
-    if (signal.aborted || activity.terminal || settled) return;
-    timer = setTimeout(() => void read(), delay);
-    delay = Math.min(delay * 2, 8_000);
+  function restart() {
+    following.abort();
+    following = new AbortController();
+    canStop = false;
+    show(null, "Reconnecting");
+    void read();
+  }
+
+  // A paired wait may own the stream before the tray learns of settlement.
+  function settle() {
+    if (settled) return;
+    settled = true;
+    canStop = false;
+    if (!activity.terminal && !recovery && !stopping && lastPhase !== "Unavailable") restart();
   }
 
   async function read() {
+    const tail = following.signal;
     try {
-      if (!scope) scope = await readWorkerScope(client, worker, signal);
-      if (!scope) {
-        show(settled ? "Saved worker activity is unavailable." : null, settled ? "Unavailable" : "Preparing");
-        schedule();
-        return;
+      const reconnect = () => show("Could not read worker activity.", "Reconnecting");
+      const verified = await admission(client, worker, tail, settled, missing =>
+        missing && !settled ? show(null, "Preparing") : reconnect());
+      tail.throwIfAborted();
+      if (!verified) return show("Worker admission is unavailable.", "Unavailable");
+      let failures = 0;
+      function retryReplay() {
+        tail.throwIfAborted();
+        if (++failures >= MAX_READ_ATTEMPTS) throw new Error("Worker replay unavailable.");
+        reconnect();
       }
+      const pinned = scope ?? expected;
+      if (pinned && !sameConversationScope(pinned, verified)) throw new Error("Worker attempt changed.");
+      scope = verified;
       const lifecycle = workerLifecycle(client, scope, worker.userId);
-      // Bound SDK duplicate tracking to a page. Only advance past a fully validated page.
-      const order = createLifecycleOrderingState(scope.turnId, cursor, scope);
-      const page = acceptLifecycleReplayPage(await lifecycle.replayLifecycleEvents({
-        turnId: scope.turnId, afterSequence: cursor, limit: 128,
-        ...(atTail ? { waitForChange: true as const } : {}),
-      }, { signal }), order);
-      if (signal.aborted) return;
-      for (const event of page.events) activity.accept(event);
-      cursor = order.lastSequence;
-      if (page.events.length) delay = 500;
-      atTail = page.nextSequence === null;
-      if (!atTail && !activity.terminal) {
-        timer = setTimeout(() => void read(), 0);
-        return;
+      // Bound duplicate tracking during history replay to a validated page.
+      while (!tail.aborted) {
+        const order = createLifecycleOrderingState(scope.turnId, cursor, scope);
+        const page = acceptLifecycleReplayPage(await replayLifecycleEventsWithRetry({
+          replay: lifecycle.replayLifecycleEvents,
+          options: { signal: tail, onLifecycleContinuationStatus: retryReplay },
+        }, { turnId: scope.turnId, afterSequence: cursor, limit: 128 }), order);
+        if (tail.aborted) return;
+        failures = 0;
+        for (const event of page.events) activity.accept(event);
+        cursor = order.lastSequence;
+        recovery ||= !!page.recovery;
+        if (activity.terminal) return show();
+        if (page.nextSequence === null) break;
       }
-      const active = !!worker.activeRunId && (!settled || !!page.recovery) && !activity.terminal;
-      canStop = active && typeof client.interruptTurn === "function";
-      if (page.recovery && !activity.terminal) {
-        show("Worker recovery required.", "Recovery required");
-        return;
+      if (recovery) return show("Worker recovery required.", "Recovery required");
+      if (settled) return show("Terminal activity is unavailable.", "Unavailable");
+
+      // Let the SDK hold the live tail and own transport retry. Re-enable
+      // Stop only after it has drained replay for this exact attempt.
+      const events = lifecycle.followTurnLifecycle({ turnId: scope.turnId, afterSequence: cursor, replayLimit: 128 }, {
+        signal: tail, expectedLifecycleAttempt: scope, waitForLifecycleChange: true,
+        onLifecycleRecovery() {
+          if (tail.aborted) return;
+          recovery = true;
+          canStop = false;
+          // Stop future tail reads, but consume any terminal already
+          // validated in this recovery page.
+          following.abort();
+          show("Worker recovery required.", "Recovery required");
+        },
+        onLifecycleContinuationStatus(status) {
+          if (tail.aborted || recovery || activity.terminal) return;
+          canStop = status === "following" && !!worker.activeRunId && typeof client.interruptTurn === "function";
+          if (status === "reconnecting") retryReplay();
+          if (status === "following") {
+            failures = 0;
+            show(canStop ? null : "Stopping is unavailable on this client.");
+          }
+        },
+      });
+      for await (const event of events) {
+        if (signal.aborted || tail !== following.signal || (tail.aborted && !recovery)) return;
+        activity.accept(event);
+        cursor = event.sequence;
+        if (activity.terminal) return show();
+        if (!recovery) show();
       }
-      if (settled && !activity.terminal) {
-        show("Terminal activity is unavailable.", "Unavailable");
-        return;
-      }
-      show(active && !canStop ? "Stopping is unavailable on this client." : null);
-      schedule();
     } catch (error) {
-      if (signal.aborted) return;
+      if (tail.aborted) return;
       canStop = false;
+      if (recovery) return show("Worker recovery required.", "Recovery required");
       if (error instanceof ConversationScopeHttpError && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED") {
         show("Worker admission needs recovery.", "Recovery required");
         return;
@@ -150,21 +264,81 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
         show("Worker activity is unavailable on this client.", "Unavailable");
         return;
       }
-      show("Could not read worker activity.", scope ? undefined : "Unavailable");
-      if (isRetryableLifecycleTransportError(error) ||
-          (error instanceof ConversationScopeHttpError && error.retryable)) schedule();
+      show("Could not read worker activity.", "Unavailable");
     }
   }
 
   void read();
-  return dispose;
+  return { dispose, settle };
+}
+
+// Share admission, replay and live continuation, whichever consumer mounts
+// first. Only mounted consumers retain the latest private snapshot.
+type Stream = {
+  listeners: Set<Listener>;
+  last?: [Snapshot, WorkerScope | null];
+  control: ReturnType<typeof monitor>;
+};
+const streams = new WeakMap<AppServerClient, Map<string, Stream>>();
+
+function subscribe(client: AppServerClient, worker: WorkerBinding, settled: boolean, listen: Listener, expected?: ConversationScope) {
+  const run = worker.activeRunId ?? worker.latestRunId;
+  const key = JSON.stringify([worker.userId, worker.workspaceId, worker.id, worker.threadId, run, worker.latestRunId ?? run]);
+  const directory = streams.get(client) ?? new Map<string, Stream>();
+  streams.set(client, directory);
+  let stream = directory.get(key);
+  if (!stream) {
+    const listeners = new Set<Listener>();
+    const created: Stream = {
+      listeners,
+      control: monitor(client, worker, settled, (value, scope) => {
+        created.last = [value, scope];
+        for (const listener of listeners) listener(value, scope);
+      }, expected),
+    };
+    directory.set(key, created);
+    stream = created;
+  }
+  if (settled) stream.control.settle();
+  stream.listeners.add(listen);
+  if (stream.last) listen(...stream.last);
+  return () => {
+    if (!stream.listeners.delete(listen) || stream.listeners.size) return;
+    directory.delete(key);
+    stream.control.dispose();
+  };
+}
+
+// A paired receipt permits waiting only. Never expose a command or an
+// answer from a replacement attempt, even when the run ID is unchanged.
+export async function waitForCloudWorker(client: AppServerClient, userId: string, expected: ConversationScope,
+  signal: AbortSignal): Promise<WorkerResult | undefined> {
+  signal.throwIfAborted();
+  const worker = { id: expected.sessionId, userId, workspaceId: expected.workspaceId,
+    threadId: expected.threadId, activeRunId: expected.runId, latestRunId: expected.runId };
+  let release: (() => void) | undefined;
+  let cancel: () => void = () => undefined;
+  try {
+    return await new Promise<WorkerResult | undefined>(resolve => {
+      cancel = () => resolve(undefined);
+      signal.addEventListener("abort", cancel, { once: true });
+      release = subscribe(client, worker, false, (value, scope) => {
+        if (signal.aborted || (scope && !sameConversationScope(scope, expected))) return cancel();
+        if (value.result && scope) resolve(value.result);
+        else if (value.phase === "Recovery required" || value.phase === "Unavailable") cancel();
+      }, expected);
+    });
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    release?.();
+  }
 }
 
 export function savedWorkerPhase(session: HostedSession) {
+  if (session.status === "completed") return "Completed";
+  if (session.status === "failed") return "Failed";
   if (session.waitingForInputTurnId) return "Waiting for input";
   switch (session.status) {
-    case "completed": return "Completed";
-    case "failed": return "Failed";
     case "waiting_for_approval": return "Waiting for approval";
     case "paused": return pausedWorkerLabel(session);
     case "running": return "Working";
@@ -172,28 +346,37 @@ export function savedWorkerPhase(session: HostedSession) {
   }
 }
 
-export function useCloudWorkerEvidence(client: AppServerClient, session: HostedSession): Evidence & { refresh: () => void } {
+export function useCloudWorkerEvidence(client: AppServerClient, session: HostedSession): Evidence {
   const { id, userId, workspaceId, threadId, activeRunId, latestRunId, status, archivedAt } = session;
   const settled = status === "completed" || status === "failed" || !activeRunId;
   const terminalId = session.lastTerminalTurnId;
-  const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision(value => value + 1), []);
+  const requestId = session.dispatch?.requestId;
+  const runId = session.dispatch?.runId;
   // Fresh host objects and timestamps must not restart the same long poll.
   const owner = useMemo(() => ({
-    client, revision, settled, archivedAt, terminalId,
+    client, settled, archivedAt, terminalId, requestId, runId,
     worker: { id, userId, workspaceId, threadId, activeRunId, latestRunId },
-  }), [client, revision, settled, archivedAt, terminalId, id, userId, workspaceId, threadId, activeRunId, latestRunId]);
+  }), [client, settled, archivedAt, terminalId, requestId, runId, id, userId, workspaceId, threadId, activeRunId, latestRunId]);
   const [result, setResult] = useState<{ owner: typeof owner; value: Evidence } | null>(null);
   const missing = typeof client.getTurnScope !== "function" || typeof client.replayLifecycleEvents !== "function";
   const ready = !missing && !archivedAt && workspaceId && threadId && (activeRunId ?? latestRunId);
   useLayoutEffect(() => {
     if (!ready) return;
-    return monitor(owner.client, owner.worker, owner.settled, value => setResult({ owner, value }), refresh);
-  }, [owner, ready, refresh]);
+    const controller = new AbortController();
+    const release = subscribe(owner.client, owner.worker, owner.settled, snapshot => {
+      const retry = snapshot.retry;
+      const command = snapshot.stop;
+      const stop = !owner.settled && command ? () => command(controller.signal) : null;
+      setResult({ owner, value: { ...snapshot, stop,
+        retry: retry && (() => { if (!controller.signal.aborted) retry(); }),
+      } });
+    });
+    return () => { controller.abort(); release(); };
+  }, [owner, ready]);
 
   const fallback = savedWorkerPhase(session);
   const value = result?.owner === owner ? result.value : null;
-  const useSessionPhase = !value || (settled && value.error && value.phase !== "Recovery required") ||
+  const useSessionPhase = !value || (settled && !value.result && value.phase !== "Recovery required") ||
     (value.phase === "Queued" && !value.history.length && (status === "paused" || status === "waiting_for_approval"));
   return {
     result: value?.result,
@@ -206,6 +389,6 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
     updatedAt: value?.updatedAt || ProtocolTimestampSchema.safeParse(session.updatedAt).data || "",
     error: missing ? "Worker activity is unavailable on this client." : value?.error ?? null,
     stop: value?.stop ?? null,
-    refresh,
+    retry: value?.retry,
   };
 }

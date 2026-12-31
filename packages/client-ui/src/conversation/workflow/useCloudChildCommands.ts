@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import type { AppServerClient, ConversationScope } from "@legioncode/sdk";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AppServerClient, ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
 import {
   InterruptSubagentParamsSchema, MessageSubagentParamsSchema, workspaceIdFromExternalId,
 } from "@repo/platform-protocol";
@@ -8,6 +8,7 @@ import type { Subagent } from "./SubagentWorkspace.js";
 export type ChildOwner = {
   client: Pick<AppServerClient, "interruptSubagent" | "messageSubagent">;
   scope: ConversationScope;
+  reports: readonly WorkflowDelegation[];
 };
 
 type CommandState = {
@@ -29,69 +30,85 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
   const scope = workspace;
   const sending = useRef(new Map<symbol, Set<string>>());
   const [state, setState] = useState(() => initial(scope));
-  if (state.scope !== scope) {
-    setState(initial(scope));
-    return;
-  }
-  if (!owner || !agent?.delegationId || agent.report.provider !== "native" ||
-      !agent.report.childTurnId || !agent.report.cloudTask || agent.report.status !== "working" || agent.report.parentEnded ||
-      owner.scope.turnId !== agent.turnId || owner.scope.runAttemptId !== agent.attemptId) return;
+  const activeTarget = useRef<symbol | null>(null);
+  const guard = useMemo(() => Symbol(), [owner, agent, state, scope]);
+  useLayoutEffect(() => {
+    activeTarget.current = guard;
+    return () => { activeTarget.current = null; };
+  }, [guard]);
+  const stops = useRef(new Set<string>());
+  if (state.scope !== scope) setState(initial(scope));
+  return useMemo(() => {
+    if (state.scope !== scope) return;
+    if (!owner || !agent?.delegationId || agent.localRoot || agent.report.attemptEnded ||
+        owner.scope.threadId !== agent.threadId || agent.report.provider !== "native" ||
+        !agent.report.childTurnId || !agent.report.cloudTask || agent.report.status !== "working" || agent.report.parentEnded ||
+        owner.scope.turnId !== agent.turnId || owner.scope.runAttemptId !== agent.attemptId) return;
 
-  const { client } = owner;
-  const { id, delegationId } = agent;
-  const key = JSON.stringify([owner.scope.runId, owner.scope.runAttemptId, id, agent.report.childTurnId]);
-  const target = {
-    childTurnId: agent.report.childTurnId,
-    ...owner.scope, workspaceId: workspaceIdFromExternalId(owner.scope.workspaceId), delegationId,
-  };
-  const entry = state.entries.get(key) ?? { draft: "" };
-  function update(change: Partial<CommandState>) {
-    setState(last => {
-      if (last.generation !== state.generation) return last;
-      const entries = new Map(last.entries);
-      entries.set(key, { draft: "", ...entries.get(key), ...change });
-      return { ...last, entries };
-    });
-  }
+    // The visible activity slice may lag the command owner's live projection.
+    const live = owner.reports.find(row => row.delegationId === agent.delegationId &&
+      row.runAttemptId === agent.attemptId && row.childTurnId === agent.report.childTurnId);
+    if (!live || live.provider !== "native" || !live.cloudTask || live.status !== "working" ||
+        live.parentEnded || live.attemptEnded) return;
+    const { client } = owner;
+    const { id, delegationId } = agent;
+    const key = JSON.stringify([owner.scope.runId, owner.scope.runAttemptId, id, agent.report.childTurnId]);
+    const target = {
+      childTurnId: agent.report.childTurnId,
+      ...owner.scope, workspaceId: workspaceIdFromExternalId(owner.scope.workspaceId), delegationId,
+    };
+    const entry = state.entries.get(key) ?? { draft: "" };
+    function update(change: Partial<CommandState>) {
+      setState(last => {
+        if (last.generation !== state.generation) return last;
+        const entries = new Map(last.entries);
+        entries.set(key, { draft: "", ...entries.get(key), ...change });
+        return { ...last, entries };
+      });
+    }
 
-  const receipts = agent.report.inboxReceipts;
-  const receipt = entry.messageId
-    ? receipts?.find(item => item.messageId === entry.messageId)
-    : entry.draft ? undefined : receipts?.filter(item => !item.messageId.startsWith("toolcall_")).at(-1);
-  const delivery = entry.delivery === "pending" ? entry.delivery : receipt?.state ?? entry.delivery;
-  const busy = entry.stopping === "pending" || delivery === "pending";
-  return {
-    id, ...entry, delivery, busy, draft: receipt && entry.delivery === "error" ? "" : entry.draft,
-    edit(draft: string) {
-      if (!busy) update({ draft, delivery: undefined, messageId: undefined });
-    },
-    async send() {
-      if (busy || sending.current.get(state.generation)?.has(key) || receipt || !entry.draft.trim()) return;
-      const active = sending.current.get(state.generation) ?? new Set<string>();
-      active.add(key);
-      sending.current.set(state.generation, active);
-      const messageId = entry.messageId ?? crypto.randomUUID();
-      update({ delivery: "pending", messageId });
-      try {
-        await client.messageSubagent(MessageSubagentParamsSchema.parse({
-          ...target, messageId, text: entry.draft,
-        }));
-        update({ delivery: "queued", draft: "", messageId });
-      } catch {
-        update({ delivery: "error" });
-      } finally {
-        active.delete(key);
-        if (!active.size) sending.current.delete(state.generation);
-      }
-    },
-    async stop() {
-      if (entry.stopping === "pending") return;
-      update({ stopping: "pending" });
-      try {
-        await client.interruptSubagent(InterruptSubagentParamsSchema.parse(target));
-      } catch {
-        update({ stopping: "error" });
-      }
-    },
-  };
+    const receipts = live.inboxReceipts;
+    const receipt = entry.messageId
+      ? receipts?.find(item => item.messageId === entry.messageId)
+      : entry.draft ? undefined : receipts?.filter(item => !item.messageId.startsWith("toolcall_")).at(-1);
+    const delivery = entry.delivery === "pending" ? entry.delivery : receipt?.state ?? entry.delivery;
+    const busy = entry.stopping === "pending" || delivery === "pending";
+    return {
+      id, ...entry, delivery, busy, draft: receipt && entry.delivery === "error" ? "" : entry.draft,
+      edit(draft: string) {
+        if (activeTarget.current === guard && !busy) update({ draft, delivery: undefined, messageId: undefined });
+      },
+      async send() {
+        if (activeTarget.current !== guard || stops.current.has(key) || busy || sending.current.get(state.generation)?.has(key) || receipt || !entry.draft.trim()) return;
+        const active = sending.current.get(state.generation) ?? new Set<string>();
+        active.add(key);
+        sending.current.set(state.generation, active);
+        const messageId = entry.messageId ?? crypto.randomUUID();
+        update({ delivery: "pending", messageId });
+        try {
+          await client.messageSubagent(MessageSubagentParamsSchema.parse({
+            ...target, messageId, text: entry.draft,
+          }));
+          update({ delivery: "queued", draft: "", messageId });
+        } catch {
+          update({ delivery: "error" });
+        } finally {
+          active.delete(key);
+          if (!active.size) sending.current.delete(state.generation);
+        }
+      },
+      async stop() {
+        if (activeTarget.current !== guard || entry.stopping === "pending" || stops.current.has(key)) return;
+        stops.current.add(key);
+        update({ stopping: "pending" });
+        try {
+          await client.interruptSubagent(InterruptSubagentParamsSchema.parse(target));
+        } catch {
+          update({ stopping: "error" });
+        } finally {
+          stops.current.delete(key);
+        }
+      },
+    };
+  }, [owner, agent, guard, state, scope]);
 }

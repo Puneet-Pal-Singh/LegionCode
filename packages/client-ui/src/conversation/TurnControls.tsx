@@ -1,10 +1,11 @@
 import type { AppServerClient, ConversationScope, LifecycleProjection } from "@legioncode/sdk";
+import { useParentControls } from "./workflow/ParentApproval.js";
 import { useCloudChildOwner } from "./workflow/SubagentWorkspace.js";
 import {
   TurnPermissionsParamsSchema, workspaceIdFromExternalId,
   type TurnPermissionsResult, type ProductMode,
 } from "@repo/platform-protocol";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import { ChatComposerPermissionControl } from "./ChatComposerStatusControls.js";
 
@@ -20,13 +21,19 @@ export function TurnControls({ client, scope, projection, cloudScope, children }
   projection?: LifecycleProjection | null;
   children: ReactNode;
 }) {
-  useCloudChildOwner(client, cloudScope);
+  const attempt = projection?.runtimeAttempt;
+  const verified = cloudScope && projection && !projection.terminal && !projection.recovery &&
+    projection.turnId === cloudScope.turnId && attempt && attempt.threadId === cloudScope.threadId &&
+    attempt.runAttemptId === cloudScope.runAttemptId;
+  useCloudChildOwner(client, verified ? cloudScope : cloudScope === undefined ? undefined : null, projection?.delegations);
+  const parent = useParentControls(verified ? projection : cloudScope === undefined ? undefined : null);
   // Cloud replay can expose the reservation before the kernel accepts live
   // permission reads. Keep the locked composer mode until execution begins.
   const ready = projection === undefined || (projection && projection.turnId === scope?.turnId &&
     !projection.terminal && (projection.items.length > 0 || projection.pendingApproval));
-  return <Controls.Provider value={scope && ready ? { client, scope } : null}>
-    {children}
+  const owner = useMemo(() => scope && ready ? { client, scope } : null, [client, scope, ready]);
+  return <Controls.Provider value={owner}>
+    <div className="contents" ref={parent}>{children}</div>
   </Controls.Provider>;
 }
 

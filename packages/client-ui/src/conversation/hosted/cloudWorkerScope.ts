@@ -6,6 +6,7 @@ import {
 } from "@legioncode/sdk";
 import {
   runIdFromTurnId,
+  turnIdFromRunId,
   userIdFromExternalId,
   workspaceIdFromExternalId,
   type HostedSession,
@@ -30,6 +31,22 @@ export async function readWorkerScope(client: AppServerClient, worker: WorkerBin
 }
 
 export type WorkerScope = NonNullable<Awaited<ReturnType<typeof readWorkerScope>>>;
+
+// Historical reports have no live tail or interrupt authority. A subsequent
+// message can reuse the run, so require the immutable dispatch admission.
+export async function originalWorkerScope(client: AppServerClient, worker: HostedSession, signal: AbortSignal): Promise<WorkerScope> {
+  const d = worker.dispatch;
+  if (!d || d.owner !== worker.userId || worker.archivedAt || !worker.threadId || !worker.workspaceId)
+    throw new Error("Worker unavailable");
+  const query = { sessionId: worker.id, runId: d.runId };
+  const value = await client.getTurnScope({ ...query, originalRequestId: d.requestId }, signal);
+  signal.throwIfAborted();
+  const scope = TurnScopeBootstrapSchema.parse(value);
+  if (scope.workspaceId !== worker.workspaceId || scope.threadId !== worker.threadId ||
+      scope.turnId !== turnIdFromRunId(d.runId, d.requestId) || scope.revisionOfTurnId ||
+      scope.continuationOfTurnId || scope.originalPromptId) throw new Error("Original worker scope changed");
+  return { ...query, ...scope };
+}
 
 export function workerLifecycle(client: AppServerClient, scope: WorkerScope, userId: string) {
   return createAppServerLifecycleClient({
