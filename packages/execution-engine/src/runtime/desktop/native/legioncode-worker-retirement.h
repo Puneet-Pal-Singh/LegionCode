@@ -64,6 +64,11 @@ static bool worker_empty(int fd) {
   return !closedir(dir) && empty;
 }
 
+static bool worker_absent(int parent, const char *name) {
+  struct stat unexpected;
+  return fstatat(parent, name, &unexpected, AT_SYMLINK_NOFOLLOW) == -1 && errno == ENOENT;
+}
+
 /* Never unlink the name that was inspected. Atomically claim into a
  * single-use, unpredictable slot in the pinned private profile. If a name
  * was switched, restore without replacement or leave it for review. */
@@ -92,7 +97,10 @@ static bool worker_claim(worker_plan *plan, int parent, const char *parent_path,
     (void)renameatx_np(3, slot, parent, item->name, RENAME_EXCL);
     return false;
   }
-  return !fstat(fd, &held) && !held.st_nlink;
+  /* Directory link counts are filesystem-specific. The kernel accepted
+   * AT_REMOVEDIR only for an empty directory. Check both names as well. */
+  return !fstat(fd, &held) && (item->directory || !held.st_nlink) &&
+    worker_absent(3, slot) && worker_absent(parent, item->name);
 }
 
 static bool worker_walk(worker_plan *plan, int parent, const char *parent_path,
@@ -190,7 +198,9 @@ static bool worker_retire(unsigned char *bytes, uint32_t length, worker_plan *pl
   }
   plan->index = 0;
   if (!worker_walk(plan, 3, plan->profile, 0, false, true) || plan->index != checkout_end) return false;
-  return !fsync(3) && worker_claim(plan, 3, plan->profile, &plan->journal, 4, true) && !fsync(3);
+  if (fsync(3) || !worker_absent(3, plan->items[0].name) ||
+      (checkout_end < plan->count && !worker_absent(3, plan->items[checkout_end].name))) return false;
+  return worker_claim(plan, 3, plan->profile, &plan->journal, 4, true) && !fsync(3);
 }
 
 static int run_worker_retirement(void) {
