@@ -1546,9 +1546,12 @@ export class RunEngineRequestHandler {
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(startupIdentity.turnId));
         const candidate = { ...startupIdentity, runId: payload.runId, sessionId: payload.sessionId, ownerUserId: payload.userId };
         if (sameRuntimeAdmission(candidate, admission)) {
-          if (this.interruptRegistry.hasActiveOwner(startupIdentity.turnId))
+          // A queued startup may hold an expired generation. Let its replacement
+          // queue behind it without taking over its Stop registration.
+          const active = this.interruptRegistry.hasActiveOwner(startupIdentity.turnId);
+          if (active && admission.executionState !== "pending")
             return runEngineErrorResponse(request, this.env, "This admitted turn already has an active startup or execution owner.", 409, "TURN_EXECUTION_ALREADY_CLAIMED");
-          if (admission.executionState === "pending") {
+          if (!active && admission.executionState === "pending") {
             this.interruptRegistry.beginStartup(startupIdentity.turnId);
             startupOwner = true;
           }
@@ -1661,7 +1664,9 @@ export class RunEngineRequestHandler {
               workspaceId: workspaceId.data,
               threadId,
               claimId,
-            }),
+            }, () => new RunAdmissionService(this.env).claimAttempt(
+              runAttemptId, payload.admissionLease, claimId, payload.correlationId,
+            )),
         ) : {
           status: !sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) ? "conflict" as const
             : pendingAdmission.executionState === "settled" ? "settled" as const
@@ -1709,8 +1714,6 @@ export class RunEngineRequestHandler {
         });
         const effectivePayload: ExecuteRunPayload = { ...payload,
           input: resolveNativeAdmissionExecutionInput(payload.input, nativeCredentials, payload.correlationId) };
-        startupPhase = "attempt-lease";
-        await new RunAdmissionService(this.env).claimAttempt(runAttemptId, payload.admissionLease, claimId, payload.correlationId);
         retainedOwnerClaimed = true;
         nativeObserver?.claimed(Object.freeze({
           admission: claimedAdmission, correlationId: payload.correlationId, claimId,
@@ -2095,6 +2098,14 @@ export class RunEngineRequestHandler {
       // This receipt comes from the preparation owner, after known no-exposure
       // or successful compensation. An arbitrary preparation Error grants nothing.
       if (preparationCleanup && executionClaim && retainedOwnerClaimed) nativeObserver?.resourcesSettled("closed");
+      // Binding validation precedes the observer ACK. A committed claim now
+      // owns its exact grant even if validation fails before any exposure.
+      const unacknowledged = executionClaim as { claimId: string } | null;
+      if (preparationCleanup && unacknowledged && !retainedOwnerClaimed && payload.identity) {
+        await new RunAdmissionService(this.env).releaseAttempt(
+          payload.identity.runAttemptId, payload.admissionLease, unacknowledged.claimId, payload.correlationId,
+        ).catch(() => console.warn("[run/admission] Unacknowledged claim release remains unresolved"));
+      }
       if (startupOwner && payload.identity) this.interruptRegistry.unregister(payload.identity.turnId);
     }
   }

@@ -196,6 +196,8 @@ export async function dispatchAdmittedTurn(
 }
 
 export async function settleUnclaimedStartupFailure(input: {
+  /** Absent only for timed-out replay recovery, which requires an idle limiter. */
+  readonly admissionLease?: RunAdmissionLease;
   readonly env: Env;
   readonly userId: string;
   readonly sessionId: string;
@@ -219,7 +221,9 @@ export async function settleUnclaimedStartupFailure(input: {
         threadId: input.identity.threadId,
         claimId,
         purpose: "no_exposure_settlement",
-      }),
+      }, () => new RunAdmissionService(input.env).confirmStartupSettlement(
+        input.identity.runAttemptId, input.admissionLease, input.correlationId,
+      )),
     );
   } catch (error) {
     console.error(
