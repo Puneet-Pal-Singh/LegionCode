@@ -106,8 +106,8 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     const profileAnchor = await readProfileAnchor(config.storageDirectory);
     const workspaceService = new LocalWorkspaceService({
       profileAnchor,
+      // Only the restart owner receives retirement authority.
       workerCheckout: config.nativeFilesystemHelperPath && options?.retireWorkerStorage ? {
-        retireWorkerStorage: options.retireWorkerStorage,
         storageDirectory: config.storageDirectory, helperPath: config.nativeFilesystemHelperPath,
       } : undefined,
       workspaceGrants: persistence.workspaceGrants,
