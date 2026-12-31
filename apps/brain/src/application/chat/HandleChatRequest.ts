@@ -28,7 +28,7 @@ import {
   type ProviderModelTransport,
 } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
-import { isCloudExploreRun, type ResumeWorkspaceSnapshotRef, type TurnScopeBootstrap } from "@repo/platform-protocol";
+import { EnqueueThreadInputCommandSchema, isCloudExploreRun, type ResumeWorkspaceSnapshotRef, type TurnScopeBootstrap } from "@repo/platform-protocol";
 import { ValidationError } from "../../domain/errors";
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
 import { PersistenceService } from "../../services/PersistenceService";
@@ -284,8 +284,8 @@ export class HandleChatRequest {
       const promptId = persistedAdmission?.clientMessageId ?? input.preAdmitted?.promptMessageId;
       const eligibleParent = (input.proactiveDelegation === true || input.shareParentHistory === true) &&
         agentType === "coding" &&
-        !!promptId && !promptId.startsWith("agent-report-") && !isCloudExploreRun(runId) &&
-        !identity.originalPromptId?.startsWith("agent-report-") &&
+        !isCloudExploreRun(runId) && EnqueueThreadInputCommandSchema.shape.clientInputId.safeParse(promptId).success &&
+        (!identity.originalPromptId || EnqueueThreadInputCommandSchema.shape.clientInputId.safeParse(identity.originalPromptId).success) &&
         await this.persistenceService.isIndependentSession(userId, sessionId, identity.workspaceId, identity.threadId);
 
       // Build execution payload with repository context

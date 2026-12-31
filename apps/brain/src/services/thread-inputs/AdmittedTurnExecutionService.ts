@@ -4,7 +4,7 @@ import type {
   TurnScopeBootstrap,
 } from "@repo/platform-protocol";
 import {
-  workspaceIdFromExternalId,
+  EnqueueThreadInputCommandSchema, workspaceIdFromExternalId,
   type ProtocolError,
 } from "@repo/platform-protocol";
 import { HandleChatRequest } from "../../application/chat/HandleChatRequest";
@@ -91,6 +91,7 @@ export async function dispatchAdmittedTurn(
     try {
       const modelMetadata =
         input.modelMetadata ?? (await prepareAdmittedTurnModel(input));
+      const userCommand = EnqueueThreadInputCommandSchema.shape.clientInputId.safeParse(input.sourceCommandId).success;
       const promptMessage = {
         id: input.promptMessageId,
         role: "user" as const,
@@ -115,10 +116,8 @@ export async function dispatchAdmittedTurn(
           productMode: input.configuration.productMode,
           reasoningEffort: input.configuration.reasoningEffort,
           // Queue and resume admissions can replace the original client ID.
-          proactiveDelegation: input.configuration.proactiveDelegation === true &&
-            !input.sourceCommandId.startsWith("agent-report-"),
-          shareParentHistory: input.configuration.shareParentHistory === true &&
-            !input.sourceCommandId.startsWith("agent-report-"),
+          proactiveDelegation: userCommand && input.configuration.proactiveDelegation === true,
+          shareParentHistory: userCommand && input.configuration.shareParentHistory === true,
           contextWindowTokens: modelMetadata.contextWindow,
           pricing: modelMetadata.pricing,
           providerRuntimeRoute: modelMetadata.runtimeRoute,
