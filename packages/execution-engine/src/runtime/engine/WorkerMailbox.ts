@@ -221,7 +221,7 @@ export class WorkerMailbox {
   async saveReport(workerId: Id, childTurnId: string, content: string, truncated: boolean,
     handoff: boolean, signal: AbortSignal, parentSignal?: AbortSignal) {
     const write = handoff
-      ? () => this.enqueue({ workerId, childTurnId, kind: "result", messageId: "final", content, truncated })
+      ? () => this.enqueue({ workerId, childTurnId, kind: "result", messageId: "final", content, truncated }, true)
       : () => this.retain(workerId, childTurnId, content, truncated);
     const key = JSON.stringify([workerId, childTurnId]);
     for (let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
@@ -233,6 +233,9 @@ export class WorkerMailbox {
         // Storage may be temporarily unavailable. Never expose its diagnostics.
       }
     }
+    // Even all three replies can be lost after commit. Force a journal
+    // read before the next provider request, without assuming acceptance.
+    if (handoff) this.restored = false;
     if (!signal.aborted && this.failedReports.size < 32 && !this.failedReports.has(key)) {
       // The batch controller aborts during ordinary cleanup. Recovery is
       // bounded by the live parent attempt, not by the finished child lease.
@@ -246,19 +249,21 @@ export class WorkerMailbox {
       signal?.throwIfAborted();
       if (!report.signal?.aborted) {
         try { await report.write(); }
-        catch { continue; }
+        catch {
+          this.restored = false;
+          continue;
+        }
       }
       this.failedReports.delete(key);
     }
     return this.failedReports.size;
   }
 
-  async enqueue(message: Message) {
+  async enqueue(message: Message, stageReport = false) {
     if (!this.delivery) throw new Error("Worker delivery unavailable");
-    const final = message.kind === "result" && message.messageId === "final";
-    const inserted = await this.delivery({ type: "enqueue", message, ...(final ? { stageReport: true } : {}) });
+    const inserted = await this.delivery({ type: "enqueue", message, ...(stageReport ? { stageReport: true as const } : {}) });
     // A duplicate after a lost receipt must still wake a restored parent.
-    if (!inserted.length && !final) return false;
+    if (!inserted.length && !stageReport) return false;
     this.revision++;
     this.onProgress?.();
     return inserted.length > 0;
