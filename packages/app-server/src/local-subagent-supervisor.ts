@@ -317,6 +317,8 @@ export function createSubagentSupervisor(options: Options) {
   let stopSettlement: Promise<void> | undefined;
   let notifyStop!: () => void;
   const stopRequested = new Promise<void>(resolve => { notifyStop = resolve; });
+  if (childLifetime.aborted) notifyStop();
+  else childLifetime.addEventListener("abort", notifyStop, { once: true });
   let finishing = false;
 
   function assertActive() {
@@ -750,7 +752,10 @@ export function createSubagentSupervisor(options: Options) {
   return {
     delegate,
     drain: drainResources,
-    releaseSessions: () => options.sessions?.release(),
+    releaseSessions() {
+      childLifetime.removeEventListener("abort", notifyStop);
+      options.sessions?.release();
+    },
     revokePending: () => options.sessions?.revokePending(),
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
@@ -773,8 +778,12 @@ export function createSubagentSupervisor(options: Options) {
         waits.delete(waitId);
       },
       async ready(all: boolean) {
-        if (all) await drain();
-        else if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);
+        if (all) await Promise.race([drain(), stopRequested]);
+        else if (jobs.length - pending.size <= collected && pending.size)
+          await Promise.race([Promise.race(pending), stopRequested]);
+        // Transport recovery calls ready before finish. Stop must reach the
+        // child terminal barrier even if physical release is still pending.
+        if (stopping || childLifetime.aborted) return stop("Parent execution ended");
         assertActive();
       },
       followup(target: string, message: string, registeredId?: string, wake?: WorkerMessageInput) {
@@ -903,10 +912,8 @@ export function createSubagentSupervisor(options: Options) {
           await settleInterrupts(interruptActive("Parent execution ended"));
         // Stop joins each child's durable terminal, including its own subtree.
         // Resource release still owns the full jobs if an unrelated tool hangs.
-        await Promise.race([drain(), stopRequested]);
-        if (stopping || signal.aborted) return stop("Parent execution ended");
-        const released = options.sessions && await drainResources();
-        if (stopping || signal.aborted) return stop("Parent execution ended");
+        const released = await Promise.race([options.sessions ? drainResources() : drain(), stopRequested]);
+        if (stopping || childLifetime.aborted) return stop("Parent execution ended");
         await results.sealRoot({ ...scope, reason: "finalizing" });
         // The kernel awaits finish before appending the parent terminal.
         // Leave physical release independently retryable on cleanup failure.
