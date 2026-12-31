@@ -1,3 +1,4 @@
+import { eventFingerprint } from "./OpenCodeChildEvents.js";
 import { sameNativePermissions } from "./OpenCodePermissionPolicy.js";
 import { questionPayload } from "./OpenCodeQuestionMapper.js";
 import { createHash } from "node:crypto";
@@ -182,19 +183,7 @@ export class OpenCodeEventMapper {
       event.durable.seq,
       event.durable.version,
     ]);
-    const fingerprint = createHash("sha256")
-      .update(
-        JSON.stringify(event, (_key, value: unknown) =>
-          value !== null && typeof value === "object" && !Array.isArray(value)
-            ? Object.fromEntries(
-                Object.entries(value).sort(([a], [b]) =>
-                  a < b ? -1 : a > b ? 1 : 0,
-                ),
-              )
-            : value,
-        ),
-      )
-      .digest("hex");
+    const fingerprint = eventFingerprint(event);
     const byId = this.terminalIds.get(event.id);
     const byPosition = this.terminalPositions.get(position);
     if (

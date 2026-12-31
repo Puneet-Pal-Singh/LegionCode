@@ -1,3 +1,4 @@
+import { OpenCodeChildEvents } from "./OpenCodeChildEvents.js";
 import { sameNativePermissions } from "./OpenCodePermissionPolicy.js";
 import { OpenCodePendingRequests, type OpenCodeNativeRequestWithdrawal } from "./OpenCodePendingRequests.js";
 import { OpenCodeWorkTracker } from "./OpenCodeWorkTracker.js";
@@ -66,11 +67,14 @@ export class OpenCodeSession {
     const captured = structuredClone({ ...input, model: input.model });
     const rootModel = Object.freeze(captured.model);
     const session = new OpenCodeSession(transport, rootModel);
+    const children = new OpenCodeChildEvents();
     // Know the native identity before dispatch: session.created can precede its HTTP receipt.
     const rootID = Session.ID.create();
     session.sessions.add(rootID);
     await transport.subscribe(async (event) => {
       account.observe(event);
+      const sessionID = sessionIdOf(event);
+      if (sessionID && sessionID !== rootID && children.duplicate(sessionID, event)) return;
       session.work.observe(event);
       if (!session.promptSent && session.work.pending > 0)
         return transport.invalidate("background work before admitted prompt");
@@ -83,7 +87,6 @@ export class OpenCodeSession {
           return transport.invalidate("session hierarchy bound");
         session.sessions.add(event.data.sessionID);
       }
-      const sessionID = sessionIdOf(event);
       if (!sessionID) return;
       if (!session.sessions.has(sessionID))
         return transport.invalidate("event outside owned session subtree");
