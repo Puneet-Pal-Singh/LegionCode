@@ -22,7 +22,7 @@ export function groupLabel(state: SubagentState) {
 
 export function rosterSummary(agents: readonly Subagent[]) {
   const { total, active } = subagentCounts(agents);
-  const detail = agents.some(agent => agent.chat || agent.activeRequest || agent.stopping)
+  const detail = agents.some(agent => agent.chat || agent.activeRequest || agent.stopping || agent.report.status === "queued")
     ? activityCounts(agents).summary : active + " active";
   return total + (total === 1 ? " subagent" : " subagents") + " · " + detail;
 }
@@ -38,7 +38,7 @@ export function activityCounts(agents: readonly Subagent[]) {
 }
 
 const verbs = {
-  working: "started working", completed: "finished", interrupted: "was interrupted",
+  queued: "is queued", working: "started working", completed: "finished", interrupted: "was interrupted",
   failed: "failed", unknown: "status unavailable",
 };
 
@@ -80,7 +80,7 @@ function timeline(agents: readonly Subagent[]) {
       agent, label: name + " · " + outcome(agent), time: report.lastObservedAt,
       key: agent.id, message: false, failed: subagentState(agent) === "failed", sequence: undefined,
     }];
-    return report.activity.map(({ kind, at, sequence, count }, index, events) => ({
+    const rows: ActivityRow[] = report.activity.map(({ kind, at, sequence, count }, index, events) => ({
       agent, time: at, key: JSON.stringify([agent.id, sequence ?? index]), sequence,
       unconfirmed: kind === "completed" && agent.reportUnconfirmed && index === events.length - 1,
       message: kind === "message" || kind === "followup", failed: kind === "failed",
@@ -89,6 +89,11 @@ function timeline(agents: readonly Subagent[]) {
         : kind === "interrupted" && report.parentEnded && index === events.length - 1 ? name + " · parent ended"
         : name + " " + (kind === "started" ? verbs.working : verbs[kind]),
     }));
+    if (report.status === "queued") rows.push({
+      agent, label: name + " · " + outcome(agent), time: report.lastObservedAt,
+      key: agent.id, message: false, failed: false, sequence: undefined,
+    });
+    return rows;
   }).sort((a, b) => a.sequence !== undefined && b.sequence !== undefined
     ? a.sequence - b.sequence : (a.time ? Date.parse(a.time) : 0) - (b.time ? Date.parse(b.time) : 0));
 }

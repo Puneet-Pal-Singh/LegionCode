@@ -10,9 +10,10 @@ import type { AppServerClient, ConversationScope, LinkedChat, LinkedChatProvider
 export interface Subagent {
   id: string;
   name: string;
-  report: Pick<WorkflowDelegation, "title" | "status" | "reportedModel" |
+  report: Pick<WorkflowDelegation, "title" | "reportedModel" |
     "attemptEnded" | "inboxReceipts" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
+    status: WorkflowDelegation["status"] | "queued";
     provider: LinkedChatProvider;
     delivery?: { uncertain: number; cancelled: number };
     firstObservedAt?: string;
