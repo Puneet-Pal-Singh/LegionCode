@@ -18,7 +18,7 @@ type WorkspaceLease = NonNullable<ReturnType<CloudChildControls["budget"]["reser
 
 export class NestedWorkspaceScheduler extends NestedScheduler {
   private readonly active = new Map<string, {
-    cloud: CloudChildControls; controller: AbortController; name: string;
+    cloud: CloudChildControls; controller: AbortController; name: string; turn: string;
   }>();
 
   reserve(parent: Pick<CloudChildControls, "budget" | "editor">, steps: number,
@@ -56,7 +56,7 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
         const unregister = workspace.register(id, turn, controller, enqueue, nested);
         const abort = () => controller.abort();
         const remove = () => this.active.delete(id);
-        this.active.set(id, { cloud, controller, name });
+        this.active.set(id, { cloud, controller, name, turn });
         controller.signal.addEventListener("abort", remove, { once: true });
         if (this.signal.aborted) abort();
         else this.signal.addEventListener("abort", abort, { once: true });
@@ -72,7 +72,10 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
   }
 
   list() {
-    return [...this.active].map(([agent_id, { name }]) => ({ agent_id, name, status: "working" }));
+    return [...this.active].flatMap(([agent_id, { cloud, controller, name, turn }]) =>
+      !controller.signal.aborted && cloud.parentDelegationId && cloud.directed &&
+      cloud.workspace.mailbox.nestedActive(agent_id, turn, cloud.parentDelegationId, cloud.directed)
+        ? [{ agent_id, name, status: "working" }] : []);
   }
 
   interrupt(args: unknown) {

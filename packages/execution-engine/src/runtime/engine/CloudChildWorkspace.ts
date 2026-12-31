@@ -139,7 +139,8 @@ export function createChildCommands() {
       return true;
     },
     listNested() {
-      return [...active].flatMap(([agent_id, worker]) => worker.nested && !worker.controller.signal.aborted
+      return [...active].flatMap(([agent_id, worker]) => worker.nested && !worker.controller.signal.aborted &&
+        mailbox.nestedActive(agent_id, worker.childTurnId, worker.nested.parent)
         ? [{ agent_id, ...worker.nested, status: "working" }] : []);
     },
     controlNested(name: string, id?: string, text?: string | RootSend, messageId?: string): JsonRecord | Promise<JsonRecord> | undefined {

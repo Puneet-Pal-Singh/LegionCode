@@ -477,6 +477,16 @@ export class WorkerMailbox {
     });
   }
 
+  // Registration enables cancellation during checkout. Only activation
+  // binds the directed inbox and turn to the live owner connection.
+  nestedActive(id: string, turn: string, owner: string, inbox?: WorkerInbox) {
+    const parsed = DelegationIdSchema.safeParse(id);
+    if (!parsed.success) return false;
+    const child = this.active.get(parsed.data);
+    return !!child?.directed && child.endpoint.turn === turn && !!child.parent?.endpoint.turn &&
+      child.parent.endpoint.id === owner && (!inbox || child.directed === inbox);
+  }
+
   async sendToNested(owner: Id, turn: string, id: Id, inbox: WorkerInbox, callId: string,
     args: unknown, active: () => boolean, record: () => Promise<void>): Promise<JsonRecord> {
     const parsed = agentControls.send_message.parameters.safeParse(args);
