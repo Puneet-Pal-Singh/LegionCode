@@ -55,8 +55,10 @@ export function AgentReport({ sender, text }: { sender: string; text: string }) 
   const directory = useChatDirectory();
   const { byId, origin } = directory;
   const { body, rows } = useMemo(() => readableReport(text), [text]);
-  const verified = rows && directory.host ? reportSessions(directory.host, directory.related, sender) : [];
-  const sources = rows ? verified.length === rows.length && rows.every((row, i) =>
+  const confirmed = rows?.filter(row => row.phase !== "Unconfirmed");
+  const verified = confirmed && directory.host ? reportSessions(directory.host, directory.related, sender,
+    confirmed.flatMap(row => row.chat ? [row.chat] : [])) : [];
+  const sources = confirmed ? verified.length === confirmed.length && confirmed.every((row, i) =>
     row.worker === verified[i]?.dispatch?.worker && (!row.chat || row.chat === verified[i]?.id))
     ? verified.map(session => session.id) : [] : [sender];
   const links = sources.flatMap(source => {

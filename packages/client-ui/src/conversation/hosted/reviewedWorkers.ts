@@ -1,7 +1,6 @@
 import { ConversationScopeHttpError } from "@legioncode/sdk";
 import { CloudReviewDecisionSchema, turnIdFromRunId, type CloudReviewDecision } from "@repo/platform-protocol";
 import { launchWorker, planWorkers, workerPrompt, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
-import { rememberCloudBatch } from "./cloudSupervision.js";
 
 export async function deliver(host: CloudHost, jobs: CloudJob[], active: () => boolean, launched: Set<string>) {
   const results = await Promise.allSettled(jobs.map(async job => {
@@ -58,7 +57,6 @@ export async function reviewedWorkers(host: CloudHost | null, decision: CloudRev
     }
   }));
   const complete = () => workers.every(slot => admitted.has(slot.sessionId));
-  if (active() && target.report && (launch || complete())) rememberCloudBatch(host, workers);
   if (!active() || !launch || !retryable.size) return complete();
   const project = await host.client.readHostedWorkspaceConfiguration({ workspaceId: target.workspaceId, includeEnvironments: true });
   if (!active() || project.workspaceId !== target.workspaceId) return false;

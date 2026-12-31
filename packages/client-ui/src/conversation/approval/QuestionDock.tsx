@@ -1,3 +1,4 @@
+import { settleReviewBatch } from "../hosted/cloudSupervision.js";
 import { cloudReviewReceipt, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
 import { normalizeUserInputResponse, UserInputResponseSchema, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle, MessageCircleQuestion, Pencil, Square } from "lucide-react";
@@ -305,6 +306,7 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       setStopping(false);
     });
   });
+  const onReceipt = useRef<(() => void) | undefined>(undefined);
   const answer = async (value: string) => {
     if (sending.current || stopping || !allowed.current()) return;
     sending.current = true;
@@ -320,6 +322,8 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
         UserInputResponseSchema.parse(event.payload.response).answers.cloudDispatch?.answers[0] !== value ||
         (attempt && (attempt.threadId !== event.threadId || attempt.runAttemptId !== event.runAttemptId)))
         throw new Error("Dispatch receipt mismatch");
+      onReceipt.current?.();
+      onReceipt.current = undefined;
     } catch {
       sending.current = false;
       setError(true);
@@ -363,6 +367,11 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
           setNotice("The parent cannot verify every Cloud admission. Return unconfirmed status or recheck the original requests.");
           return;
         }
+        // The device cannot attest a remote admission in its own history.
+        // Its scoped Cloud client can still supervise independently verified workers.
+        const confirmed = currentHost?.source.kind === "local" ? new Set(admitted.current) : verified;
+        onReceipt.current = currentHost && winner.target?.report
+          ? () => settleReviewBatch(currentHost, winner, confirmed) : undefined;
         await answer(cloudReviewReceipt(result.assignments, winner, verified));
       }
       else setNotice("Some launches are unconfirmed. Retry the original requests or return their current status.");
@@ -380,7 +389,10 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
   }, false);
   if (stopping) return <div className={REQUEST_PANEL} role="status">Stopping parent…</div>;
   if (reply) return <div className={REQUEST_PANEL} role="status">
-    {error ? <button type="button" onClick={() => void answer(reply)}>Retry sending the result to this chat</button> : "Returning the result to this chat…"}
+    {error ? <>
+      <button type="button" onClick={() => void answer(reply)}>Retry sending the result to this chat</button>
+      <button type="button" onClick={() => { setReply(undefined); setReload(n => n + 1); }}>Recheck saved admissions</button>
+    </> : "Returning the result to this chat…"}
   </div>;
   const stopButton = stop && <button type="button" onClick={stop}>Stop parent</button>;
   const message = notice && <p role="alert">{notice}</p>;
