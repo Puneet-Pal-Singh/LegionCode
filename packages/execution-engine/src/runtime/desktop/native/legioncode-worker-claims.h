@@ -91,7 +91,9 @@ static bool worker_finish_journal(worker_plan *plan, const char *canonical, cons
     if (renameatx_np(3, canonical, 3, slot, RENAME_EXCL)) return false;
   } else if (strcmp(plan->journal.name, slot)) return false;
   struct stat held, named;
-  return worker_absent(3, canonical) && worker_path(3, plan->profile) && !fstat(4, &held) &&
+  return !stopped && getppid() == plan->owner && worker_absent(3, canonical) &&
+    worker_path(3, plan->profile) && !fstat(4, &held) &&
+    (uint64_t)held.st_size == lc_get64(claim->bytes + 120) + 160 &&
     worker_matches(&plan->journal, &held, true, true) && !fstatat(3, slot, &named, AT_SYMLINK_NOFOLLOW) &&
     same_stat(&held, &named) && !unlinkat(3, slot, 0) && worker_absent(3, slot) && !fsync(3);
 }

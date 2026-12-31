@@ -90,16 +90,20 @@ static bool worker_claim(worker_plan *plan, int parent, const char *parent_path,
 
   /* A rename can change ctime. Check it before the claim and compare the
    * claimed name to the still-open original afterwards, including ctime. */
+  if (fstatat(3, slot, &named, AT_SYMLINK_NOFOLLOW)) return false;
+  if (named.st_dev != before.st_dev || named.st_ino != before.st_ino) {
+    if (worker_path(parent, parent_path)) (void)renameatx_np(3, slot, parent, item->name, RENAME_EXCL);
+    return false;
+  }
+  /* A failed unlink or Stop leaves the verified object in its recorded
+   * slot. Moving it back would invalidate its original ctime receipt. */
   if (fstat(fd, &held) || !worker_matches(item, &held, private_only, true) ||
       before.st_mode != held.st_mode || before.st_size != held.st_size ||
       worker_ns(before.st_mtimespec) != worker_ns(held.st_mtimespec) ||
       !worker_path(3, plan->profile) || !worker_path(parent, parent_path) ||
       !worker_current(plan) ||
       fstatat(3, slot, &named, AT_SYMLINK_NOFOLLOW) || !same_stat(&held, &named) ||
-      unlinkat(3, slot, item->directory ? AT_REMOVEDIR : 0)) {
-    (void)renameatx_np(3, slot, parent, item->name, RENAME_EXCL);
-    return false;
-  }
+      unlinkat(3, slot, item->directory ? AT_REMOVEDIR : 0)) return false;
   /* Directory link counts are filesystem-specific. The kernel accepted
    * AT_REMOVEDIR only for an empty directory. Check both names as well. */
   return !fstat(fd, &held) && (item->directory || !held.st_nlink) &&
@@ -185,7 +189,7 @@ static bool worker_finish(worker_plan *plan, const char *canonical) {
     worker_finish_journal(plan, canonical, &final);
 }
 
-/* Only an authenticated root intent permits replay with no checkout.
+/* Only a verified root intent permits replay with no checkout.
  * A moved journal is itself the final claim and retains both intents. */
 static bool worker_resume_root(worker_plan *plan, const char *canonical, off_t size) {
   worker_intent root, final;
