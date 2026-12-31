@@ -408,6 +408,27 @@ export function createSubagentSupervisor(options: Options) {
         lifecycleEvents: results.forBinding(receipt.binding),
         bindWorkspace: async (_, preparation) => {
           const lifetime = AbortSignal.any([childLifetime, preparation]);
+          // The executor owns this preflight and records a failed or interrupted
+          // child terminal through forBinding before releasing the wait carrier.
+          if (deferred.length) {
+            try {
+              await deliverIdle(commands.mailbox, DelegationIdSchema.parse(agentId), child.turn.id, deferred,
+                () => !lifetime.aborted && !stopping && !finishing && !worker.interrupted &&
+                  !worker.closed && live.get(agentId) === worker && options.policyUnchanged(),
+                (content, reconcile, messageId) =>
+                  inbox.parent(ToolCallIdSchema.parse(messageId), content, async () => {}, reconcile));
+              lifetime.throwIfAborted();
+              worker.channel.accepting = worker.channel.budget.canContinue;
+              if (update) waiting.delete(update.bindingId);
+            } catch {
+              worker.channel.contact?.disconnect();
+              worker.channel.accepting = false;
+              inbox.cancel();
+              throw new Error("Private worker inbox transfer unconfirmed");
+            } finally {
+              deferred.length = 0;
+            }
+          }
           const held = worker.checkout ??= await openWorkerCheckout(binding, lifetime, policy.permits, Boolean(editor?.shell));
           checkouts.add(held);
           return {
@@ -483,23 +504,6 @@ export function createSubagentSupervisor(options: Options) {
           () => worker.active && !worker.closed && !worker.interrupted && !stopping &&
             options.policyUnchanged() && live.get(agentId) === worker,
           () => worker.channel.accepting);
-        if (deferred.length) {
-          try {
-            await deliverIdle(commands.mailbox, delegationId, child.turn.id, deferred,
-              () => !childLifetime.aborted && !stopping && !finishing && !worker.interrupted &&
-                !worker.closed && live.get(agentId) === worker && options.policyUnchanged(),
-              (content, reconcile, messageId) =>
-                inbox.parent(ToolCallIdSchema.parse(messageId), content, async () => {}, reconcile));
-            worker.channel.accepting = worker.channel.budget.canContinue;
-            if (update) waiting.delete(update.bindingId);
-          } catch (error) {
-            worker.channel.contact.disconnect();
-            worker.active = false;
-            worker.interrupted = true;
-            inbox.cancel();
-            throw error;
-          }
-        }
       }
       const job = executor.execute(child).then(settled, () => {
         worker.channel.history = undefined;
@@ -520,7 +524,7 @@ export function createSubagentSupervisor(options: Options) {
       });
     }
     return { name: title, agent_id: live.get(agentId)?.lease?.id ?? agentId, delegationId: receipt.binding.delegationId,
-      ...(wake ? { queued: true, message_id: wake.id, ...(wake.kind === "question" ? { question_id: idleQuestion(wake)! } : {}) } : {}) };
+      ...(wake ? { scheduled: true, message_id: wake.id, ...(wake.kind === "question" ? { question_id: idleQuestion(wake)! } : {}) } : {}) };
   }
 
   function discardReleased(worker: Worker) {
