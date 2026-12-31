@@ -15,13 +15,13 @@ export const WorkerApprovalScopeSchema = z.object({
 export type WorkerApprovalScope = z.infer<typeof WorkerApprovalScopeSchema>;
 
 export const WorkerApprovalActionSchema = z.discriminatedUnion("toolName", [
-    WorkerShellCommandSchema.extend({ toolName: z.literal("bash") }),
-    z.object({
-      toolName: z.literal("edit_file"), path: z.string().max(500).refine(isSubagentSource),
-      oldText: z.string().min(1).max(16000), newText: z.string().max(16000),
-      expectedReplacements: z.literal(1), replaceAll: z.literal(false),
-    }).strict(),
-  ]);
+  WorkerShellCommandSchema.extend({ toolName: z.literal("bash") }),
+  z.object({
+    toolName: z.literal("edit_file"), path: z.string().max(500).refine(isSubagentSource),
+    oldText: z.string().min(1).max(16000), newText: z.string().max(16000),
+    expectedReplacements: z.literal(1), replaceAll: z.literal(false),
+  }).strict(),
+]);
 
 export const WorkerApprovalReviewSchema = z.object({
   scope: WorkerApprovalScopeSchema,
