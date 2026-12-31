@@ -87,7 +87,12 @@ export function observeDelegation(
 
   // Retain retired identities in the projection so a delayed start cannot
   // resurrect an earlier turn after replay or a reconnect.
-  const { childTurnId, childTurnStarted } = data;
+  const { childTurnId } = data;
+  // A reply can identify a turn before its start. Confirming that same
+  // unknown turn is progress, not a follow-up that retires its own ID.
+  const confirmingStart = data.childTurnStarted && data.status === "working" && previous?.status === "unknown" &&
+    childTurnId !== undefined && previous.childTurnId === childTurnId;
+  const childTurnStarted = data.childTurnStarted && !confirmingStart;
   const retired = previous?.retiredChildTurnIds ?? [];
   if (childTurnStarted) {
     if (!childTurnId || data.status !== "working" ||
@@ -176,7 +181,8 @@ export function observeDelegation(
     undeliveredMessages: data.undeliveredMessages ?? (childTurnStarted ? undefined : previous?.undeliveredMessages),
     runAttemptId: event.runAttemptId,
     firstSequence: previous?.firstSequence ?? event.sequence,
-    firstObservedAt: childTurnStarted ? event.createdAt : previous?.firstObservedAt ?? event.createdAt,
+    firstObservedAt: childTurnStarted && (previous?.childTurnId || previous?.status !== "working")
+      ? event.createdAt : previous?.firstObservedAt ?? event.createdAt,
     // A repeated terminal snapshot can carry a late reply, but cannot extend
     // the time spent working on an already settled assignment.
     lastObservedAt: observedAt,

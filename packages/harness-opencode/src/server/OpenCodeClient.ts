@@ -242,6 +242,18 @@ export class OpenCodeClient {
     }
   }
 
+  // Unrelated SSE traffic can keep the idle watchdog alive indefinitely.
+  // A missing predecessor of a permission needs its own absolute deadline.
+  watchPermissionGap(): ReturnType<typeof setTimeout> {
+    const deadline = setTimeout(() => this.fail(), 10_000);
+    deadline.unref();
+    return deadline;
+  }
+
+  get observationStreamSealed(): boolean {
+    return this.observationSealed && !this.observationLost;
+  }
+
   get observationIntegrityLost(): boolean {
     return this.observationLost;
   }

@@ -264,7 +264,7 @@ export class KernelAgenticProvider implements ProviderPort {
         await this.agents?.stop(drain);
       } finally {
         await this.options.cloudChildren?.close();
-        await this.options.childResultInference?.finish?.();
+        await this.options.childResultInference?.finish?.(drain);
       }
     }
   }
@@ -317,8 +317,11 @@ export class KernelAgenticProvider implements ProviderPort {
         custody: ProtectedChildProviderCustody;
         control?: (name: string, target: string | undefined, message: string | undefined,
           observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2], id: ToolResult["toolCallId"]) => Promise<ToolResult["output"]>;
-        followup?: (target: string, message: string) => Record<string, unknown> | undefined;
-        finish?: () => Promise<void>;
+        hasContinuations?: () => boolean;
+        directCapacity?: () => number;
+        capacityIssue?: (count: number) => string | undefined;
+        followup?: (target: string, message: string, registeredId: string) => Record<string, unknown> | undefined;
+        finish?: (recoverTransport: boolean) => Promise<void>;
         withdraw?: (id: ToolResult["toolCallId"], waitId: string) => void;
         ready?: (all: boolean) => Promise<void>;
         mailbox?: CloudChildWorkspace["mailbox"];
@@ -482,7 +485,8 @@ export class KernelAgenticProvider implements ProviderPort {
           } : {}),
       };
     }
-    if ((this.agents?.hasHandles || this.localAssignments.length) &&
+    if ((this.agents?.hasHandles || this.localAssignments.length || this.localFollowups ||
+        this.options.childResultInference?.hasContinuations?.()) &&
         (!this.execution.canRequestModel(this.spent + 1) || !this.execution.hasToolCapacity(1))) return {};
     // A dispatch-only parent has no workspace assignment. Once launch has
     // been attempted (including uncertain delivery), only synthesis remains.
@@ -508,14 +512,15 @@ export class KernelAgenticProvider implements ProviderPort {
         this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(1)) {
       tools.spawn_agents = nativeAgentTool;
     }
-    if (this.localAssignments.length && this.options.childResultInference?.control) {
+    if (this.options.childResultInference?.control &&
+        (this.localAssignments.length || this.options.childResultInference.hasContinuations?.())) {
       tools.list_agents = agentControls.list_agents;
       if (this.localWaits.length) tools.send_message = agentControls.send_message;
-      if (this.options.childResultInference.followup && !this.localWaits.length && this.localFollowups < MAX_DIRECT_WORKERS &&
-          this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(2)) {
+      if (this.options.childResultInference.followup && this.localFollowups < MAX_DIRECT_WORKERS &&
+          this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(this.localWaits.length + 2)) {
         tools.followup_task = {
           ...agentControls.followup_task,
-          description: "After collecting all reports, continue one successful worker with its private context. Send this call alone. Maximum 2000 characters.",
+          description: "Continue one successful worker after collecting its report, even while siblings run. A saved session gets fresh read-only access. Send this call alone. Maximum 2000 characters.",
         };
       }
       tools.interrupt_agent = agentControls.interrupt_agent;
@@ -525,7 +530,8 @@ export class KernelAgenticProvider implements ProviderPort {
       description: "Collect the next local result in arrival order. Continue independent work before waiting.",
       parameters: agentControls.list_agents.parameters,
     };
-    if (this.localAssignments.length >= MAX_DIRECT_WORKERS || !this.execution.canRequestModel(this.spent + 2) ||
+    if (this.localAssignments.length >= MAX_DIRECT_WORKERS || this.options.childResultInference?.directCapacity?.() === 0 ||
+        !this.execution.canRequestModel(this.spent + 2) ||
         !this.execution.hasToolCapacity(this.localWaits.length + 2)) delete tools.subagent_spawn;
     // Keep equivalent selections byte-stable across discovery order changes.
     return Object.fromEntries(Object.keys(tools).sort().map(key => [key, tools[key]!]));
@@ -613,12 +619,15 @@ export class KernelAgenticProvider implements ProviderPort {
       return this.edits.review(edit);
     }
     const local = this.options.childResultInference;
+    // Discovery checked the roster before admitting the batch. An earlier
+    // close can empty it, so resolve each target under the original custody.
     if (local?.control && local.custody.runAttemptId === input.runAttemptId &&
         local.custody.rootEpoch === input.runAttemptId && local.custody.runId === input.run.id &&
-        local.custody.turnId === input.turn.id && this.localAssignments.length &&
+        local.custody.turnId === input.turn.id &&
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
-      return local.control(call.toolName, typeof call.input.target === "string" ? call.input.target : undefined,
-        typeof call.input.message === "string" ? call.input.message : undefined, observe, call.toolCallId);
+      const name = call.toolName as "list_agents" | "send_message" | "interrupt_agent" | "close_agent";
+      const control: { target?: string; message?: string } = agentControls[name].parameters.parse(call.input);
+      return local.control(call.toolName, control.target, control.message, observe, call.toolCallId);
     }
     const workspace = this.options.cloudChildren;
     const channel = this.options.childChannel;
@@ -1149,16 +1158,19 @@ export class KernelAgenticProvider implements ProviderPort {
       let resume: string | undefined;
       if (follow && !invalidControl && toolCalls.length === 1) {
         const { target, message } = agentControls.followup_task.parameters.parse(follow.args);
-        const args = this.options.childResultInference?.followup?.(target, message);
+        const args = this.options.childResultInference?.followup?.(target, message, toProtocolId("toolcall", follow.id));
         if (args) {
           resume = target;
           assignments = [{ ...follow, toolName: "subagent_spawn", args }];
         }
       }
-      const issue = assignments.map(call =>
+      const capacityIssue = assignments.length && !resume
+        ? this.options.childResultInference?.capacityIssue?.(assignments.length) : undefined;
+      const issue = capacityIssue ?? assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
       const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
+          assignments.length > (this.options.childResultInference?.directCapacity?.() ?? MAX_DIRECT_WORKERS) ||
           assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
           !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerAction && this.options.tools.edit_file), false) ||
           !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
@@ -1170,7 +1182,7 @@ export class KernelAgenticProvider implements ProviderPort {
         const usage = this.recordUsage(input, responseUsage);
         await input.onIntermediateUsage?.(usage);
         if (delegationCorrection || !this.execution.canRequestModel(this.spent)) {
-          throw new RuntimeKernelError("invalid_tool_input", "Invalid or unavailable subagent batch.");
+          throw new RuntimeKernelError("invalid_tool_input", capacityIssue ?? "Invalid or unavailable subagent batch.");
         }
         await this.checkCost();
         delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, within the offered limits, with distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly." + (issue ? " " + issue : "");
@@ -1478,7 +1490,8 @@ export class KernelAgenticProvider implements ProviderPort {
     const skipped = this.skippedForCollection
       ? "\nThe runtime skipped " + this.skippedForCollection + " proposed tool calls to reserve worker collection and final synthesis. Those calls did not run. Disclose this limit and any unfinished work."
       : "";
-    return this.collectionGuidance() + this.edits.reviewGuidance() + skipped;
+    const localLimit = this.options.childResultInference?.capacityIssue?.(1);
+    return this.collectionGuidance() + this.edits.reviewGuidance() + skipped + (localLimit ? "\n" + localLimit : "");
   }
 
   private collectionGuidance() {
@@ -1493,8 +1506,7 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private redactLocalMessages(calls: AgenticLoopToolCall[]) {
-    if (!this.options.childChannel && !this.options.childResultInference?.control) return calls;
-    return calls.map(call => call.toolName === "send_message"
+    return calls.map(call => call.toolName === "send_message" || call.toolName === "followup_task"
       ? { ...call, args: { target: call.args.target, message: "[private]" } } : call);
   }
 

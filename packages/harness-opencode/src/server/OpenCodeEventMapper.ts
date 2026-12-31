@@ -1,3 +1,4 @@
+import { eventFingerprint } from "./OpenCodeChildEvents.js";
 import { sameNativePermissions } from "./OpenCodePermissionPolicy.js";
 import { questionPayload } from "./OpenCodeQuestionMapper.js";
 import { createHash } from "node:crypto";
@@ -44,13 +45,42 @@ type MappedRequest = Readonly<{
   replyTo: HarnessRequestOrigin;
 }>;
 
+type ChildUpdate =
+  | { status: "working"; childTurnId: string }
+  | { status: "completed" | "failed" | "interrupted" }
+  | { reportedModel: string }
+  | { reportedReply: NonNullable<ObservedDelegation["reportedReply"]> };
+
+type Child = {
+  evidence: ObservedDelegation;
+  replies: string[];
+};
+
+function applyChildUpdate(child: Child, update: ChildUpdate): ObservedDelegation | undefined {
+  const prior = child.evidence;
+  if ("reportedReply" in update) {
+    const { id } = update.reportedReply;
+    if (child.replies.includes(id)) return;
+    child.replies = [...child.replies.slice(-255), id];
+    return { ...prior, ...update };
+  }
+  if ("reportedModel" in update) {
+    if (prior.reportedModel === update.reportedModel) return;
+  } else if ("childTurnId" in update) {
+    child.replies = [];
+    child.evidence = { ...prior, ...update };
+    return { ...child.evidence, childTurnStarted: true };
+  } else if (prior.status !== "working" && prior.status !== "unknown") {
+    return;
+  }
+  child.evidence = { ...prior, ...update };
+  return child.evidence;
+}
+
 /** Native translation only. Host journals payloads; runtime validates and appends them. */
 export class OpenCodeEventMapper {
   private readonly tools = new Map<string, { name: string; called: boolean }>();
-  private readonly children = new Map<
-    string,
-    { evidence: ObservedDelegation; position: number; start: number; replies: string[] }
-  >();
+  private readonly children = new Map<string, Child>();
   private readonly rootText = new Map<string, string>();
   private readonly usage: OpenCodeUsageReader;
   private pendingTerminal: Terminal | undefined;
@@ -145,19 +175,7 @@ export class OpenCodeEventMapper {
       event.durable.seq,
       event.durable.version,
     ]);
-    const fingerprint = createHash("sha256")
-      .update(
-        JSON.stringify(event, (_key, value: unknown) =>
-          value !== null && typeof value === "object" && !Array.isArray(value)
-            ? Object.fromEntries(
-                Object.entries(value).sort(([a], [b]) =>
-                  a < b ? -1 : a > b ? 1 : 0,
-                ),
-              )
-            : value,
-        ),
-      )
-      .digest("hex");
+    const fingerprint = eventFingerprint(event);
     const byId = this.terminalIds.get(event.id);
     const byPosition = this.terminalPositions.get(position);
     if (
@@ -250,7 +268,7 @@ export class OpenCodeEventMapper {
           status: "unknown",
           reportedModel: null,
         };
-        this.children.set(sessionID, { evidence, position: event.durable.seq, start: event.durable.seq, replies: [] });
+        this.children.set(sessionID, { evidence, replies: [] });
         return [{ kind: "delegation_observed", delegation: evidence }];
       }
       case "session.permissions":
@@ -272,7 +290,7 @@ export class OpenCodeEventMapper {
           ) {
             throw new OpenCodeTransportError("child execution evidence", true);
           }
-          return this.observeChild(sessionID, event.durable.seq, {
+          return this.observeChild(sessionID, {
             status: "working", childTurnId: this.hash("child-execution", event.id),
           });
         }
@@ -313,7 +331,7 @@ export class OpenCodeEventMapper {
           }
           const reportedModel = `${model.providerID}/${model.id}`;
           if (reportedModel.length > 192) return [];
-          return this.observeChild(sessionID, event.durable.seq, { reportedModel });
+          return this.observeChild(sessionID, { reportedModel });
         }
         return [];
       }
@@ -339,8 +357,8 @@ export class OpenCodeEventMapper {
           if (!this.children.has(sessionID) || !text.trim() ||
               !validNativeEvent(event) || event.durable.aggregateID !== sessionID) return [];
           const id = createHash("sha256").update(JSON.stringify([assistantMessageID, ordinal])).digest("hex");
-          return this.observeChild(sessionID, event.durable.seq, {}, {
-            id, text: text.slice(0, 16_384), truncated: text.length > 16_384,
+          return this.observeChild(sessionID, {
+            reportedReply: { id, text: text.slice(0, 16_384), truncated: text.length > 16_384 },
           });
         }
         if (this.pendingTerminal)
@@ -545,7 +563,7 @@ export class OpenCodeEventMapper {
             "session.execution.failed": "failed",
             "session.execution.interrupted": "interrupted",
           } as const;
-          return this.observeChild(event.data.sessionID, event.durable.seq, {
+          return this.observeChild(event.data.sessionID, {
             status: status[event.type],
           });
         }
@@ -577,39 +595,12 @@ export class OpenCodeEventMapper {
 
   private observeChild(
     providerChildId: string,
-    position: number,
-    update: Partial<Pick<ObservedDelegation, "status" | "reportedModel" | "childTurnId">> = {},
-    reportedReply?: ObservedDelegation["reportedReply"],
+    update: ChildUpdate,
   ): ReadonlyArray<HarnessObservationPayload> {
     const child = this.children.get(providerChildId);
-    // Sequence numbers are local to each durable session aggregate.
-    if (!child || position <= child.start) return [];
-    // A delayed message can enrich a settled turn. It cannot advance the
-    // lifecycle watermark or cross a subsequent execution start.
-    if (reportedReply) {
-      if (child.replies.includes(reportedReply.id)) return [];
-      child.replies = [...child.replies.slice(-255), reportedReply.id];
-      return [{ kind: "delegation_observed", delegation: { ...child.evidence, reportedReply } }];
-    }
-    if (position <= child.position) return [];
-    const prior = child.evidence;
-    if (update.status && !update.childTurnId &&
-        prior.status !== "working" && prior.status !== "unknown") return [];
-    const next = { ...prior, ...update };
-    this.children.set(providerChildId, {
-      evidence: next, position,
-      start: update.childTurnId ? position : child.start,
-      replies: update.childTurnId ? [] : child.replies,
-    });
-    return [
-      {
-        kind: "delegation_observed",
-        delegation: {
-          ...next,
-          ...(update.childTurnId ? { childTurnStarted: true } : {}),
-        },
-      },
-    ];
+    if (!child) throw new OpenCodeTransportError("missing child evidence", true);
+    const delegation = applyChildUpdate(child, update);
+    return delegation ? [{ kind: "delegation_observed", delegation }] : [];
   }
 
   private rememberRequest(request: MappedRequest): void {
