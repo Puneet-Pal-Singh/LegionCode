@@ -114,19 +114,21 @@ export class StartupHandoff {
     return this.repair(scope, saved.data, crypto.randomUUID());
   }
 
-  async rollback(scope: Claim, lease: RunAdmissionLease, correlationId: string) {
+  async rollback(scope: Claim, lease: RunAdmissionLease, correlationId: string,
+    purpose: "reconcile_handoff" | "retire_handoff") {
     const receipt = Receipt.parse({ ...lease, claimId: scope.claimId });
     if (receipt.leaseId !== runAdmissionLeaseForAttempt(scope.runAttemptId).leaseId)
       throw new DomainError("RUN_ADMISSION_LEASE_OWNERSHIP_UNKNOWN", "Startup ownership could not be confirmed.", 409, false, correlationId);
-    return this.repair(scope, receipt, correlationId, true, false);
+    return this.repair(scope, receipt, correlationId, true, purpose);
   }
 
-  private async repair(scope: Claim, receipt: z.infer<typeof Receipt>, correlationId: string, settlementOnly = false, ownsReceipt = true) {
+  private async repair(scope: Claim, receipt: z.infer<typeof Receipt>, correlationId: string, settlementOnly = false,
+    externalPurpose?: "reconcile_handoff" | "retire_handoff") {
     const limiter = new RunAdmissionLimiterClient(this.env);
     const reconcile = async () => {
       let disposed = false;
       const result = await withTurnAdmissionRepository(this.env, repository =>
-        repository.claimExecution({ ...scope, purpose: "reconcile_handoff" }, async state => {
+        repository.claimExecution({ ...scope, purpose: externalPurpose ?? "reconcile_handoff" }, async state => {
           // Once disposal was attempted, a matching running SQL claim can
           // only be adopted for settlement with the exact disposal proof.
           const check = state === "committed" && settlementOnly ? "disposed" : state;
@@ -146,10 +148,10 @@ export class StartupHandoff {
         if (error instanceof DomainError && !error.retryable) throw error;
         return reconcile();
       });
-      if (ownsReceipt) await this.forget(scope);
+      if (!externalPurpose) await this.forget(scope);
       return result;
     } catch (error) {
-      if (ownsReceipt && error instanceof DomainError && error.code === "RUN_STARTUP_OWNERSHIP_LOST")
+      if (!externalPurpose && error instanceof DomainError && error.code === "RUN_STARTUP_OWNERSHIP_LOST")
         await this.forget(scope);
       throw error;
     }
