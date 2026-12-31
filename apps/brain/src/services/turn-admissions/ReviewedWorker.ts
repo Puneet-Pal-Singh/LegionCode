@@ -20,7 +20,7 @@ async function lookup(env: Env, userId: string, id: string) {
 
 export async function admittedWorker(env: Env, child: Child, dispatch: Dispatch) {
   const row = await withTurnAdmissionRepository(env, store =>
-    store.getBySessionAndRunId(child.sessionId, dispatch.runId));
+    store.getByTurnId(turnIdFromRunId(dispatch.runId, dispatch.requestId)));
   return row?.state === "admitted" && row.userId === child.userId && row.workspaceId === child.workspaceId &&
     row.sessionId === child.sessionId && row.runId === dispatch.runId && row.clientMessageId === dispatch.requestId &&
     row.turnId === turnIdFromRunId(dispatch.runId, dispatch.requestId) && !row.revisionOfTurnId && !row.continuationOfTurnId;
@@ -30,13 +30,14 @@ export async function admittedWorker(env: Env, child: Child, dispatch: Dispatch)
 // A saved session, a created run and a reserved scope are all insufficient.
 export async function initialReview(env: Env, child: Child, runId: string, requestId: string, revision?: string) {
   const session = await lookup(env, child.userId, child.sessionId);
-  if (!session || session.workspaceId !== child.workspaceId) return conflict();
+  if (!session) return conflict();
   if (!session.dispatch?.review) return;
+  if (session.workspaceId !== child.workspaceId) return conflict();
   const dispatch = CloudDispatchSchema.parse(session.dispatch);
   if (dispatch.owner !== child.userId) return conflict();
   if (await admittedWorker(env, child, dispatch)) return;
   if (dispatch.runId !== runId || dispatch.requestId !== requestId || revision) return conflict();
-  if (dispatch.source.kind === "local") return;
+  if (dispatch.source.kind === "local") return dispatch;
   const parent = await lookup(env, child.userId, dispatch.source.id);
   if (!parent || parent.dispatch || parent.workspaceId !== child.workspaceId ||
       parent.repository !== session.repository || parent.id === child.sessionId) return conflict();

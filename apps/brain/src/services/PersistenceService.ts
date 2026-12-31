@@ -1,6 +1,6 @@
 import type { CoreMessage } from "ai";
 import type { ChatImageAttachmentRef, JsonValue } from "@repo/shared-types";
-import type { TurnScopeBootstrap } from "@repo/platform-protocol";
+import { isCloudExploreRun, type TurnScopeBootstrap } from "@repo/platform-protocol";
 import type {
   AdmitTurnWithPromptInput,
   AppendRunEventInput,
@@ -310,9 +310,11 @@ export class PersistenceService {
       },
     };
     const review = await initialReview(this.env, input, input.runId, clientMessageId, input.identity.revisionOfTurnId);
-    if (review) {
-      if (input.productMode !== review.permission || input.proactiveDelegation || typeof input.message.content !== "string")
-        throw new DomainError("CLOUD_REVIEW_CONFLICT", "Cloud worker permissions changed.", 409);
+    if (review && (input.productMode !== review.permission || input.proactiveDelegation ||
+        typeof input.message.content !== "string" || input.branch !== review.destination.branch ||
+        input.mode !== (isCloudExploreRun(review.runId) ? "plan" : "build")))
+      throw new DomainError("CLOUD_REVIEW_CONFLICT", "Cloud worker permissions changed.", 409);
+    if (review?.source.kind === "hosted") {
       // Publish under the live parent's cancellation gate, then read back
       // only the original admission. Never repeat publication on a lost ACK.
       const id = await checkParent(this.env, input.sessionId, input.workspaceId, review, publication);

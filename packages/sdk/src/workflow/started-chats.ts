@@ -1,6 +1,6 @@
 import {
   cloudReviewHeader as reviewHeader, retainedReviewHeader as localHeader, uncertainReview as uncertain,
-  isCloudExploreRun, ThreadIdSchema, type HostedSession,
+  isCloudExploreRun, turnIdFromRunId, ThreadIdSchema, type HostedSession,
 } from "@repo/platform-protocol";
 export { reviewedAnswer as cloudReviewReceipt } from "@repo/platform-protocol";
 import { z } from "zod";
@@ -71,7 +71,7 @@ startedChats.roster = (request: WorkflowRequest, parent: Pick<Dispatch, "owner" 
   { workspaceId: string; sessions: readonly HostedSession[] }) => {
   const rows = reviewRows(request) ?? [];
   const remote = rows.flatMap(row => {
-    if (row.status !== "admitted") return [];
+    if (row.status !== "admitted" && row.status !== "unconfirmed") return [];
     const session = parent.sessions.find(item => item.id === row.sessionId);
     const dispatch = session?.dispatch;
     if (!session || session.archivedAt || session.userId !== parent.owner || session.workspaceId !== parent.workspaceId ||
@@ -79,6 +79,10 @@ startedChats.roster = (request: WorkflowRequest, parent: Pick<Dispatch, "owner" 
         dispatch.source.id !== parent.source.id || dispatch.turnId !== parent.turnId || dispatch.attemptId !== parent.attemptId ||
         dispatch.proposalId !== request.requestId || dispatch.worker !== row.assignment ||
         isCloudExploreRun(dispatch.runId) !== (row.route === "explore")) return [];
+    // A device answer cannot attest a hosted launch. Reconcile only when
+    // the authenticated session proves the exact original worker finished.
+    if (row.status === "unconfirmed" && (!dispatch.review || !session.threadId ||
+        session.lastTerminalTurnId !== turnIdFromRunId(dispatch.runId, dispatch.requestId))) return [];
     const manifest = dispatch.review;
     if (manifest && (manifest.length !== rows.length || manifest.some((slot, i) => {
       const decision = rows[i];
@@ -89,7 +93,8 @@ startedChats.roster = (request: WorkflowRequest, parent: Pick<Dispatch, "owner" 
   });
   return {
     remote, admitted: remote.length,
-    unconfirmed: rows.filter(row => row.status === "unconfirmed").length,
+    unconfirmed: rows.filter(row => row.status === "unconfirmed" &&
+      !remote.some(worker => worker.assignment === row.assignment)).length,
     skipped: rows.filter(row => row.status === "skipped").length,
     retained: parent.source.kind === "local" ? rows.filter(row => row.status === "retained").length : 0,
   };
