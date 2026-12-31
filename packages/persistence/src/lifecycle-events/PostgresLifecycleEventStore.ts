@@ -134,7 +134,9 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
             await projectAssistantMessageDelta(tx, appended, admission);
           }
           if (isTerminalLifecycleEventType(appended.type)) {
-            if (appended.type === "turn.interrupted") {
+            const stopped = appended.type === "turn.interrupted" ||
+              (appended.type === "turn.failed" && appended.payload.outcome.stopRequested === true);
+            if (stopped) {
               // A saved worker can still belong to an earlier turn. Remove
               // only this sender's unconsumed mail, preserving queue order.
               await tx.query(`UPDATE hosted_workers SET idle_messages=COALESCE((
@@ -158,7 +160,7 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
                     AND e.event_json->'payload'->>'childTurnId'=hosted_workers.worker_id || '_' || hosted_workers.generation
                     AND e.event_json->'payload'->>'status'='completed'
                 ))))`, [appended.turnId, appended.runAttemptId,
-              appended.type === "turn.interrupted" ? "stopped" : "non_resumable"]);
+              stopped ? "stopped" : "non_resumable"]);
             await updateDelivery(tx, appended.turnId, appended.runAttemptId, null, appended.type === "turn.completed");
             const settledCurrent = await projectTerminalStatus(tx, appended, admission);
             await projectUndeliveredThreadInputs(tx, appended, admission, settledCurrent);

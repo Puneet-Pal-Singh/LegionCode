@@ -1511,16 +1511,16 @@ export class RuntimeLifecycleCoordinator {
     if (!canComplete()) throw new LifecycleTransitionError("turn", "interrupted", "completed", "Stop was accepted before terminal settlement");
   }
 
-  async fail(failure: ProtocolError): Promise<void> {
+  async fail(failure: ProtocolError, stopRequested = false): Promise<void> {
     const publicFailure = toPublicProtocolError(failure);
-    await this.enqueue(async () => this.failNow(publicFailure));
+    await this.enqueue(async () => this.failNow(publicFailure, stopRequested));
   }
 
-  private async failNow(failure: ProtocolError): Promise<void> {
+  private async failNow(failure: ProtocolError, stopRequested = false): Promise<void> {
     await this.cancelPendingApprovals("Turn failed before approval resolution");
     await this.cancelPendingUserInput("Turn failed before user input");
     await this.settleOpenWork("failed", { failure });
-    await this.settleTurn({ status: "failed", failure });
+    await this.settleTurn({ status: "failed", failure, ...(stopRequested ? { stopRequested: true as const } : {}) });
   }
 
   async interrupt(_reason: string): Promise<void> {
