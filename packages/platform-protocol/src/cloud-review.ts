@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ThreadIdSchema, RunAttemptIdSchema, TurnIdSchema } from "./ids.js";
-import { CloudDispatchSchema, isCloudExploreRun, isReviewedCloudRun } from "./hosted-sessions.js";
+import { type HostedSession, CloudDispatchSchema, isCloudExploreRun, isReviewedCloudRun } from "./hosted-sessions.js";
 
 const privateText = z.string().trim().min(1).max(4096).refine(text =>
   !/-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]|\b(?:gh[pousr]_|github_pat_|sk-[a-zA-Z0-9])[a-zA-Z0-9_-]{14,}|\bbearer\s+\S+/iu.test(text),
@@ -46,7 +46,7 @@ export const PrivateReviewRequestSchema = scope.extend({
   review: z.literal("cloud"), reserve: CloudReviewDecisionSchema.optional(),
 }).strict().refine(input => new TextEncoder().encode(JSON.stringify(input)).length <= 65536);
 export const PrivateReviewResultSchema = scope.extend({
-  assignments: PrivateAssignments, decision: CloudReviewDecisionSchema.optional(),
+  assignments: PrivateAssignments, admitted: z.array(z.string().uuid()).max(4).optional(), decision: CloudReviewDecisionSchema.optional(),
 }).strict();
 export type PrivateReviewRequest = z.infer<typeof PrivateReviewRequestSchema>;
 export type PrivateReviewResult = z.infer<typeof PrivateReviewResultSchema>;
@@ -64,4 +64,15 @@ export function reviewedAnswer(original: readonly string[], decision: CloudRevie
   });
   return (rows.some(row => row.route === "local") ? retainedReviewHeader : cloudReviewHeader) +
     (rows.some(row => row.status === "unconfirmed") ? uncertainReview : "") + "\n" + JSON.stringify(rows);
+}
+
+export function cloudWorkerPrompt(text: string, dispatch?: HostedSession["dispatch"]) {
+  return [
+    text.trim(), "",
+    ...(dispatch && isCloudExploreRun(dispatch.runId)
+      ? ["Explore read-only. Trace the relevant code and cite file paths and lines. Report findings and verification gaps. Do not edit files or run builds."] : []),
+    "Work only in this Cloud checkout. Follow the repository instructions and keep to your assigned scope.",
+    "Keep the private task branch provided by the runtime. Do not switch branches or move HEAD.",
+    "Do not push, publish, merge, deploy or delegate. Report the revision, changes, command results and any blockers.",
+  ].join("\n");
 }

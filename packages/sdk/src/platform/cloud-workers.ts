@@ -1,7 +1,7 @@
 import { cloudDestination } from "./cloud-destination.js";
 import type { CloudModel } from "./cloud-execution.js";
 import {
-  CloudDispatchSchema, createCloudWorkerRunId, createRunAttemptId, isCloudExploreRun, createTurnId, type HostedSession,
+  CloudDispatchSchema, createCloudWorkerRunId, createRunAttemptId, cloudWorkerPrompt, createTurnId, type HostedSession,
   type HostedWorkspaceConfiguration,
 } from "@repo/platform-protocol";
 
@@ -87,14 +87,5 @@ planCloudWorkers.destinations = (project: HostedWorkspaceConfiguration) => {
   return [fresh, ...published.map(entry => cloudDestination(project, entry.id))];
 };
 
-export function cloudWorkerPrompt(text: string, dispatch?: Dispatch) {
-  return [
-    text.trim(), "",
-    ...(dispatch && isCloudExploreRun(dispatch.runId)
-      ? ["Explore read-only. Trace the relevant code and cite file paths and lines. Report findings and verification gaps. Do not edit files or run builds."] : []),
-    "Work only in this Cloud checkout. Follow the repository instructions and keep to your assigned scope.",
-    "Keep the private task branch provided by the runtime. Do not switch branches or move HEAD.",
-    "Do not push, publish, merge, deploy or delegate. Report the revision, changes, command results and any blockers.",
-  ].join("\n");
-}
+export { cloudWorkerPrompt };
 export type CloudWorkerJob = ReturnType<typeof planCloudWorkers>[number];
