@@ -33,11 +33,20 @@ const ReleaseConcurrencyRequestSchema = z.object({
   expectedGeneration: z.string().min(1).max(256).optional(),
   expectedClaimId: z.union([z.string().min(1).max(256), z.null()]).optional(),
 });
-const ClaimConcurrencyRequestSchema = z.object({
+const StartupOwnerRequestSchema = z.object({
   leaseId: z.string().min(1).max(256),
   expectedGeneration: z.string().min(1).max(256),
+});
+const SettlementRequestSchema = StartupOwnerRequestSchema.extend({
+  expectedGeneration: StartupOwnerRequestSchema.shape.expectedGeneration.nullable(),
+});
+const ClaimConcurrencyRequestSchema = StartupOwnerRequestSchema.extend({
   claimId: z.string().min(1).max(256),
 });
+
+const ReconcileHandoffSchema = ClaimConcurrencyRequestSchema.extend({
+  state: z.enum(["pending", "committed", "disposed"]),
+}).strict();
 
 type AcquireConcurrencyRequest = z.infer<typeof AcquireConcurrencyRequestSchema>;
 type ReleaseConcurrencyRequest = z.infer<typeof ReleaseConcurrencyRequestSchema>;
@@ -84,6 +93,14 @@ interface PrunedLeaseIds {
   nextExpiryMs?: number;
 }
 
+// Disposal proves only that one pending handoff was rolled back. It cannot
+// authorize runtime execution, extend a lease, or survive a replacement.
+const DisposalSchema = ClaimConcurrencyRequestSchema.extend({ expiresAt: z.number().int().positive() }).strict();
+const DISPOSAL_PREFIX = "startup:disposed:";
+const EXPIRY_PREFIX = "startup:expiry:";
+const DISPOSAL_TTL_MS = 15 * 60_000;
+const CLEANUP_LIMIT = 32;
+
 const COUNTER_KEY_PREFIX = "launch:admission:v1:";
 const CONCURRENCY_BUCKET_KEY_PREFIX = "launch:concurrency:bucket:v1:";
 const CONCURRENCY_LEASE_KEY_PREFIX = "launch:concurrency:lease:v1:";
@@ -93,6 +110,24 @@ export class RunAdmissionLimiter extends DurableObject {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+  }
+
+  async alarm(): Promise<void> {
+    await this.withAdmissionLock(() => this.ctx.storage.transaction(async tx => {
+      const now = Date.now();
+      const entries = await tx.list<string>({ prefix: EXPIRY_PREFIX, limit: CLEANUP_LIMIT });
+      for (const [key, leaseId] of entries) {
+        const expiresAt = Number(key.slice(EXPIRY_PREFIX.length).split(":")[0]);
+        if (expiresAt > now) {
+          await tx.setAlarm(expiresAt);
+          return;
+        }
+        const proof = DisposalSchema.safeParse(await tx.get(DISPOSAL_PREFIX + leaseId));
+        if (proof.success && proof.data.expiresAt <= now) await tx.delete(DISPOSAL_PREFIX + leaseId);
+        await tx.delete(key);
+      }
+      if (entries.size === CLEANUP_LIMIT) await tx.setAlarm(now + 1_000);
+    }));
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -116,6 +151,52 @@ export class RunAdmissionLimiter extends DurableObject {
           );
           const result = await this.acquireConcurrencyLease(payload);
           return jsonResponse(result, 200);
+        }
+
+        if (url.pathname === "/startup-owner") {
+          const payload = SettlementRequestSchema.parse(await request.json());
+          const lease = await this.readLease(payload.leaseId);
+          // Timeout recovery has no grant and must yield to every live owner.
+          const allowed = payload.expectedGeneration === null
+            ? !lease || lease.expiresAt <= Date.now()
+            : lease?.generation === payload.expectedGeneration &&
+              lease.ownerClaimId === null && lease.expiresAt > Date.now();
+          return jsonResponse({ allowed }, 200);
+        }
+
+        if (url.pathname === "/reconcile-handoff") {
+          const payload = ReconcileHandoffSchema.parse(await request.json());
+          const lease = await this.readLease(payload.leaseId);
+          if (!lease && payload.state !== "committed") {
+            const proof = DisposalSchema.safeParse(await this.ctx.storage.get(DISPOSAL_PREFIX + payload.leaseId));
+            const confirmed = proof.success && proof.data.expiresAt > Date.now() &&
+              proof.data.leaseId === payload.leaseId && proof.data.claimId === payload.claimId &&
+              proof.data.expectedGeneration === payload.expectedGeneration;
+            return jsonResponse({ confirmed }, 200);
+          }
+          // Readback of a settlement commit must never dispose a live grant.
+          if (payload.state === "disposed" || !lease || lease.generation !== payload.expectedGeneration || lease.expiresAt <= Date.now())
+            return jsonResponse({ confirmed: false }, 200);
+          const transferred = lease.ownerClaimId === payload.claimId;
+          if (payload.state === "committed") {
+            // A commit readback can verify ownership but never create or release it.
+            return jsonResponse({ confirmed: transferred }, 200);
+          }
+          // The caller holds the PG attempt lock and confirmed rollback. The
+          // transfer may have failed before or after changing the limiter owner.
+          if (!transferred && lease.ownerClaimId !== null)
+            return jsonResponse({ confirmed: false }, 200);
+          const { leaseId, expectedGeneration, claimId } = payload;
+          const expiresAt = Date.now() + DISPOSAL_TTL_MS;
+          await this.ctx.storage.transaction(async tx => {
+            await tx.put(DISPOSAL_PREFIX + leaseId, { leaseId, expectedGeneration, claimId, expiresAt });
+            await tx.put(EXPIRY_PREFIX + expiresAt + ":" + leaseId, leaseId);
+            const alarm = await tx.getAlarm();
+            if (alarm === null || alarm > expiresAt) await tx.setAlarm(expiresAt);
+            await tx.delete(this.buildLeaseKey(leaseId));
+            await this.removeFromBuckets(leaseId, lease, tx);
+          });
+          return jsonResponse({ confirmed: true }, 200);
         }
 
         if (url.pathname === "/claim-concurrency") {
@@ -221,9 +302,11 @@ export class RunAdmissionLimiter extends DurableObject {
       return blockedResult;
     }
 
+    // Invalidate first, even if this replacement is itself later released.
+    await this.ctx.storage.delete(DISPOSAL_PREFIX + payload.leaseId);
     const generation = crypto.randomUUID();
     await this.persistConcurrencyLease(payload, bucketKeys, now, generation);
-    return this.createAllowedConcurrencyResponse(payload.leaseId, generation, true);
+    return { allowed: true, retryAfterSeconds: 0, leaseId: payload.leaseId, generation, created: true };
   }
 
   private async checkExistingLease(
@@ -236,7 +319,8 @@ export class RunAdmissionLimiter extends DurableObject {
     }
 
     if (existingLease.expiresAt > now) {
-      return this.createAllowedConcurrencyResponse(payload.leaseId, existingLease.generation, false);
+      // Only the creator receives the capability to hand off or release this attempt.
+      return { allowed: true, retryAfterSeconds: 0, leaseId: payload.leaseId, created: false };
     }
 
     await this.releaseLease(payload.leaseId);
@@ -305,20 +389,6 @@ export class RunAdmissionLimiter extends DurableObject {
     }
   }
 
-  private createAllowedConcurrencyResponse(
-    leaseId: string,
-    generation: string | undefined,
-    created: boolean,
-  ): AcquireConcurrencyResponse {
-    return {
-      allowed: true,
-      retryAfterSeconds: 0,
-      leaseId,
-      ...(generation ? { generation } : {}),
-      created,
-    };
-  }
-
   private async releaseConcurrencyLease(
     payload: ReleaseConcurrencyRequest,
   ): Promise<ReleaseConcurrencyResponse> {
@@ -363,8 +433,9 @@ export class RunAdmissionLimiter extends DurableObject {
 
   private async readConcurrencyBucketState(
     key: string,
+    storage: Pick<DurableObjectStorage, "get"> = this.ctx.storage,
   ): Promise<ConcurrencyBucketState> {
-    const raw = await this.ctx.storage.get<string>(key);
+    const raw = await storage.get<string>(key);
     if (typeof raw !== "string") {
       return { leaseIds: [] };
     }
@@ -386,12 +457,13 @@ export class RunAdmissionLimiter extends DurableObject {
   private async writeConcurrencyBucketState(
     key: string,
     state: ConcurrencyBucketState,
+    storage: Pick<DurableObjectStorage, "put" | "delete"> = this.ctx.storage,
   ): Promise<void> {
     if (state.leaseIds.length === 0) {
-      await this.ctx.storage.delete(key);
+      await storage.delete(key);
       return;
     }
-    await this.ctx.storage.put(key, JSON.stringify(state));
+    await storage.put(key, JSON.stringify(state));
   }
 
   private async readLease(leaseId: string): Promise<ConcurrencyLeaseState | null> {
@@ -439,22 +511,21 @@ export class RunAdmissionLimiter extends DurableObject {
       return false;
     }
 
-    for (const bucketKey of lease.bucketKeys) {
-      const state = await this.readConcurrencyBucketState(bucketKey);
-      if (state.leaseIds.length === 0) {
-        continue;
-      }
-      const nextLeaseIds = state.leaseIds.filter(
-        (candidate) => candidate !== leaseId,
-      );
-      if (nextLeaseIds.length !== state.leaseIds.length) {
-        await this.writeConcurrencyBucketState(bucketKey, {
-          leaseIds: nextLeaseIds,
-        });
-      }
-    }
-
+    await this.removeFromBuckets(leaseId, lease, this.ctx.storage);
     return true;
+  }
+
+  private async removeFromBuckets(
+    leaseId: string,
+    lease: ConcurrencyLeaseState,
+    storage: Pick<DurableObjectStorage, "get" | "put" | "delete">,
+  ): Promise<void> {
+    for (const key of lease.bucketKeys) {
+      const state = await this.readConcurrencyBucketState(key, storage);
+      const leaseIds = state.leaseIds.filter(id => id !== leaseId);
+      if (leaseIds.length !== state.leaseIds.length)
+        await this.writeConcurrencyBucketState(key, { leaseIds }, storage);
+    }
   }
 
   private async pruneLeaseIds(

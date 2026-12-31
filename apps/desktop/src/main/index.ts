@@ -133,6 +133,7 @@ const diskCacheBytes = 32 * 1024 * 1024;
 app.commandLine.appendSwitch("disk-cache-size", String(diskCacheBytes));
 const browser = new DesktopBrowserHost();
 const mcp = new ServerStore();
+let retryClosuresOnReconnect = false;
 const localAppServer = new LocalAppServerSupervisor(
   (request) => providerRequestHeaders(request),
   async (providerId, signal) => providerCredentialStore?.acquireRuntimeCredentialLease(providerId, signal) ?? null,
@@ -145,6 +146,16 @@ const localAppServer = new LocalAppServerSupervisor(
   async (command, signal) => {
     if (!hostedAccount || isQuitting || shutdownPromise) throw new Error("Hosted account unavailable");
     return new LocalPublicationCredentials(hostedAccount).pullRequest(command, signal);
+  },
+  async slot => {
+    try {
+      const scope = hostedAccount?.currentScope();
+      if (!scope || !hostedAppServer || isQuitting || shutdownPromise) throw new Error("Cloud unavailable");
+      return await hostedAppServer.closeSlot(slot, scope, app.getVersion());
+    } catch (error) {
+      retryClosuresOnReconnect = true;
+      throw error;
+    }
   },
 );
 const terminals = new DesktopTerminalTransport((request, port) => {
@@ -382,6 +393,11 @@ handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
       event.sender.send(HOSTED_RESPONSE_CHANNEL, metadata);
     });
     recordRunDiagnostics(directory, "cloud", response.ok ? response.payload : undefined);
+    if (retryClosuresOnReconnect && response.ok && response.payload.ok &&
+        response.scope.accountId === activeProfile?.owner) {
+      localAppServer.retryDeviceClosures();
+      retryClosuresOnReconnect = false;
+    }
     if (response.ok && response.payload.ok && response.payload.method === "session/pullRequests" &&
         response.payload.result.status === "available") {
       assertTrustedDesktopFrame(event);
@@ -432,6 +448,7 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
       app.quit();
       return { target: result.target, generation: result.generation, state: "signed_out" };
     }
+    if (activeProfile && result.state === "signed_in") localAppServer.retryDeviceClosures();
     if (!account || activeProfile) return { ...result, pendingOpen };
     const profile = await selectProfile(parent, account);
     if (!profile) return controller.disconnect();

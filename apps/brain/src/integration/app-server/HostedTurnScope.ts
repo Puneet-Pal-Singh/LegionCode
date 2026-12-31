@@ -1,3 +1,4 @@
+import { checkParent, initialReview } from "../../services/turn-admissions/ReviewedWorker";
 import {
   createRunAttemptId,
   createThreadId,
@@ -86,6 +87,9 @@ async function reserve(
         "TURN_SCOPE_MISMATCH",
       );
     }
+    const review = await initialReview(env, { sessionId: params.sessionId, userId, workspaceId: scope.workspaceId },
+      params.runId, params.clientMessageId, params.revisionOfTurnId);
+    if (review) await checkParent(env, params.sessionId, scope.workspaceId, review);
     const reserved = await withTurnAdmissionRepository(env, (repository) =>
       repository.reserve({
         sessionId: params.sessionId,

@@ -1,3 +1,6 @@
+import { DeviceSlotJournal } from "./device-slot-journal";
+import { DeviceSlotChannel, type CloseSlot } from "./device-slot-channel";
+import type { z } from "zod";
 import { McpRuntimeClient, type Request as McpRequest } from "./mcp/runtime";
 import { LocalHooksRequestSchema } from "../shared/local-hooks";
 import { LocalObserverStore } from "./hooks/local-observers";
@@ -29,7 +32,7 @@ const parentPort = (
         event: "message",
         listener: (event: { data: unknown; ports?: MessagePortMain[] }) => void,
       ): void;
-      postMessage(message: McpRequest | LocalAppServerMessage | RuntimeCredentialRequest | RuntimeCredentialCancel): void;
+      postMessage(message: z.infer<typeof CloseSlot> | McpRequest | LocalAppServerMessage | RuntimeCredentialRequest | RuntimeCredentialCancel): void;
     };
   }
 ).parentPort;
@@ -46,6 +49,8 @@ if (!parentPort) {
   throw new Error("Local App Server requires an Electron utility process");
 }
 
+const slotChannel = new DeviceSlotChannel(message => parentPort.postMessage(message));
+let deviceSlots: DeviceSlotJournal | undefined;
 const mcp = new McpRuntimeClient(message => parentPort.postMessage(message));
 const runtimeCredentials = new RuntimeCredentialClient((message) => parentPort.postMessage(message));
 const terminals = new DesktopTerminalHost(runtimeCredentials);
@@ -55,6 +60,11 @@ process.once("exit", () => runtimeCredentials.close());
 process.on("SIGTERM", requestShutdown);
 
 parentPort.on("message", async ({ data, ports }) => {
+  if (slotChannel.receive(data)) return;
+  if (data && typeof data === "object" && "type" in data && data.type === "retry-device-closures") {
+    deviceSlots?.retry();
+    return;
+  }
   if (mcp.handle(data) || runtimeCredentials.handleMessage(data)) return;
   if (isShutdownMessage(data)) {
     requestShutdown();
@@ -125,7 +135,8 @@ parentPort.on("message", async ({ data, ports }) => {
     });
     observers = new LocalObserverStore(config.storageDirectory);
     const composition = await createDesktopNativeComposition(config, runtimeCredentials, observers, mcp);
-    processControl = await runLocalAppServerProcess(parentPort, config, { ...composition, workspaceTerminals: terminals });
+    deviceSlots = new DeviceSlotJournal(config.storageDirectory, slotChannel);
+    processControl = await runLocalAppServerProcess(parentPort, config, { ...composition, deviceSlots, workspaceTerminals: terminals });
     if (!processControl) {
       retainUnknownClosure();
       return;

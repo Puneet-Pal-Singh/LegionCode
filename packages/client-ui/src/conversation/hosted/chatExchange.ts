@@ -8,7 +8,7 @@ import { sendCloudMessage } from "./cloudMessage.js";
 type Exchange = NonNullable<UserInputRequest["chatExchange"]>;
 type Target = { id: string; title: string; busy: boolean; hosted?: HostedSession };
 type Text = { role: string; text: string };
-const sensitive = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]|\b(?:gh[pousr]_|github_pat_|sk-[a-zA-Z0-9])[a-zA-Z0-9_-]{14,}/iu;
+const sensitive = /\bbearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]|\b(?:gh[pousr]_|github_pat_|sk-[a-zA-Z0-9])[a-zA-Z0-9_-]{14,}/iu;
 
 export function safeChatText(text: string, length: number) {
   if (sensitive.test(text)) return "[Sensitive message withheld]";
@@ -46,9 +46,12 @@ function context(rows: Text[]) {
 async function resolve(host: CloudHost | null, peer: LocalPeer | undefined, target: string) {
   const label = target.trim().toLowerCase();
   const matches = (row: Target) => row.id === target || row.title.trim().toLowerCase() === label;
-  const local = peer ? (await peer.list()).filter(matches) : [];
-  const worker = /^(?:cloud )?(?:worker|agent) ([12])$/iu.exec(label);
-  if (!host?.workspaceId || (peer && !worker)) return local;
+  const worker = /^(?:cloud )?(?:worker|agent) ([1-4])$/iu.exec(label);
+  // Numeric worker labels are reserved for linked dispatches, even when offline.
+  if (!worker && /^(?:cloud\s+)?(?:worker|agent)\s+\d+$/iu.test(label)) return [];
+  if (!worker && peer) return (await peer.list()).filter(matches);
+  if (!host?.workspaceId || !host.owner) return [];
+  if (peer && (host.source.kind !== "local" || host.source.id !== peer.sourceId)) return [];
   const sessions = (await host.client.listSessions({ includeActivity: true })).filter(s =>
     s.userId === host.owner && s.workspaceId === host.workspaceId && !s.archivedAt && s.repository);
   const origin = sessions.find(s => s.id === host.source.id);
@@ -60,7 +63,9 @@ async function resolve(host: CloudHost | null, peer: LocalPeer | undefined, targ
     ({ id: s.id, title: s.title, hosted: s, busy: s.status === "running" || !!s.activeRunId }));
   if (worker) {
     const linked = rows.filter(r => r.hosted && related(r.hosted) && r.hosted.dispatch?.worker === Number(worker[1]));
-    return [...local, ...linked];
+    // A same-named project chat can make a slot ambiguous, never authorize it.
+    if (rows.some(row => matches(row) && !linked.includes(row))) return [];
+    return linked;
   }
   if (label === "parent chat" && origin?.dispatch?.source.kind === "hosted")
     return rows.filter(r => r.id === origin.dispatch?.source.id);

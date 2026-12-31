@@ -1,3 +1,5 @@
+import { CloseSlot } from "./device-slot-channel";
+import type { CloseDeviceSlot } from "@repo/platform-protocol";
 import { type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import type { DesktopBrowserHost } from "./desktop-browser-host";
 import { createMcpHost } from "./mcp/runtime";
@@ -93,6 +95,7 @@ export class LocalAppServerSupervisor {
     private readonly mcp?: ServerStore,
     private readonly browser?: DesktopBrowserHost,
     private readonly pullRequests?: PullRequestPort,
+    private readonly closeSlot?: (slot: CloseDeviceSlot) => Promise<boolean>,
   ) {}
 
   // Timed-out deliveries still occupy a slot until their resolver settles.
@@ -179,6 +182,17 @@ export class LocalAppServerSupervisor {
     child.once("exit", () => host?.close());
     child.on("message", (message) => {
       if (this.child === child && generation === this.generation && host?.handle(message)) return;
+      const closure = CloseSlot.safeParse(message);
+      if (closure.success) {
+        const { id, slot } = closure.data;
+        if (this.child === child && generation === this.generation && this.closeSlot) {
+          void this.closeSlot(slot).catch(() => null).then(admitted => {
+            if (this.child === child && generation === this.generation)
+              child.postMessage({ type: "device-slot-closed", id, admitted });
+          }).catch(() => undefined);
+        }
+        return;
+      }
       const cancel = RuntimeCredentialCancelSchema.safeParse(message);
       if (cancel.success) {
         this.cancelCredentialRequest(child, generation, cancel.data);
@@ -274,6 +288,11 @@ export class LocalAppServerSupervisor {
     const hostConfig = resolveHostConfig ? await resolveHostConfig() : this.hostConfig;
     if (this.generation !== stoppedGeneration) return;
     await this.start(serverVersion, this.storageDirectory, hostConfig);
+  }
+
+  retryDeviceClosures() {
+    try { this.child?.postMessage({ type: "retry-device-closures" }); }
+    catch { /* A replacement utility process resumes from its journal. */ }
   }
 
   async request(envelope: AppServerRequest): Promise<unknown> {
@@ -674,11 +693,17 @@ export class LocalAppServerSupervisor {
         ...httpOptions,
         timeoutMs: SAVED_COMMIT_HTTP_TIMEOUT_MS,
       });
+      // Allow the private closure channel to settle before the outer IPC
+      // request times out. Local Stop keeps its independent short deadline.
+      const closureTransport = createAppServerHttpTransport({ ...httpOptions, timeoutMs: 25_000 });
       this.clearStartupTimer();
       this.transport = {
         request: (request) => (request.method === "git/commitTurnArtifact"
           ? savedCommitTransport
-          : transport).request(request),
+          : request.method === "turn/userInput" && (
+            ("finalizeDeviceReview" in request.params && request.params.finalizeDeviceReview) ||
+            ("response" in request.params && request.params.response.answers.cloudDispatch)
+          ) ? closureTransport : transport).request(request),
       };
       this.update({ ...snapshot, connection: { baseUrl, credential } });
     } catch (error) {

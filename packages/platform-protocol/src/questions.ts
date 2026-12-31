@@ -1,3 +1,4 @@
+import { AssignmentReferences } from "./cloud-review.js";
 import { z } from "zod";
 import { TurnIdSchema, UserIdSchema } from "./ids.js";
 
@@ -40,7 +41,7 @@ export const UserInputRequestSchema = z.object({
     launchedPair: z.literal(true).optional(),
     message: z.string().trim().min(1).max(2000).optional(),
   }).strict().optional(),
-  cloudAssignments: z.array(z.string().trim().min(1).max(4096)).min(1).max(2).optional(),
+  cloudAssignments: AssignmentReferences.optional(),
   prompt: z.string().max(8192).nullable(),
   questions: z.array(UserInputQuestionSchema).min(1).max(8),
 }).strict().superRefine((request, context) => {
@@ -49,7 +50,10 @@ export const UserInputRequestSchema = z.object({
       (request.chatExchange.launchedPair && request.chatExchange.action !== "wait_for_chat") ||
       (request.chatExchange.action === "send_message_to_chat") !== !!request.chatExchange.message))
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid chat exchange" });
-  if (request.cloudAssignments && (request.questions.length !== 1 || request.questions[0]?.id !== "cloudDispatch"))
+  const review = request.questions[0];
+  if (request.cloudAssignments && (request.prompt !== null || request.questions.length !== 1 ||
+      review?.id !== "cloudDispatch" || review.header !== "Cloud review" || review.question !== "Review Cloud assignments" ||
+      !review.required || review.multiple || !review.allowCustom || review.customMultiple || review.options.length))
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid Cloud review form" });
   if (new Set(request.questions.map((question) => question.id)).size !== request.questions.length)
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["questions"], message: "Questions must have distinct identities" });

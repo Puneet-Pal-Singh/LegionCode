@@ -27,7 +27,7 @@ import type { VerifiedMacGitExecution, VerifiedMacGitOptions } from "./local-mac
 import { LOCAL_USER_ID, LocalThreadService } from "./local-threads.js";
 import { LocalProviderService, ProviderConfigurationSchema } from "./local-providers.js";
 import type { LocalProviderModelCatalog } from "./local-provider-model-catalog.js";
-import { LocalTurnService, type LocalTurnRuntime } from "./local-turns.js";
+import { LocalTurnService, type LocalTurnRuntime, type LocalTurnServiceOptions } from "./local-turns.js";
 import { reconcileLostLocalTurns } from "./local-turn-recovery.js";
 import { attachLocalServerShutdown, combineLocalShutdownOwners, createLocalHttpRequestDrain, type LocalShutdownOwner } from "./local-server-shutdown.js";
 import { LocalProviderPreferences } from "./local-provider-preferences.js";
@@ -74,6 +74,7 @@ export type LocalAppServerParentPort = {
 };
 
 export type LocalAppServerCompositionOptions = {
+  deviceSlots?: LocalTurnServiceOptions["deviceSlots"];
   connectionInventory?: import("./harness/LocalHarnessOperations.js").LocalHarnessConnectionInventory;
   providerModelCatalog?: LocalProviderModelCatalog;
   workspaceTerminals?: LocalShutdownOwner;
@@ -170,6 +171,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     if (runtime) await reconcileLostLocalTurns(persistence, runtime);
     let threadInputs: ReturnType<typeof createLocalThreadInputOperations> | undefined;
     const turnService = runtime ? new LocalTurnService({
+      deviceSlots: options?.deviceSlots,
       persistence,
       workspaces: workspaceService,
       threads: threadService,

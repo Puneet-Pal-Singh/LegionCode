@@ -523,8 +523,10 @@ export function useDesktopConversation(
 
   async function stop(): Promise<void> {
     const controller = scope.current;
-    if (!enabled || !scopeMatches || !historyReady || loading || !latestPage || nextCursor !== null || body.window?.hasLater || !executionActive || !controller || controller.signal.aborted || !latest || projections[latest.turn.id]?.terminal) return;
+    if (!enabled || !scopeMatches || !historyReady || loading || !latestPage || nextCursor !== null || body.window?.hasLater || !executionActive || !controller || controller.signal.aborted || !latest || projections[latest.turn.id]?.terminal)
+      throw new Error("The local turn changed before Stop.");
     if (stopCommand.current) return stopCommand.current;
+    assertScope(latest, thread);
     setInterrupting(true);
     const request = stopLocalAdmission(client, latest).then(() => {
       if (controller.signal.aborted || scope.current !== controller) return;

@@ -1,7 +1,8 @@
 import type { CoreMessage } from "ai";
 import type { ChatImageAttachmentRef, JsonValue } from "@repo/shared-types";
-import type { TurnScopeBootstrap } from "@repo/platform-protocol";
+import { isCloudExploreRun, type TurnScopeBootstrap } from "@repo/platform-protocol";
 import type {
+  AdmitTurnWithPromptInput,
   AppendRunEventInput,
   RunEventRecord,
   RunRecord,
@@ -13,6 +14,8 @@ import type {
   UpsertRunStepInput,
 } from "@repo/persistence";
 import { pruneToolResults } from "@legioncode/context-pruner";
+import { publishWorker } from "./turn-admissions/WorkerPublication";
+import { initialReview } from "./turn-admissions/ReviewedWorker";
 import { Env } from "../types/ai";
 import { DomainError, ValidationError } from "../domain/errors";
 import { withTranscriptRepository } from "./sessions/TranscriptPersistenceFactory";
@@ -70,6 +73,8 @@ export interface EnsureRunInput {
   baseCommitSha?: string | null;
   headCommitSha?: string | null;
 }
+
+export type PromptPublication = "chat" | "worker";
 
 export class PersistenceService {
   constructor(private env: Env) {}
@@ -244,6 +249,8 @@ export class PersistenceService {
     identity: TurnScopeBootstrap;
     message: CoreMessage;
     mode: string;
+    onPromptCommitted: (kind: PromptPublication) => void;
+    productMode?: string;
     proactiveDelegation?: boolean;
     shareParentHistory?: boolean;
     providerId?: string | null;
@@ -280,39 +287,46 @@ export class PersistenceService {
       `${content}:${JSON.stringify(input.message)}${input.proactiveDelegation === true ? ":proactiveDelegation=true" : ""}${input.shareParentHistory === true ? ":shareParentHistory=true" : ""}`,
     );
 
-    return await withTurnAdmissionRepository(
-      this.env,
-      async (repository) => {
-        const result = await repository.admitWithPrompt({
-          executionRoute: "native",
-          sessionId: input.sessionId,
-          clientMessageId,
-          turnId: input.identity.turnId,
-          runAttemptId: input.identity.runAttemptId,
-          runId: input.runId,
-          requestFingerprint,
-          userId: input.userId,
-          workspaceId: input.workspaceId,
-          taskId: input.taskId,
-          mode: input.mode,
-          providerId: input.providerId,
-          modelId: input.modelId,
-          branch: input.branch,
-          runStatus: "running",
-          promptMessage: {
-            role: "user",
-            clientMessageId,
-            dedupeKey,
-            parts: coreMessageToTranscriptParts(
-              input.message,
-              input.identity,
-              imageRefs,
-            ),
-          },
-        });
-        return { id: result.promptMessageId, run: result.run, admission: result.admission };
+    const publication: AdmitTurnWithPromptInput = {
+      executionRoute: "native",
+      sessionId: input.sessionId,
+      clientMessageId,
+      turnId: input.identity.turnId,
+      runAttemptId: input.identity.runAttemptId,
+      runId: input.runId,
+      requestFingerprint,
+      userId: input.userId,
+      workspaceId: input.workspaceId,
+      taskId: input.taskId,
+      mode: input.mode,
+      providerId: input.providerId,
+      modelId: input.modelId,
+      branch: input.branch,
+      runStatus: "running",
+      promptMessage: {
+        role: "user",
+        clientMessageId,
+        dedupeKey,
+        parts: coreMessageToTranscriptParts(
+          input.message,
+          input.identity,
+          imageRefs,
+        ),
       },
-    );
+    };
+    const review = await initialReview(this.env, input, input.runId, clientMessageId, input.identity.revisionOfTurnId);
+    if (review && (input.productMode !== review.permission || input.proactiveDelegation ||
+        typeof input.message.content !== "string" || input.branch !== review.destination.branch ||
+        input.mode !== (isCloudExploreRun(review.runId) ? "plan" : "build")))
+      throw new DomainError("CLOUD_REVIEW_CONFLICT", "Cloud worker permissions changed.", 409);
+    if (review)
+      return publishWorker(this.env, review, input.identity, publication, () => input.onPromptCommitted("worker"));
+    const result = await withTurnAdmissionRepository(this.env, async (store) => {
+      const admitted = await store.admitWithPrompt(publication);
+      input.onPromptCommitted("chat");
+      return admitted;
+    });
+    return { id: result.promptMessageId, run: result.run, admission: result.admission };
   }
 
   async findFirstPersistedUserMessage(input: {

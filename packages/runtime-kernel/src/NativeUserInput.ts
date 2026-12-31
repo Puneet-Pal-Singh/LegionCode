@@ -1,3 +1,4 @@
+import { openCloudReview, accessCloudReview, matchesCloudReview } from "./PrivateCloudReview.js";
 import {
   normalizeUserInputResponse,
   UserInputRequestSchema,
@@ -12,11 +13,14 @@ import type { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.
 
 /** One live model question per turn. The lifecycle receipt must precede the next model step. */
 export class NativeUserInput {
+  static readonly matchesCloudReview = matchesCloudReview;
+  static readonly cloudReview = accessCloudReview;
   private pending?: {
     requestId: string;
     form: UserInputRequest;
     resolve: (response: UserInputResponse) => void;
     responding: boolean;
+    review?: ReturnType<typeof openCloudReview>;
   };
 
   constructor(
@@ -24,13 +28,18 @@ export class NativeUserInput {
     private readonly signal: AbortSignal,
   ) {}
 
-  async ask(itemId: ItemId, requestId: string, input: UserInputRequest): Promise<UserInputResponse> {
+  async ask(itemId: ItemId, requestId: string, input: UserInputRequest,
+    proposal?: { owner: Parameters<typeof openCloudReview>[0]; assignments: unknown }): Promise<UserInputResponse> {
     this.signal.throwIfAborted();
     if (this.pending) throw new RuntimeKernelError("invalid_tool_input", "A question is already pending");
     const form = UserInputRequestSchema.parse(input);
     let resolve!: (response: UserInputResponse) => void;
     const answer = new Promise<UserInputResponse>((accept) => { resolve = accept; });
-    this.pending = { requestId, form, resolve, responding: false };
+    if (!!form.cloudAssignments !== !!proposal)
+      throw new RuntimeKernelError("invalid_tool_input", "Missing private proposal scope");
+    const review = proposal && form.cloudAssignments
+      ? openCloudReview(proposal.owner, requestId, form.cloudAssignments, proposal.assignments, this.signal) : undefined;
+    this.pending = { requestId, form, resolve, responding: false, review };
     try {
       await this.lifecycle.requestUserInput(itemId, requestId, form);
       this.signal.throwIfAborted();
@@ -43,6 +52,7 @@ export class NativeUserInput {
         });
       });
     } finally {
+      review?.close();
       this.pending = undefined;
     }
   }
@@ -53,6 +63,8 @@ export class NativeUserInput {
       throw new RuntimeKernelError("turn_not_active", "This question is no longer waiting for an answer");
     }
     const response = normalizeUserInputResponse(pending.form, input);
+    if (pending.review && !pending.review.accepts(response.answers.cloudDispatch?.answers[0]))
+      throw new RuntimeKernelError("invalid_tool_input", "Cloud review receipt mismatch");
     pending.responding = true;
     try {
       await this.lifecycle.respondUserInput(requestId, response, respondedBy);

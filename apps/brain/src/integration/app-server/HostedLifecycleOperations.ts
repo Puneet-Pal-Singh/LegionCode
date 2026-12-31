@@ -1,3 +1,6 @@
+import { admittedWorker } from "../../services/turn-admissions/ReviewedWorker";
+import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
+import { withWorkspaceRepository } from "../../services/workspaces/WorkspacePersistenceFactory";
 import {
   AppServerOperationError,
   type AppServerComposition,
@@ -14,6 +17,7 @@ import type {
   SubmitUserInputResponseRequest,
 } from "@repo/platform-protocol";
 import {
+  CloudDispatchSchema, PrivateReviewResultSchema,
   WorkerApprovalReviewSchema,
   InterruptSubagentResultSchema,
   type InterruptSubagentParams,
@@ -34,7 +38,7 @@ import { HOSTED_TURN_DIFF_OWNER_HEADER } from "../../services/edit-artifacts/Hos
 import { isSessionStoreUnavailableError } from "../../services/AuthService";
 import { withTurnAdmissionRepository } from "../../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
-import { settleUnclaimedStartupFailure } from "../../services/thread-inputs/AdmittedTurnExecutionService";
+import { startupSettlementPath } from "../../runtime/StartupSettlement";
 import { buildAdmissionPolicy } from "../../runtime/RunAdmissionPolicy";
 import { isDomainError, mapDomainErrorToHttp } from "../../domain/errors";
 import { readWorkerReplies } from "./HostedWorkerReplies";
@@ -102,6 +106,60 @@ export function composeHostedLifecycleOperations(
     replayLifecycleEvents: (params) => replay(request, env, userId, params),
     getTurnDiff: (params) => getDiff(request, env, userId, params),
     submitLifecycleApproval: (params) => submitApproval(request, env, userId, params),
+    async closeDeviceSlot(params) {
+      const { workspaceId, sessionId, dispatch } = params;
+      if (dispatch.owner !== userId || dispatch.source.kind !== "local") throw notFound("Worker unavailable");
+      const owned = await withWorkspaceRepository(env, async store =>
+        (await store.listWorkspaces(userId, workspaceId)).some(({ workspace }) =>
+          workspace.id === workspaceId && workspace.userId === userId));
+      if (!owned) throw notFound("Workspace unavailable");
+      // Closure may beat creation. The worker object scopes it to this
+      // account, workspace and immutable slot even before SQL reservation.
+      const response = await fetchRunRuntimeRoute(env, dispatch.runId, "execution-engine-v1", {
+        method: "POST", path: "/lifecycle-user-input", signal: request.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ verifyDispatch: dispatch, workspaceId, sessionId, close: true }),
+      });
+      if (!response.ok || await response.json() !== true)
+        throw new AppServerOperationError(409, "conflict", "Worker publication closure unconfirmed.");
+      // The worker gate has now drained prior publications. Read failures
+      // must leave completion retryable, never silently shrink a report.
+      const child = { userId, workspaceId, sessionId };
+      const admitted = await admittedWorker(env, child, dispatch);
+      if (admitted) {
+        const session = await withTranscriptRepository(env, async store =>
+          (await store.listSessions(userId, sessionId)).sessions.find(row => row.id === sessionId));
+        if (!session?.threadId || session.userId !== userId || session.workspaceId !== workspaceId ||
+            JSON.stringify(CloudDispatchSchema.parse(session.dispatch)) !== JSON.stringify(dispatch) ||
+            !await admittedWorker(env, child, dispatch, session.threadId)) throw notFound("Worker unavailable");
+      }
+      return { slot: params, admitted };
+    },
+    async cloudReview(params) {
+      try {
+        const runId = runIdFromTurnId(params.turnId);
+        const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
+        if (!run?.workspaceId || run.userId !== userId) throw notFound("Turn not found");
+        const workspaceId = run.workspaceId;
+        const parent = await withTranscriptRepository(env, async store =>
+          (await store.listSessions(userId, run.sessionId)).sessions.find(row => row.id === run.sessionId));
+        if (!parent || parent.userId !== userId || parent.archivedAt || parent.workspaceId !== workspaceId ||
+            parent.threadId !== params.threadId || (parent.dispatch && params.reserve?.target))
+          throw notFound("Parent unavailable");
+        const active = await withWorkspaceRepository(env, async store =>
+          (await store.listWorkspaces(userId, workspaceId)).some(({ workspace }) =>
+            workspace.id === workspaceId && workspace.userId === userId && workspace.status === "active"));
+        if (!active) throw notFound("Workspace unavailable");
+        const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+          method: "POST", path: "/lifecycle-user-input", signal: request.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ privateReview: params, account: userId, workspaceId: run.workspaceId, sessionId: run.sessionId }),
+        });
+        return await readRuntimeResponse(response, PrivateReviewResultSchema);
+      } catch (error) {
+        throw mapLifecycleFailure(error);
+      }
+    },
     submitUserInputResponse: (params) => submitUserInputResponse(request, env, userId, params),
     interruptSubagent: params => childCommand(params, "/interrupt-subagent", InterruptSubagentResultSchema),
     messageSubagent: params => childCommand(params, "/message-subagent", MessageSubagentResultSchema),
@@ -178,17 +236,26 @@ async function replay(
     if (!run || run.sessionId !== admission.sessionId || !run.workspaceId ||
         workspaceIdFromExternalId(run.workspaceId) !== workspaceIdFromExternalId(admission.workspaceId) ||
         replay.events.some(event => event.threadId !== admission.threadId || event.turnId !== admission.turnId || event.runAttemptId !== admission.runAttemptId)) return replay;
-    if (admission.executionState === "pending") {
-      const settled = await settleUnclaimedStartupFailure({
-        env, userId, sessionId: admission.sessionId, workspaceId: admission.workspaceId,
-        run, identity: admissionIdentity(admission.workspaceId, admission),
-        correlationId: crypto.randomUUID(),
-        error: new Error("The Cloud task timed out before an agent started. Start a new task to try again."),
-      });
-      if (!settled) return replay;
+    // Only timeout recovery may acquire a pending attempt. For an existing
+    // fence require the private settlement receipt, never an executor or Stop.
+    const result = await readRuntimeResponse(
+      await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+        method: "POST", path: startupSettlementPath,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId, runId, sessionId: admission.sessionId, clientMessageId: admission.clientMessageId,
+          identity: admissionIdentity(admission.workspaceId, admission),
+          replay: admission.executionState === "pending" ? "timeout" : "confirm",
+        }),
+      }),
+      z.object({ status: z.enum(["deferred", "settled", "unclaimed"]) }).strict(),
+    );
+    if (result.status === "deferred") return replay;
+    if (result.status === "settled") {
       query.delete("waitForChange");
       return await readPage();
     }
+    if (admission.executionState === "pending") return replay;
     return { ...replay, recovery: NativeExecutionRecoveryProjectionSchema.parse({
       state: "recovery_required", reason: "execution_owner_lost",
       userId: userIdFromExternalId(admission.userId), workspaceId: workspaceIdFromExternalId(admission.workspaceId),

@@ -1,3 +1,4 @@
+export * from "./cloud-review.js";
 export { WorkerApprovalActionSchema, WorkerApprovalScopeSchema, WorkerApprovalReviewSchema, type WorkerApprovalScope, type WorkerApprovalReview } from "./worker-approval.js";
 export {
   WorkerBudgetBalanceSchema, WorkerBudgetSnapshotSchema, type WorkerBudgetBalance, type WorkerBudgetSnapshot,
@@ -654,7 +655,7 @@ export {
   HostedSessionWorkspaceContextSchema,
   HostedSessionPullRequestSchema,
   HostedSessionPullRequestsResponseSchema,
-  cloudReportSender, createCloudWorkerRunId, isCloudExploreRun,
+  cloudReportSender, createCloudWorkerRunId, isCloudExploreRun, isReviewedCloudRun,
   CloudDispatchSchema,
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,

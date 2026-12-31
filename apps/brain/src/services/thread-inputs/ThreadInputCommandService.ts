@@ -9,12 +9,13 @@ import {
   type ResumeTurnReceipt,
 } from "@repo/platform-protocol";
 import { z } from "zod";
+import { DomainError } from "../../domain/errors";
 import type { Env } from "../../types/ai";
 import { ResumeTurnService } from "../turn-admissions/ResumeTurnService";
 import {
   dispatchAdmittedTurn,
   prepareAdmittedTurnModel,
-  settleUnclaimedStartupFailure,
+  readRunTerminal,
 } from "./AdmittedTurnExecutionService";
 import { createThreadInputCommandIdentity } from "./ThreadInputCommandIdentity";
 import { assertHostedNativeRootAdmissionAllowed, withTurnAdmissionRepository } from "../turn-admissions/TurnAdmissionPersistenceFactory";
@@ -22,7 +23,7 @@ import { withThreadInputRepository } from "./ThreadInputPersistenceFactory";
 import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFactory";
 import { assertChatImageModelSupport } from "../chat/ChatImageModelPolicy";
 import { ThreadInputConflictError } from "@repo/persistence";
-import { readRunTerminal } from "./AdmittedTurnExecutionService";
+import { requestPreparationSettlement, type LocalSettlementOwner } from "./PreparationSettlement";
 import { RunAdmissionService, type RunAdmissionGrant } from "../../runtime/RunAdmissionService";
 import { hasUserCloudAccess } from "../AuthService";
 import type { DeferredQueueStart, QueueCapacityWakeup } from "./QueueCapacityWakeup";
@@ -44,7 +45,11 @@ type StartedThreadInputReceipt = z.infer<
 
 /** Owns commands that reserve and dispatch a whole admitted turn. */
 export class ThreadInputCommandService {
-  constructor(private readonly env: Env, private readonly wakeup?: QueueCapacityWakeup) {}
+  constructor(
+    private readonly env: Env,
+    private readonly wakeup?: QueueCapacityWakeup,
+    private readonly localOwner?: LocalSettlementOwner,
+  ) {}
 
   /** Called by the retained original attempt only after its resource receipt. */
   async onNativeAttemptSettled(
@@ -212,12 +217,7 @@ export class ThreadInputCommandService {
       leaseReleased = true;
       await admissionService.release(grant, input.correlationId);
     };
-    let startupFailure:
-      | {
-          run: import("@repo/persistence").RunRecord;
-          identity: ReturnType<typeof TurnScopeBootstrapSchema.parse>;
-        }
-      | undefined;
+    let startupFailure: (() => Promise<boolean>) | undefined;
     let dispatchStarted = false;
     try {
       const resumed = await new ResumeTurnService(this.env).resume({
@@ -240,7 +240,12 @@ export class ThreadInputCommandService {
         continuationOfTurnId: resumed.admission.continuationOfTurnId,
         originalPromptId: resumed.admission.originalPromptId,
       });
-      startupFailure = { run: resumed.run, identity: turnIdentity };
+      const failure = {
+        userId: input.userId, sessionId: input.sessionId, runId: resumed.run.id,
+        identity: turnIdentity, clientMessageId: resumed.admission.clientMessageId,
+        admissionLease: grant.lease, publication: "thread" as const,
+      };
+      startupFailure = () => requestPreparationSettlement(this.env, failure, this.localOwner);
       if (resumed.admission.executionState === "pending") {
         dispatchStarted = true;
         leaseTransferred = true;
@@ -261,20 +266,7 @@ export class ThreadInputCommandService {
           configuration: resumed.configuration,
           resumeSnapshotRef: resumed.resumeSnapshot,
           repository: resumed.repository,
-          onStartupFailure: async (error) => {
-            const settled = await settleUnclaimedStartupFailure({
-              env: this.env,
-              userId: input.userId,
-              sessionId: input.sessionId,
-              run: resumed.run,
-              workspaceId: command.workspaceId,
-              identity: turnIdentity,
-              correlationId: input.correlationId,
-              error,
-            });
-            preserveLease = !settled;
-            return settled;
-          },
+          onStartupFailure: startupFailure,
           onDispatchSettled: releaseGrantOnce,
         });
       } else if (
@@ -294,17 +286,7 @@ export class ThreadInputCommandService {
       });
     } catch (error) {
       if (startupFailure && !dispatchStarted) {
-        const settled = await settleUnclaimedStartupFailure({
-          env: this.env,
-          userId: input.userId,
-          sessionId: input.sessionId,
-          run: startupFailure.run,
-          workspaceId: command.workspaceId,
-          identity: startupFailure.identity,
-          correlationId: input.correlationId,
-          error,
-        });
-        preserveLease = !settled;
+        preserveLease = !(await startupFailure());
       } else if (!startupFailure) {
         preserveLease = await admissionMayOwnLease(this.env, identity.turnId);
       }
@@ -398,6 +380,11 @@ export class ThreadInputCommandService {
         mode: admissionMode(item.configuration.mode),
       }, input.correlationId);
     } catch (error) {
+      if (input.retry && error instanceof DomainError && error.code === "RUN_STARTUP_IN_PROGRESS") {
+        return ThreadInputReceiptSchema.parse({
+          status: "conflict", code: "queue_item_changed", message: "Queue item already has an admission lease.",
+        });
+      }
       // Only an automatic start rejected before acquiring a lease is safe
       // to defer. Reservation or dispatch errors below are never retried.
       if (input.explicitStart !== false || !input.completedRunId || !repositoryContext ||
@@ -411,11 +398,6 @@ export class ThreadInputCommandService {
         version: item.version, order: item.order, revision: command.expectedThreadRevision,
       });
     }
-    if (input.retry && grant.lease.created !== true) {
-      return ThreadInputReceiptSchema.parse({
-        status: "conflict", code: "queue_item_changed", message: "Queue item already has an admission lease.",
-      });
-    }
     let leaseTransferred = false;
     let preserveLease = false;
     let leaseReleased = false;
@@ -424,12 +406,7 @@ export class ThreadInputCommandService {
       leaseReleased = true;
       await admissionService.release(grant, input.correlationId);
     };
-    let startupFailure:
-      | {
-          run: import("@repo/persistence").RunRecord;
-          identity: ReturnType<typeof TurnScopeBootstrapSchema.parse>;
-        }
-      | undefined;
+    let startupFailure: (() => Promise<boolean>) | undefined;
     let dispatchStarted = false;
     try {
       const modelMetadata = await prepareAdmittedTurnModel({
@@ -522,7 +499,12 @@ export class ThreadInputCommandService {
         turnId: result.admission.turnId,
         runAttemptId: result.admission.runAttemptId,
       });
-      startupFailure = { run: result.run, identity: turnIdentity };
+      const failure = {
+        userId: input.userId, sessionId: input.sessionId, runId: result.run.id,
+        identity: turnIdentity, clientMessageId: result.admission.clientMessageId,
+        admissionLease: grant.lease, publication: "thread" as const,
+      };
+      startupFailure = () => requestPreparationSettlement(this.env, failure, this.localOwner);
       const receipt = StartedThreadInputReceiptSchema.parse({
         status: "started",
         itemId: item.itemId,
@@ -567,20 +549,7 @@ export class ThreadInputCommandService {
           configuration: item.configuration,
           repository: repositoryContext,
           modelMetadata,
-          onStartupFailure: async (error) => {
-            const settled = await settleUnclaimedStartupFailure({
-              env: this.env,
-              userId: input.userId,
-              sessionId: input.sessionId,
-              run: result.run!,
-              workspaceId: command.workspaceId,
-              identity: turnIdentity,
-              correlationId: input.correlationId,
-              error,
-            });
-            preserveLease = !settled;
-            return settled;
-          },
+          onStartupFailure: startupFailure,
           onDispatchSettled: releaseGrantOnce,
         });
       } else if (
@@ -592,17 +561,7 @@ export class ThreadInputCommandService {
       return receipt;
     } catch (error) {
       if (startupFailure && !dispatchStarted) {
-        const settled = await settleUnclaimedStartupFailure({
-          env: this.env,
-          userId: input.userId,
-          sessionId: input.sessionId,
-          run: startupFailure.run,
-          workspaceId: command.workspaceId,
-          identity: startupFailure.identity,
-          correlationId: input.correlationId,
-          error,
-        });
-        preserveLease = !settled;
+        preserveLease = !(await startupFailure());
       } else if (!startupFailure) {
         preserveLease = await admissionMayOwnLease(this.env, identities.turnId);
       }

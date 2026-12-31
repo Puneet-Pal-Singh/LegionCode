@@ -72,9 +72,14 @@ const HostedSessionTerminalTurnSchema = z.object({
 // The initial run is persisted on the dispatch even if admission needs recovery.
 // This reserved namespace only narrows permissions. Follow-ups have fresh IDs.
 const explorePrefix = "run_explore_";
-export function createCloudWorkerRunId(role?: "explore") {
+export function createCloudWorkerRunId(role?: "explore", reviewed = false) {
   const prefix = role === "explore" ? explorePrefix : "run_";
-  return RunIdSchema.parse(prefix + crypto.randomUUID().replaceAll("-", ""));
+  return RunIdSchema.parse(prefix + (reviewed ? "review_" : "") + crypto.randomUUID().replaceAll("-", ""));
+}
+
+// This marker restricts event visibility only. It grants no execution rights.
+export function isReviewedCloudRun(runId: string) {
+  return /^run_(?:explore_)?review_[a-f0-9]{32}$/u.test(runId);
 }
 
 export function isCloudExploreRun(runId: string) {
@@ -94,8 +99,32 @@ export const CloudDispatchSchema = z.object({
   runId: RunIdSchema,
   destination: CloudDestinationSchema,
   permission: z.literal("ask_always"),
-  worker: z.number().int().min(1).max(2),
-}).strict();
+  worker: z.number().int().min(1).max(4),
+  reportToParent: z.literal(true).optional(),
+  // A partial reservation preserves every original slot without copying prompts.
+  review: z.array(z.union([
+    z.object({ route: z.enum(["skip", "local"]) }).strict(),
+    z.object({
+      route: z.enum(["explore", "build"]), sessionId: z.string().uuid(), requestId: z.string().uuid(),
+      environmentId: z.string().uuid().nullable().optional(), snapshotId: z.string().uuid().nullable().optional(),
+    }).strict(),
+  ])).min(1).max(4).optional(),
+}).strict().superRefine(({ review, reportToParent, source, proposalId, worker, runId, requestId, destination }, context) => {
+  if (!review) {
+    if (worker > 2 || reportToParent) context.addIssue({ code: z.ZodIssueCode.custom, message: "Missing Cloud review" });
+    return;
+  }
+  const slot = review[worker - 1];
+  const remote = review.flatMap(row => "sessionId" in row ? [row] : []);
+  if (!proposalId?.trim() || !destination.authority || !slot || !("requestId" in slot) ||
+      ((slot.environmentId !== undefined || slot.snapshotId !== undefined) &&
+        (slot.environmentId !== destination.environmentId || slot.snapshotId !== destination.snapshotId)) ||
+      slot.requestId !== requestId || (slot.route === "explore") !== isCloudExploreRun(runId) ||
+      (source.kind !== "local" && review.some(row => row.route === "local")) ||
+      new Set(remote.map(row => row.sessionId)).size !== remote.length ||
+      new Set(remote.map(row => row.requestId)).size !== remote.length)
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid Cloud review binding" });
+});
 
 export const HostedSessionCreateRequestSchema = z.object({
   dispatch: CloudDispatchSchema.optional(),

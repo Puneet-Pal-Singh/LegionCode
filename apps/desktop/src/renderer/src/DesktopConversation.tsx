@@ -495,6 +495,10 @@ function SelectedConversation({
             {inputs.panel}
             <DesktopComposer
               localChats={localChats}
+              reportParent={{
+                client: { replayLifecycleEvents: (params, options) => client.replayLifecycleEvents(params, options) },
+                thread: { id: thread.id, userId: thread.userId, workspaceId: thread.workspaceId },
+              }}
               canFollowUp={inputs.canFollowUp}
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar

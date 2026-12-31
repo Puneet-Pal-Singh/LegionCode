@@ -1,7 +1,7 @@
 import {
   executeCloudTurn, type CloudModel, type AppServerClient, type ConversationScope, type CloudWorkerJob,
 } from "@legioncode/sdk";
-import { runIdFromTurnId, type HostedSession } from "@repo/platform-protocol";
+import { CloudDispatchSchema, runIdFromTurnId, turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
 export {
   planCloudWorkers as planWorkers, cloudWorkerPrompt as workerPrompt, type CloudProposal as Proposal, type CloudWorkerJob as CloudJob,
 } from "@legioncode/sdk";
@@ -46,16 +46,23 @@ export interface CloudHost {
   open: (id: string) => void;
   refresh: (id: string) => Promise<void>;
   chooseProject?: () => void;
+  reportParent?: {
+    thread: Pick<import("@repo/platform-protocol").Thread, "id" | "userId" | "workspaceId">;
+    client: Pick<AppServerClient, "replayLifecycleEvents">;
+  };
   reportLocal?: (text: string, requestId: string) => Promise<void>;
 }
 
-export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob, active: () => boolean) {
+export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob & { verifyParent?: () => Promise<void> }, active: () => boolean) {
   const { client, owner } = host;
   const { dispatch, sessionId, prompt, project } = job;
   const { runId, requestId } = dispatch;
   const guard = () => {
     if (!active() || owner !== dispatch.owner) throw new Error("Reconnect to the original Cloud account to check delivery.");
   };
+  if (dispatch.review && dispatch.source.kind === "local" && !job.verifyParent)
+    throw new Error("Return to the original local review.");
+  await job.verifyParent?.();
   guard();
   const session = await client.createSession({
     sessionId, runId, dispatch, destination: dispatch.destination, mode: "build",
@@ -64,13 +71,16 @@ export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job
   });
   guard();
   if (session.id !== sessionId || session.userId !== owner || session.archivedAt ||
-    session.workspaceId !== project.workspaceId || session.dispatch?.requestId !== requestId ||
-    session.dispatch.runId !== runId) throw new Error("The server did not confirm this worker. Refresh before continuing.");
-  return executeCloudTurn({
-    client, session, owner, requestId, runId, prompt, active, selection: job.selection,
+    session.workspaceId !== project.workspaceId || session.repository !== project.repository.fullName ||
+    JSON.stringify(CloudDispatchSchema.parse(session.dispatch)) !== JSON.stringify(CloudDispatchSchema.parse(dispatch))) throw new Error("The server did not confirm this worker. Refresh before continuing.");
+  const scope = await executeCloudTurn({
+    client, session, owner, requestId, runId, prompt, active, selection: job.selection, verifyParent: job.verifyParent,
     first: { workspaceId: project.workspaceId, repositoryId: project.repository.id,
       providerRepoId: project.repository.providerRepoId, branch: dispatch.destination.branch },
   });
+  if (scope.turnId !== turnIdFromRunId(runId, requestId))
+    throw new Error("The worker receipt belongs to another turn.");
+  return scope;
 }
 
 export async function launchWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob, active: () => boolean) {

@@ -1,5 +1,6 @@
-import { PersistenceService } from "../../services/PersistenceService";
-import { ValidationError } from "../../domain/errors";
+import { requestPreparationSettlement } from "../../services/thread-inputs/PreparationSettlement";
+import { PersistenceService, type PromptPublication } from "../../services/PersistenceService";
+import { DomainError, ValidationError } from "../../domain/errors";
 import type { AgentType } from "@legioncode/execution-engine/runtime";
 import { HandleChatRequest } from "../../application/chat";
 import type { Env } from "../../types/ai";
@@ -79,6 +80,7 @@ export async function submitHostedChat(
   } = chatRequest;
   const admissionService = new RunAdmissionService(env);
   let nativeOwnershipTransferred = false;
+  let publication: PromptPublication | undefined;
   let admissionGrant:
     | Awaited<ReturnType<RunAdmissionService["enforce"]>>
     | undefined;
@@ -102,8 +104,9 @@ export async function submitHostedChat(
     workflowIntent: body.workflowIntent,
   };
 
+  const submittedMessage = coreMessages[coreMessages.length - 1];
+  let preserveLease = false;
   try {
-    const submittedMessage = coreMessages[coreMessages.length - 1];
     if (!submittedMessage || submittedMessage.role !== "user")
       throw new ValidationError("Latest chat message must be the submitted user prompt", "LATEST_MESSAGE_NOT_USER", correlationId);
     await new PersistenceService(env).assertNativeRootAdmissionAllowed({
@@ -173,6 +176,7 @@ export async function submitHostedChat(
         tools: body.tools,
         identity,
         backgroundTaskOwner,
+        onPromptCommitted: (kind) => { publication = kind; },
       },
       req.headers.get("Origin") || undefined,
     );
@@ -190,6 +194,8 @@ export async function submitHostedChat(
         clientMessageId: body.clientMessageId ?? null,
       }),
     );
+    // The runtime fences the SQL claim. No separate limiter read can strand
+    // a committed ordinary prompt between publication and dispatch.
     // Transfer before transport: a lost ACK can still leave a claimed attempt.
     nativeOwnershipTransferred = true;
     const doResponse = await executeViaRunEngineDurableObject(
@@ -233,18 +239,30 @@ export async function submitHostedChat(
 
     return withEngineHeaders(req, env, doResponse, runId, runtimeTarget);
   } catch (error) {
+    if (publication && admissionGrant && !nativeOwnershipTransferred) {
+      const worker = publication === "worker";
+      preserveLease = true;
+      if (submittedMessage && "id" in submittedMessage && typeof submittedMessage.id === "string") {
+        preserveLease = !(await requestPreparationSettlement(env, {
+          userId, sessionId, runId, identity, publication,
+          clientMessageId: submittedMessage.id, admissionLease: admissionGrant.lease,
+        }));
+      }
+      if (!worker) {
+        throw new DomainError("RUN_STARTUP_UNCONFIRMED", "Check the saved status of this attempt.", 503, true, correlationId);
+      }
+      throw new ValidationError("Cloud worker startup could not be confirmed.", "CLOUD_STARTUP_UNCONFIRMED", correlationId);
+    }
     console.error(
       formatDiagnosticLogLine("chat/runtime", "run-engine-failed", {
         correlationId,
         runId,
         sessionId,
-        error,
       }),
-      error,
     );
     throw error;
   } finally {
-    if (admissionGrant && !nativeOwnershipTransferred) {
+    if (admissionGrant && !nativeOwnershipTransferred && !preserveLease) {
       await admissionService.release(admissionGrant, correlationId);
     }
   }

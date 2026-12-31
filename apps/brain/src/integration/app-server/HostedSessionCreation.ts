@@ -1,4 +1,5 @@
 import { pinCloudDestination } from "../../services/workspaces/CloudDestination";
+import { checkParent } from "../../services/turn-admissions/ReviewedWorker";
 import { CloudDispatchSchema, type HostedSessionCreateRequest } from "@repo/platform-protocol";
 import type { SessionRecord } from "@repo/persistence";
 import type { Env } from "../../types/ai";
@@ -10,8 +11,16 @@ export async function createPersistedSession(
   userId: string,
   env: Env,
 ): Promise<SessionRecord> {
-  if (body.destination || body.dispatch) await pinCloudDestination(env, userId, body);
-  const session = await ensureTranscriptSession(body, userId, env, null);
+  const dispatch = body.dispatch && CloudDispatchSchema.parse(body.dispatch);
+  if (dispatch?.review && dispatch.source.kind === "hosted" && body.workspaceId)
+    await checkParent(env, body.sessionId, body.workspaceId, dispatch);
+  // Preflight first, then claim the unique SQL slot before writing its pin.
+  // A failed pin leaves a recoverable idle row, never a runnable worker.
+  let reserved: SessionRecord | undefined;
+  if (body.destination || dispatch) await pinCloudDestination(env, userId, body, false, async () => {
+    if (dispatch?.review) reserved = await ensureTranscriptSession(body, userId, env, null);
+  });
+  const session = reserved ?? await ensureTranscriptSession(body, userId, env, null);
   if (!body.runId) {
     return session;
   }
