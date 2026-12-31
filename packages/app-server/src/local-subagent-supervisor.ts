@@ -13,7 +13,7 @@ import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
-  createThreadId, DelegationIdSchema, WorkerShellCommandSchema, MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
+  createThreadId, DelegationIdSchema, WorkerShellCommandSchema, MAX_DIRECT_WORKERS, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
   ThreadSchema, ToolCallIdSchema, type LocalSubagentAssignment, type ToolCallId, type LocalTurnConfiguration,
   type JsonRecord, type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
@@ -231,17 +231,17 @@ export function createSubagentSupervisor(options: Options) {
     return MAX_DIRECT_WORKERS - (calls.size - continuations.size) - restoredCalls.size;
   }
 
-  // Discovery has no assignment details yet. Advertise only complete
-  // families that fit even if all permitted nested checkouts are requested.
-  function physicalCapacity() {
-    return Math.floor((capacity?.available(admission.run.mode === "auto_edit") ?? 0) / (1 + MAX_NESTED_WORKERS));
+  // Discovery only knows the batch size. Every new direct worker needs
+  // at least one source checkout. Only schedule knows the exact grants.
+  function sourceCapacity() {
+    return capacity?.available(false) ?? 0;
   }
 
   function directCapacity() {
     let free = options.sessions?.capacity ?? MAX_DIRECT_WORKERS;
     for (const id of proposed.keys()) if (!continuations.has(id)) free--;
     const admitted = MAX_DIRECT_WORKERS - turnCapacity();
-    for (let n = Math.min(turnCapacity(), free, physicalCapacity()); n > 0; n--) {
+    for (let n = Math.min(turnCapacity(), free, sourceCapacity()); n > 0; n--) {
       if (quota.direct(admitted, Array.from({ length: n }, () => undefined))) return n;
     }
     return 0;
@@ -250,7 +250,7 @@ export function createSubagentSupervisor(options: Options) {
   function capacityIssue(count: number) {
     if (count > turnCapacity()) return "Direct worker limit reached for this turn.";
     if (options.sessions?.unavailable) return "Local worker session storage is unavailable.";
-    if (count > physicalCapacity()) return "Insufficient private checkout storage. Existing checkouts can continue.";
+    if (count > sourceCapacity()) return "Insufficient private checkout storage. Existing checkouts can continue.";
     if (!quota.direct(MAX_DIRECT_WORKERS - turnCapacity(), Array.from({ length: count }, () => undefined)))
       return "Insufficient local worker budget.";
     const free = directCapacity();
@@ -323,8 +323,9 @@ export function createSubagentSupervisor(options: Options) {
     if (!agentId || restoring) {
       try {
         if (!capacity) throw new Error("Private checkout storage unavailable");
+        // Nested workspaces never receive shell authority.
         const requests = batch.map(({ editor }, index) =>
-          Array.from({ length: 1 + children[index]! }, () => Boolean(editor?.shell)));
+          [Boolean(editor?.shell), ...Array.from({ length: children[index]! }, () => false)]);
         const tickets = capacity.reserve(requests.flat());
         batch.forEach(({ callId }, index) => storage.set(callId, tickets.splice(0, requests[index]!.length)));
       } catch (error) {
