@@ -63,6 +63,8 @@ export class WorkerEdits {
   private readonly reservations = new WeakMap<WorkerEditor, AbortController>();
   private readonly pending = new Set<Pending>();
   private parentRevision = 0;
+  private readonly awaitingReview = new Set<number>();
+  private dispatchingPrivateAction = false;
   private readonly proposals: { revision: number; agent_id: string; path: string; oldText: string; newText: string }[] = [];
 
   get hasProposals() { return this.proposals.length > 0; }
@@ -70,6 +72,7 @@ export class WorkerEdits {
   review(edit: number): Record<string, string | number> {
     const proposal = this.proposals[edit - 1];
     if (!proposal) return { error: "Unknown worker edit." };
+    this.awaitingReview.delete(edit);
     const { revision, ...replacement } = proposal;
     const related = this.proposals.flatMap((other, index) =>
       other.path === proposal.path && other.agent_id !== proposal.agent_id ? [index + 1] : []);
@@ -85,16 +88,18 @@ export class WorkerEdits {
       ...(related.length ? { conflictingEdits: related.join(",") } : {}),
     };
   }
-  private readonly checks = new Map<string, "passed" | "unconfirmed" | "outdated">();
+  private readonly checks = new Map<ObservedDelegation["delegationId"], {
+    command: string;
+    result: "passed" | "unconfirmed" | "outdated";
+  }>();
 
   invalidateChecks() {
+    // Local capture also reports starts through the parent tracker. The
+    // serialized wait loop cannot dispatch a parent action during this call.
+    if (this.dispatchingPrivateAction) return;
     this.parentRevision++;
-    this.invalidatePrivateChecks();
-  }
-
-  private invalidatePrivateChecks() {
-    for (const [script, result] of this.checks) {
-      if (result === "passed") this.checks.set(script, "outdated");
+    for (const check of this.checks.values()) {
+      if (check.result === "passed") check.result = "outdated";
     }
   }
 
@@ -105,7 +110,7 @@ export class WorkerEdits {
       "Reconcile conflictingEdits as independent alternatives. Re-read the parent and check for drift " +
       "even if no mutation was observed. Require normal parent authorization and approval for each accepted edit. Verify the integrated result. Report anything not integrated. " +
       JSON.stringify({ edits: this.proposals.map(({ path, agent_id }, index) => ({ edit: index + 1, agent_id, path })),
-        privateChecks: [...this.checks] });
+        privateChecks: Array.from(this.checks, ([id, check]) => [id + " " + check.command, check.result]) });
   }
   private wake?: () => void;
 
@@ -282,23 +287,34 @@ export class WorkerEdits {
           // Never publish a replacement that the parent cannot address for review.
           const reviewable = entry.action.toolName === "bash" ||
             agentControls.review_worker_edit.parameters.safeParse({ edit: this.proposals.length + 1 }).success;
-          if (reviewable && input.executeWorkerAction && !entry.signal.aborted && budget.hasToolCapacity(reserved + 1) &&
+          // Keep one tool call per unread proposal, including this prospective
+          // edit. Neither a later shell request nor verification can spend it.
+          // Collection is reserved by the caller alongside its synthesis step.
+          const reviews = this.awaitingReview.size + Number(entry.action.toolName === "edit_file");
+          if (reviewable && input.executeWorkerAction && !entry.signal.aborted &&
+              budget.hasToolCapacity(reserved + 1 + reviews) &&
               budget.admitBatch([call.toolCallId]) === "admitted") {
+            this.dispatchingPrivateAction = true;
             applied = await input.executeWorkerAction(call, entry.signal, entry.owner, {
               observe: entry.observe,
               onShellOutput: shell ? value => { output = value; } : undefined,
             });
           }
         } finally {
+          this.dispatchingPrivateAction = false;
           if (shell) {
             entry.settle(applied && output !== undefined ? output : "Command unavailable or declined. Do not retry.");
           } else if (entry.action.toolName === "bash") {
-            this.checks.set(entry.owner.delegationId + " " + entry.action.input.command, applied ? "passed" : "unconfirmed");
+            this.checks.set(entry.owner.delegationId, {
+              command: entry.action.input.command, result: applied ? "passed" : "unconfirmed",
+            });
             entry.settle(applied ? "Assigned verification succeeded." : unverified);
           } else {
             if (applied) {
               this.proposals.push({ revision: entry.action.revision, agent_id: entry.owner.delegationId, ...entry.action.input });
-              this.invalidatePrivateChecks();
+              this.awaitingReview.add(this.proposals.length);
+              const check = this.checks.get(entry.owner.delegationId);
+              if (check?.result === "passed") check.result = "outdated";
             }
             entry.settle(applied ? "Private replacement applied. Verify it and report the proposal to the parent." : denied);
           }
