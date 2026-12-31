@@ -20,7 +20,6 @@ export function workerCeiling(enabled: boolean): Required<WorkerLimits> {
 // during-wait admissions. Keep the parent's own counters separate so the
 // supervisor can plan against them without deducting its ledger twice.
 export class KernelWorkerQuota extends ExecutionBudgetTracker {
-  private parentCalls = 0;
   private parentOutput = 0;
   usage?: () => WorkerUsage;
 
@@ -35,14 +34,22 @@ export class KernelWorkerQuota extends ExecutionBudgetTracker {
     return used;
   }
 
-  override hasToolCapacity(count: number) {
-    return super.hasToolCapacity(count + this.charged.tools);
+  override hasToolCapacity(...args: Parameters<ExecutionBudgetTracker["hasToolCapacity"]>) {
+    args[0] += this.charged.tools;
+    return super.hasToolCapacity(...args);
   }
 
-  override admitBatch(ids: readonly string[]) {
-    const result = super.admitBatch(ids);
-    if (result === "admitted") this.parentCalls += ids.length;
-    return result;
+  // Ask the tracker directly so all of its reservations and admissions
+  // remain authoritative. Only the worker ledger is excluded here.
+  private parentTools() {
+    let free = 0;
+    let upper = this.limits.maxToolCalls;
+    while (free < upper) {
+      const count = Math.ceil((free + upper) / 2);
+      if (super.hasToolCapacity(count)) free = count;
+      else upper = count - 1;
+    }
+    return free;
   }
 
   recordOutput(tokens: number, cap: number) {
@@ -52,7 +59,7 @@ export class KernelWorkerQuota extends ExecutionBudgetTracker {
   parentWindow(steps: number, cap: number, reservedCalls: number): WorkerWindow {
     return {
       steps: Math.max(0, this.limits.maxSteps - steps),
-      tools: Math.max(0, this.limits.maxToolCalls - this.parentCalls - reservedCalls),
+      tools: Math.max(0, this.parentTools() - reservedCalls),
       output_tokens: Math.max(0, this.limits.maxSteps * cap - this.parentOutput),
     };
   }

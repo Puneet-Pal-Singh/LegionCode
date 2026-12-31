@@ -10,7 +10,7 @@ import { WorkerMailbox, WorkerReportRecovery, workerMessageGuidance, workerMessa
 import { HostedKernelQuota } from "./HostedKernelQuota.js";
 import { KernelWorkerQuota, rejectedWorkers, workerCeiling } from "./KernelWorkerQuota.js";
 import { limitsSchema, replyTokens, type WorkerLimits, type WorkerWindow } from "./WorkerGrants.js";
-import { WorkerBudget } from "./WorkerBudget.js";
+import { WorkerBudget, WorkerBudgetError } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
 import { type WorkerMessageInput, agentControls, evidenceParameters, workspaceAssignment, workspaceParameters, workerIssue, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
@@ -248,6 +248,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private collectingLastReports = false;
   private skippedForCollection = 0;
   private skippedWorkers = "";
+  private refusedBatch?: Pick<LLMTextResponse, "finishReason" | "usage"> & { counts: string };
   private nestedWorkers?: NestedWorkspaceScheduler;
   private nestedReserve?: ReturnType<typeof childReservations>;
   private resumeNested?: () => void;
@@ -575,9 +576,9 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.options.attachedSourcesOnly) {
       const child = this.options.childChannel;
       if (!child) return this.options.tools;
-      if (!child.budget.canContinue || !this.execution.canRequestModel(this.spent + 1) ||
-          !this.execution.hasToolCapacity(1)) return {};
       const window = this.childWindow(child.budget);
+      if (!child.budget.canContinue || window.steps < 2 || !window.tools || window.output_tokens < 2 * replyTokens)
+        return {};
       return this.scopeLaunchTools({
         ...this.options.tools,
         ...(child.editor ? workerTools(child.editor) : {}),
@@ -632,7 +633,8 @@ export class KernelAgenticProvider implements ProviderPort {
         (this.localAssignments.length || this.options.childResultInference.hasContinuations?.())) {
       tools.list_agents = agentControls.list_agents;
       tools.send_message = agentControls.send_message;
-      if (this.options.childResultInference.followup && this.localFollowups < MAX_DIRECT_WORKERS &&
+      if (this.options.childResultInference.followup && !("error" in this.workerCapabilities()) &&
+          this.localFollowups < MAX_DIRECT_WORKERS &&
           this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(this.localWaits.length + 2)) {
         tools.followup_task = {
           ...agentControls.followup_task,
@@ -1193,7 +1195,27 @@ export class KernelAgenticProvider implements ProviderPort {
           ...this.modelRoute(),
           temperature: 0.2,
           signal: input.signal,
+        }).catch(async (error: unknown) => {
+          // WorkerBudget has already charged the response and rejected every
+          // call. Give the owner a private correction only if it can synthesize.
+          const refused = this.refusedBatch;
+          this.refusedBatch = undefined;
+          if (!channel || !refused || !(error instanceof WorkerBudgetError) || error.reason !== "tools" ||
+              !error.refusals.length || !channel.budget.available || delegationCorrection ||
+              !this.execution.canRequestModel(this.spent + 1)) throw error;
+          assertSignalNotAborted(input.signal);
+          await this.acknowledgeStagedThreadInputs(input);
+          this.stepsExecuted++;
+          this.execution.recordOutput(refused.usage.completionTokens, dispatchCap);
+          await this.recordModelStepCompleted(input, refused.finishReason, refused.usage);
+          await acknowledgeUpdates();
+          await input.discardPreview?.();
+          delegationCorrection = "\nTool capacity exceeded. All " + error.refusals.length +
+            " calls were rejected. Nothing started." + refused.counts +
+            " Explain the shortfall and finish within the remaining budget.";
+          await this.checkCost();
         });
+        if (!response) continue;
         finishReason = response.finishReason;
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
@@ -1370,6 +1392,7 @@ export class KernelAgenticProvider implements ProviderPort {
           !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
         (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
       if (invalidDelegation) {
+        await acknowledgeUpdates();
         // Discard the entire proposal before allocating a single child or wait.
         // Charge the actual model response even when the retry cannot run.
         await input.discardPreview?.();
@@ -1763,8 +1786,15 @@ export class KernelAgenticProvider implements ProviderPort {
             ? generateNativeProviderFinalRecovery(this.options.llmGateway, bounded)
             : this.options.llmGateway.generateText(bounded);
         }, false, async response => {
+          this.refusedBatch = {
+            finishReason: response.finishReason, usage: response.usage, counts: rejectedWorkers(response.toolCalls ?? []),
+          };
           await input.onIntermediateUsage?.(this.recordUsage(input, response.usage));
-        }, { window: this.childWindow(budget) });
+        }, {
+          window: this.childWindow(budget),
+          protectReply: this.nestedWorkers?.running && !request.beforeWorkerDispatch &&
+            budget.remaining.steps > 2 && budget.remaining.output_tokens >= 3 * replyTokens,
+        });
         return await (context.phase === "synthesis"
           ? generateNativeProviderFinalRecovery(this.options.llmGateway, attempt)
           : this.options.llmGateway.generateText(attempt));
