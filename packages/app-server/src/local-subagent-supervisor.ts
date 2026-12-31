@@ -6,6 +6,7 @@ import { localNestedWorkspace, type NestedCheckout } from "./local-nested-worksp
 import { workerMessageId } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
 import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
 import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
   createThreadId, DelegationIdSchema, WorkerShellCommandSchema, MAX_DIRECT_WORKERS, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
@@ -103,6 +104,9 @@ export function createSubagentSupervisor(options: Options) {
   const observers = new Map<ToolCallId, NonNullable<ProviderCallInput["onLocalWorkerMessage"]>>();
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
   const continuations = new Map<ToolCallId, string>();
+  const privateTasks = new Map<ToolCallId, {
+    target: string; bindingId: string; message: string; metadata: LocalSubagentAssignment;
+  }>();
   // The session ID survives a change of root. Inbox, editor and graph
   // operations always use the delegation registered under this attempt.
   const priorRoots = new Map(options.history.slice(0, -1).map(item => [item.turn.id, item] as const));
@@ -149,6 +153,9 @@ export function createSubagentSupervisor(options: Options) {
     const parsed = LocalSubagentAssignmentSchema.safeParse(input);
     if (!parsed.success) return "Invalid worker options.";
     const assignment = parsed.data;
+    if (continuing && (assignment.task !== "[private]" || assignment.context || assignment.model ||
+        assignment.budget || assignment.owned_paths || assignment.verification))
+      return "A continuation requires host-issued metadata.";
     if (assignment.context === "history" && (!options.workerHistory || continuing))
       return "No authorized worker history available. Use fresh context.";
     // Both the gateway and durable child binding are pinned to the parent.
@@ -193,13 +200,24 @@ export function createSubagentSupervisor(options: Options) {
       const assignment = LocalSubagentAssignmentSchema.parse(args);
       const issue = assignmentIssue(assignment, Boolean(agentId));
       if (issue) throw new Error(issue);
-      const editor = agentId ? live.get(agentId)?.channel.editor : assigned?.[index];
-      if (assignment.verification !== editor?.verification) throw new Error("Worker verification changed");
-      if (editor && (assignment.role !== "worker" || admission.run.mode !== "auto_edit" ||
-          JSON.stringify(assignment.owned_paths) !== JSON.stringify(editor.paths))) throw new Error("Worker scope changed");
-      // A new root never inherits an editor, paths, verification or shell.
-      if (agentId && (assignment.budget || (!editor && assignment.owned_paths))) throw new Error("Worker scope changed");
-      if (assignment.role === "worker" && !editor && !agentId) throw new Error("No editor for worker");
+      const task = privateTasks.get(callId);
+      const current = agentId ? live.get(agentId) : undefined;
+      if (agentId) {
+        if (!task || task.target !== agentId || !isDeepStrictEqual(task.metadata, assignment) ||
+            task.bindingId !== (current?.binding.bindingId ?? saved.get(agentId)?.bindingId) || assigned?.[index])
+          throw new Error("Invalid private worker assignment.");
+      } else if (task) throw new Error("Reserved continuation identity.");
+      // A resumed editor belongs exclusively to this live generation.
+      // No path, command or editor authority comes from the public carrier.
+      const editor = agentId ? current?.channel.editor : assigned?.[index];
+      if (editor && (assignment.role !== "worker" || admission.run.mode !== "auto_edit"))
+        throw new Error("Worker scope changed");
+      if (!agentId) {
+        if (assignment.verification !== editor?.verification) throw new Error("Worker verification changed");
+        if (editor && JSON.stringify(assignment.owned_paths) !== JSON.stringify(editor.paths))
+          throw new Error("Worker scope changed");
+        if (assignment.role === "worker" && !editor) throw new Error("No editor for worker");
+      }
       return { callId, assignment, editor, waitId: ToolCallIdSchema.parse(`toolcall_${randomUUID()}`) };
     });
     return batch.map(({ callId, assignment, editor, waitId }) => {
@@ -233,6 +251,10 @@ export function createSubagentSupervisor(options: Options) {
     const resume = continuations.get(callId);
     const previous = resume ? live.get(resume) : undefined;
     const prior = resume ? saved.get(resume) : undefined;
+    const update = privateTasks.get(callId);
+    if (resume && (!update || update.target !== resume ||
+        update.bindingId !== (previous?.binding.bindingId ?? prior?.bindingId) ||
+        editors.get(callId) !== previous?.channel.editor)) throw new Error("Stale private assignment.");
     if (prior ? prior.name !== title || prior.role !== role || prior.effort !== reasoning_effort :
         resume && (!previous?.channel.history || previous.active || previous.closed || previous.interrupted ||
           !acknowledged.has(previous.binding.bindingId) || previous.name !== title || previous.role !== role))
@@ -278,6 +300,7 @@ export function createSubagentSupervisor(options: Options) {
     if (receipt.status !== "registered" && live.get(agentId)?.binding.bindingId !== receipt.binding.bindingId)
       throw new Error("Cannot replay a prior worker admission.");
     proposed.delete(callId);
+    privateTasks.delete(callId);
     if (receipt.status === "registered") {
       editor?.reset({
         delegationId: DelegationIdSchema.parse(agentId), providerChildId: agentId, childTurnId: child.turn.id,
@@ -300,6 +323,14 @@ export function createSubagentSupervisor(options: Options) {
           history: previous?.channel.history, privateContext: previous?.channel.privateContext.splice(0) ?? restored?.privateContext ?? [],
         },
       };
+      if (update) {
+        // Append after the public placeholder in the outbound copy only.
+        // The child admission and every replayable tool input remain redacted.
+        worker.channel.privateContext.push({
+          before: (worker.channel.history?.length ?? 0) + 1,
+          content: "Parent follow-up (same permissions and scope): " + update.message,
+        });
+      }
       worker.channel.nested = {
         parentDelegationId: DelegationIdSchema.parse(agentId),
         workspace: (tools, editor) => localNestedWorkspace({
@@ -415,6 +446,7 @@ export function createSubagentSupervisor(options: Options) {
 
   async function stop(reason: string) {
     stopping = true;
+    privateTasks.clear();
     await Promise.all([
       opened ? results.sealRoot({ ...scope, reason: "stopped" }) : undefined,
       ...interruptActive(reason),
@@ -528,6 +560,7 @@ export function createSubagentSupervisor(options: Options) {
         observers.delete(id);
         editors.delete(id);
         continuations.delete(id);
+        privateTasks.delete(id);
         waits.delete(waitId);
       },
       async ready(all: boolean) {
@@ -535,29 +568,30 @@ export function createSubagentSupervisor(options: Options) {
         else if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);
         assertActive();
       },
-      followup(target: string, message: string) {
+      followup(target: string, message: string, registeredId?: string) {
         assertAccepting();
+        const call = ToolCallIdSchema.safeParse(registeredId);
+        const text = LocalSubagentAssignmentSchema.shape.task.safeParse(message);
         const id = lookup(target);
-        const worker = id && live.get(id);
-        const prior = id && saved.get(id);
-        if (prior && options.policyUnchanged()) {
-          const parsed = LocalSubagentAssignmentSchema.safeParse({
-            title: prior.name, role: prior.role, task: message,
-            ...(prior.effort !== undefined ? { reasoning_effort: prior.effort } : {}),
-          });
-          return parsed.success ? parsed.data : undefined;
-        }
-        if (!worker || worker.closed || worker.interrupted || worker.active || !worker.channel.history ||
-            !worker.channel.budget.available || !acknowledged.has(worker.binding.bindingId)) return;
-        const { editor } = worker.channel;
-        // The continuation becomes a JSON tool input before SQLite admission.
-        const parsed = LocalSubagentAssignmentSchema.safeParse({
-          title: worker.name, role: worker.role, task: message,
-          ...(worker.reasoningEffort !== undefined ? { reasoning_effort: worker.reasoningEffort } : {}),
-          ...(editor ? { owned_paths: editor.paths } : {}),
-          ...(editor?.verification ? { verification: editor.verification } : {}),
-        });
-        return parsed.success ? parsed.data : undefined;
+        if (!call.success || !text.success || !id || calls.has(call.data) || privateTasks.has(call.data) ||
+            privateTasks.size + continuations.size >= MAX_DIRECT_WORKERS) return;
+        const worker = live.get(id);
+        const prior = saved.get(id);
+        if (worker) {
+          if (worker.closed || worker.interrupted || worker.active || !worker.channel.history ||
+              !worker.channel.budget.available || !acknowledged.has(worker.binding.bindingId)) return;
+        } else if (!prior || !options.policyUnchanged()) return;
+        const source = worker ?? prior;
+        const bindingId = worker?.binding.bindingId ?? prior?.bindingId;
+        if (!source || !bindingId) return;
+        const effort = worker ? worker.reasoningEffort : prior?.effort;
+        const metadata = {
+          title: source.name, role: source.role, task: "[private]",
+          ...(effort !== undefined ? { reasoning_effort: effort } : {}),
+        };
+        if (assignmentIssue(metadata, true)) return;
+        privateTasks.set(call.data, { target: id, bindingId, message: text.data, metadata });
+        return { ...metadata };
       },
       async control(name: string, target: string | undefined, message: string | undefined,
         observe: (event: ObservedDelegation) => Promise<void>, callId: ToolCallId): Promise<JsonRecord> {
@@ -610,6 +644,7 @@ export function createSubagentSupervisor(options: Options) {
       },
       async finish(recoverTransport = false) {
         finishing = true;
+        privateTasks.clear();
         if (!opened || stopping || signal.aborted) return;
         // Only the kernel can authorize more work after transport loss.
         // Both paths await physical settlement, with Stop still authoritative.
