@@ -10,6 +10,20 @@ import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 
 type Delivery = NonNullable<ProviderCallInput["workerDelivery"]>;
 type Message = Awaited<ReturnType<Delivery>>[number];
+
+// A transport error can hide a committed admission. The protected journal
+// compares the full original entry. This probe cannot insert or replay work.
+async function admitPrivate(delivery: Delivery, message: Message, sealed: boolean, current?: () => boolean) {
+  try {
+    const inserted = await delivery({ type: "enqueue", existingOnly: sealed, message });
+    return inserted.length > 0;
+  } catch (error) {
+    if (sealed || !current?.()) throw error;
+    await delivery({ type: "enqueue", existingOnly: true, message });
+    return true;
+  }
+}
+
 // Only call after validating the provider response. A storage error can
 // mean the acknowledgement committed but its reply was lost. Reconcile the
 // same claim and ordered identities without another provider request.
@@ -177,10 +191,10 @@ export class WorkerInbox {
         if (this.signal.aborted || (active && !active())) return false;
         // A lost admission receipt can be retried even during the last request.
         // The journal still checks identity and content, without admitting new work.
-        const inserted = await this.delivery({ type: "enqueue", existingOnly: this.sealed, message: {
+        const inserted = await admitPrivate(this.delivery, {
           ...this.recipient, kind: "inbox", messageId, content,
-        } });
-        if (inserted.length) {
+        }, this.sealed, active);
+        if (inserted) {
           this.pending = true;
           this.unpublished.add(messageId);
           this.notify?.();
@@ -322,14 +336,16 @@ export class WorkerMailbox {
     return this.exhausted.length;
   }
 
-  async enqueue(message: Message, stageReport = false) {
+  async enqueue(message: Message, stageReport = false, current?: () => boolean) {
     if (!this.delivery) throw new Error("Worker delivery unavailable");
-    const inserted = await this.delivery({ type: "enqueue", message, ...(stageReport ? { stageReport: true as const } : {}) });
+    const inserted = stageReport
+      ? (await this.delivery({ type: "enqueue", message, stageReport: true })).length > 0
+      : await admitPrivate(this.delivery, message, false, current);
     // A duplicate after a lost receipt must still wake a restored parent.
-    if (!inserted.length && !stageReport) return false;
+    if (!inserted && !stageReport) return false;
     this.revision++;
     this.onProgress?.();
-    return inserted.length > 0;
+    return inserted;
   }
 
   // Inject only into the outbound request. Never include private evidence
@@ -519,7 +535,7 @@ export class WorkerMailbox {
             ? recipient.directed.enqueue(messageId, content, current)
             : recipient.receive(content, messageId, { id, owner, turn: childTurnId });
           // A journal duplicate confirms a previous write after a lost receipt.
-          await this.enqueue({ workerId: id, childTurnId, messageId, kind: "progress", content });
+          await this.enqueue({ workerId: id, childTurnId, messageId, kind: "progress", content }, false, current);
           return true;
         },
         record: () => record(destination),
