@@ -60,6 +60,7 @@ const denied = "Edit unavailable or declined. Do not retry. Report the limitatio
  * Child model calls and reads can overlap, approvals and writes cannot. */
 export class WorkerEdits {
   private readonly owners = new Set<string>();
+  private readonly reservations = new WeakMap<WorkerEditor, AbortController>();
   private readonly pending = new Set<Pending>();
   private parentRevision = 0;
   private readonly proposals: { revision: number; agent_id: string; path: string; oldText: string; newText: string }[] = [];
@@ -79,7 +80,7 @@ export class WorkerEdits {
     }
     return {
       ...replacement, edit,
-      parent: revision === this.parentRevision ? "baseline comparison required" : "parent mutation since assignment",
+      parent: revision === this.parentRevision ? "baseline comparison required" : "possible drift since assignment",
       ...(previous ? { previousEdit: previous } : {}),
       ...(related.length ? { conflictingEdits: related.join(",") } : {}),
     };
@@ -138,6 +139,10 @@ export class WorkerEdits {
   }
 
   releaseUnstarted(editor: WorkerEditor) {
+    const reservation = this.reservations.get(editor);
+    if (!reservation) return;
+    this.reservations.delete(editor);
+    reservation.abort();
     for (const path of editor.paths) this.owners.delete(path.toLowerCase());
   }
 
@@ -149,15 +154,17 @@ export class WorkerEdits {
     const revision = this.parentRevision;
     let remainingEdits = 12;
     let remainingCommands = 6;
+    const reservation = new AbortController();
     const build = (paths: readonly string[], command?: WorkerEditor["verification"],
-      observe?: Pending["observe"], active = () => true): WorkerEditor => {
+      observe?: Pending["observe"], lifetime = reservation.signal): WorkerEditor => {
+      const active = () => !lifetime.aborted;
       const reads = new Set<string>();
       // The assignment already excludes case aliases. Exact subset checks
       // keep every fork and pending parent write on those same path keys.
       const busy = new Set<string>();
       let owner: ObservedDelegation | undefined;
       let generation = new AbortController();
-      const bound = (signal: AbortSignal) => AbortSignal.any([signal, generation.signal]);
+      const bound = (signal: AbortSignal) => AbortSignal.any([signal, generation.signal, lifetime]);
       let used = false;
       return {
         paths: Object.freeze(paths), verification: command,
@@ -169,15 +176,15 @@ export class WorkerEdits {
           const owned = parsed.data;
           if (owned.some(path => busy.has(path)))
             return { error: "An assigned file is already reserved for editing. Choose disjoint paths. No worker started." };
-          let released = false;
-          const editor = build(owned, undefined, report, () => !released);
+          const fork = new AbortController();
+          const editor = build(owned, undefined, report, AbortSignal.any([lifetime, fork.signal]));
           for (const path of owned) {
             reads.delete(path);
             busy.add(path);
           }
           return { editor, release: () => {
-            if (released) return;
-            released = true;
+            if (fork.signal.aborted) return;
+            fork.abort();
             for (const path of owned) busy.delete(path);
           } };
         },
@@ -189,8 +196,9 @@ export class WorkerEdits {
           return this.enqueue(owner, { toolName: "bash", input: parsed.data, shell: true }, bound(signal), observe);
         } : undefined,
         verify: async (args, signal) => {
-          if (!owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
+          if (!active() || !owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
           used = true;
+          reads.clear();
           return this.enqueue(owner, { toolName: "bash", input: { command } }, bound(signal));
         },
         reset: assignment => {
@@ -220,7 +228,9 @@ export class WorkerEdits {
         },
       };
     };
-    return build(paths, verification.parse(args.verification));
+    const editor = build(paths, verification.parse(args.verification));
+    this.reservations.set(editor, reservation);
+    return editor;
   }
 
   private enqueue(owner: ObservedDelegation, action: Pending["action"], signal: AbortSignal, observe?: Pending["observe"]) {
@@ -248,6 +258,8 @@ export class WorkerEdits {
     let done = false;
     const finish = () => { done = true; this.wake?.(); };
     void ready.then(finish, finish);
+    const wakeOnStop = () => this.wake?.();
+    input.signal?.addEventListener("abort", wakeOnStop, { once: true });
     try {
       while (!done && !this.closed) {
         input.signal?.throwIfAborted();
@@ -294,6 +306,7 @@ export class WorkerEdits {
       }
       return await ready;
     } finally {
+      input.signal?.removeEventListener("abort", wakeOnStop);
       this.wake = undefined;
     }
   }
