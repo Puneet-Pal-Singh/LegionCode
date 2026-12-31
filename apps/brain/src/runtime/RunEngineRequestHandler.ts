@@ -66,6 +66,7 @@ import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/Ini
 import { prepareRuntimeExecutionResources } from "./RuntimeExecutionResources";
 import { runAdmissionLeaseForAttempt } from "./RunAdmissionLimiterClient";
 import { settleUnclaimedStartupFailure } from "../services/thread-inputs/AdmittedTurnExecutionService";
+import { StartupSettlement, type SettlementStatus } from "./StartupSettlement";
 import { RunExecutionLock } from "./RunExecutionLock";
 import { buildAdmissionPolicy } from "./RunAdmissionPolicy";
 import { StartupHandoff } from "./StartupHandoff";
@@ -166,14 +167,6 @@ const LifecycleEventsQuerySchema = z.object({
   afterSequence: EventSequenceSchema.nullable(),
   limit: z.number().int().min(1).max(1_000),
 });
-const ReplaySettlementSchema = z.object({
-  identity: TurnScopeBootstrapSchema,
-  userId: z.string().min(1),
-  sessionId: RunInterruptIdentitySchema.shape.sessionId,
-  runId: RunIdSchema,
-  clientMessageId: z.string().min(1),
-  replay: z.enum(["timeout", "confirm"]),
-}).strict();
 const TurnDiffQuerySchema = z.object({ turnId: TurnIdSchema });
 const RuntimeThreadInputRequestSchema = z.object({
   sessionId: z.string().uuid(),
@@ -599,26 +592,25 @@ export class RunEngineRequestHandler {
     if (retired) await this.persistTurnToRunMap();
   }
 
-  /** Internal hosted replay only. A page read cannot authorize a later SQL
-   * claim: Stop may have persisted during the read or its long wait. */
-  async handleReplaySettlement(request: Request): Promise<Response> {
-    const parsed = ReplaySettlementSchema.safeParse(await request.json().catch(() => null));
-    if (!parsed.success) return runEngineErrorResponse(request, this.env, "Invalid replay scope", 400);
-    const { identity, userId, runId, sessionId, clientMessageId, replay } = parsed.data;
+  async handleStartupSettlement(request: Request): Promise<Response> {
+    const parsed = StartupSettlement.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return runEngineErrorResponse(request, this.env, "Invalid settlement scope", 400);
+    const status = await this.settleStartup(parsed.data);
+    return runEngineJsonResponse(request, this.env, { status });
+  }
+
+  /** Both original preparation failures and replay enter here. Never wait
+   * behind an executor or recursively acquire a lock from a queue callback. */
+  async settleStartup(input: StartupSettlement): Promise<SettlementStatus> {
+    const { identity, userId, runId, sessionId, clientMessageId } = input;
     const { turnId, workspaceId } = identity;
     if (runIdFromTurnId(turnId) !== runId ||
-        this.ctx.id.toString() !== this.env.RUN_ENGINE_RUNTIME.idFromName(runId).toString())
-      return runEngineErrorResponse(request, this.env, "Invalid replay scope", 409);
-
-    const reply = (status: "deferred" | "settled" | "unclaimed") =>
-      runEngineJsonResponse(request, this.env, { status });
-    // Never queue replay behind an active executor or interrupt. A later
-    // canonical read can observe the winner without disclosing Stop details.
-    if (this.turnCommands.hasQueuedOrActiveRun(turnId)) return reply("deferred");
-    return this.turnCommands.run(turnId, async () => {
+        this.ctx.id.toString() !== this.env.RUN_ENGINE_RUNTIME.idFromName(runId).toString() ||
+        this.turnCommands.hasQueuedOrActiveRun(turnId)) return "deferred";
+    return this.turnCommands.run<SettlementStatus>(turnId, async () => {
       if (this.reconcilingRuns.has(runId) || this.withExecutionLock.hasQueuedOrActiveRun(runId))
-        return reply("deferred");
-      return this.withExecutionLock(runId, async () => {
+        return "deferred";
+      return this.withExecutionLock<SettlementStatus>(runId, async () => {
         await this.ensureTurnToRunMapLoaded();
         const admission = await withTurnAdmissionRepository(this.env, store => store.getByTurnId(turnId));
         const saved = this.turnRuntimeIdentities.get(turnId);
@@ -627,22 +619,29 @@ export class RunEngineRequestHandler {
             (saved && (!sameRuntimeAdmission({ ...saved, ownerUserId: saved.ownerUserId ?? userId }, admission) ||
               saved.pendingInterruptReason)) ||
             this.interruptRegistry.hasActiveOwner(turnId) || this.approvalResolutionRegistry.has(turnId) ||
-            this.nativeTurnOwners.has(turnId)) return reply("deferred");
-        if (admission.executionState === "settled") return reply("settled");
-        if (replay === "timeout") {
-          if (admission.executionState !== "pending" || !admission.admittedAt) return reply("deferred");
-          const start = Date.parse(admission.admittedAt);
-          const policy = buildAdmissionPolicy({ userId, workspaceId, threadId: identity.threadId,
-            runAttemptId: identity.runAttemptId }, this.env);
-          if (!Number.isFinite(start) || Date.now() < start + policy.leaseTtlSeconds * 1_000)
-            return reply("deferred");
-        } else if (admission.executionState !== "recovery_required") return reply("deferred");
+            this.nativeTurnOwners.has(turnId)) return "deferred";
+        if (admission.executionState === "settled") return "settled";
+        if ("replay" in input) {
+          if (input.replay === "timeout") {
+            if (admission.executionState !== "pending" || !admission.admittedAt) return "deferred";
+            const start = Date.parse(admission.admittedAt);
+            const policy = buildAdmissionPolicy({ userId, workspaceId, threadId: identity.threadId,
+              runAttemptId: identity.runAttemptId }, this.env);
+            if (!Number.isFinite(start) || Date.now() < start + policy.leaseTtlSeconds * 1_000)
+              return "deferred";
+          } else if (admission.executionState !== "recovery_required") return "deferred";
+        } else if (admission.executionState !== "pending" && admission.executionState !== "recovery_required") {
+          return "deferred";
+        }
 
         const settled = await settleUnclaimedStartupFailure({
           env: this.env, userId, sessionId, workspaceId, run: { id: runId }, identity,
-          correlationId: crypto.randomUUID(), replay,
+          correlationId: crypto.randomUUID(),
+          ...(admission.executionState === "recovery_required" ? { replay: "confirm" as const } :
+            "replay" in input ? { replay: input.replay } :
+            { admissionLease: input.admissionLease, publication: input.publication }),
         });
-        return reply(settled ? "settled" : "unclaimed");
+        return settled ? "settled" : "unclaimed";
       });
     });
   }

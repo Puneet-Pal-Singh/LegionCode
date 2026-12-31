@@ -202,7 +202,7 @@ export async function settleUnclaimedStartupFailure(input: {
   readonly identity: TurnScopeBootstrap;
   readonly correlationId: string;
 } & (
-  | { readonly admissionLease: RunAdmissionLease; readonly replay?: never; readonly publication: PromptPublication }
+  | { readonly admissionLease: RunAdmissionLease; readonly replay?: never; readonly publication: PromptPublication | "thread" }
   | { readonly admissionLease: RunAdmissionLease; readonly replay?: never; readonly error: unknown }
   | { readonly admissionLease?: never; readonly replay: "timeout" | "confirm" }
 )): Promise<boolean> {
@@ -245,7 +245,7 @@ export async function settleUnclaimedStartupFailure(input: {
     code: "workspace_prepare_failed",
     message: input.replay === "timeout"
       ? "The Cloud task timed out before an agent started. Start a new task to try again."
-      : "publication" in input
+      : "publication" in input && input.publication !== "thread"
         ? input.publication === "worker" ? "The admitted Cloud worker could not start." : "The admitted chat could not start."
         : "Runtime setup failed before execution began.",
     retryable: true,

@@ -44,6 +44,7 @@ import { InMemoryRunInterruptRegistry } from "./RunInterruptRegistry";
 import { InMemoryRunApprovalResolutionRegistry } from "./RunApprovalResolutionRegistry";
 import { InMemoryRunContextCompactionRegistry } from "./RunContextCompactionRegistry";
 import { InMemoryRunThreadInputRegistry } from "./RunThreadInputRegistry";
+import { startupSettlementPath } from "./StartupSettlement";
 import { RunExecutionLock } from "./RunExecutionLock";
 import { retainNativeAttempt } from "./RetainedNativeAttempt";
 import { runEngineJsonResponse, withRunEngineHeaders } from "./RunEngineHttpResponse";
@@ -113,8 +114,8 @@ export class RunEngineRuntime extends DurableObject {
       return requestHandler.handleLifecycleEventsRequest(request);
     }
 
-    if (url.pathname === "/lifecycle-events/settle-startup" && request.method === "POST") {
-      return requestHandler.handleReplaySettlement(request);
+    if (url.pathname === startupSettlementPath && request.method === "POST") {
+      return requestHandler.handleStartupSettlement(request);
     }
 
     // Retry an exact reconciliation if an older PG request committed after
