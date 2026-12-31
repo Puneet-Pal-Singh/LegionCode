@@ -62,7 +62,7 @@ export class WorkerBudget {
   private awaitingFollowup = false;
   private inspecting = false;
   private busy = false;
-  private reviewWindow?: WorkerWindow;
+  private reviewWindow?: { room: WorkerWindow; reserve: number; dispatched: boolean };
   private stopped = false;
   private closed = false;
   private leased = false;
@@ -151,7 +151,7 @@ export class WorkerBudget {
     const blocked = this.blocked;
     if (blocked) return denied(blocked);
     if (this.awaitingFollowup) return denied("followup_required");
-    if (this.reviewWindow && (kind !== "evidence" || beforeSpawn)) return denied("busy");
+    if (this.reviewWindow) return denied("busy");
     if (!validWindow(window)) return denied("invalid_window");
     if (!this.delegations) return denied("delegations");
     if (this.children.size >= this.fanout || (kind === "inspection" && this.children.size)) return denied("fanout");
@@ -319,7 +319,11 @@ export class WorkerBudget {
     if (this.reviewWindow) return denied("busy");
     const plan = this.plan(window, "evidence", false);
     if (!plan.ok) return plan;
-    this.reviewWindow = this.capacity(window);
+    // Own the identity before runChild publishes its start. A failed review
+    // still used its admission even if the provider never saw a request.
+    this.reviewWindow = { room: this.capacity(window), reserve: plan.reserve, dispatched: false };
+    this.delegations--;
+    this.admissions.evidence++;
     try {
       return { ok: true, value: await run() };
     } finally {
@@ -331,8 +335,8 @@ export class WorkerBudget {
     review = false, rejected?: (response: LLMTextResponse) => Promise<void>,
     dispatch?: DispatchWindow): Promise<LLMTextResponse> {
     request.signal?.throwIfAborted();
-    if (this.reviewWindow && !review) throw new WorkerBudgetError("busy");
-    const room = this.capacity(this.reviewWindow ?? dispatch?.window ?? this.remaining);
+    if (this.reviewWindow && (!review || this.reviewWindow.dispatched)) throw new WorkerBudgetError("busy");
+    const room = this.capacity(this.reviewWindow?.room ?? dispatch?.window ?? this.remaining);
     const blocked = this.blocked;
     if (blocked || !room.steps) throw new WorkerBudgetError(blocked ?? "steps");
     if (this.awaitingFollowup) throw new WorkerBudgetError("followup_required");
@@ -343,7 +347,9 @@ export class WorkerBudget {
       if (room.output_tokens < 2 * reply) throw new WorkerBudgetError("output_tokens");
     }
     let reserve = tools && Object.keys(tools).length ? reply : 0;
-    if (review || tools?.spawn_agent || tools?.spawn_agents) {
+    if (this.reviewWindow) {
+      reserve = this.reviewWindow.reserve;
+    } else if (review || tools?.spawn_agent || tools?.spawn_agents) {
       const kind = tools?.spawn_agent ? dispatch?.mode ?? "interactive" : "evidence";
       const plan = this.plan(room, kind, !review);
       if (!plan.ok) throw new WorkerBudgetError(plan.reason);
@@ -351,7 +357,8 @@ export class WorkerBudget {
     }
     const cap = Math.min(request.maxOutputTokens ?? 2048, room.output_tokens - reserve);
     if (!Number.isSafeInteger(cap) || cap <= 0) throw new WorkerBudgetError("output_tokens");
-    if (review) {
+    if (this.reviewWindow) this.reviewWindow.dispatched = true;
+    else if (review) {
       this.delegations--;
       this.admissions.evidence++;
     }
