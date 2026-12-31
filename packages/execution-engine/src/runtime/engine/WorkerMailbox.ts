@@ -116,6 +116,7 @@ type Contact = {
 type Connection = Contact & {
   endpoint: Endpoint;
   parent?: Connection;
+  lifetime?: AbortSignal;
   permitted?: () => boolean;
   receiving?: () => boolean;
   directed?: WorkerInbox;
@@ -141,7 +142,7 @@ export async function workerMessageId(sender: Id | "root", turn: string, callId:
 
 export const workerMessageTools = {
   send_message: {
-    description: "Call alone with target parent or an active sibling ID or unambiguous name from list_agents. Only queue_only is supported. Use kind question to track, or kind answer with target set to reply_target and reply_to set to question_id from list_agents. Queued does not mean read.",
+    description: "Call alone with target parent, an immediate child or active sibling ID or unambiguous name from list_agents. Only queue_only is supported. Use kind question to track, or kind answer with target set to reply_target and reply_to set to question_id from list_agents. Queued does not mean read.",
     parameters: agentControls.send_message.parameters,
   },
   list_agents: {
@@ -514,6 +515,28 @@ export class WorkerMailbox {
       child.parent.endpoint.id === owner && (!inbox || child.directed === inbox);
   }
 
+  // Host lease checks follow live object identities, never display names.
+  // The direct generation remains the fence for both nested checkouts.
+  ownsCheckout(direct: Id, turn: string, checkout: string) {
+    const owner = this.active.get(direct);
+    const parsed = DelegationIdSchema.safeParse(checkout);
+    const child = parsed.success && this.active.get(parsed.data);
+    return !!owner && !owner.parent && owner.endpoint.turn === turn && !!child && !!child.directed &&
+      available(child) && (child.parent === owner || child.parent?.parent === owner);
+  }
+
+  // Bind cancellation before checkout open. A stale registration cannot
+  // attach to a replacement connection with the same stable worker ID.
+  linkChild(owner: string, controller: AbortController) {
+    const parent = this.active.get(DelegationIdSchema.parse(owner));
+    const signal = parent?.lifetime;
+    if (!parent || parent.parent?.parent || !signal || signal.aborted || !available(parent))
+      throw new Error("Inactive or terminal nested owner");
+    const interrupt = () => controller.abort();
+    signal.addEventListener("abort", interrupt, { once: true });
+    return () => signal.removeEventListener("abort", interrupt);
+  }
+
   // A direct owner may see both siblings and its own children in list_agents.
   resolveChild(owner: Id, name: string) {
     const sender = this.active.get(owner);
@@ -547,7 +570,8 @@ export class WorkerMailbox {
   connect(id: Id, contact: Contact, record: Receipt, owner?: Id): WorkerContact {
     if (this.active.has(id)) throw new Error("Worker is already connected");
     const parent = owner ? this.active.get(owner) : undefined;
-    if (owner && !parent) throw new Error("Worker owner is not connected");
+    if (owner && (!parent || parent.parent?.parent || !available(parent)))
+      throw new Error("Worker owner is not connected or is terminal");
     let lifetime: AbortSignal | undefined;
     const disconnect = () => {
       if (this.active.get(id) !== connection) return;
@@ -573,7 +597,7 @@ export class WorkerMailbox {
         directed.onApplied = applied;
         directed.onUnconfirmed = messageId => this.questions.unconfirmed(connection.endpoint, messageId);
       }
-      lifetime = signal;
+      connection.lifetime = lifetime = signal;
       if (signal.aborted) disconnect();
       else signal.addEventListener("abort", disconnect, { once: true });
     };
@@ -592,6 +616,10 @@ export class WorkerMailbox {
       const { target, mode = "queue_only" } = parsed.data;
       if (mode !== "queue_only") return { error: "Unsupported mode: workers cannot launch turns." };
       const siblings = peers();
+      // A name must not fall through to a sibling when its child route
+      // has gone stale or a different generation owns that registration.
+      if (target !== "parent" && this.resolveChild(id, target))
+        return { error: "Ambiguous or unavailable child. Use an active ID." };
       const named = DelegationIdSchema.safeParse(target).success ? [] :
         siblings.filter(([, peer]) => nameKey(peer.name) === nameKey(target));
       const match = target === "parent" ? owner : siblings.find(([key]) => key === target)?.[0] ??

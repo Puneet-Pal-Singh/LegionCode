@@ -16,6 +16,10 @@ type WorkspaceLease = NonNullable<ReturnType<CloudChildControls["budget"]["reser
   editor?: WorkerEditor;
 };
 
+// A grandchild must register with the host exactly once, without also
+// entering the grandparent scheduler's control or message namespace.
+const unwrapped = new WeakMap<CloudChildControls["workspace"], CloudChildControls["workspace"]>();
+
 export class NestedWorkspaceScheduler extends NestedScheduler {
   private readonly active = new Map<string, {
     cloud: CloudChildControls; controller: AbortController; name: string; turn: string;
@@ -46,16 +50,20 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
   }
 
   bind(name: string, cloud: CloudChildControls) {
-    const workspace = cloud.workspace;
+    const workspace = unwrapped.get(cloud.workspace) ?? cloud.workspace;
     cloud.progress = signal => this.progress(signal);
     cloud.workspace = {
       ...workspace,
       // Only the host can bind a checkout ID. Cancellation covers open()
       // and any outstanding operation, including a paused sender.
       register: (id, turn, controller, enqueue, nested) => {
+        if (!nested || nested.parent !== cloud.parentDelegationId || this.active.has(id))
+          throw new Error("Invalid nested owner or duplicate registration");
         const unregister = workspace.register(id, turn, controller, enqueue, nested);
         const abort = () => controller.abort();
-        const remove = () => this.active.delete(id);
+        const remove = () => {
+          if (this.active.get(id)?.controller === controller) this.active.delete(id);
+        };
         this.active.set(id, { cloud, controller, name, turn });
         controller.signal.addEventListener("abort", remove, { once: true });
         if (this.signal.aborted) abort();
@@ -68,6 +76,7 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
         };
       },
     };
+    unwrapped.set(cloud.workspace, workspace);
     return cloud;
   }
 
