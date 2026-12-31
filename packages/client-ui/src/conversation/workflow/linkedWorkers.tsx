@@ -17,7 +17,7 @@ function status(phase: string): Subagent["report"]["status"] {
     case "Completed": case "Needs review": return "completed";
     case "Failed": return "failed";
     case "Stopped": return "interrupted";
-    case "Preparing": case "Queued": case "Working": case "Stopping": case "Retry scheduled":
+    case "Preparing": case "Reconnecting": case "Queued": case "Working": case "Stopping": case "Retry scheduled":
     case "Waiting for input": case "Waiting for approval": return "working";
     default: return "unknown";
   }

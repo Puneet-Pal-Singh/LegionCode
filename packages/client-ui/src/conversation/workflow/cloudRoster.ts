@@ -1,13 +1,84 @@
-import { createContext, useContext } from "react";
+import { createContext, createElement, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { startedChats, type LifecycleProjection, type WorkflowRequest } from "@legioncode/sdk";
-import { isCloudExploreRun, type HostedSession } from "@repo/platform-protocol";
-import { z } from "zod";
+import type { HostedSession } from "@repo/platform-protocol";
 import type { ChatInterfaceEntry } from "../chat-interface/chatEntries.js";
 import { cloudChildren, type CloudHost } from "../hosted/cloudDispatch.js";
 
 const empty: ReadonlyMap<string, HostedSession> = new Map();
-export const CloudRoster = createContext(empty);
-export const useCloudSessions = () => useContext(CloudRoster);
+const Sessions = createContext(empty);
+export const useCloudSessions = () => useContext(Sessions);
+export const CloudRoster = { Provider: RosterProvider };
+
+type Roster = {
+  client: CloudHost["client"] | undefined;
+  admitted: ReadonlyMap<string, HostedSession>;
+  checks: ReadonlyMap<string, HostedSession>;
+};
+
+const noWorkers: Roster = { client: undefined, admitted: empty, checks: empty };
+
+// One queue per mounted account. Transcript updates can replace every
+// session object without starting another read for the same dispatch.
+function proofQueue(client: Roster["client"], publish: (ids: Set<string>) => void) {
+  const checked = new Map<string, AbortController>();
+  const verified = new Set<string>();
+  let candidates = empty;
+  let running = 0;
+
+  function drain() {
+    if (!client) return;
+    for (const [key, session] of candidates) {
+      if (running >= 4) break;
+      if (checked.has(key)) continue;
+      const controller = new AbortController();
+      checked.set(key, controller);
+      running++;
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+      void startedChats.verifyOriginal(client, session, signal).then(valid => {
+        if (valid && !signal.aborted && checked.get(key) === controller) {
+          verified.add(key);
+          publish(new Set(verified));
+        }
+      }).finally(() => { running--; drain(); });
+    }
+  }
+
+  return {
+    update(next: Roster["checks"]) {
+      candidates = next;
+      let removed = false;
+      for (const [key, controller] of checked) {
+        if (next.has(key)) continue;
+        controller.abort();
+        checked.delete(key);
+        if (verified.delete(key)) removed = true;
+      }
+      if (removed) publish(new Set(verified));
+      drain();
+    },
+    dispose() {
+      candidates = empty;
+      for (const controller of checked.values()) controller.abort();
+      checked.clear();
+      verified.clear();
+    },
+  };
+}
+
+function RosterProvider({ value, children }: { value: Roster; children: ReactNode }) {
+  const { client, admitted, checks } = value;
+  const [proof, setProof] = useState<{ client: Roster["client"]; ids: Set<string> }>();
+  const queue = useMemo(() => proofQueue(client, ids => setProof({ client, ids })), [client]);
+  useEffect(() => () => queue.dispose(), [queue]);
+  useEffect(() => queue.update(checks), [queue, checks]);
+  const sessions = useMemo(() => {
+    if (!checks.size || proof?.client !== client || !proof) return admitted;
+    const rows = new Map(admitted);
+    for (const [key, session] of checks) if (proof.ids.has(key)) rows.set(session.id, session);
+    return rows;
+  }, [checks, admitted, client, proof]);
+  return createElement(Sessions.Provider, { value: sessions }, children);
+}
 
 // A related repository is insufficient. The saved dispatch must name this
 // exact source. A local source can target a different Cloud project.
@@ -30,40 +101,22 @@ export function matchesLaunch(session: HostedSession, request: WorkflowRequest) 
     (dispatch.source.kind !== "local" || dispatch.source.id === request.launch.threadId);
 }
 
-// startedChats validates the whole persisted answer. Only recover the slot
-// and route it omits, never accept another ID from the raw answer.
-const slot = z.object({
-  assignment: z.number().int().positive(), route: z.enum(["build", "explore"]),
-  status: z.literal("admitted"), sessionId: z.string().uuid(),
-});
-
-function matchesSlot(session: HostedSession, request: WorkflowRequest, index: number) {
-  const dispatch = session.dispatch;
-  if (!dispatch) return false;
-  if (request.form?.chatExchange?.action === "start_child_chats") return dispatch.worker === 1;
-  const answer = request.answers.find(row => row.questionId === "cloudDispatch")?.value;
-  if (!answer) return false;
-  const json = answer.split("\n")[1];
-  if (!json) return dispatch.worker === index + 1 && !isCloudExploreRun(dispatch.runId);
-  try {
-    const rows: unknown = JSON.parse(json);
-    if (!Array.isArray(rows)) return false;
-    const parsed = slot.safeParse(rows[dispatch.worker - 1]);
-    return parsed.success && parsed.data.assignment === dispatch.worker && parsed.data.sessionId === session.id &&
-      (parsed.data.route === "explore") === isCloudExploreRun(dispatch.runId);
-  } catch { return false; }
-}
-
 export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterfaceEntry[],
-  active: LifecycleProjection | null) {
-  const candidates = new Map(linkedSessions(host).map(session => [session.id, session]));
+  active: LifecycleProjection | null): Roster {
+  if (!host?.workspaceId) return noWorkers;
+  const sessions = linkedSessions(host);
+  if (!sessions.length) return noWorkers;
+  const candidates = new Map(sessions.map(session => [session.id, session]));
   const admitted = new Map<string, HostedSession>();
-  if (!host || !candidates.size) return empty;
-  // Direct launches have no proposal answer. A reserved session alone is
-  // insufficient until the host has an execution thread and run.
-  for (const session of candidates.values()) {
-    if (!session.dispatch?.proposalId && session.threadId && (session.activeRunId || session.latestRunId))
-      admitted.set(session.id, session);
+  const checks = new Map<string, HostedSession>();
+  function verify(session: HostedSession) {
+    if (!session.threadId || !session.dispatch) return;
+    const key = JSON.stringify([session.userId, session.workspaceId, session.id, session.threadId,
+      session.dispatch, session.activeRunId, session.latestRunId, session.lastTerminalTurnId]);
+    checks.set(key, session);
+  }
+  for (const session of sessions) {
+    if (!session.dispatch?.proposalId) verify(session);
   }
   const projections = new Map<string, LifecycleProjection>();
   for (const { projection } of entries) {
@@ -80,12 +133,19 @@ export function cloudRoster(host: CloudHost | null, entries: readonly ChatInterf
       const launch = request?.launch;
       if (!request || !launch || launch.turnId !== projection.turnId || launch.threadId !== thread ||
           launch.runAttemptId !== attempt.runAttemptId) continue;
-      startedChats(request).forEach(({ id, local }, index) => {
-        const session = candidates.get(id);
-        if (!local && session && matchesLaunch(session, request) && matchesSlot(session, request, index))
-          admitted.set(id, session);
+      const roster = startedChats.roster(request, {
+        owner: host.owner, workspaceId: host.workspaceId, source: host.source, sessions,
+        turnId: launch.turnId, attemptId: launch.runAttemptId,
       });
+      for (const { id } of roster.remote) {
+        const session = candidates.get(id);
+        if (session) admitted.set(id, session);
+      }
+      for (const id of roster.verify) {
+        const session = candidates.get(id);
+        if (session) verify(session);
+      }
     }
   }
-  return admitted.size ? admitted : empty;
+  return { client: host.client, admitted, checks };
 }
