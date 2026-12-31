@@ -160,7 +160,7 @@ export const groups: PreferenceGroup[] = [
   composerGroup,
   { section: "chat", title: "Native agents", rows: [
     { id: "proactiveDelegation", label: "Proactive delegation", description: "Let the native agent assign work to subagents without an explicit request when available. Existing permissions and approvals still apply." },
-    { id: "shareParentHistory", label: "Share recent messages with workers", description: "Allow new local and hosted workers to receive limited excerpts of your recent messages in this chat when needed. Off by default. This does not enable proactive delegation or share history with named chats." },
+    { id: "shareParentHistory", label: "Share recent history with workers", description: "Allow new local and hosted workers to request excerpts of your messages and assistant replies, plus completed tool call counts, from up to four prior turns in the same chat. Each excerpt is limited to 320 characters, with 4 KiB total. Off by default. This does not enable proactive delegation or sharing with named chats." },
   ] },
   { section: "chat", title: "Conversation", rows: [
     { id: "spellcheck", label: "Spell check", description: "Underline misspelled words while composing messages." },
