@@ -133,7 +133,7 @@ export function hostedWorkerExecutor(
       // The action and store revisions must still match after both awaits.
       await assertLease();
       signal.throwIfAborted();
-      if (mutation && (!authorized || !permissionsCurrent() || !policy?.current()))
+      if (!permissionsCurrent() || (mutation && (!authorized || !policy?.current())))
         return refused("tool_unavailable_in_backend");
       // Never stream a private source window or verification log to observers.
       const result = await service.execute(plugin, action, plugin === "bash" ? { command: payload.command } : payload,
@@ -143,6 +143,7 @@ export function hostedWorkerExecutor(
       signal.throwIfAborted();
       if (!success.safeParse(result).success)
         return privateFailure(result, plugin === "bash");
+      if (!mutation && !permissionsCurrent()) return refused("tool_unavailable_in_backend");
       if (action === "read_file" && typeof payload.path === "string") reads.add(payload.path);
       if (plugin === "bash" || action === "edit_file")
         return { success: true, status: "success", output: "Private worker operation completed." };
