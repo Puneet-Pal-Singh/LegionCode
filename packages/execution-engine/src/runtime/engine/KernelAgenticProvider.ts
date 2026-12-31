@@ -7,8 +7,8 @@ import { describeWorkerOffer, nestedCoordination } from "./AgenticLoopSystemProm
 import { NestedWorkspaceScheduler } from "./HostedNestedWorker.js";
 import { childReservations, type CloudChildControls } from "./CloudChildLoop.js";
 import { WorkerMailbox, WorkerReportRecovery, workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
-import { KernelWorkerQuota, workerCeiling } from "./KernelWorkerQuota.js";
-import { replyTokens, type WorkerLimits, type WorkerWindow } from "./WorkerGrants.js";
+import { KernelWorkerQuota, rejectedWorkers, workerCeiling } from "./KernelWorkerQuota.js";
+import { limitsSchema, replyTokens, type WorkerLimits, type WorkerWindow } from "./WorkerGrants.js";
 import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
@@ -245,6 +245,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private childSteps = 0;
   private collectingLastReports = false;
   private skippedForCollection = 0;
+  private skippedWorkers = "";
   private nestedWorkers?: NestedWorkspaceScheduler;
   private nestedReserve?: ReturnType<typeof childReservations>;
   private resumeNested?: () => void;
@@ -533,8 +534,12 @@ export class KernelAgenticProvider implements ProviderPort {
       if (issue) return issue;
       const offer = this.workerCapabilities(access);
       if ("error" in offer) return offer.error;
-      if (!workspaceParameters(offer, name === "subagent_spawn", nested).safeParse(args).success)
-        return "Use only the offered worker fields, roles and budget limits.";
+      const parsed = workspaceParameters(offer, name === "subagent_spawn", nested).safeParse(args);
+      if (!parsed.success) return "Use only the offered worker fields, roles and budget limits.";
+      const limits = parsed.data.budget;
+      if (limits?.max_delegations && (limits.max_depth === 0 || limits.max_fanout === 0 ||
+          (limits.max_depth ?? 1) > limits.max_delegations))
+        return "A positive nested grant requires fanout and enough delegation slots for the requested depth.";
     }
   }
 
@@ -1183,7 +1188,8 @@ export class KernelAgenticProvider implements ProviderPort {
           "The model requested tools during tool-free final recovery.",
         );
       }
-      if (channel && toolCalls.some(call => !offered || !Object.hasOwn(offered, call.toolName))) {
+      if (channel && toolCalls.some(call => call.toolName !== "spawn_agent" && call.toolName !== "spawn_agents" &&
+          (!offered || !Object.hasOwn(offered, call.toolName)))) {
         await input.discardPreview?.();
         await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
         throw new RuntimeKernelError("tool_policy_denied", "Tool unavailable for local child inspection");
@@ -1266,6 +1272,7 @@ export class KernelAgenticProvider implements ProviderPort {
         // mistake the model's replaced batch for work that actually ran.
         if (toolCalls.length && !(toolCalls.length === 1 && toolCalls[0]?.toolName === "wait_agent")) {
           this.skippedForCollection += toolCalls.length;
+          this.skippedWorkers += rejectedWorkers(toolCalls);
         }
         toolCalls = [];
       }
@@ -1305,7 +1312,13 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       const capacityIssue = assignments.length && !resume
         ? this.options.childResultInference?.capacityIssue?.(assignments.length) : undefined;
-      const issue = capacityIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
+      const grants = resume ? [] : assignments.map(call => limitsSchema.safeParse(call.args.budget));
+      const requested = grants.reduce((sum, grant) => sum + (grant.success ? grant.data?.max_delegations ?? 0 : 0), 0);
+      const free = Math.max(0, MAX_NESTED_WORKERS - this.execution.charged.delegations);
+      const grantIssue = requested > free
+        ? "Nested delegations requested " + requested + ", available " + free + ", shortfall " + (requested - free) + "."
+        : undefined;
+      const issue = capacityIssue ?? grantIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
         assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
       const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
@@ -1321,11 +1334,13 @@ export class KernelAgenticProvider implements ProviderPort {
         await input.discardPreview?.();
         const usage = this.recordUsage(input, responseUsage);
         await input.onIntermediateUsage?.(usage);
+        const shortfall = rejectedWorkers(toolCalls);
         if (delegationCorrection || !this.execution.canRequestModel(this.spent)) {
-          throw new RuntimeKernelError("invalid_tool_input", issue ?? "Invalid or unavailable subagent batch.");
+          throw new RuntimeKernelError("invalid_tool_input", (issue ?? "Invalid or unavailable subagent batch.") + shortfall);
         }
         await this.checkCost();
-        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, within the offered limits, with distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly." + (issue ? " " + issue : "");
+        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started." + shortfall +
+          (issue ? " " + issue : "") + " Use only available tools and distinct names. Explain any shortfall. Do not silently reduce the count or substitute another kind of worker.";
         continue;
       }
       if (schedule && assignments.length) {
@@ -1631,7 +1646,7 @@ export class KernelAgenticProvider implements ProviderPort {
       ? "\nThe runtime skipped " + this.skippedForCollection + " proposed tool calls to reserve worker collection and final synthesis. Those calls did not run. Disclose this limit and any unfinished work."
       : "";
     const localLimit = this.options.childResultInference?.capacityIssue?.(1);
-    return this.collectionGuidance() + this.edits.reviewGuidance() + skipped + (localLimit ? "\n" + localLimit : "");
+    return this.collectionGuidance() + this.edits.reviewGuidance() + skipped + this.skippedWorkers + (localLimit ? "\n" + localLimit : "");
   }
 
   private collectionGuidance() {

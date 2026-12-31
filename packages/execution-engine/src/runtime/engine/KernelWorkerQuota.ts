@@ -57,3 +57,19 @@ export class KernelWorkerQuota extends ExecutionBudgetTracker {
     };
   }
 }
+
+// Only counts cross the correction boundary. Never echo tasks, evidence,
+// provider arguments or private worker handles in a terminal diagnostic.
+export function rejectedWorkers(calls: readonly { toolName: string; args: Record<string, unknown> }[]) {
+  let workspace = 0;
+  let evidence = 0;
+  let followups = 0;
+  for (const { toolName, args } of calls) {
+    if (toolName === "spawn_agent" || toolName === "subagent_spawn") workspace++;
+    if (toolName === "spawn_agents" && Array.isArray(args.tasks)) evidence += args.tasks.length;
+    if (toolName === "followup_task" || (toolName === "send_message" && args.kind !== "answer" &&
+        (args.mode === "wake_idle" || args.mode === "new_turn"))) followups++;
+  }
+  const counts = (kind: string, n: number) => n ? " " + kind + " requested " + n + ", started 0, shortfall " + n + "." : "";
+  return counts("Workspace workers", workspace) + counts("Evidence reviews", evidence) + counts("Follow-ups", followups);
+}
