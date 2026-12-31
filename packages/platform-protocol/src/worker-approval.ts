@@ -10,6 +10,7 @@ export const WorkerApprovalScopeSchema = z.object({
   userId: UserIdSchema, workspaceId: WorkspaceIdSchema, threadId: ThreadIdSchema,
   turnId: TurnIdSchema, runAttemptId: RunAttemptIdSchema, approvalId: ApprovalIdSchema,
   itemId: ItemIdSchema, delegationId: DelegationIdSchema, toolCallId: ToolCallIdSchema,
+  childTurnId: z.string().min(1).max(256).regex(/^[^\s\p{Cc}\p{Cf}]+$/u),
   toolName: z.enum(["edit_file", "bash"]),
 }).strict();
 export type WorkerApprovalScope = z.infer<typeof WorkerApprovalScopeSchema>;

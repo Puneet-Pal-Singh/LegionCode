@@ -19,12 +19,13 @@ export function workerActionIdentity(call: ToolCallItemContent) {
 
 /** Build from the authorized call. Only the scope crosses the lifecycle sink. */
 export function prepareWorkerApproval(run: Run, turn: Turn, runAttemptId: RunAttemptId,
-  request: ApprovalRequestedPayload, delegationId: WorkerApprovalScope["delegationId"], call: ToolCallItemContent) {
+  request: ApprovalRequestedPayload, delegationId: WorkerApprovalScope["delegationId"],
+  childTurnId: string, call: ToolCallItemContent) {
   const parsed = WorkerApprovalReviewSchema.safeParse({
     scope: {
       userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
       turnId: turn.id, runAttemptId, approvalId: request.approvalId, itemId: request.itemId,
-      delegationId, toolCallId: call.toolCallId, toolName: call.toolName,
+      delegationId, childTurnId, toolCallId: call.toolCallId, toolName: call.toolName,
     },
     action: { ...call.input, toolName: call.toolName },
     reviewId: crypto.randomUUID(),

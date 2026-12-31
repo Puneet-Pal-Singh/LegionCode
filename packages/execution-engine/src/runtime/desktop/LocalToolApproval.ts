@@ -71,7 +71,9 @@ export async function assertLocalToolApproved(options: LocalToolApprovalOptions)
     const marker = WorkerApprovalScopeSchema.safeParse(
       metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata.workerReview : undefined,
     );
-    if (!marker.success || marker.data.userId !== run.userId || marker.data.workspaceId !== run.workspaceId ||
+    const action = recorded.payload.input;
+    if (!marker.success || !action || typeof action !== "object" || Array.isArray(action) ||
+        action.childTurnId !== marker.data.childTurnId || marker.data.userId !== run.userId || marker.data.workspaceId !== run.workspaceId ||
         marker.data.threadId !== run.threadId || marker.data.turnId !== input.turnId ||
         marker.data.runAttemptId !== input.runAttemptId || marker.data.delegationId !== input.workerCheckout ||
         marker.data.toolCallId !== input.toolCall.toolCallId || marker.data.toolName !== input.toolCall.toolName ||

@@ -59,7 +59,8 @@ function PrivateDetails({ review }: { review: WorkerApprovalReview }) {
   const text = JSON.stringify(review.action, null, 2).replace(/[\p{Cf}\u007f-\u009f\u2028\u2029]/gu,
     char => "\\u{" + char.codePointAt(0)?.toString(16) + "}");
   return <div className="mt-2">
-    <p>Worker {review.scope.delegationId} · {review.scope.toolCallId}</p>
+    <p>Worker {review.scope.delegationId}</p>
+    <p>Turn {review.scope.childTurnId} · Call {review.scope.toolCallId}</p>
     <pre dir="ltr" className="whitespace-pre-wrap break-all rounded-lg bg-black/40 p-3 text-zinc-200">{text}</pre>
   </div>;
 }

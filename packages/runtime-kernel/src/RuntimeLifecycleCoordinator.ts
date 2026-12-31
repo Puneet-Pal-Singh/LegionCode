@@ -862,10 +862,10 @@ export class RuntimeLifecycleCoordinator {
   }>();
 
   async startPrivateToolCall(itemId: ItemId, call: ToolCallItemContent,
-    checkout: ObservedDelegation["delegationId"]) {
+    checkout: ObservedDelegation["delegationId"], childTurnId: string) {
     Object.freeze(call.input);
     Object.freeze(call);
-    await this.startToolCall(itemId, call.toolCallId, call.toolName, { checkout: "private", delegationId: checkout });
+    await this.startToolCall(itemId, call.toolCallId, call.toolName, { checkout: "private", delegationId: checkout, childTurnId });
     RuntimeLifecycleCoordinator.privateCalls.set(call, { owner: this, itemId, checkout });
     return () => RuntimeLifecycleCoordinator.privateCalls.delete(call);
   }

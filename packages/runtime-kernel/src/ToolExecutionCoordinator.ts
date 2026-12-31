@@ -45,10 +45,16 @@ function failedToolResult(
   }, failure };
 }
 
+type WorkerDispatch = {
+  signal: AbortSignal;
+  checkout: ObservedDelegation["delegationId"];
+  childTurnId: string;
+};
+
 export class ToolExecutionCoordinator {
   private preparation?: Promise<void>;
   private readonly reviews = new Map<string, NonNullable<ReturnType<typeof prepareWorkerApproval>>>();
-  private readonly children = new Map<string, { signal: AbortSignal; checkout: ObservedDelegation["delegationId"] }>();
+  private readonly children = new Map<string, WorkerDispatch>();
   constructor(
     private readonly worker: WorkerProtocolPort,
     private readonly authorization: ToolAuthorizationPort,
@@ -149,7 +155,7 @@ export class ToolExecutionCoordinator {
     itemId: ItemId,
     toolCall: ToolCallItemContent,
     signal?: AbortSignal,
-    child?: { signal: AbortSignal; checkout: ObservedDelegation["delegationId"] },
+    child?: WorkerDispatch,
   ): Promise<ToolResult> {
     const requested = child && workerActionIdentity(toolCall);
     let authorization = await this.authorization.authorize({
@@ -164,7 +170,7 @@ export class ToolExecutionCoordinator {
       }
       if (authorization.status === "approval_required") {
         const prepared = prepareWorkerApproval(run, turn, runAttemptId, authorization.request,
-          child.checkout, authorization.toolCall);
+          child.checkout, child.childTurnId, authorization.toolCall);
         if (!prepared) {
           authorization = { status: "rejected", code: "tool_policy_denied", reason: "Private review unavailable" };
         } else {
@@ -197,7 +203,7 @@ export class ToolExecutionCoordinator {
       authorization.status === "rejected" ? toolCall : authorization.toolCall;
     const child = this.children.get(toolCall.toolCallId);
     const release = child
-      ? await this.lifecycle.startPrivateToolCall(itemId, canonicalToolCall, child.checkout)
+      ? await this.lifecycle.startPrivateToolCall(itemId, canonicalToolCall, child.checkout, child.childTurnId)
       : undefined;
     if (!child) await this.startCall(itemId, canonicalToolCall);
     if (authorization.status === "rejected") {
