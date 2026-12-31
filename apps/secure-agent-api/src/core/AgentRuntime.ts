@@ -91,6 +91,7 @@ interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessi
     root: string;
   };
   lease: SandboxExecutionLease;
+  workerClosure?: { checks: number; escalatedAt?: number };
   cleanupAttempts?: number;
   cleanupFailureCode?: "SANDBOX_CLEANUP_FAILED" | "ORIGINAL_COMMAND_CLOSURE_UNKNOWN";
   cleanupRetryAt?: number;
@@ -136,6 +137,7 @@ function nativeSnapshotUnavailable(): Error {
   return new Error("NATIVE_CHECKOUT_SNAPSHOT_ORIGINAL_UNAVAILABLE");
 }
 const EXECUTION_LOG_KEY_PREFIX = "execution:logs:";
+const WORKER_CLOSURE_CHECKS = 4;
 const CLEANUP_RETRY_BASE_MS = 15_000;
 const CLEANUP_RETRY_MAX_MS = 5 * 60_000;
 const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
@@ -1386,7 +1388,7 @@ export class AgentRuntime extends DurableObject<Env> {
       }
       const existing = sessions.find(([key]) => key === sessionKey)?.[1];
       // Session API updates cannot supply or transplant physical command proof.
-      const { nativeWorkspace: _workspace, nativeCommand: _command, nativeCheckout: _checkout,
+      const { workerClosure: _closure, nativeWorkspace: _workspace, nativeCommand: _command, nativeCheckout: _checkout,
         nativeCheckoutIntent: requestedIntent, nativeSandboxBinding: suppliedPhysical, ...incoming } = session;
       const nativeDomain = incomingDomain?.domain === "legioncode_native";
       const nativeSandboxBinding = nativeDomain
@@ -1453,6 +1455,14 @@ export class AgentRuntime extends DurableObject<Env> {
         );
         if (hasLiveReference) continue;
 
+        // Re-read durable evidence on each alarm. Neither expiry nor a lost
+        // in-memory owner implies that the original transport has settled.
+        const worker = group.length === 1 ? group[0] : undefined;
+        if (worker && this.workerClosureUnknown(worker[1])) {
+          if (worker[1].workerClosure?.escalatedAt === undefined)
+            await this.deferWorkerClosure(worker, now);
+          continue;
+        }
         await this.markSandboxCleanupInProgress(cleanupCandidates);
         if (group.some(([, session]) => hasUnsettledNativeCommand(session))) continue;
         await this.cleanupSandbox(sandboxId, cleanupCandidates, now);
@@ -1521,6 +1531,31 @@ export class AgentRuntime extends DurableObject<Env> {
     return Array.from(sessions.entries()).filter((entry): entry is [string, RuntimeSessionRecord] => !isQualificationRecord(entry[1]) && !isRetiredExecutionSession(entry[1]));
   }
 
+  private workerClosureUnknown(row: RuntimeSessionRecord): boolean {
+    if (!isWorkerCheckout(row.workspaceScope) || row.executionDomain?.domain !== "legioncode_native") return false;
+    try { return !this.hasPositiveNativeClosure(row); }
+    catch { return true; }
+  }
+
+  private async deferWorkerClosure([key, row]: [string, RuntimeSessionRecord], now: number) {
+    const checks = (row.workerClosure?.checks ?? 0) + 1;
+    const escalated = checks >= WORKER_CLOSURE_CHECKS;
+    // Persist revocation and the independent reconciliation budget before
+    // calling a potentially unavailable owner. Keep custody and quota charged.
+    const closing: RuntimeSessionRecord = {
+      ...row, token: "", cleanupInProgress: true,
+      cleanupFailureCode: "ORIGINAL_COMMAND_CLOSURE_UNKNOWN",
+      workerClosure: escalated ? { checks, escalatedAt: now } : { checks },
+      cleanupRetryAt: escalated ? undefined : now + CLEANUP_RETRY_BASE_MS * 2 ** (checks - 1),
+    };
+    await this.ctx.storage.put(key, closing);
+    if (escalated) console.error("WORKER_ORIGINAL_CLOSURE_REQUIRES_REVIEW");
+    if (!row.cleanupInProgress) {
+      try { await this.markSandboxCleanupInProgress([[key, closing]]); }
+      catch { /* The durable fence and reconciliation deadline remain authoritative. */ }
+    }
+  }
+
   private async armWorkerCleanup(deadline: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
     if (current === null || current > deadline) await this.ctx.storage.setAlarm(deadline);
@@ -1543,6 +1578,14 @@ export class AgentRuntime extends DurableObject<Env> {
     }
 
     for (const group of bySandbox.values()) {
+      const worker = group.length === 1 ? group[0] : undefined;
+      if (worker && this.workerClosureUnknown(worker)) {
+        if (worker.workerClosure?.escalatedAt === undefined) {
+          const deadline = worker.cleanupInProgress ? worker.cleanupRetryAt ?? now : worker.lease.expiresAt;
+          nextAlarm = Math.min(nextAlarm, Math.max(deadline, now + 1));
+        }
+        continue;
+      }
       if (group.some(hasUnsettledNativeCommand)) {
         nextAlarm = Math.min(nextAlarm, now + CLEANUP_RETRY_BASE_MS);
         continue;
@@ -1584,7 +1627,8 @@ export class AgentRuntime extends DurableObject<Env> {
       );
       nextAlarm = Math.min(nextAlarm, earliestExpiry);
     }
-    await this.ctx.storage.setAlarm(nextAlarm);
+    if (Number.isFinite(nextAlarm)) await this.ctx.storage.setAlarm(nextAlarm);
+    else await this.ctx.storage.deleteAlarm();
   }
 
   private async markSandboxCleanupInProgress(
