@@ -787,11 +787,12 @@ export class RuntimeKernel {
               options?.onShellOutput?.(result.output.content.slice(0, 16384));
             return completed;
           } : undefined,
-        onLocalWorkerMessage: async ({ delegationId, title, childTurnId, messageTarget }) => {
+        onLocalWorkerMessage: async ({ delegationId, title, childTurnId, messageTarget, messagesApplied }) => {
           prepared.executionSignal.throwIfAborted();
           await prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse({
             provider: "native", status: "working", reportedModel: null, providerChildId: delegationId,
-            delegationId, title, childTurnId, messageTarget,
+            delegationId, title, childTurnId,
+            ...(messagesApplied === undefined ? { messageTarget } : { messagesApplied }),
           }));
         },
         onIntermediateUsage: async (usage: UsageCostSnapshot) => {

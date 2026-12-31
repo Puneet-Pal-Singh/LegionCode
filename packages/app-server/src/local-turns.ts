@@ -293,8 +293,12 @@ export class LocalTurnService {
       );
     }
     // Direct sends and queued starts both use the canonical thread, including receipt retries.
-    if (thread.parentThreadId && params.proactiveDelegation === true) {
-      params = { ...params, proactiveDelegation: undefined };
+    if (thread.parentThreadId && (params.proactiveDelegation === true || params.shareParentHistory === true)) {
+      params = { ...params, proactiveDelegation: undefined, shareParentHistory: undefined };
+    }
+    if ((queued || params.shareParentHistory === true || params.proactiveDelegation === true) &&
+        /^(?:agent-report-|local-child-|toolcall_)/u.test((queued?.item.clientInputId ?? params.clientRequestId).trim())) {
+      throw new AppServerOperationError(400, "invalid_request", "Worker messages cannot queue turns or authorize delegation or history.");
     }
     const previous =
       await this.options.persistence.turnAdmissions.findByRequest(
@@ -349,7 +353,8 @@ export class LocalTurnService {
     if (!runtime?.runDeviceChat || !isDeviceChat(route) ||
         params.expectedSelection?.providerId !== route.harness || params.expectedSelection.modelId !== route.modelId ||
         params.mode !== "plan" || params.productMode !== "ask_always" || params.contextAction || params.images?.length ||
-        params.queuedSource || params.personalSkills || params.mcpTools || params.reasoningEffort || params.proactiveDelegation !== undefined ||
+        params.queuedSource || params.personalSkills || params.mcpTools || params.reasoningEffort ||
+        params.proactiveDelegation !== undefined || params.shareParentHistory !== undefined ||
         (!report && (thread.parentThreadId ? assignment : !assignment))) throw localHarnessExecutionUnavailable();
 
     const binding = await this.options.workspaces.bindForExecution(params.workspaceId);
@@ -396,6 +401,7 @@ export class LocalTurnService {
       mode: params.mode,
       productMode: params.productMode,
       ...(params.proactiveDelegation !== undefined ? { proactiveDelegation: params.proactiveDelegation } : {}),
+      ...(params.shareParentHistory !== undefined ? { shareParentHistory: params.shareParentHistory } : {}),
       ...(params.contextAction ? { contextAction: params.contextAction } : {}),
       ...(params.personalSkills ? { personalSkills: params.personalSkills } : {}),
       ...(params.mcpTools !== undefined ? { mcpTools: params.mcpTools } : {}),
@@ -464,6 +470,12 @@ export class LocalTurnService {
         // Candidate preparation has not called the sole atomic admission owner.
         throw new AppServerOperationError(503, "server_unavailable", "Image attachments are unavailable", "local_image_unavailable", false);
       }
+      const admitted = candidate.userMessage.type === "user_message" && candidate.userMessage.content.configuration !== undefined
+        ? LocalTurnConfigurationSchema.parse(candidate.userMessage.content.configuration)
+        : undefined;
+      if (admitted?.shareParentHistory !== params.shareParentHistory) {
+        throw new AppServerOperationError(409, "conflict", "Worker history consent changed during admission.");
+      }
       if (params.harnessSelection && !isDeepStrictEqual(candidate.run.harnessSelection, params.harnessSelection)) {
         throw localHarnessExecutionUnavailable();
       }
@@ -509,7 +521,13 @@ export class LocalTurnService {
           : params.queuedSource ? this.options.queuedInputs!.admitSideChat(candidate, params.queuedSource, credentialReference)
           : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
       published();
-      if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
+      if (newlyAdmitted) {
+        this.resources.ownExecution(preparation, admission, executor);
+      } else {
+        // A concurrent start can return the winning receipt instead of our candidate.
+        const fingerprint = preparedMedia?.fingerprint ?? queued?.item.mediaFingerprint ?? undefined;
+        validateSavedAdmission(admission, params, thread, fingerprint);
+      }
       // The initial preview can only be created at version one. A title
       // already present before this admission belongs to an earlier turn or
       // the user, so this turn cannot claim initial title generation either.
@@ -785,6 +803,7 @@ function validateSavedAdmission(
   const configuration = LocalTurnConfigurationSchema.parse({
     mode: params.mode, productMode: params.productMode, reasoningEffort: params.reasoningEffort,
     proactiveDelegation: params.proactiveDelegation,
+    shareParentHistory: params.shareParentHistory,
     personalSkills: params.personalSkills, mcpTools: params.mcpTools, contextAction: params.contextAction,
   });
   const saved = admission.userMessage.type === "user_message"
@@ -792,12 +811,15 @@ function validateSavedAdmission(
     : undefined;
   const savedConfiguration = saved === undefined ? undefined : LocalTurnConfigurationSchema.parse(saved);
   if (
+    admission.clientRequestId !== params.clientRequestId ||
+    admission.run.threadId !== params.threadId ||
     admission.run.workspaceId !== params.workspaceId ||
     admission.run.userId !== thread.userId ||
     admission.userMessage.type !== "user_message" ||
     admission.userMessage.content.text !== params.prompt ||
     admission.userMessage.content.imageFingerprint !== imageFingerprint ||
     savedConfiguration?.proactiveDelegation !== configuration.proactiveDelegation ||
+    savedConfiguration?.shareParentHistory !== configuration.shareParentHistory ||
     savedConfiguration?.contextAction !== configuration.contextAction ||
     !isDeepStrictEqual(savedConfiguration?.personalSkills, configuration.personalSkills) ||
     !isDeepStrictEqual(savedConfiguration?.mcpTools, configuration.mcpTools) ||

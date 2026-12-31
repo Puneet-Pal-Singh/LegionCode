@@ -643,6 +643,7 @@ export function useDesktopConversation(
           mode: pendingRequest.current.mode,
           productMode: pendingRequest.current.productMode,
           proactiveDelegation: pendingRequest.current.proactiveDelegation,
+          shareParentHistory: pendingRequest.current.shareParentHistory,
           reasoningEffort: pendingRequest.current.reasoningEffort,
           contextAction: pendingRequest.current.contextAction,
           mcpTools: pendingRequest.current.mcpTools,
@@ -661,7 +662,7 @@ export function assertReceiptMatchesPrompt(admission: TurnAdmission, request: Lo
     ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration)
     : undefined;
   if (request.clientRequestId.startsWith("agent-report-")) {
-    if (admission.run.mode !== "plan" || !configuration || configuration.proactiveDelegation || configuration.mode !== "plan" || configuration.productMode !== "ask_always") {
+    if (admission.run.mode !== "plan" || !configuration || configuration.proactiveDelegation || configuration.shareParentHistory || configuration.mode !== "plan" || configuration.productMode !== "ask_always") {
       throw new Error("The local chat did not confirm read-only delivery.");
     }
   }
@@ -675,6 +676,7 @@ export function assertReceiptMatchesPrompt(admission: TurnAdmission, request: Lo
       admission.userMessage.type !== "user_message" ||
       admission.userMessage.content.text !== request.prompt ||
       configuration?.proactiveDelegation !== request.proactiveDelegation ||
+      configuration?.shareParentHistory !== request.shareParentHistory ||
       configuration?.contextAction !== request.contextAction ||
       JSON.stringify(configuration?.mcpTools)
         !== JSON.stringify(request.mcpTools) ||

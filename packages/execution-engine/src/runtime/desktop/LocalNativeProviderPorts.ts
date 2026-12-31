@@ -1,3 +1,4 @@
+import { isPrivateWorkerHistory } from "../engine/WorkerHistory.js";
 import { isLocalChildTool } from "./LocalChildTools.js";
 import { selectLocalCapturedTools } from "./LocalCapturedExecution.js";
 import { commandReadiness } from "./LocalCommandEnvironment.js";
@@ -131,11 +132,10 @@ export function createLocalNativeProviderPorts(options: {
           ? "Proactive delegation is enabled. Assign independent work only when it materially helps. Respect requests to work alone or limit workers."
           : "Assign independent work only when the user or trusted project instructions explicitly request delegation.",
         "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
-        "Workers inherit this model and reasoning effort. Only the same model and supported reasoning_effort values are accepted.",
-        "Default to fresh context. Delegation does not authorize history sharing. Request history only for a new worker that needs recent user excerpts and only if this user turn starts with the exact line 'Share prior user messages with local workers.'",
+        "Use fresh context by default. Request history only when offered and needed for this assignment.",
         "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
-        "Start uniquely named workers within the remaining turn budget. Continue independent work and use wait_agent for reports. Build workers may request approved exact edits to their owned_paths.",
+        "Start uniquely named workers within the remaining turn budget. Continue independent work and use wait_agent for reports.",
       ].join(" "),
       parameters: LocalSubagentAssignmentSchema.omit({ verification: true }),
     };
@@ -144,6 +144,20 @@ export function createLocalNativeProviderPorts(options: {
   // admitted turn. WorkerBudget charges nested work and provider attempts.
   const remaining = options.childChannel?.budget.remaining;
   const maxToolCalls = Math.min(remaining?.tools ?? Infinity, executionBudget.maxToolCalls);
+  // The supervisor supplies only the assignment, optionally preceded by
+  // authorized history on a new child. Keep the latter out of compaction,
+  // transcript snapshots and continuation history. Only provider I/O restores it.
+  let messages = options.messages;
+  if (options.childInspection && messages.length > 1) {
+    const [context, assignment] = messages;
+    const channel = options.childChannel;
+    if (!channel || channel.history || channel.privateContext.length || messages.length !== 2 ||
+        context?.role !== "user" || !isPrivateWorkerHistory(context.content) || assignment?.role !== "user") {
+      throw new Error("Invalid private worker context");
+    }
+    channel.privateContext.push({ before: 0, content: context.content });
+    messages = [assignment];
+  }
   const Provider = options.childInspection ? ChildInspectionProvider : KernelAgenticProvider;
   const provider = new Provider({
     localChildren: !options.childInspection,
@@ -152,14 +166,14 @@ export function createLocalNativeProviderPorts(options: {
     agentType: input.agentType,
     input,
     childChannel: options.childChannel,
-    messages: [...(options.childChannel?.history ?? []), ...options.messages],
+    messages: [...(options.childChannel?.history ?? []), ...messages],
     settledCallIds: options.settledCallIds,
     tools,
     workspaceReadiness: [
       tools.run_executable && commandReadiness(Boolean(shell)),
       options.workerLimit && "If asked for local workers, explain this before proceeding. " + options.workerLimit +
         " Do not switch providers, accounts or destinations without permission.",
-      tools.subagent_spawn && "Local children can also discover and read eligible sources you have never opened. They start with fresh context unless authorized prior user excerpts are requested.",
+      tools.subagent_spawn && "Local children can also discover and read eligible sources you have never opened. Never copy parent history into task descriptions.",
     ].filter(Boolean).join("\n") || undefined,
     llmGateway: options.gateway,
     skillContext: skills,
@@ -178,7 +192,7 @@ export function createLocalNativeProviderPorts(options: {
     maxToolCalls,
     availableToolIds: Object.keys(provider.requestTools),
     toolTracker: provider,
-    ...createNativeContextPorts(input, provider, skills),
+    ...createNativeContextPorts(input, provider, skills, options.childChannel?.privateContext),
   };
 }
 

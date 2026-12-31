@@ -32,6 +32,8 @@ export interface LLMCallContext {
 
 export interface LLMTextRequest {
   beforeWorkerDispatch?: () => Promise<void>;
+  /** Host-only refusal before transport. Never used for provider failures. */
+  refuseWorkerDispatch?: () => Promise<void>;
   /** Internal reservation fence. Never forwarded to provider adapters. */
   onTransport?: (receipt: Promise<unknown>) => void;
   onVisibleDelta?: VisibleDeltaSink;

@@ -250,6 +250,7 @@ export class PersistenceService {
     onWorkerCommitted: () => void;
     productMode?: string;
     proactiveDelegation?: boolean;
+    shareParentHistory?: boolean;
     providerId?: string | null;
     modelId?: string | null;
     branch?: string | null;
@@ -281,7 +282,7 @@ export class PersistenceService {
       input.identity.turnId,
       `${clientMessageId}:${input.identity.revisionOfTurnId ?? "root"}:${input.mode}:${input.providerId ?? ""}:${input.modelId ?? ""}:${input.branch ?? ""}`,
       // Keep the original fingerprint for omitted and explicitly disabled preferences.
-      `${content}:${JSON.stringify(input.message)}${input.proactiveDelegation === true ? ":proactiveDelegation=true" : ""}`,
+      `${content}:${JSON.stringify(input.message)}${input.proactiveDelegation === true ? ":proactiveDelegation=true" : ""}${input.shareParentHistory === true ? ":shareParentHistory=true" : ""}`,
     );
 
     const publication: AdmitTurnWithPromptInput = {

@@ -31,6 +31,7 @@ export interface ConversationSubmissionBindings<TConfig> {
   readonly intentKey: string;
   readonly intentFingerprint: string;
   readonly proactiveDelegation?: boolean;
+  readonly shareParentHistory?: boolean;
   readonly lifecycleClient: Pick<PlatformClient, "followTurnLifecycle" | "replayLifecycleEvents">;
   /** Read the admitted scope only. A reservation by itself is never a receipt. */
   readonly readAdmission: (sessionId: string, runId: string, signal: AbortSignal) => Promise<ConversationScope | null>;
@@ -90,6 +91,7 @@ export async function submitConversationMessage<TConfig>(
     intentKey: input.intentKey,
     intentFingerprint: input.intentFingerprint,
     proactiveDelegation: input.proactiveDelegation,
+    shareParentHistory: input.shareParentHistory,
   });
   if (!acquired) {
     return {
