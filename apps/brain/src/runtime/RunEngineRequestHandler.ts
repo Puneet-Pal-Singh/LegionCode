@@ -1185,7 +1185,9 @@ export class RunEngineRequestHandler {
       }
       input = SubmitUserInputResponseRequestSchema.parse(body);
       runId = runIdFromTurnId(input.turnId);
-    } catch {
+    } catch (error) {
+      if (isDomainError(error) && error.code === "CLOUD_ADMISSION_UNAVAILABLE")
+        return runEngineErrorResponse(request, this.env, error.message, error.status, error.code);
       return runEngineErrorResponse(request, this.env, "Invalid question response", 400);
     }
     await this.ensureTurnToRunMapLoaded();
