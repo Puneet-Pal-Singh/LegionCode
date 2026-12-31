@@ -28,6 +28,7 @@ import { ApprovalCoordinator } from "./ApprovalCoordinator.js";
 import { CanonicalApprovalDeadlinePort } from "./CanonicalApprovalDeadlinePort.js";
 import {
   RuntimeKernelError,
+  WorkerAuthorityLost,
   RuntimeLifecycleSettlementError,
   toProtocolError,
 } from "./errors.js";
@@ -204,19 +205,22 @@ export class RuntimeKernel {
         this.assertTurnIdentity(run, turn);
         const lifecycle = this.createLifecycle(run, turn, attempt, input);
         await lifecycle.start();
-        if (this.dependencies.signal?.aborted) {
+        if (this.dependencies.signal?.reason instanceof WorkerAuthorityLost) {
+          await this.recoverFailedTurn(lifecycle, this.dependencies.signal.reason);
+        } else if (this.dependencies.signal?.aborted) {
           await lifecycle.interrupt(cancellationReason(this.dependencies.signal) ?? "Turn interrupted during preparation");
         } else {
           await this.recoverFailedTurn(lifecycle, error);
         }
         this.pendingInterrupts.delete(turn.id);
       }
+      if (this.dependencies.signal?.reason instanceof WorkerAuthorityLost) throw this.dependencies.signal.reason;
       throw error;
     }
     this.preparedTurns.set(prepared.turn.id, prepared);
     const pendingReason = this.pendingInterrupts.get(prepared.turn.id);
-    if (pendingReason) {
-      this.pendingInterrupts.delete(prepared.turn.id);
+    this.pendingInterrupts.delete(prepared.turn.id);
+    if (pendingReason && !(prepared.executionSignal.reason instanceof WorkerAuthorityLost)) {
       let quiescent = true;
       if (prepared.delegated && input.execution?.kind === "delegated" && input.execution.recovery === "same_attempt" && !prepared.lifecycle.isTerminalDecided) {
         try { await prepared.delegated.stop(); await prepared.delegated.requireQuiescence(); }
@@ -486,6 +490,10 @@ export class RuntimeKernel {
               ? "worker_not_quiescent"
               : undefined,
           );
+        }
+        if (prepared.executionSignal.reason instanceof WorkerAuthorityLost) {
+          await this.recoverFailedTurn(lifecycle, prepared.executionSignal.reason);
+          throw prepared.executionSignal.reason;
         }
         if (isTurnCancelled(error) || prepared.executionSignal.aborted) {
           await lifecycle.interrupt(
@@ -1290,7 +1298,11 @@ export class RuntimeKernel {
         resumeWorkspaceQuiescent,
         resumeWorkspaceQuiescent ? undefined : "worker_not_quiescent",
       );
-      await prepared.lifecycle.interrupt(reason);
+      if (prepared.executionSignal.reason instanceof WorkerAuthorityLost) {
+        await this.recoverFailedTurn(prepared.lifecycle, prepared.executionSignal.reason);
+      } else {
+        await prepared.lifecycle.interrupt(reason);
+      }
     } finally {
       this.approvalCoordinators.delete(prepared.turn.id);
     }

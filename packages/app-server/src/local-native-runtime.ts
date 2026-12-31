@@ -204,7 +204,7 @@ export function createLocalNativeRuntime(
             ? async (admission, bound) => !("folderAnchor" in bound) &&
               await repositoryCapability.proveUnusedReservation!(admission, bound)
             : undefined,
-          createExecutionPorts(admission, bound, signal, authorization) {
+          createExecutionPorts(admission, bound, signal, authorization, _delegation, watchAuthority) {
             if ("folderAnchor" in bound) throw new Error("Captured execution requires a repository binding");
             return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization, childReader ? {
               prepare: childReader.prepare,
@@ -212,7 +212,7 @@ export function createLocalNativeRuntime(
                 if (!supervisor) throw new Error("No delegated task was scheduled for this attempt.");
                 return supervisor.delegate(input);
               },
-            } : undefined);
+            } : undefined, watchAuthority);
           },
         } : repositoryCapability;
       let permissionPolicy: Promise<PermissionPolicy> | undefined;

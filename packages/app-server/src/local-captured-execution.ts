@@ -2,7 +2,7 @@ import { LocalMcpWorker, loadLocalMcpCatalog, type LocalMcpPort } from "@legionc
 import { pullRequestCapabilities, pullRequestTools, type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import { LocalIntegrationWorker } from "@legioncode/execution-engine/runtime/desktop/LocalIntegrationWorker";
 import type { WebSearchPort } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
-import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
+import { WorkerAuthorityLost, type ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
@@ -120,6 +120,7 @@ export function createLocalCapturedExecutionCapability(
       signal: AbortSignal,
       toolAuthorization: ToolAuthorizationPort,
       delegation?: LocalCapturedDelegation,
+      watchAuthority?: (source: AbortSignal) => void,
     ) {
       if (!toolAuthorization?.authorize) {
         throw new Error("Captured file execution requires the canonical tool authorizer");
@@ -178,6 +179,7 @@ export function createLocalCapturedExecutionCapability(
           }
           throw error;
         });
+      watchAuthority?.(lease.signal);
       // Read metadata before exposing the lease to any physical worker so
       // cancellation during catalog IPC can prove this preparation unused.
       const activeSignal = AbortSignal.any([signal, binding.signal, lease.signal]);
@@ -371,12 +373,13 @@ export function createLocalCapturedExecutionCapability(
                 if (!policy?.current()) throw new WorkerActionRefused("policy_denied");
                 return withWorkerPermission(policy.current, () => delegation.execute(tool));
               }).catch((error: unknown) => {
-                if (signal.aborted || tool.signal?.aborted)
-                  return { kind: "cancelled" as const, reason: "Private action cancelled" };
-                // A revoked binding or lost writer lease is not a user Stop.
-                if (binding.signal.aborted || lease.signal.aborted)
+                // The turn owner tags revocation before composing tool signals.
+                if (signal.reason instanceof WorkerAuthorityLost || tool.signal?.reason instanceof WorkerAuthorityLost ||
+                    (!signal.aborted && (binding.signal.aborted || lease.signal.aborted)))
                   return { kind: "failed" as const, disposition: "terminal" as const,
                     failure: toPublicProtocolError({ code: "worker_unavailable" }) };
+                if (signal.aborted || tool.signal?.aborted)
+                  return { kind: "cancelled" as const, reason: "Private action cancelled" };
                 if (error instanceof WorkerActionRefused || error instanceof LocalToolPolicyDenied)
                   return { kind: "failed" as const, disposition: "recoverable" as const,
                     failure: toPublicProtocolError({ code: error instanceof WorkerActionRefused ? error.code : "policy_denied" }) };
