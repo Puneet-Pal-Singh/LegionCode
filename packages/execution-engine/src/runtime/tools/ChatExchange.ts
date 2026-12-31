@@ -29,6 +29,7 @@ export function offeredLaunches(tools: Readonly<Record<string, CoreTool>>) {
   const pair = has(chatLaunchTool);
   return {
     pair,
+    proposal: has("propose_cloud_work"),
     launchOnly: pair && !has("wait_for_chat"),
     pairWait: has("wait_for_chat") && (pair || tools.wait_for_chat?.parameters === operations[chatLaunchTool].parameters),
     workspace: has("subagent_spawn") || has("spawn_agent"),

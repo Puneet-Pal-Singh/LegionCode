@@ -652,6 +652,7 @@ export class KernelAgenticProvider implements ProviderPort {
       delete tools[chatSendTool];
     }
     if (pair) {
+      delete tools.propose_cloud_work;
       delete tools.spawn_agent;
       delete tools.spawn_agents;
       delete tools.subagent_spawn;
@@ -1299,9 +1300,10 @@ export class KernelAgenticProvider implements ProviderPort {
           "The model requested tools during tool-free final recovery.",
         );
       }
-      const exchanges = toolCalls.filter(call => isChatTool(call.toolName));
+      const exchanges = toolCalls.filter(call => isChatTool(call.toolName) || call.toolName === "propose_cloud_work");
       if (exchanges.some(call => !offered || !Object.hasOwn(offered, call.toolName)) ||
-          exchanges.filter(call => call.toolName === chatSendTool || call.toolName === chatLaunchTool).length > 1) {
+          exchanges.filter(call => call.toolName === chatSendTool || call.toolName === chatLaunchTool ||
+            call.toolName === "propose_cloud_work").length > 1) {
         await input.discardPreview?.();
         await this.accountIntermediateUsage(input, responseUsage);
         throw new RuntimeKernelError("tool_policy_denied", "Unavailable or repeated chat action.");
