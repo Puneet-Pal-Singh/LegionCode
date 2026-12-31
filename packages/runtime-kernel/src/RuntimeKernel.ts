@@ -98,6 +98,8 @@ interface PreparedTurn {
   readonly questions: NativeUserInput;
   readonly delegated: DelegatedTurnCoordinator | null;
   readonly executionSignal: AbortSignal;
+  agentDispatch?: Promise<unknown>;
+  agentShutdown?: Promise<void>;
   readonly hookTriggerEvents: {
     readonly sessionStart: LifecycleEvent;
     readonly userPromptSubmit: LifecycleEvent;
@@ -527,7 +529,6 @@ export class RuntimeKernel {
   private async executeNativePreparedTurn(prepared: PreparedTurn) {
     const { run, turn, runAttemptId, workspace, tools } = prepared;
     if (!tools) throw new RuntimeKernelError("worker_failed", "Native tool ports are unavailable for this strategy");
-    const { provider } = this.requireNativePorts();
     let failure: RuntimeKernelError | undefined;
     try {
       return await this.executeLoop(prepared, run, runAttemptId, turn, workspace, tools);
@@ -535,11 +536,18 @@ export class RuntimeKernel {
       if (error instanceof RuntimeKernelError && error.code === "provider_failed") failure = error;
       throw error;
     } finally {
-      // Keep the lease and lifecycle open until all admitted work is fenced.
-      // Explicit interruption takes precedence even during failure recovery.
-      await provider.stopAgents?.(failure && !prepared.executionSignal.aborted
-        ? { kind: "provider_failed", cause: failure.causeError } : { kind: "finalize" });
+      await this.stopAgents(prepared, failure);
     }
+  }
+
+  private stopAgents(prepared: PreparedTurn, failure?: RuntimeKernelError): Promise<void> {
+    // Stop can outlive the cancellation grace period or race normal finalization.
+    // A foreground batch owns its siblings until dispatch settles, even on rejection.
+    return prepared.agentShutdown ??= (async () => {
+      if (prepared.agentDispatch) await Promise.allSettled([prepared.agentDispatch]);
+      await this.requireNativePorts().provider.stopAgents?.(failure && !prepared.executionSignal.aborted
+        ? { kind: "provider_failed", cause: failure.causeError } : { kind: "finalize" });
+    })();
   }
 
   private async runHooks(prepared: PreparedTurn): Promise<void> {
@@ -595,6 +603,12 @@ export class RuntimeKernel {
           "turn_not_active",
           `Turn ${turnId} has not reached runtime preparation`,
         );
+      }
+      // Bound unrelated tools, but never abandon admitted agents or their
+      // lifecycle appends. Draining them does not prove workspace quiescence.
+      if (!executionSettled && !prepared.delegated) {
+        await this.stopAgents(prepared);
+        if (lifecycle.isTerminal) return;
       }
       this.pendingInterrupts.delete(turnId);
       let quiescent = false;
@@ -1031,7 +1045,8 @@ export class RuntimeKernel {
         // Inspections, mailbox reports and proposal reviews can all supply
         // private evidence without ever performing a mutation.
         privateWorkerContext = true;
-        const output = await provider.spawnAgents(providerInput, step.content, event => {
+        prepared.executionSignal.throwIfAborted();
+        const dispatch = provider.spawnAgents(providerInput, step.content, event => {
           const payload = ObservedDelegationSchema.parse(event);
           const read = payload.inspection;
           // The batch itself consumes the loop increment. Count each distinct
@@ -1048,8 +1063,14 @@ export class RuntimeKernel {
           }
           return prepared.lifecycle.recordObservedDelegation(payload);
         });
-        prepared.executionSignal.throwIfAborted();
-        toolResults.push({ toolCallId: step.content.toolCallId, output });
+        prepared.agentDispatch = dispatch;
+        try {
+          const output = await dispatch;
+          prepared.executionSignal.throwIfAborted();
+          toolResults.push({ toolCallId: step.content.toolCallId, output });
+        } finally {
+          delete prepared.agentDispatch;
+        }
         continue;
       }
       const toolScope = workspace ?? prepared.folderReadScope;
