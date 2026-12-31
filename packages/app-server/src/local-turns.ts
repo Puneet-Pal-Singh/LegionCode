@@ -522,7 +522,8 @@ export class LocalTurnService {
         this.resources.ownExecution(preparation, admission, executor);
       } else {
         // A concurrent start can return the winning receipt instead of our candidate.
-        validateSavedAdmission(admission, params, thread, preparedMedia?.fingerprint ?? queued?.item.mediaFingerprint);
+        const fingerprint = preparedMedia?.fingerprint ?? queued?.item.mediaFingerprint ?? undefined;
+        validateSavedAdmission(admission, params, thread, fingerprint);
       }
       // The initial preview can only be created at version one. A title
       // already present before this admission belongs to an earlier turn or
