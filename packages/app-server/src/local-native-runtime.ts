@@ -3,7 +3,7 @@ import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/
 import { workerHistoryTurnLimit } from "@legioncode/execution-engine/runtime/engine/WorkerHistory";
 import { bindWorkerAdmission } from "@legioncode/execution-engine/runtime/engine/NativeWorkerPreflight";
 import { localWorkerHistory, localWorkerTerminal, type LocalWorkerTerminal } from "./local-subagent-context.js";
-import { workerSessions } from "./local-worker-sessions.js";
+import { workerSessions, type WorkerTerminal } from "./local-worker-sessions.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
 import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
 import { isDeviceChat } from "@repo/platform-protocol";
@@ -224,6 +224,7 @@ export function createLocalNativeRuntime(
       let permissionPolicy: Promise<PermissionPolicy> | undefined;
       let liveMode = configuration.productMode;
       let revision = 0;
+      let revocationFailed = false;
       let workerPermissions = new AbortController();
       let running = false;
       const readPolicy = (mode: ProductMode) => Promise.resolve()
@@ -235,6 +236,7 @@ export function createLocalNativeRuntime(
         revision: () => revision,
         workerPermissions: () => ({ revision, invalidated: workerPermissions.signal }),
         async resolve(profileId) {
+          if (revocationFailed) throw new Error("Worker permission revocation unconfirmed");
           if (profileId !== selectedProfileId) throw new Error("Unknown native permission profile");
           return resolvePolicy();
         },
@@ -461,7 +463,12 @@ export function createLocalNativeRuntime(
             const sessions = bound.workerCheckout && workerSessions(bound, admission,
               [credentialReference, configuration.productMode, initialPolicy,
                 shareParentHistory === true, proactiveDelegation === true],
-              history[0]!.turn.id, conversation.value.terminalAttempts);
+              history, conversation.value.terminalAttempts);
+            if (sessions) {
+              await sessions.reconcile(childResults);
+              bound.assertCurrent();
+              signal.throwIfAborted();
+            }
             supervisor = createSubagentSupervisor({
               sessions, history,
               policyUnchanged: () => revision === 0,
@@ -571,16 +578,26 @@ export function createLocalNativeRuntime(
           return executor.execute(admission).finally(() => { running = false; });
         },
         async turnPermissions(change) {
-          if (!running || configuration.mode !== "build") return null;
+          if (!running || revocationFailed || configuration.mode !== "build") return null;
           binding.assertCurrent();
           if (change) {
             if (change.expectedRevision !== revision) return null;
             const policy = await readPolicy(change.mode);
             binding.assertCurrent();
             if (!running || change.expectedRevision !== revision) return null;
+            // Invalidate live authorizations even if the durable fence fails.
+            revision++;
+            try {
+              supervisor?.revokePending();
+            } catch {
+              revocationFailed = true;
+              workerPermissions.abort();
+              const reason = "Worker permission revocation could not be confirmed.";
+              await Promise.allSettled([supervisor?.stop(reason), executor.interrupt(preparedAdmission.turn.id, reason)]);
+              throw new Error(reason);
+            }
             permissionPolicy = Promise.resolve(policy);
             liveMode = change.mode;
-            revision++;
             const previous = workerPermissions;
             workerPermissions = new AbortController();
             previous.abort();
@@ -600,12 +617,10 @@ export function createLocalNativeRuntime(
         respondUserInput: executor.respondUserInput,
         async awaitResourceRelease(turnId) {
           if (!(await proveRelease(turnId))) return false;
-          // Provider and checkout cleanup has settled. Publish while the
-          // original grant is live, outside the writer's release proof.
-          await supervisor?.publishCheckpoints().catch(() => {
-            // The supervisor retains the causes, which can contain host paths.
-            console.error("Local worker checkpoint publication failed. Affected continuations are unavailable.");
-          });
+          // A successor may reconcile only after the live writer has drained.
+          // Keep the writer fence until an uncertain denial is durable.
+          try { supervisor?.releaseSessions(); }
+          catch { return false; }
           if (capability.artifactCapture === "omitted_read_only" && !heldCapability) {
             positivelyReleased = true;
             return true;
@@ -859,10 +874,11 @@ async function readConversation(
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
 ): Promise<{ messages: NativeMessages; settledCallIds: string[]; history: TurnAdmission[];
   approved: Map<TurnAdmission, LocalWorkerTerminal>;
-  terminalAttempts: Map<TurnId, TurnAdmission["runAttemptId"]> }> {
+  terminalAttempts: Map<TurnId, WorkerTerminal> }> {
   const approved = new Map<TurnAdmission, LocalWorkerTerminal>();
   const sharing = readConfiguration(current).shareParentHistory === true;
-  const terminalAttempts = new Map<TurnId, TurnAdmission["runAttemptId"]>();
+  const terminalAttempts = new Map<TurnId, WorkerTerminal>();
+  const superseded = new Set<TurnId>();
   let settledCallIds: string[] = [];
   let messages: NativeMessages = [];
   const history = await contextAdmissions(persistence.turnAdmissions,
@@ -882,10 +898,17 @@ async function readConversation(
     );
     const assistantIds = new Set<string>();
     let hasAppliedInput = false;
-    for (const event of events) {
+    let canonical = events[0]?.type === "turn.queued" && events[1]?.type === "turn.started" &&
+      events[2]?.type === "run_attempt.started";
+    for (const [index, event] of events.entries()) {
       if (event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
           event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId)
         throw new Error("Native history lifecycle crosses canonical admission scope");
+      if (event.type === "turn.started" && event.payload.revisionOfTurnId) superseded.add(event.payload.revisionOfTurnId);
+      if (event.sequence !== index + 1 || event.producer.kind !== "runtime_kernel" ||
+          (index < events.length - 2 && (event.type === "turn.completed" || event.type === "turn.failed" ||
+            event.type === "turn.interrupted" || event.type === "run_attempt.succeeded" ||
+            event.type === "run_attempt.failed" || event.type === "run_attempt.interrupted"))) canonical = false;
       if (event.type === "item.started" && event.payload.kind === "assistant_message") assistantIds.add(event.itemId);
       if (event.type === "turn.input.applied") hasAppliedInput = true;
     }
@@ -896,7 +919,10 @@ async function readConversation(
     }
     const tail = events.at(-1);
     if (tail?.type === "turn.completed" || tail?.type === "turn.failed" || tail?.type === "turn.interrupted")
-      terminalAttempts.set(admission.turn.id, admission.runAttemptId);
+      terminalAttempts.set(admission.turn.id, {
+        attempt: admission.runAttemptId, terminal: tail.eventId,
+        completed: canonical && tail.type === "turn.completed" && events.at(-2)?.type === "run_attempt.succeeded",
+      });
     // Carry only identities across consecutive limited turns, never raw tool outputs.
     const limited = events.some(event => event.type === "turn.failed" &&
       isExecutionLimitCode(event.payload.outcome.failure.code));
@@ -930,6 +956,10 @@ async function readConversation(
         });
       }
     }
+  }
+  for (const id of superseded) {
+    const sender = terminalAttempts.get(id);
+    if (sender) sender.completed = false;
   }
   return { messages, settledCallIds, history, approved, terminalAttempts };
 }
