@@ -402,17 +402,48 @@ export class RunEngineRequestHandler {
     let retired = false;
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
-      if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
+      if (!claimId && !identity.pendingInterruptReason?.trim()) continue;
+      if (!identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
       // Replay, Stop and Steer must not wait behind a running continuation
       // for a previous turn sharing its run ID. Revisit it on the next wake.
       if (this.reconcilingRuns.has(identity.runId) || this.withExecutionLock.hasQueuedOrActiveRun(identity.runId)) continue;
       await this.withReconciliationLock(identity.runId, async () => {
-        if (this.interruptRegistry.hasActiveOwner(identity.turnId) ||
-            this.approvalResolutionRegistry.has(identity.turnId) ||
-            this.nativeTurnOwners.has(identity.turnId)) return;
+        const stillCurrent = () => this.turnRuntimeIdentities.get(identity.turnId) === identity &&
+          !this.interruptRegistry.hasActiveOwner(identity.turnId) &&
+          !this.approvalResolutionRegistry.has(identity.turnId) && !this.nativeTurnOwners.has(identity.turnId);
+        if (!stillCurrent()) return;
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
         if (!sameRuntimeAdmission(identity, admission) || admission.harnessSelection?.selection != null) return;
         if (!admission.workspaceId) return;
+        if (!claimId) {
+          // Stop can fence a pending admission before startup records intent.
+          // Its durable command permits interruption only, never lease cleanup.
+          const reason = identity.pendingInterruptReason;
+          if (!reason) return;
+          if (admission.executionState !== "settled") {
+            if (admission.executionState !== "recovery_required") return;
+            try {
+              const unclaimed = await withTurnAdmissionRepository(this.env, repository =>
+                repository.hasRecoveryClaim({ turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId: null }));
+              if (!unclaimed || !stillCurrent()) return;
+              const result = await settleFencedNativeLifecycle({
+                store: this.lifecycleStore,
+                identity: settlementIdentity(identity),
+                stopReason: reason,
+                readResults: () => this.readWorkerResults(admission),
+                stillCurrent,
+              });
+              if (!("terminalEvent" in result)) return;
+            } catch {
+              console.warn("[run/runtime] Unclaimed Stop settlement will retry on wake");
+              return;
+            }
+          }
+          if (!stillCurrent()) return;
+          this.turnRuntimeIdentities.set(identity.turnId, { ...identity, pendingInterruptReason: undefined });
+          retired = true;
+          return;
+        }
         const scope = {
           turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId,
           threadId: identity.threadId, runId: identity.runId, sessionId: identity.sessionId,
