@@ -41,18 +41,36 @@ export function offeredLaunches(tools: Readonly<Record<string, CoreTool>>) {
 // when a number is malformed or is only a prefix of a longer identifier.
 const workerLabel = /^(?:cloud )?(?:worker|agent) [1-4](?=:|[,.!?]?(?:\s|$))/iu;
 
-function requestedTargets(request: string, outbound: boolean) {
+// A title can contain ordinary message words or begin with a worker label.
+// Only a quote boundary, colon or new line can separate it from a body.
+const anotherRecipient = /^(?:,\s*|\s+(?:and|or)\s+)(?:chat|thread|(?:cloud )?(?:worker|agent))\b/iu;
+
+function explicitTitle(value: string) {
+  const quoted = /^(?:"([^"]+)"|“([^”]+)”|'([^']+)'|\x60([^\x60]+)\x60)(?=:|[,.!?]?(?:\s|$))/u.exec(value);
+  if (quoted && anotherRecipient.test(value.slice(quoted[0].length))) return;
+  if (!quoted && /^["“'\x60]/u.test(value)) return;
+  const name = quoted?.slice(1).find(Boolean) ?? value.split(/[:\r\n]/u, 1)[0];
+  const title = name?.trim();
+  // Exact numbered labels are reserved by the client for linked slots.
+  if (!title || /^(?:cloud\s+)?(?:worker|agent)\s+\d+$/iu.test(title) ||
+      (!quoted && /(?:,|\s+(?:and|or))\s+(?:chat|thread|(?:cloud )?(?:worker|agent))\b/iu.test(title))) return;
+  return [title];
+}
+
+function requestedTargets(request: string, outbound: boolean, chatCommand: boolean) {
   const destination = outbound ? request : request.replace(
     /^(?:for\s+)?(?:(?:the|a|an)\s+)?(?:(?:latest|recent)\s+)?(?:messages?|repl(?:y|ies)|updates?|status|responses?)\s+(?:of|from|in|for)\s+/iu, "");
   const recipient = destination
     .replace(/^(?:(?:a|the)\s+)?(?:message|work|tasks?|assignments?|checks?|build|tests?)\s+to\s+/iu, "")
-    .replace(/^(?:(?:to|for|on|from)\s+)?(?:the\s+)?/iu, "")
-    .replace(/^(?:chat|thread)\s+(?:(?:named|called)\s+)?/iu, "");
+    .replace(/^(?:(?:to|for|on|from)\s+)?(?:the\s+)?/iu, "");
+  const prefix = /^(?:chat|thread)\s+(?:(?:named|called)\s+)?/iu.exec(recipient);
+  if (prefix) return explicitTitle(recipient.slice(prefix[0].length));
   const first = workerLabel.exec(recipient)?.[0];
   if (first) {
     const labels = [first];
     // Only an observation may address a list. Never scan the body of a send.
     let rest = recipient.slice(first.length);
+    if (outbound && anotherRecipient.test(rest)) return;
     while (!outbound) {
       const separator = /^(?:,\s*(?:and\s+)?|\s+and\s+)/iu.exec(rest);
       if (!separator) break;
@@ -64,13 +82,9 @@ function requestedTargets(request: string, outbound: boolean) {
     }
     return labels;
   }
-  const quoted = /^(?:"([^"]+)"|“([^”]+)”|'([^']+)'|\x60([^\x60]+)\x60)(?=:|[,.!?]?(?:\s|$))/u.exec(recipient);
-  const name = quoted?.slice(1).find(Boolean) ??
-    recipient.split(/[:\n]|[,.!?](?=\s|$)|\s+(?:to|for|about|if|whether|what|when|where|why|how|that|saying|please)\b/iu, 1)[0];
-  const label = name?.trim();
-  if (!label || (/^(?:cloud\s+)?(?:worker|agent)\s+\d/iu.test(label) &&
-      workerLabel.exec(label)?.[0] !== label)) return;
-  return [label];
+  const parent = /^parent chat(?=:|[,.!?]?(?:\s|$))/iu.exec(recipient);
+  if (parent) return [parent[0]];
+  if (chatCommand) return explicitTitle(recipient);
 }
 
 // Only the current human request can name another chat. Earlier messages,
@@ -99,7 +113,7 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   const destination = intent === "send"
     ? /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(.+)/iu.exec(target)?.[1] : undefined;
   const outbound = !!intent && ["send", "ask", "message", "tell", "contact"].includes(intent);
-  const targets = requestedTargets(target, outbound);
+  const targets = requestedTargets(target, outbound, /\/chat\s/iu.test(command?.[0] ?? ""));
   if (!targets || targets.some(label => sensitive.test(label))) return access;
   access.targets = targets;
   if (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
