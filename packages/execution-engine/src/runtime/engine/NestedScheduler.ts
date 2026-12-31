@@ -1,7 +1,9 @@
 import { MAX_NESTED_WORKERS } from "@repo/platform-protocol";
-import type { WorkerBudget } from "./WorkerBudget.js";
+import type { WorkerBudget, WorkspaceReservation } from "./WorkerBudget.js";
 
-type Reservation = NonNullable<ReturnType<WorkerBudget["reserveWorkspace"]>>;
+// Hosted callers wrap leases to release editor claims. The budget identity
+// survives that wrapping and can only be dispatched once.
+const dispatched = new WeakSet<WorkerBudget>();
 
 /** One owner turn. A normal failed worker returns a report. Rejected jobs
  * carry fatal accounting, cancellation or observation errors to the owner. */
@@ -12,6 +14,7 @@ export class NestedScheduler {
   private readonly paused = new Set<() => void>();
   private wake?: () => void;
   private failure?: { cause: unknown };
+  private admitted = 0;
   private collecting = false;
   readonly signal: AbortSignal;
 
@@ -23,29 +26,40 @@ export class NestedScheduler {
   // child steps are still held against the current turn.
   get heldSteps() {
     let steps = 0;
-    for (const budget of this.jobs.values()) steps += budget.remaining.steps;
+    for (const budget of this.jobs.values()) steps += budget.heldSteps;
     return steps;
   }
 
   get running() { return this.jobs.size > 0; }
   get ready() { return !!(this.failure || this.reports.length || this.paused.size); }
   get hasRoom() {
-    return !this.collecting && !this.signal.aborted && this.jobs.size + this.reports.length < MAX_NESTED_WORKERS;
+    return !this.collecting && !this.signal.aborted && this.admitted < MAX_NESTED_WORKERS;
   }
 
-  start(lease: Reservation, run: (budget: WorkerBudget, signal: AbortSignal) => Promise<unknown>) {
-    if (!this.hasRoom) {
+  start(lease: WorkspaceReservation, run: (budget: WorkerBudget, signal: AbortSignal) => Promise<unknown>) {
+    if (dispatched.has(lease.budget)) throw new Error("Nested worker already dispatched");
+    if (!this.hasRoom || !lease.budget.available) {
       lease.settle();
       throw new Error("Nested scheduler closed or full");
     }
+    dispatched.add(lease.budget);
+    this.admitted++;
     const job = Promise.resolve().then(() => {
       this.signal.throwIfAborted();
+      if (!lease.budget.available) throw new Error("Nested reservation released");
       return run(lease.budget, this.signal);
-    }).then(report => { this.reports.push(report); }, cause => {
+    }).then(report => {
+      if (!this.signal.aborted) this.reports.push(report);
+    }, cause => {
       this.failure ??= { cause };
       this.stop.abort(cause);
     }).finally(() => {
-      lease.settle();
+      try {
+        lease.settle();
+      } catch (cause) {
+        this.failure ??= { cause };
+        this.stop.abort(cause);
+      }
       this.jobs.delete(job);
       this.wake?.();
     });
@@ -60,10 +74,12 @@ export class NestedScheduler {
       const resume = () => {
         this.paused.delete(resume);
         signal.removeEventListener("abort", resume);
+        this.signal.removeEventListener("abort", resume);
         resolve();
       };
       this.paused.add(resume);
       signal.addEventListener("abort", resume, { once: true });
+      this.signal.addEventListener("abort", resume, { once: true });
       this.wake?.();
     });
   }
