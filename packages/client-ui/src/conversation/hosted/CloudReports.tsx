@@ -3,7 +3,7 @@ import { turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
 import type { CloudHost } from "./cloudDispatch.js";
 import { sendCloudMessage } from "./cloudMessage.js";
 import { safeChatText } from "./chatExchange.js";
-import { agentMessageId, cloudBatches, reportSessions, retireCloudBatch, watchBatches } from "./cloudSupervision.js";
+import { agentMessageId, cloudBatches, reportSessions, retireCloudBatch, watchBatches, reconcileReview } from "./cloudSupervision.js";
 import type { WorkerResult } from "./useCloudWorkerEvidence.js";
 
 type Props = { host: CloudHost; sessions: readonly HostedSession[]; results: Record<string, WorkerResult | undefined> };
@@ -12,6 +12,7 @@ function readyReport({ host, sessions, results }: Props) {
   for (const batch of cloudBatches(host)) {
     if (!batch[0]) continue;
     const verified = reportSessions(host, sessions, batch[0].id, batch.map(row => row.id));
+    if (host.source.kind === "hosted" && verified[0]?.dispatch?.review && !batch[0].settled) continue;
     if (verified.length !== batch.length || batch.some((ticket, i) =>
       ticket.id !== verified[i]?.id || ticket.request !== verified[i]?.dispatch?.requestId)) continue;
     const rows = batch.flatMap(({ id, request }) => {
@@ -40,14 +41,27 @@ export function CloudReports(props: Props) {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     if (busy.current || state !== "ready") return;
-    const pending = readyReport(current.current);
-    if (!pending) return;
     const { host } = current.current;
     const parent = host.sessions.find(s => s.id === host.source.id && s.userId === host.owner &&
       !s.archivedAt && s.workspaceId === host.workspaceId && !s.dispatch);
     if (host.source.kind === "hosted" ? !parent?.lastTerminalTurnId || parent.activeRunId ||
         parent.waitingForInputTurnId || parent.status === "running" || parent.status === "paused" ||
         parent.status === "waiting_for_approval" : !host.reportLocal) return;
+    const pending = readyReport(current.current);
+    if (!pending && host.source.kind === "hosted" && parent) {
+      for (const batch of cloudBatches(host)) {
+        if (batch[0]?.settled) continue;
+        const worker = current.current.sessions.find(session => session.dispatch?.review &&
+          batch.some(row => row.id === session.id && row.request === session.dispatch?.requestId));
+        if (!worker) continue;
+        busy.current = true;
+        void reconcileReview(host, parent, worker).catch(() => {
+          if (mounted.current) setState("failed");
+        }).finally(() => { busy.current = false; });
+        return;
+      }
+    }
+    if (!pending) return;
     const { ticket, rows } = pending;
     const active = () => mounted.current && current.current.host.owner === host.owner &&
       current.current.host.source.kind === host.source.kind && current.current.host.source.id === host.source.id && current.current.host.workspaceId === host.workspaceId;

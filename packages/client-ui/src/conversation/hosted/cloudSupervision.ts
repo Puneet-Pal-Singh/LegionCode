@@ -1,11 +1,13 @@
-import type { CloudReviewDecision, HostedSession } from "@repo/platform-protocol";
+import { startedChats } from "@legioncode/sdk";
+import { UserInputResponseSchema, userIdFromExternalId } from "@repo/platform-protocol";
+import type { CloudReviewDecision, EventSequence, HostedSession } from "@repo/platform-protocol";
 import { z } from "zod";
 import type { CloudHost, CloudJob } from "./cloudDispatch.js";
 
 // A scoped delivery ticket contains only IDs. A saved worker from an earlier
 // visit or a different tab is never enough to initiate a new model turn.
 const receipt = z.object({
-  id: z.string().uuid(), request: z.string().uuid(),
+  id: z.string().uuid(), request: z.string().uuid(), settled: z.literal(true).optional(),
 }).strict();
 const batches = z.array(z.array(receipt).min(1).max(4)).max(20);
 const listeners = new Set<() => void>();
@@ -43,17 +45,18 @@ export function rememberCloudBatch(host: CloudHost, jobs: Pick<CloudJob, "sessio
   store(host, batches.parse([...cloudBatches(host), next].slice(-20)));
 }
 
-// Commit a ticket only after the parent accepted the exact answer. Replace
-// any earlier full-batch ticket, including when the first slot was declined.
-export function settleReviewBatch(host: CloudHost, decision: CloudReviewDecision, confirmed: ReadonlySet<string>) {
+// A hosted intent survives a lost response but cannot send until the parent
+// acknowledges the exact answer or its durable receipt is replayed.
+export function settleReviewBatch(host: CloudHost, decision: CloudReviewDecision, confirmed: ReadonlySet<string>, settled = true) {
   const { target } = decision;
   if (!target?.report || target.owner !== host.owner || target.workspaceId !== host.workspaceId) return;
   const workers = decision.slots.flatMap(slot => "dispatch" in slot ? [slot] : []);
   if (workers.some(({ dispatch }) => dispatch.source.kind !== host.source.kind || dispatch.source.id !== host.source.id)) return;
   const requests = new Set(workers.map(slot => slot.dispatch.requestId));
   const remaining = cloudBatches(host).filter(batch => !batch.some(row => requests.has(row.request)));
+  if (!settled && cloudBatches(host).some(batch => batch.some(row => requests.has(row.request) && row.settled))) return;
   const next = workers.flatMap(slot => confirmed.has(slot.sessionId)
-    ? [{ id: slot.sessionId, request: slot.dispatch.requestId }] : []);
+    ? [{ id: slot.sessionId, request: slot.dispatch.requestId, settled: settled ? true as const : undefined }] : []);
   if (next.length) remaining.push(next);
   store(host, batches.parse(remaining.slice(-20)));
 }
@@ -95,4 +98,44 @@ export function reportSessions(host: CloudHost, sessions: readonly HostedSession
     return row?.id !== slot.sessionId || row.dispatch?.worker !== slot.worker || row.dispatch.requestId !== slot.requestId;
   }))) return [];
   return rows;
+}
+
+// Recover a lost ACK or an older full-batch intent. No model text, task text
+// or worker result is needed to determine the final membership.
+export async function reconcileReview(host: CloudHost, parent: HostedSession, worker: HostedSession) {
+  const d = worker.dispatch;
+  if (!d?.review || !d.reportToParent || d.source.kind !== "hosted" || d.source.id !== parent.id ||
+      parent.id !== host.source.id || parent.userId !== host.owner || d.owner !== host.owner ||
+      worker.userId !== host.owner || worker.workspaceId !== host.workspaceId || !parent.threadId) throw new Error("Parent scope changed.");
+  const manifest = d.review;
+  const requests = new Set(manifest.flatMap(slot => "requestId" in slot ? [slot.requestId] : []));
+  let afterSequence: EventSequence | null = null;
+  for (;;) {
+    const page = await host.client.replayLifecycleEvents({ turnId: d.turnId, afterSequence, limit: 128 },
+      { signal: AbortSignal.timeout(10_000) });
+    for (const event of page.events) {
+      if (event.threadId !== parent.threadId || event.turnId !== d.turnId || event.runAttemptId !== d.attemptId)
+        throw new Error("Parent scope changed.");
+      const terminal = event.type === "turn.failed" || event.type === "turn.interrupted" || event.type === "turn.completed";
+      if (!terminal && !(event.type === "user_input.responded" && event.requestId === d.proposalId)) continue;
+      const value = event.type === "user_input.responded" && event.payload.respondedBy === userIdFromExternalId(host.owner)
+        ? UserInputResponseSchema.parse(event.payload.response).answers.cloudDispatch?.answers[0] : undefined;
+      const rows = value ? startedChats.reviewReceipt(value, manifest.length) : undefined;
+      const next = manifest.flatMap((slot, i) => {
+        const row = rows?.[i];
+        if (!("sessionId" in slot) || row?.status !== "admitted" || row.sessionId !== slot.sessionId ||
+            row.route !== slot.route) return [];
+        return [{ id: slot.sessionId, request: slot.requestId, settled: true as const }];
+      });
+      const matches = (batch: z.infer<typeof receipt>[]) => batch.some(row => requests.has(row.request));
+      const saved = cloudBatches(host);
+      if (!saved.some(matches) || saved.some(batch => matches(batch) && batch[0]?.settled)) return;
+      const remaining = saved.filter(batch => !matches(batch));
+      if (next.length) remaining.push(next);
+      store(host, remaining);
+      return;
+    }
+    if (page.nextSequence === null || page.nextSequence <= (afterSequence ?? 0)) throw new Error("Parent receipt unavailable.");
+    afterSequence = page.nextSequence;
+  }
 }

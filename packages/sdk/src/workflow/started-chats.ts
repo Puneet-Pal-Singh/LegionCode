@@ -54,15 +54,19 @@ function reviewRows(request: WorkflowRequest) {
   const tasks = request.form?.cloudAssignments;
   const answer = request.answers[0];
   if (!tasks || request.state !== "answered" || request.answers.length !== 1 || answer?.questionId !== "cloudDispatch") return;
-  const [header, json, extra] = answer.value.split("\n");
+  return startedChats.reviewReceipt(answer.value, tasks.length);
+}
+
+startedChats.reviewReceipt = (value: string, count: number) => {
+  const [header, json, extra] = value.split("\n");
   if (!json || extra !== undefined) return;
   try {
     const rows = decisions.parse(JSON.parse(json));
     const expected = rows.some(row => row.status === "retained") ? localHeader : reviewHeader;
     const warning = rows.some(row => row.status === "unconfirmed") ? uncertain : "";
-    if (rows.length === tasks.length && header === expected + warning) return rows;
+    if (rows.length === count && header === expected + warning) return rows;
   } catch { return; }
-}
+};
 
 // Roster consumers supply the authenticated parent scope. A receipt alone
 // cannot establish ownership, and a saved session alone cannot prove launch.
