@@ -1,5 +1,7 @@
 import { LocalSubagentAssignmentSchema } from "@repo/platform-protocol";
-import { z } from "zod";
+import type { z } from "zod";
+import type { ILLMGateway } from "../llm/types.js";
+import { isPrivateWorkerHistory } from "./WorkerHistory.js";
 import { workerProviderCapabilities, type WorkerCatalog, type WorkerRoute } from "./WorkerProviderCapabilities.js";
 
 // Share these fields with strict spawn schemas. Only the caller supplies the
@@ -29,20 +31,25 @@ export type WorkerAccess =
       continuing?: boolean;
     };
 
-const history = z.object({
-  untrustedPriorUserExcerpts: z.array(z.string().min(1).max(320)).min(1).max(4),
-}).strict();
+// One gateway per authenticated attempt. A local child reuses the gateway,
+// but never receives its parent's consent or private excerpts.
+type Gateway = Pick<ILLMGateway, "generateText">;
+const admissions = new WeakMap<Gateway, WorkerAdmission>();
+
+export function bindWorkerAdmission(gateway: Gateway, admission: WorkerAdmission) {
+  if (admissions.has(gateway)) throw new Error("Duplicate worker admission");
+  admissions.set(gateway, admission);
+}
+
+export function workerAdmissionFor(gateway: Gateway, nested: boolean) {
+  const admission = admissions.get(gateway);
+  return admission && nested ? { catalog: admission.catalog } : admission;
+}
 
 function admittedHistory(access: WorkerAccess, admission?: WorkerAdmission) {
-  if (access.kind !== "workspace" || access.nested || access.continuing ||
-      admission?.shareParentHistory !== true || !admission.workerHistory ||
-      admission.workerHistory.length > 8192) return;
-  try {
-    const parsed = history.safeParse(JSON.parse(admission.workerHistory));
-    if (parsed.success) return JSON.stringify(parsed.data);
-  } catch {
-    return;
-  }
+  if (access.kind === "workspace" && !access.nested && !access.continuing &&
+      admission?.shareParentHistory === true && isPrivateWorkerHistory(admission.workerHistory))
+    return admission.workerHistory;
 }
 
 /** Safe for tool descriptions. Never include endpoint, credentials or history. */
