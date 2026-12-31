@@ -486,4 +486,4 @@ export { CloudTurnError, executeCloudTurn, type CloudModel } from "./platform/cl
 export { planCloudWorkers, cloudWorkerPrompt, type CloudProposal, type CloudWorkerJob } from "./platform/cloud-workers.js";
 
 export { runDiagnostic } from "./platform/run-diagnostics.js";
-export { projectLocalSubagentRoster, subagentCounts } from "./workflow/local-subagent-roster.js";
+export { projectLocalSubagentRoster, subagentCounts, subagentState, subagentStates, type SubagentState } from "./workflow/local-subagent-roster.js";
