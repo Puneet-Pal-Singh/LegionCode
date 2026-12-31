@@ -613,9 +613,11 @@ export class KernelAgenticProvider implements ProviderPort {
       return this.edits.review(edit);
     }
     const local = this.options.childResultInference;
+    // Discovery checked the roster before admitting the batch. An earlier
+    // close can empty it, so resolve each target under the original custody.
     if (local?.control && local.custody.runAttemptId === input.runAttemptId &&
         local.custody.rootEpoch === input.runAttemptId && local.custody.runId === input.run.id &&
-        local.custody.turnId === input.turn.id && (this.localAssignments.length || local.hasContinuations?.()) &&
+        local.custody.turnId === input.turn.id &&
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
       return local.control(call.toolName, typeof call.input.target === "string" ? call.input.target : undefined,
         typeof call.input.message === "string" ? call.input.message : undefined, observe, call.toolCallId);
