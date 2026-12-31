@@ -44,18 +44,21 @@ async function openWorkers(history: readonly LifecycleEvent[]) {
     if (!prior && child.parentDelegationId) {
       const parent = workers.get(child.parentDelegationId);
       const direct = owners.get(child.parentDelegationId) ?? parent;
+      // Before nestedArchive, an inline review had no turn receipt or
+      // start flag. It still has the exact launch identity and can only be a leaf.
+      const legacyReview = !child.cloudTask && child.childTurnId === undefined && !parent?.parentDelegationId;
       if (!parent?.cloudTask || !parent.childTurnStarted || !unfinished(parent) ||
           !direct || direct.parentDelegationId || workers.get(direct.delegationId) !== direct ||
           !unfinished(direct) || (parent.parentDelegationId && parent.parentDelegationId !== direct.delegationId) ||
-          child.childTurnId !== child.delegationId + "_1" ||
-          (unfinished(child) && !child.childTurnStarted))
+          (!legacyReview && (child.childTurnId !== child.delegationId + "_1" ||
+            (unfinished(child) && !child.childTurnStarted))))
         throw new Error("Invalid nested worker ancestry");
       await verifyNestedLaunch(parent, child, event.runAttemptId);
       const count = (descendants.get(direct.delegationId) ?? 0) + 1;
       if (count > MAX_NESTED_WORKERS) throw new Error("Nested worker quota exceeded");
       descendants.set(direct.delegationId, count);
       owners.set(child.delegationId, direct);
-    } else if (!prior && child.cloudTask) {
+    } else if (!prior) {
       if (child.providerChildId.startsWith("nested:") || descendants.size >= MAX_DIRECT_WORKERS)
         throw new Error("Invalid direct worker admission");
       descendants.set(child.delegationId, 0);
