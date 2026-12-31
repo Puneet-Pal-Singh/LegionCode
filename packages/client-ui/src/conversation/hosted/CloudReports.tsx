@@ -67,7 +67,10 @@ export function CloudReports(props: Props) {
     if (!pending) return;
     const { ticket, rows } = pending;
     const active = () => mounted.current && current.current.host.owner === host.owner &&
-      current.current.host.source.kind === host.source.kind && current.current.host.source.id === host.source.id && current.current.host.workspaceId === host.workspaceId;
+      current.current.host.source.kind === host.source.kind && current.current.host.source.id === host.source.id &&
+      current.current.host.workspaceId === host.workspaceId &&
+      current.current.host.reportParent?.thread.userId === host.reportParent?.thread.userId &&
+      current.current.host.reportParent?.thread.workspaceId === host.reportParent?.thread.workspaceId;
     busy.current = true;
     setState("sending");
     void (async () => {

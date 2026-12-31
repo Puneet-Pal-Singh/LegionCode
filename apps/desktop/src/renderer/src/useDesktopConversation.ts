@@ -534,6 +534,9 @@ export function useDesktopConversation(
       const refs = question?.form?.cloudAssignments;
       if (question && refs) {
         assertScope(latest, thread);
+        if (activeProjection?.turnId !== latest.turn.id || activeProjection.runtimeAttempt?.runAttemptId !== latest.runAttemptId ||
+            activeProjection.runtimeAttempt.threadId !== latest.turn.threadId)
+          throw new Error("The local review changed before Stop.");
         const saved = await client.cloudReview({
           review: "cloud", prepareDeviceStop: true, refs, requestId: question.requestId,
           threadId: latest.turn.threadId, turnId: latest.turn.id, runAttemptId: latest.runAttemptId,

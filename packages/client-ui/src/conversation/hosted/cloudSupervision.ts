@@ -28,7 +28,13 @@ export function cloudBatches(host: CloudHost) {
   const saved = memory.get(id);
   if (saved) return saved;
   try {
-    return batches.parse(JSON.parse(sessionStorage.getItem(id) ?? "[]"));
+    const restored = batches.parse(JSON.parse(sessionStorage.getItem(id) ?? "[]"));
+    // Storage preserves intent only. Reauthenticate the parent and worker
+    // admissions on a new renderer before any automatic local delivery.
+    if (host.source.kind === "local") {
+      for (const batch of restored) for (const row of batch) delete row.settled;
+    }
+    return restored;
   } catch { return []; }
 }
 
@@ -157,7 +163,8 @@ export async function reconcileReview(host: CloudHost, parent: HostedSession | u
           if (!scope || scope.workspaceId !== host.workspaceId || scope.threadId !== session.threadId ||
               scope.turnId !== turnIdFromRunId(child.runId, child.requestId)) throw new Error("Worker admission unconfirmed.");
         } else if (rows[i]?.status !== "admitted") continue;
-        next.push({ id: slot.sessionId, request: slot.requestId, settled: true });
+        next.push({ id: slot.sessionId, request: slot.requestId, settled: true,
+          parent: local ? ticket[0]?.parent : undefined });
       }
       const matches = (batch: z.infer<typeof receipt>[]) => batch.some(row => requests.has(row.request));
       const saved = cloudBatches(host);

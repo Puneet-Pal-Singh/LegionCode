@@ -17,7 +17,7 @@ export function useDesktopCloudWorkers(
   reportParent?: ReportParent,
 ) {
   const host = useDesktopWorkerHost(location, workspace, thread, enabled);
-  return useCloudWorkers(input, write, host && location === "local" && reportLocal
+  return useCloudWorkers(input, write, host && location === "local"
     ? { ...host, reportLocal, reportParent } : host, selection, localChats);
 }
 
