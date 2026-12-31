@@ -13,10 +13,17 @@ const idleEntry = z.object({
   kind: z.enum(["message", "question"]),
   message: z.string().trim().min(1).max(2048),
 }).strict();
-const idleQueue = z.array(idleEntry).max(4).refine(
-  entries => new Set(entries.map(entry => entry.id)).size === entries.length,
-  "Duplicate worker inbox identity",
-);
+function uniqueIds(entries: readonly { id: string }[]) {
+  return new Set(entries.map(entry => entry.id)).size === entries.length;
+}
+const idleQueue = z.array(idleEntry).max(4).refine(uniqueIds, "Duplicate worker inbox identity");
+const protectedEntry = idleEntry.extend({
+  sender: z.object({
+    turnId: z.string().min(1), attemptId: z.string().min(1),
+    claimId: z.string().min(1), authority: z.string().min(1),
+  }).strict(),
+});
+const protectedQueue = z.array(protectedEntry).max(4).refine(uniqueIds, "Duplicate worker inbox identity");
 const generation = z.number().int().min(1).max(32);
 
 export type HostedWorkerOwner = NativeProviderBindingScope & { claimId: string; authority: string };
@@ -69,6 +76,11 @@ export class PostgresHostedWorkers {
       WHERE ${authorized} AND state='ready' AND ${settledOwner} AND ${superseded}`, scope.slice(0, 5));
   }
 
+  private protect(entry: z.infer<typeof idleEntry>) {
+    const { turnId, runAttemptId, claimId, authority } = this.owner;
+    return protectedEntry.parse({ ...entry, sender: { turnId, attemptId: runAttemptId, claimId, authority } });
+  }
+
   list() {
     return this.run(async (tx, scope) => {
       await this.retireSuperseded(tx, scope);
@@ -78,12 +90,12 @@ export class PostgresHostedWorkers {
         WHERE ${authorized} AND state='ready' AND ${settled}
           AND (generation>=32 OR (remaining->>'steps')::int<=0 OR (remaining->>'output_tokens')::int<=0)`,
         scope.slice(0, 5));
-      const { rows } = await tx.query(`SELECT worker_id, identity_json, generation, remaining, state, idle_messages
+      const { rows } = await tx.query(`SELECT worker_id, identity_json, generation, remaining, state, ${eligibleIdle} AS idle_messages
         FROM hosted_workers WHERE ${authorized} AND state IN ('ready','non_resumable','stopped')
-          AND attempt_id<>$6 AND ${settled}
-        ORDER BY (state='ready') DESC, updated_at DESC, worker_id LIMIT $7`, [...scope.slice(0, 5), this.owner.runAttemptId, MAX_DIRECT_WORKERS]);
+          AND attempt_id<>$7 AND ${settled}
+        ORDER BY (state='ready') DESC, updated_at DESC, worker_id LIMIT $9`, [...scope, MAX_DIRECT_WORKERS]);
       return rows.map(row => ({ ...header(row), resumable: row.state === "ready",
-        idle: row.state === "ready" ? idleQueue.parse(row.idle_messages).map(({ id, kind }) => ({ id, kind })) : [] }));
+        idle: row.state === "ready" ? protectedQueue.parse(row.idle_messages).map(({ id, kind }) => ({ id, kind })) : [] }));
     });
   }
 
@@ -114,18 +126,14 @@ export class PostgresHostedWorkers {
   }
 
   queue(id: string, current: number, value: z.infer<typeof idleEntry>) {
-    const entry = idleEntry.parse(value);
+    const entry = this.protect(idleEntry.parse(value));
     return this.run(async (tx, scope) => {
       const params = [...scope, DelegationIdSchema.parse(id), generation.parse(current)];
-      const { rows } = await tx.query(`SELECT idle_messages FROM hosted_workers
-        WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
-          AND (remaining->>'steps')::int>0 AND (remaining->>'output_tokens')::int>0
-          AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))
-        FOR UPDATE`, params);
-      if (!rows.length) return "offline" as const;
-      const entries = idleQueue.parse(rows[0]!.idle_messages);
+      const entries = await lockIdleQueue(tx, params);
+      if (!entries) return "offline" as const;
       const prior = entries.find(item => item.id === entry.id);
-      if (prior) return prior.kind === entry.kind && prior.message === entry.message
+      if (prior) return prior.sender.turnId === entry.sender.turnId && prior.sender.attemptId === entry.sender.attemptId &&
+        prior.sender.claimId === entry.sender.claimId && prior.kind === entry.kind && prior.message === entry.message
         ? "queued" as const : "conflict" as const;
       if (entries.length === 4) return "full" as const;
       const result = await tx.query(`UPDATE hosted_workers SET idle_messages=$3::jsonb
@@ -140,22 +148,19 @@ export class PostgresHostedWorkers {
     return this.run(async (tx, scope) => {
       // A lost queue receipt can leave the caller's header count stale.
       // Reserve the wake slot under the same lock as the generation claim.
+      const params = [...scope, DelegationIdSchema.parse(id), generation.parse(previous)];
+      const entries = await lockIdleQueue(tx, params);
+      if (!entries) return;
       if (wake) {
-        const pending = await tx.query(`SELECT idle_messages FROM hosted_workers
-          WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
-            AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))
-          FOR UPDATE`, [...scope, DelegationIdSchema.parse(id), generation.parse(previous)]);
-        if (!pending.rows.length) return;
-        const entries = idleQueue.parse(pending.rows[0]!.idle_messages);
         if (entries.some(entry => entry.id === wake.id)) return "conflict" as const;
         if (entries.length >= 4) return "full" as const;
+        entries.push(this.protect(wake));
       }
       const { rows } = await tx.query(`UPDATE hosted_workers SET turn_id=$6, attempt_id=$7, claim_id=$8,
-        generation=generation+1, state='running', idle_messages=idle_messages || $11::jsonb, updated_at=now()
-        WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
-        AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))
+        generation=generation+1, state='running', idle_messages=$11::jsonb, updated_at=now()
+        WHERE ${eligibleWorker}
         RETURNING worker_id, identity_json, generation, remaining, checkpoint, idle_messages`,
-        [...scope, DelegationIdSchema.parse(id), generation.parse(previous), JSON.stringify(wake ? [wake] : [])]);
+        [...params, JSON.stringify(entries)]);
       const row = rows[0];
       if (!row) return;
       const saved = header(row);
@@ -164,7 +169,8 @@ export class PostgresHostedWorkers {
           !saved.remaining.steps || !saved.remaining.output_tokens) throw new Error("Invalid worker checkpoint");
       // The running generation owns the entire batch, including its wake.
       // A lost claim receipt must never make the predecessor resumable.
-      return { ...saved, messages, idle: idleQueue.parse(row.idle_messages) };
+      const idle = protectedQueue.parse(row.idle_messages).map(({ id, kind, message }) => ({ id, kind, message }));
+      return { ...saved, messages, idle };
     });
   }
 
@@ -177,7 +183,8 @@ export class PostgresHostedWorkers {
       // A lost clear receipt is retryable only against that same journal.
       const result = await tx.query(`UPDATE hosted_workers SET idle_messages='[]'
         WHERE ${authorized} AND ${leased} AND worker_id=$9 AND generation=$10 AND state='running'
-          AND (idle_messages=$11::jsonb OR idle_messages='[]'::jsonb)
+          AND (idle_messages='[]'::jsonb OR (SELECT jsonb_agg(mail.entry - 'sender' ORDER BY mail.ordinality)
+            FROM jsonb_array_elements(idle_messages) WITH ORDINALITY AS mail(entry, ordinality))=$11::jsonb)
           AND (SELECT jsonb_agg(inbox.entry->>'messageId' ORDER BY inbox.ordinality)
             FROM private_worker_deliveries d
             CROSS JOIN LATERAL jsonb_array_elements(d.entries) WITH ORDINALITY AS inbox(entry, ordinality)
@@ -250,7 +257,7 @@ const settledOwner = `EXISTS (SELECT 1 FROM canonical_turn_admissions prior
 // Match transcript projection across the entire continuation chain. Include
 // admitted revisions even before the replacement prompt has been projected.
 // UNION deduplicates visits in both directions, including malformed cycles.
-const superseded = `EXISTS (
+const supersededFor = (turn: "hosted_workers.turn_id" | "sender.turn_id") => `EXISTS (
   WITH RECURSIVE revisions(turn_id) AS (
     SELECT revision_of_turn_id FROM canonical_turn_admissions
       WHERE session_id=$1 AND admission_state='admitted' AND revision_of_turn_id IS NOT NULL
@@ -265,7 +272,42 @@ const superseded = `EXISTS (
       ON a.session_id=$1 AND a.admission_state='admitted' AND a.continuation_of_turn_id IS NOT NULL
       AND (a.turn_id=h.turn_id OR a.continuation_of_turn_id=h.turn_id)
   )
-  SELECT 1 FROM hidden WHERE hidden.turn_id=hosted_workers.turn_id
+  SELECT 1 FROM hidden WHERE hidden.turn_id=${turn}
 )`;
 
+const superseded = supersededFor("hosted_workers.turn_id");
 const settled = `(${settledOwner} AND NOT ${superseded})`;
+
+// A worker's lease identifies the recipient, never the author of idle mail.
+// Filter before counting slots or exposing headers, and again under the claim
+// lock. Only the current claim may use mail without a unique terminal outcome.
+const eligibleIdle = `COALESCE((
+  SELECT jsonb_agg(mail.entry ORDER BY mail.ordinality)
+  FROM jsonb_array_elements(hosted_workers.idle_messages) WITH ORDINALITY AS mail(entry, ordinality)
+  JOIN canonical_turn_admissions sender ON sender.turn_id=mail.entry->'sender'->>'turnId'
+    AND sender.run_attempt_id=mail.entry->'sender'->>'attemptId'
+    AND sender.execution_claim_id=mail.entry->'sender'->>'claimId'
+  JOIN runs source ON source.id=sender.run_id AND source.session_id=sender.session_id
+    AND source.user_id::text=$2 AND (source.workspace_id IS NULL OR source.workspace_id::text=$3)
+  WHERE sender.session_id=$1 AND sender.workspace_id=$3 AND sender.thread_id=$4
+    AND mail.entry->'sender'->>'authority'=$5 AND sender.admission_state='admitted'
+    AND NOT ${supersededFor("sender.turn_id")}
+    AND ((sender.turn_id=$6 AND sender.run_attempt_id=$7 AND sender.execution_claim_id=$8
+          AND sender.execution_state='running')
+      OR (sender.execution_state='settled' AND EXISTS (
+        SELECT 1 FROM canonical_lifecycle_events e WHERE e.turn_id=sender.turn_id
+          AND e.event_type IN ('turn.completed','turn.failed','turn.interrupted')
+        HAVING count(*)=1 AND bool_and(e.thread_id=sender.thread_id
+          AND e.run_attempt_id=sender.run_attempt_id AND e.event_type IN ('turn.completed','turn.failed'))
+      )))
+), '[]'::jsonb)`;
+
+const eligibleWorker = `${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
+  AND (remaining->>'steps')::int>0 AND (remaining->>'output_tokens')::int>0
+  AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))`;
+
+async function lockIdleQueue(tx: SqlClient, params: (string | number)[]) {
+  const { rows } = await tx.query(`SELECT ${eligibleIdle} AS idle_messages FROM hosted_workers
+    WHERE ${eligibleWorker} FOR UPDATE`, params);
+  return rows[0] && protectedQueue.parse(rows[0].idle_messages);
+}

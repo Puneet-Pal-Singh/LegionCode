@@ -134,6 +134,18 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
             await projectAssistantMessageDelta(tx, appended, admission);
           }
           if (isTerminalLifecycleEventType(appended.type)) {
+            if (appended.type === "turn.interrupted") {
+              // A saved worker can still belong to an earlier turn. Remove
+              // only this sender's unconsumed mail, preserving queue order.
+              await tx.query(`UPDATE hosted_workers SET idle_messages=COALESCE((
+                SELECT jsonb_agg(mail.entry ORDER BY mail.ordinality)
+                FROM jsonb_array_elements(idle_messages) WITH ORDINALITY AS mail(entry, ordinality)
+                WHERE NOT (mail.entry @> $2::jsonb)
+              ), '[]'::jsonb)
+              WHERE session_id=$1 AND idle_messages @> jsonb_build_array($2::jsonb)`,
+              [requiredString(admission.session_id, "session_id"),
+                JSON.stringify({ sender: { turnId: appended.turnId, attemptId: appended.runAttemptId } })]);
+            }
             // Fence unfinished generations in the same transaction as terminal replay.
             // A transient parent failure leaves independent read-only checkpoints intact.
             await tx.query(`UPDATE hosted_workers SET state=$3, checkpoint='[]', idle_messages='[]', updated_at=now()
