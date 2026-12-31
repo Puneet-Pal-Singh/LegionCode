@@ -1,7 +1,6 @@
 import { pinCloudDestination } from "../../services/workspaces/CloudDestination";
-import { AppServerOperationError } from "@legioncode/app-server/server";
-import { fetchRunRuntimeRoute } from "../../controllers/chat-runtime-helpers";
-import { runIdFromTurnId, CloudDispatchSchema, type HostedSessionCreateRequest } from "@repo/platform-protocol";
+import { checkParent } from "../../services/turn-admissions/ReviewedWorker";
+import { CloudDispatchSchema, type HostedSessionCreateRequest } from "@repo/platform-protocol";
 import type { SessionRecord } from "@repo/persistence";
 import type { Env } from "../../types/ai";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
@@ -13,14 +12,8 @@ export async function createPersistedSession(
   env: Env,
 ): Promise<SessionRecord> {
   const { dispatch } = body;
-  if (dispatch?.review && dispatch.source.kind === "hosted") {
-    const response = await fetchRunRuntimeRoute(env, runIdFromTurnId(dispatch.turnId), "execution-engine-v1", {
-      method: "POST", path: "/lifecycle-user-input", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ verifyDispatch: dispatch, sessionId: body.sessionId, workspaceId: body.workspaceId }),
-    });
-    if (!response.ok || await response.json() !== true)
-      throw new AppServerOperationError(409, "conflict", "The parent review is no longer active.");
-  }
+  if (dispatch?.review && dispatch.source.kind === "hosted" && body.workspaceId)
+    await checkParent(env, body.sessionId, body.workspaceId, dispatch);
   // Preflight first, then claim the unique SQL slot before writing its pin.
   // A failed pin leaves a recoverable idle row, never a runnable worker.
   let reserved: SessionRecord | undefined;

@@ -1,3 +1,4 @@
+import { admittedWorker, checkParent } from "../../services/turn-admissions/ReviewedWorker";
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
 import { ReviewedHandoffResponse, SidebarPreferencesSchema } from "@legioncode/app-server/protocol";
 import { withSharedPersistenceClient } from "../../services/sessions/TranscriptPersistenceFactory";
@@ -144,6 +145,9 @@ export function composeHostedSessionMetadata(
           }
           // Only complete a partial creation. Never reset an admitted or settled child on retry.
           if (existing.activeRunId || existing.latestRunId || existing.status !== "idle") {
+            if (dispatch.review && source.kind === "hosted" && !await admittedWorker(env,
+              { userId, sessionId: params.sessionId, workspaceId: params.workspaceId }, dispatch))
+              await checkParent(env, params.sessionId, params.workspaceId, dispatch);
             return { session: await withReadState(existing) };
           }
         }
