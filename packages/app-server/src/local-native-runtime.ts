@@ -561,6 +561,7 @@ export function createLocalNativeRuntime(
         },
         acceptThreadInputAttempt: executor.acceptThreadInputAttempt.bind(executor),
         supportsImageInput: resolveImageInputSupport(modelSnapshot) === true,
+        readWorkerApproval: executor.readWorkerApproval,
         resolveApproval: executor.resolveApproval,
         respondUserInput: executor.respondUserInput,
         async awaitResourceRelease(turnId) {
