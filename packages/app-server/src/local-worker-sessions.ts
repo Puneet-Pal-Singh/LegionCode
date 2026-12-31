@@ -5,7 +5,7 @@ import type { LocalPersistence } from "@repo/event-store/local";
 import { idleMessage, type IdleMessage } from "@legioncode/execution-engine/runtime/engine/IdleWorkerMessages";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
+  closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync,
   opendirSync, readSync, realpathSync, rmdirSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
@@ -20,6 +20,7 @@ import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 // lifetime generation, including incomplete claims, without evicting fences.
 const MAX_SESSIONS = 64;
 const MAX_GENERATIONS = 32;
+// The staging link is removed before readiness, sharing its reserved slot.
 const MAX_ENTRIES = MAX_SESSIONS * MAX_GENERATIONS * (4 + 5 * (1 + MAX_DIRECT_WORKERS));
 const MAX_RECORD_BYTES = 8192;
 const sender = z.object({
@@ -188,7 +189,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       let count = 0;
       for (let item = folder.readSync(); item; item = folder.readSync()) {
         if (++count > MAX_ENTRIES) throw new Error("Worker session directory limit exceeded");
-        const match = /^([a-f0-9]{64})\.([1-9]\d?)\.(lease|pending|seal|ready|[a-f0-9]{64}\.(?:[0-3]\.mail|done))$/u.exec(item.name);
+        const match = /^([a-f0-9]{64})\.([1-9]\d?)\.(lease|pending|sealing|seal|ready|[a-f0-9]{64}\.(?:[0-3]\.mail|done))$/u.exec(item.name);
         if (!match || Number(match[2]) > MAX_GENERATIONS) throw new Error("Unexpected worker session entry");
         const hash = match[1]!;
         const names = entries.get(hash) ?? [];
@@ -480,15 +481,60 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     return owner;
   }
 
-  function promote(saved: WorkerCheckpoint, files: ReturnType<typeof inventory>) {
-    const seal = key(saved) + ".seal";
-    if (files.entries.get(digest(saved.id))!.includes(seal)) {
-      // A previous reconciliation may have stopped between seal and ready.
-      if (digest(read(seal, checkpoint)) !== digest(saved)) throw new Error("Conflicting worker seal");
-      syncDirectory(path);
-    } else insert(seal, saved);
+  // Resume an interrupted staging write or an older unpublished direct write.
+  // Only append the missing suffix of the exact canonical serialization. Never
+  // truncate, replace, or repair a conflicting file or an unexpected hard link.
+  function verifyUnpublished(name: string, saved: WorkerCheckpoint, stagingLink?: string) {
     check();
-    const marker = join(path, key(saved) + ".ready");
+    const expected = Buffer.from(JSON.stringify(saved));
+    if (expected.length > recordLimit(name)) throw new Error("Worker session record exceeds limit");
+    const access = stagingLink ? constants.O_RDONLY : constants.O_RDWR | constants.O_APPEND;
+    const fd = openSync(join(path, name), access | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isFile() || stat.uid !== BigInt(process.geteuid!()) || (stat.mode & 0o077n) ||
+          stat.nlink !== (stagingLink ? 2n : 1n) || stat.size > BigInt(expected.length))
+        throw new Error("Unsafe unpublished worker seal");
+      const size = Number(stat.size);
+      if (stagingLink) {
+        const source = lstatSync(join(path, stagingLink), { bigint: true });
+        if (source.dev !== stat.dev || source.ino !== stat.ino || size !== expected.length)
+          throw new Error("Uncertain worker seal publication");
+      }
+      const bytes = Buffer.alloc(size + 1);
+      if (readSync(fd, bytes, 0, bytes.length, 0) !== size ||
+          !expected.subarray(0, size).equals(bytes.subarray(0, size)))
+        throw new Error("Conflicting worker seal");
+      if (size < expected.length) writeFileSync(fd, expected.subarray(size));
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+  }
+
+  function promote(saved: WorkerCheckpoint, files: ReturnType<typeof inventory>) {
+    const prefix = key(saved);
+    const seal = prefix + ".seal";
+    const staging = prefix + ".sealing";
+    const names = files.entries.get(digest(saved.id))!;
+    if (names.includes(seal) && !names.includes(staging)) {
+      verifyUnpublished(seal, saved);
+    } else {
+      if (!names.includes(seal)) {
+        if (names.includes(staging)) verifyUnpublished(staging, saved);
+        else insert(staging, saved);
+        check();
+        // link is atomic and fails if another publisher already owns the name.
+        linkSync(join(path, staging), join(path, seal));
+      }
+      // A crash after link can leave both names. Only remove the staging
+      // link when the two private names account for every link to this inode.
+      verifyUnpublished(seal, saved, staging);
+      syncDirectory(path);
+      unlinkSync(join(path, staging));
+    }
+    syncDirectory(path);
+    if (!isDeepStrictEqual(read(seal, checkpoint), saved)) throw new Error("Conflicting worker seal");
+    check();
+    const marker = join(path, prefix + ".ready");
     mkdirSync(marker, { mode: 0o700 });
     try {
       syncDirectory(path);
@@ -531,6 +577,8 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
             publishing.has(owner.token) || digest(read(prefix + ".lease", lease)) !== digest(owner) ||
             digest(read(name, pending)) !== digest(draft)) continue;
         if (member) {
+          if (member.binding.worker?.generation !== saved.rootGeneration)
+            throw new Error("Worker checkpoint generation changed");
           checkLineage(saved);
           promote(saved, current);
         }
