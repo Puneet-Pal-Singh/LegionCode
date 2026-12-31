@@ -1,4 +1,4 @@
-import { type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
+import { cloudReviewReceipt, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
 import { normalizeUserInputResponse, UserInputResponseSchema, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle, MessageCircleQuestion, Pencil, Square } from "lucide-react";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -7,7 +7,7 @@ import { ICON_BUTTON, PRIMARY_BUTTON, REQUEST_PANEL, SECONDARY_BUTTON } from "./
 
 import { CloudWorkerHost, DispatchReview } from "../hosted/CloudWorkers.js";
 import { ChatExchangeRequest } from "../hosted/ChatExchangeRequest.js";
-import { reviewedAnswer, type CloudReviewDecision, type PrivateReviewResult } from "@repo/platform-protocol";
+import type { CloudReviewDecision, PrivateReviewResult } from "@repo/platform-protocol";
 import { reviewedWorkers } from "../hosted/reviewedWorkers.js";
 import type { CloudHost, LocalPeer } from "../hosted/cloudDispatch.js";
 
@@ -343,13 +343,13 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       if (!winner) throw new Error("Missing decision");
       setSaved(result);
       proposed.current = winner;
-      if (winner.id !== choice.id) {
+      if (winner.id !== choice.id || JSON.stringify(winner) !== JSON.stringify(choice)) {
         setNotice("Another tab already confirmed this proposal. Only the saved choices are available.");
         return;
       }
       const complete = await reviewedWorkers(currentHost, winner, launch, () => !signal.aborted && active(), admitted.current);
       if (signal.aborted || !active()) return;
-      if (complete || finish) await answer(reviewedAnswer(result.assignments, winner, admitted.current));
+      if (complete || finish) await answer(cloudReviewReceipt(result.assignments, winner, admitted.current));
       else setNotice("Some launches are unconfirmed. Retry the original requests or return their current status.");
     } catch {
       if (!signal.aborted) setNotice("Could not confirm this review. Check the original account, checkout and worker status.");

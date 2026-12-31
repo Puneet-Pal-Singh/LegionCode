@@ -1,3 +1,4 @@
+import { ConversationScopeHttpError } from "@legioncode/sdk";
 import { CloudReviewDecisionSchema, turnIdFromRunId, type CloudReviewDecision } from "@repo/platform-protocol";
 import { launchWorker, planWorkers, workerPrompt, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
 import { rememberCloudBatch } from "./cloudSupervision.js";
@@ -40,21 +41,30 @@ export async function reviewedWorkers(host: CloudHost | null, decision: CloudRev
   if (!host || target.owner !== host.owner || target.workspaceId !== host.workspaceId ||
       workers.some(({ dispatch }) => dispatch.source.id !== host.source.id || dispatch.source.kind !== host.source.kind))
     throw new Error("Original Cloud project unavailable.");
+  const retryable = new Set<string>();
   await Promise.allSettled(workers.map(async ({ sessionId, dispatch }) => {
-    const scope = await host.client.getTurnScope({ sessionId, runId: dispatch.runId });
-    if (scope?.workspaceId === target.workspaceId && scope.turnId === turnIdFromRunId(dispatch.runId, dispatch.requestId))
-      admitted.add(sessionId);
+    if (admitted.has(sessionId)) return;
+    try {
+      const scope = await host.client.getTurnScope({ sessionId, runId: dispatch.runId }, AbortSignal.timeout(10_000));
+      if (!scope) retryable.add(sessionId);
+      else if (scope.workspaceId === target.workspaceId && scope.turnId === turnIdFromRunId(dispatch.runId, dispatch.requestId))
+        admitted.add(sessionId);
+    } catch (error) {
+      if (error instanceof ConversationScopeHttpError && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED")
+        retryable.add(sessionId);
+      // A failed read or mismatched scope is never permission to send again.
+    }
   }));
   const complete = () => workers.every(slot => admitted.has(slot.sessionId));
   if (active() && target.report && (launch || complete())) rememberCloudBatch(host, workers);
-  if (!active() || !launch || complete()) return complete();
+  if (!active() || !launch || !retryable.size) return complete();
   const project = await host.client.readHostedWorkspaceConfiguration({ workspaceId: target.workspaceId, includeEnvironments: true });
   if (!active() || project.workspaceId !== target.workspaceId) return false;
   const choices = planWorkers.destinations(project);
   const jobs = workers.map(({ sessionId, dispatch, text }) => ({
     sessionId, dispatch, project, prompt: workerPrompt(text, dispatch), selection: target.selection,
   }));
-  const missing = jobs.filter(job => !admitted.has(job.sessionId));
+  const missing = jobs.filter(job => retryable.has(job.sessionId));
   if (missing.some(job => !choices.some(choice => {
     const saved = job.dispatch.destination;
     return choice.authority === saved.authority && choice.branch === saved.branch &&
