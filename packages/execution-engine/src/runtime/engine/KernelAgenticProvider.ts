@@ -1260,7 +1260,14 @@ export class KernelAgenticProvider implements ProviderPort {
     // the kernel's current dispatch slot. Messages are handled inline above.
     if (workers?.running && toolCalls.length && !this.options.childChannel?.budget.remaining.tools)
       await workers.drain();
-    this.messages.push(buildAssistantMessage(visibleText, this.redactLocalMessages(toolCalls)));
+    // Hosted delegation arguments belong only to the execution queue. Keep
+    // just the call identity and control name in history and legacy events,
+    // including when the input supplies presentation fields.
+    const recordedCalls = this.options.cloudChildren || this.batchMailbox
+      ? toolCalls.map(call => isAgentTool(call.toolName)
+        ? { id: call.id, toolName: call.toolName, args: {} } : call)
+      : this.redactLocalMessages(toolCalls);
+    this.messages.push(buildAssistantMessage(visibleText, recordedCalls));
     if (toolCalls.length === 0) {
       const terminal = this.transcript.complete(responseParts);
       if (this.options.childChannel) {
@@ -1301,7 +1308,7 @@ export class KernelAgenticProvider implements ProviderPort {
         { phase: "commentary", status: "completed" },
       );
     }
-    for (const toolCall of this.redactLocalMessages(toolCalls)) {
+    for (const toolCall of recordedCalls) {
       const protocolToolCallId = toProtocolId("toolcall", toolCall.id);
       this.toolNamesByCallId.set(protocolToolCallId, toolCall.toolName);
       this.lastToolArgsByName.set(toolCall.toolName, { ...toolCall.args });
