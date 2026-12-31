@@ -14,7 +14,8 @@ import type {
   UpsertRunStepInput,
 } from "@repo/persistence";
 import { pruneToolResults } from "@legioncode/context-pruner";
-import { checkParent, initialReview } from "./turn-admissions/ReviewedWorker";
+import { publishWorker } from "./turn-admissions/WorkerPublication";
+import { initialReview } from "./turn-admissions/ReviewedWorker";
 import { Env } from "../types/ai";
 import { DomainError, ValidationError } from "../domain/errors";
 import { withTranscriptRepository } from "./sessions/TranscriptPersistenceFactory";
@@ -314,20 +315,8 @@ export class PersistenceService {
         typeof input.message.content !== "string" || input.branch !== review.destination.branch ||
         input.mode !== (isCloudExploreRun(review.runId) ? "plan" : "build")))
       throw new DomainError("CLOUD_REVIEW_CONFLICT", "Cloud worker permissions changed.", 409);
-    if (review?.source.kind === "hosted") {
-      // Publish under the live parent's cancellation gate, then read back
-      // only the original admission. Never repeat publication on a lost ACK.
-      const id = await checkParent(this.env, input.sessionId, input.workspaceId, review, publication);
-      const admission = await withTurnAdmissionRepository(this.env, store => store.getByTurnId(input.identity.turnId));
-      const run = await withRunRepository(this.env, store => store.getRun(input.runId, input.userId));
-      if (!id || !run || run.sessionId !== input.sessionId || run.workspaceId !== input.workspaceId ||
-          admission?.state !== "admitted" || admission.runId !== input.runId || admission.userId !== input.userId ||
-          admission.workspaceId !== input.workspaceId || admission.sessionId !== input.sessionId ||
-          admission.clientMessageId !== clientMessageId || admission.runAttemptId !== input.identity.runAttemptId ||
-          admission.threadId !== input.identity.threadId || admission.requestFingerprint !== requestFingerprint)
-        throw new DomainError("CLOUD_ADMISSION_UNCONFIRMED", "Cloud admission could not be confirmed.", 409);
-      return { id, run, admission };
-    }
+    if (review?.source.kind === "hosted")
+      return publishWorker(this.env, review, input.identity, publication);
     const result = await withTurnAdmissionRepository(this.env, store => store.admitWithPrompt(publication));
     return { id: result.promptMessageId, run: result.run, admission: result.admission };
   }

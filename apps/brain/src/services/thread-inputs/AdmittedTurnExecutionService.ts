@@ -197,7 +197,7 @@ export async function settleUnclaimedStartupFailure(input: {
   readonly env: Env;
   readonly userId: string;
   readonly sessionId: string;
-  readonly run: RunRecord;
+  readonly run: Pick<RunRecord, "id">;
   readonly workspaceId: string;
   readonly identity: TurnScopeBootstrap;
   readonly correlationId: string;
