@@ -166,7 +166,8 @@ export function createSubagentSupervisor(options: Options) {
   const proposed = new Map<ToolCallId, ToolCallId>();
 
   function assignmentIssue(input: unknown, continuing: boolean) {
-    const parsed = LocalSubagentAssignmentSchema.safeParse(input);
+    const schema = continuing ? LocalSubagentAssignmentSchema : LocalSubagentAssignmentSchema.forAdmission;
+    const parsed = schema.safeParse(input);
     if (!parsed.success) return "Invalid worker options.";
     const assignment = parsed.data;
     if (continuing && (assignment.task !== "[private]" || assignment.context || assignment.model ||
