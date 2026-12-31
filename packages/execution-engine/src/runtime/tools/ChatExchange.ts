@@ -43,7 +43,9 @@ const workerLabel = /^(?:cloud )?(?:worker|agent) [1-4](?=:|[,.!?]?(?:\s|$))/iu;
 
 // A title can contain ordinary message words or begin with a worker label.
 // Only a quote boundary, colon or new line can separate it from a body.
-const anotherRecipient = /^(?:,\s*|\s+(?:and|or)\s+)(?:chat|thread|(?:cloud )?(?:worker|agent))\b/iu;
+// A conjunction immediately after the addressee is ambiguous. Require
+// a colon before a message that starts with an alternative recipient.
+const anotherRecipient = /^(?:\s+(?:and|or)\b|\s*[&/]|,\s*(?:(?:and|or)\s+)?(?:the\s+)?(?:parent chat|chat|thread|(?:cloud )?(?:worker|agent)|\d+)\b)/iu;
 
 function explicitTitle(value: string, allowSlot = false) {
   const quoted = /^(?:"([^"]+)"|“([^”]+)”|'([^']+)'|\x60([^\x60]+)\x60)(?=:|[,.!?]?(?:\s|$))/u.exec(value);
@@ -89,7 +91,7 @@ function requestedTargets(request: string, outbound: boolean, chatCommand: boole
     return labels;
   }
   const parent = /^parent chat(?=:|[,.!?]?(?:\s|$))/iu.exec(subject);
-  if (parent) return [parent[0]];
+  if (parent && !(outbound && anotherRecipient.test(subject.slice(parent[0].length)))) return [parent[0]];
 }
 
 // Only the current human request can name another chat. Earlier messages,
