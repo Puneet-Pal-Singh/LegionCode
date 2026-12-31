@@ -22,7 +22,7 @@ function linkedChat(chat: Chat, session?: HostedSession): Subagent {
     activeRequest,
     report: {
       title: chat.title, provider: linked.provider, reportedModel: null, replies: [], status,
-      firstObservedAt: session?.createdAt, lastObservedAt: session?.updatedAt,
+      firstObservedAt: session?.createdAt, lastObservedAt: linked.updatedAt,
     },
     detail: <div className="flex items-center justify-between gap-2 text-sm">
       <span className="mr-auto">{chat.location}</span>

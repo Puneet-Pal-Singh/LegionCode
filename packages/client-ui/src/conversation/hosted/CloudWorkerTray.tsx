@@ -62,7 +62,9 @@ function WorkerCard({ host, session, report }: {
   const hostRef = useRef(host);
   useLayoutEffect(() => { hostRef.current = host; }, [host]);
   const action = useMemo(() => {
-    if (!stop || !activeRunId || activeRunId !== session.dispatch?.runId) return;
+    if (!stop || !scope?.runAttemptId || !activeRunId || activeRunId !== session.dispatch?.runId ||
+        scope.runId !== activeRunId || scope.sessionId !== id || scope.threadId !== session.threadId ||
+        scope.workspaceId !== session.workspaceId) return;
     let pending: Promise<void> | undefined;
     async function interrupt(command: NonNullable<typeof stop>) {
       const owner = hostRef.current;
@@ -75,7 +77,7 @@ function WorkerCard({ host, session, report }: {
     // reused when the user explicitly confirms another Stop.
     return { runId: activeRunId, interrupt: () =>
       pending ??= interrupt(stop).finally(() => { pending = undefined; }) };
-  }, [id, activeRunId, session.dispatch?.runId, stop]);
+  }, [id, activeRunId, session.dispatch?.runId, session.threadId, session.workspaceId, scope, stop]);
   useLayoutEffect(() => report(id, { binding, client: host.client, state, scope, phase: display, result, retry, stop: action }),
     [report, id, binding, host.client, state, scope, display, result, retry, action]);
   const refreshed = useRef<string | undefined>(undefined);

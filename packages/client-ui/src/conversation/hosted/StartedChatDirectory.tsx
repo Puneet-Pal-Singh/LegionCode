@@ -15,7 +15,7 @@ export type WorkerView = Pick<SpawnedChat, "phase" | "stop"> & {
 
 export function workerBinding(session: HostedSession) {
   return JSON.stringify([session.userId, session.workspaceId, session.id, session.threadId,
-    session.dispatch?.source.kind, session.dispatch?.source.id, session.dispatch?.turnId, session.dispatch?.attemptId,
+    session.dispatch?.owner, session.dispatch?.source.kind, session.dispatch?.source.id, session.dispatch?.turnId, session.dispatch?.attemptId,
     session.dispatch?.proposalId, session.dispatch?.worker, session.dispatch?.requestId, session.dispatch?.runId,
     session.activeRunId, session.latestRunId, session.lastTerminalTurnId, session.status,
     session.waitingForInputTurnId, session.lastTerminalTurn?.outcome, session.activityContext?.harness]);
@@ -62,14 +62,17 @@ export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost 
       if (!allowed || workerBinding(allowed) !== workerBinding(session)) continue;
       const view = views?.get(session.id);
       if (view && (view.client !== host.client || view.binding !== workerBinding(session))) continue;
-      const linked = cloudLinkedChat(eligible, session.id, view?.scope && { scope: view.scope, state: view.state });
+      // Recovery can be visible before turn/scope succeeds. Only the
+      // matching admitted attempt may contribute a result or command.
+      const linked = cloudLinkedChat(eligible, session.id, view);
       if (!linked) continue;
-      const result = view?.result;
+      const result = view?.scope && view.result?.turn === view.scope.turnId ? view.result : undefined;
       const answer = session.status === "completed" && linked.state === "completed" && result &&
         result.turn === session.lastTerminalTurnId ? result.answer : undefined;
       rows.push({ linked, id: session.id, location: "Cloud", title: workerTitle(session),
         preview: chatAnswerPreview(answer),
-        binding: workerBinding(session), client: host.client, stop: view?.stop, retry: view?.retry,
+        binding: workerBinding(session), client: host.client, retry: view?.retry,
+        stop: view?.scope && view.stop?.runId === view.scope.runId ? view.stop : undefined,
         phase: view?.phase ?? savedWorkerPhase(session), open: () => host.open(session.id) });
     }
     // Composer edits recreate host, local and handler objects. Publish only
