@@ -417,7 +417,20 @@ export class NativeAgentSession {
     }
     this.wake();
     await Promise.all([...this.workers.values()].map(worker => worker.job));
-    this.workers.clear();
+    try {
+      if (drain) {
+        // No further parent inference will collect these reports. Retry only
+        // private storage and let finish verify the durable generation. Do
+        // not claim a parent acknowledgement or launch a new assignment.
+        await this.commands.mailbox.retryReports();
+        for (const worker of this.workers.values()) {
+          if (worker.confirmReport && !worker.closed && !worker.controller.signal.aborted)
+            await worker.confirmReport();
+        }
+      }
+    } finally {
+      this.workers.clear();
+    }
     if (this.failure) throw this.failure.cause;
   }
 }

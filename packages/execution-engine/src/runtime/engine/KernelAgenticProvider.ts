@@ -251,7 +251,11 @@ export class KernelAgenticProvider implements ProviderPort {
     const drain = exit.kind === "provider_failed" && this.lostTransport !== undefined && this.lostTransport.cause === exit.cause;
     try {
       await this.nestedWorkers?.drain(!drain);
-      if (drain) await this.options.childResultInference?.ready?.(true);
+      if (drain) {
+        await this.options.childResultInference?.ready?.(true);
+        await this.options.childChannel?.reportRecovery?.drain();
+        if (!this.agents) await this.parentMailbox?.retryReports();
+      }
     } finally {
       // A failed owner's inbox must remain writable until its final child
       // report has been journaled. Cancelling it retains unconfirmed reports.
@@ -1500,7 +1504,8 @@ export class KernelAgenticProvider implements ProviderPort {
     });
     return mailbox ? mailbox.generate(request, send, message => {
       this.hasPrivateWorkerContext = true;
-      if (message.kind === "result") this.agents?.acceptResult(message.workerId, message.childTurnId);
+      if (message.kind === "result") this.agents?.acceptResult(message.workerId, message.childTurnId,
+        "disposition" in message && message.disposition === "exhausted");
     }) : send(request);
   }
 
