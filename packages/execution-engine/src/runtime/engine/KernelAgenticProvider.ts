@@ -245,6 +245,7 @@ export class KernelAgenticProvider implements ProviderPort {
     return this.options.childResultInference?.mailbox ?? this.options.cloudChildren?.mailbox ?? this.batchMailbox;
   }
   private lostTransport?: { cause: unknown };
+  private foregroundTerminalFailure?: { cause: unknown };
   private childSteps = 0;
   private collectingLastReports = false;
   private skippedForCollection = 0;
@@ -285,6 +286,19 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   async stopAgents(exit: Parameters<NonNullable<ProviderPort["stopAgents"]>>[0]) {
+    // The kernel joins foreground dispatch before shutdown. Finish the other
+    // workers too, even if cancellation masked a sibling's terminal failure.
+    try {
+      await this.finishAgents(exit);
+    } catch (error) {
+      if (this.foregroundTerminalFailure)
+        throw new AggregateError([this.foregroundTerminalFailure.cause, error], "Child settlement and worker shutdown failed");
+      throw error;
+    }
+    if (this.foregroundTerminalFailure) throw this.foregroundTerminalFailure.cause;
+  }
+
+  private async finishAgents(exit: Parameters<NonNullable<ProviderPort["stopAgents"]>>[0]) {
     this.edits.close();
     const drain = exit.kind === "provider_failed" && this.lostTransport !== undefined && this.lostTransport.cause === exit.cause;
     try {
@@ -979,9 +993,21 @@ export class KernelAgenticProvider implements ProviderPort {
       } else {
         const review = async () => {
           this.childSteps += batch.tasks.length;
+          const observeForeground: Batch["observe"] = async event => {
+            const payload = nested ? { ...event, parentDelegationId: channel.nested?.parentDelegationId } : event;
+            if (event.status !== "completed" && event.status !== "failed" && event.status !== "interrupted")
+              return observe(payload);
+            try {
+              await observe(payload);
+            } catch (cause) {
+              // Record before cancellation polling can replace the dispatch error.
+              this.foregroundTerminalFailure ??= { cause };
+              throw cause;
+            }
+          };
           return runNativeAgentBatch(nested ? {
             ...batch, resultMailbox: await nestedResultMailbox(channel, batch),
-            observe: event => observe({ ...event, parentDelegationId: channel.nested?.parentDelegationId }),
+            observe: observeForeground,
             gateway: { generateText: request => nested.generate(request,
               async bounded => {
                 const reserve = this.nestedWorkers?.running ? this.nestedReserve : undefined;
@@ -997,7 +1023,7 @@ export class KernelAgenticProvider implements ProviderPort {
                   reserve.release(request);
                 }
               }, true, response => batch.account(response.usage)) },
-          } : { ...batch, resultMailbox: this.batchMailbox });
+          } : { ...batch, observe: observeForeground, resultMailbox: this.batchMailbox });
         };
         if (nested) {
           const decision = await nested.review(this.childWindow(nested), review);
