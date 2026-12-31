@@ -333,6 +333,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   );
 
   const { report } = current;
+  const state = subagentState(current);
+  const status = outcome(current);
   const approval = current.permissions?.find(permission => permission.review);
   const history = current.permissions?.filter(permission => !permission.review);
   const parent = parents.get(current);
@@ -365,7 +367,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           </button>}
         </div>
         <div role="status" className="flex items-center gap-2 pl-9 text-xs text-zinc-400">
-          {subagentState(current) === "working" ? <CurrentActivity agent={current} /> : outcome(current)}
+          {state === "working" ? <CurrentActivity agent={current} /> : status}
+          {state !== "working" && current.chat && current.chat.phase !== status && <> · {current.chat.phase}</>}
           {current.chat && <> · {providerLabels[report.provider]}</>}
           <Elapsed agent={current} />
           {current.reportUnconfirmed && <span className="text-amber-200">Report delivery unconfirmed</span>}
