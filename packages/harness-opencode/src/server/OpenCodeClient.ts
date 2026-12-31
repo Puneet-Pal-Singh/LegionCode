@@ -242,6 +242,10 @@ export class OpenCodeClient {
     }
   }
 
+  get observationStreamSealed(): boolean {
+    return this.observationSealed && !this.observationLost;
+  }
+
   get observationIntegrityLost(): boolean {
     return this.observationLost;
   }

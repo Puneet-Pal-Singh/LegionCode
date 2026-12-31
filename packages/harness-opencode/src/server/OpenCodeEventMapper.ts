@@ -53,8 +53,6 @@ type ChildUpdate =
 
 type Child = {
   evidence: ObservedDelegation;
-  position: number;
-  pending: Map<number, ChildUpdate | null>;
   replies: string[];
 };
 
@@ -83,8 +81,6 @@ function applyChildUpdate(child: Child, update: ChildUpdate): ObservedDelegation
 export class OpenCodeEventMapper {
   private readonly tools = new Map<string, { name: string; called: boolean }>();
   private readonly children = new Map<string, Child>();
-  private pendingPositions = 0;
-  private pendingReplies = 0;
   private readonly rootText = new Map<string, string>();
   private readonly usage: OpenCodeUsageReader;
   private pendingTerminal: Terminal | undefined;
@@ -130,11 +126,7 @@ export class OpenCodeEventMapper {
       const translated = withdrawal
         ? [this.withdrawRequest(event, withdrawal)]
         : this.translate(event);
-      // Other durable session events also occupy sequence positions. Only
-      // retain their position, never tool inputs, deltas or request bodies.
-      const advanced = origin && "durable" in event && event.durable?.aggregateID === origin
-        ? this.observeChild(origin, event.durable.seq, null) : [];
-      const payloads = [...translated, ...advanced].map((payload) =>
+      const payloads = translated.map((payload) =>
         HarnessObservationPayloadSchema.parse(
           origin &&
             origin !== this.options.session.externalSessionId &&
@@ -276,8 +268,7 @@ export class OpenCodeEventMapper {
           status: "unknown",
           reportedModel: null,
         };
-        const position = event.durable.seq;
-        this.children.set(sessionID, { evidence, position, pending: new Map(), replies: [] });
+        this.children.set(sessionID, { evidence, replies: [] });
         return [{ kind: "delegation_observed", delegation: evidence }];
       }
       case "session.permissions":
@@ -299,7 +290,7 @@ export class OpenCodeEventMapper {
           ) {
             throw new OpenCodeTransportError("child execution evidence", true);
           }
-          return this.observeChild(sessionID, event.durable.seq, {
+          return this.observeChild(sessionID, {
             status: "working", childTurnId: this.hash("child-execution", event.id),
           });
         }
@@ -340,7 +331,7 @@ export class OpenCodeEventMapper {
           }
           const reportedModel = `${model.providerID}/${model.id}`;
           if (reportedModel.length > 192) return [];
-          return this.observeChild(sessionID, event.durable.seq, { reportedModel });
+          return this.observeChild(sessionID, { reportedModel });
         }
         return [];
       }
@@ -366,7 +357,7 @@ export class OpenCodeEventMapper {
           if (!this.children.has(sessionID) || !text.trim() ||
               !validNativeEvent(event) || event.durable.aggregateID !== sessionID) return [];
           const id = createHash("sha256").update(JSON.stringify([assistantMessageID, ordinal])).digest("hex");
-          return this.observeChild(sessionID, event.durable.seq, {
+          return this.observeChild(sessionID, {
             reportedReply: { id, text: text.slice(0, 16_384), truncated: text.length > 16_384 },
           });
         }
@@ -572,7 +563,7 @@ export class OpenCodeEventMapper {
             "session.execution.failed": "failed",
             "session.execution.interrupted": "interrupted",
           } as const;
-          return this.observeChild(event.data.sessionID, event.durable.seq, {
+          return this.observeChild(event.data.sessionID, {
             status: status[event.type],
           });
         }
@@ -604,48 +595,12 @@ export class OpenCodeEventMapper {
 
   private observeChild(
     providerChildId: string,
-    position: number,
-    update: ChildUpdate | null,
+    update: ChildUpdate,
   ): ReadonlyArray<HarnessObservationPayload> {
     const child = this.children.get(providerChildId);
-    if (!child || position <= child.position || child.pending.has(position)) return [];
-    if (!Number.isSafeInteger(position))
-      throw new OpenCodeTransportError("child sequence", true);
-    // A gap can hide any number of execution boundaries. Only a contiguous
-    // prefix is safe to publish before the native stream is sealed.
-    if (position !== child.position + 1 && (this.pendingPositions >= 4096 ||
-        (update && "reportedReply" in update && this.pendingReplies >= 256)))
-      throw new OpenCodeTransportError("child observation buffer limit", true);
-    child.pending.set(position, update);
-    this.pendingPositions++;
-    if (update && "reportedReply" in update) this.pendingReplies++;
-    return this.drainChild(child, false);
-  }
-
-  private drainChild(child: Child, sealed: boolean): HarnessObservationPayload[] {
-    const observations: HarnessObservationPayload[] = [];
-    const positions = sealed ? [...child.pending.keys()].sort((a, b) => a - b) : undefined;
-    for (let index = 0; ; index++) {
-      const position = positions ? positions[index] : child.position + 1;
-      if (position === undefined) break;
-      const update = child.pending.get(position);
-      if (update === undefined) break;
-      child.pending.delete(position);
-      this.pendingPositions--;
-      child.position = position;
-      if (!update) continue;
-      if ("reportedReply" in update) this.pendingReplies--;
-      const delegation = applyChildUpdate(child, update);
-      if (delegation) observations.push({ kind: "delegation_observed", background: true, delegation });
-    }
-    return observations;
-  }
-
-  // Only the driver's sealed, complete observation barrier can establish
-  // that gaps in a sparse aggregate have no more events in this stream.
-  drainChildrenAfterQuiescence(): HarnessObservationPayload[] {
-    return [...this.children.values()].flatMap(child => this.drainChild(child, true))
-      .map(payload => HarnessObservationPayloadSchema.parse(payload));
+    if (!child) throw new OpenCodeTransportError("missing child evidence", true);
+    const delegation = applyChildUpdate(child, update);
+    return delegation ? [{ kind: "delegation_observed", delegation }] : [];
   }
 
   private rememberRequest(request: MappedRequest): void {
