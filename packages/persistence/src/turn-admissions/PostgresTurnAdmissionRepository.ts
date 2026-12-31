@@ -46,6 +46,7 @@ interface AdmissionRow extends SqlRow {
   continuation_terminal_sequence?: number | string | null;
   admission_state?: "reserved" | "admitted";
   execution_claim_id?: string | null;
+  execution_claimed_at?: string | Date | null;
   execution_state?: "pending" | "running" | "recovery_required" | "settled";
   request_fingerprint?: string | null;
   admission_order?: number | string | null;
@@ -803,7 +804,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     workspaceId: string;
     threadId: string;
     claimId: string;
-    purpose?: "execute" | "no_exposure_settlement" | "reconcile_handoff";
+    purpose?: "execute" | "no_exposure_settlement" | "reconcile_handoff" | "retire_handoff";
   }, confirmOwnership: (state: "pending" | "committed") => Promise<void>): Promise<{
     status: "claimed" | "committed" | "rolled_back" | "already_claimed" | "recovery_required" | "settled" | "conflict";
     admission: TurnAdmissionRecord | null;
@@ -829,8 +830,20 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         admission.workspaceId !== input.workspaceId ||
         admission.threadId !== input.threadId
       ) return { status: "conflict", admission };
-      if (admission.executionState === "settled") return { status: "settled", admission };
       const reconcile = input.purpose === "reconcile_handoff";
+      const retire = input.purpose === "retire_handoff";
+      if (admission.executionState === "settled" || admission.executionState === "recovery_required") {
+        // Stop can fence a pending row without ever granting execution. Neither
+        // Stop nor terminal append clears a committed claim. Only an explicitly
+        // unclaimed row permits rollback disposal under the attempt lock.
+        if ((reconcile || retire) && admission.harnessSelection?.selection == null &&
+            row.execution_claim_id === null && row.execution_claimed_at === null) {
+          await confirmOwnership("pending");
+        }
+        return { status: admission.executionState, admission };
+      }
+      // Cleanup cannot acquire a claim or resume a runtime, even on a stale read.
+      if (retire) return { status: "conflict", admission };
       if (reconcile && admission.executionState === "running" && row.execution_claim_id === input.claimId) {
         // A lost COMMIT acknowledgement is not a rollback. Only the original
         // claimant can verify its live limiter receipt and finish this handoff.
@@ -838,7 +851,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         return { status: "committed", admission };
       }
       if (admission.executionState !== "pending") {
-        return { status: admission.executionState === "recovery_required" ? "recovery_required" : "already_claimed", admission };
+        return { status: "already_claimed", admission };
       }
       // No qualified hosted launch/custody composition is installed here yet.
       // A frozen delegated receipt must never fall through into Native capture.
@@ -870,10 +883,12 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     });
   }
 
-  async hasRecoveryClaim(input: { turnId: string; runAttemptId: string; claimId: string }): Promise<boolean> {
+  async hasRecoveryClaim(input: { turnId: string; runAttemptId: string; claimId: string | null }): Promise<boolean> {
     const result = await this.client.query(
       `SELECT turn_id FROM canonical_turn_admissions
-       WHERE turn_id = $1 AND run_attempt_id = $2 AND execution_claim_id = $3
+       WHERE turn_id = $1 AND run_attempt_id = $2
+         AND execution_claim_id IS NOT DISTINCT FROM $3::text
+         AND ($3::text IS NOT NULL OR execution_claimed_at IS NULL)
          AND admission_state = 'admitted' AND execution_state = 'recovery_required'`,
       [input.turnId, input.runAttemptId, input.claimId],
     );

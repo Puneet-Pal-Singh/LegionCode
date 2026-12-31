@@ -316,6 +316,7 @@ export class RunEngineRequestHandler {
   async reconcileRuntimeClaims(replayTurnId?: TurnId): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
     let cleanupAttempts = 0;
+    let retired = false;
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
       if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
@@ -328,28 +329,30 @@ export class RunEngineRequestHandler {
             this.nativeTurnOwners.has(identity.turnId)) return;
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
         if (!sameRuntimeAdmission(identity, admission) || admission.harnessSelection?.selection != null) return;
+        if (!admission.workspaceId) return;
+        const scope = {
+          turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId,
+          threadId: identity.threadId, runId: identity.runId, sessionId: identity.sessionId,
+          userId: admission.userId, workspaceId: admission.workspaceId,
+        };
+        const handoff = new StartupHandoff(this.env, this.ctx.storage);
         if (admission.executionState === "settled") {
-          // The terminal append and settled projection commit together. Retire
-          // completed markers in bounded batches without losing a concurrent Stop.
-          if (cleanupAttempts < 32 && this.turnRuntimeIdentities.get(identity.turnId) === identity) {
-            cleanupAttempts++;
-            const cleared = await new StartupHandoff(this.env, this.ctx.storage).forget(identity);
-            if (!cleared || this.turnRuntimeIdentities.get(identity.turnId) !== identity) return;
-            this.turnRuntimeIdentities.set(identity.turnId, {
-              ...identity, plannedExecutionClaimId: undefined, pendingInterruptReason: undefined, preparing: undefined,
-            });
-          }
+          // Terminal history does not prove that a rolled-back grant was freed.
+          if (cleanupAttempts >= 32 || this.turnRuntimeIdentities.get(identity.turnId) !== identity) return;
+          cleanupAttempts++;
+          const cleared = await handoff.retireClosed(scope);
+          if (!cleared || this.turnRuntimeIdentities.get(identity.turnId) !== identity) return;
+          this.turnRuntimeIdentities.set(identity.turnId, {
+            ...identity, plannedExecutionClaimId: undefined, pendingInterruptReason: undefined, preparing: undefined,
+          });
+          retired = true;
           return;
         }
         if (admission.executionState === "pending") {
-          if (!identity.preparing || !admission.workspaceId) return;
+          if (!identity.preparing) return;
           // A wake may complete rollback settlement, never resume execution.
           try {
-            const repaired = await new StartupHandoff(this.env, this.ctx.storage).reconcilePending({
-              turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId,
-              threadId: identity.threadId, runId: identity.runId, sessionId: identity.sessionId,
-              userId: admission.userId, workspaceId: admission.workspaceId,
-            });
+            const repaired = await handoff.reconcilePending(scope);
             if (repaired?.status !== "rolled_back") return;
           } catch {
             console.warn("[run/admission] Startup handoff reconciliation remains unresolved");
@@ -366,9 +369,19 @@ export class RunEngineRequestHandler {
         } else if (admission.executionState === "recovery_required" && identity.preparing) {
           // A previous wake may have fenced this claim and stopped before
           // append. Never infer ownership from the recovery state alone.
+          const attempt = { turnId: identity.turnId, runAttemptId: identity.runAttemptId };
           const exact = await withTurnAdmissionRepository(this.env, repository =>
-            repository.hasRecoveryClaim({ turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId }));
-          if (!exact) return;
+            repository.hasRecoveryClaim({ ...attempt, claimId }));
+          if (!exact) {
+            // Only a persisted Stop may settle a fence with no committed claim.
+            // Failed disposal stays retryable even if interruption succeeds.
+            if (!identity.pendingInterruptReason || !await withTurnAdmissionRepository(this.env, repository =>
+              repository.hasRecoveryClaim({ ...attempt, claimId: null }))) return;
+            if (cleanupAttempts < 32) {
+              cleanupAttempts++;
+              await handoff.retireClosed(scope);
+            }
+          }
         }
 
         if (!identity.preparing) {
@@ -413,7 +426,7 @@ export class RunEngineRequestHandler {
         }
       });
     }
-    if (cleanupAttempts) await this.persistTurnToRunMap();
+    if (retired) await this.persistTurnToRunMap();
   }
 
   async handleLifecycleEventsRequest(request: Request): Promise<Response> {
