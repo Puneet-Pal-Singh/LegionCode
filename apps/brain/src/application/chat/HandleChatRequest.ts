@@ -97,6 +97,7 @@ export interface HandleChatRequestInput {
     readonly resumeSnapshotRef?: ResumeWorkspaceSnapshotRef;
   };
   backgroundTaskOwner?: BackgroundTaskOwner;
+  onWorkerCommitted?: () => void;
 }
 
 export interface HandleChatRequestOutput {
@@ -235,6 +236,7 @@ export class HandleChatRequest {
           message: lastUserMessage,
           mode,
           productMode: input.productMode,
+          onWorkerCommitted: () => input.onWorkerCommitted?.(),
           proactiveDelegation: input.proactiveDelegation,
           providerId: input.providerId ?? null,
           modelId: input.modelId ?? null,

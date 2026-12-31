@@ -247,6 +247,7 @@ export class PersistenceService {
     identity: TurnScopeBootstrap;
     message: CoreMessage;
     mode: string;
+    onWorkerCommitted: () => void;
     productMode?: string;
     proactiveDelegation?: boolean;
     providerId?: string | null;
@@ -316,7 +317,7 @@ export class PersistenceService {
         input.mode !== (isCloudExploreRun(review.runId) ? "plan" : "build")))
       throw new DomainError("CLOUD_REVIEW_CONFLICT", "Cloud worker permissions changed.", 409);
     if (review)
-      return publishWorker(this.env, review, input.identity, publication);
+      return publishWorker(this.env, review, input.identity, publication, input.onWorkerCommitted);
     const result = await withTurnAdmissionRepository(this.env, store => store.admitWithPrompt(publication));
     return { id: result.promptMessageId, run: result.run, admission: result.admission };
   }

@@ -2,7 +2,7 @@ import type { AdmitTurnWithPromptInput, TurnAdmissionRecord } from "@repo/persis
 import type { HostedSession, TurnScopeBootstrap } from "@repo/platform-protocol";
 import { DomainError } from "../../domain/errors";
 import type { Env } from "../../types/ai";
-import { settleUnclaimedStartupFailure } from "../thread-inputs/AdmittedTurnExecutionService";
+import { withRunRepository } from "../runs/RunPersistenceFactory";
 import { withTurnAdmissionRepository } from "./TurnAdmissionPersistenceFactory";
 import { checkParent } from "./ReviewedWorker";
 
@@ -15,22 +15,28 @@ function exact(row: TurnAdmissionRecord | null, input: AdmitTurnWithPromptInput,
 }
 
 export async function publishWorker(env: Env, dispatch: NonNullable<HostedSession["dispatch"]>,
-  identity: TurnScopeBootstrap, input: AdmitTurnWithPromptInput) {
+  identity: TurnScopeBootstrap, input: AdmitTurnWithPromptInput, committed: () => void) {
   const { sessionId, workspaceId, userId, runId } = input;
   const failure = new DomainError("CLOUD_ADMISSION_UNCONFIRMED", "Cloud admission could not be confirmed.", 409);
   // A transport failure can follow a successful commit. Never republish through
   // the parent. Require the immutable admitted row before reading its receipt.
   const ack = await checkParent(env, sessionId, workspaceId, dispatch, input).catch(() => undefined);
-  let committed = false;
+  if (ack) committed();
   const recover = () => withTurnAdmissionRepository(env, async store => {
     const row = await store.getByTurnId(identity.turnId);
     if (!row || !exact(row, input, identity) || row.executionState !== "pending") throw failure;
-    committed = true;
+    if (ack) {
+      const run = await withRunRepository(env, runs => runs.getRun(runId, userId));
+      if (!run || run.id !== runId || run.userId !== userId || run.sessionId !== sessionId ||
+          run.workspaceId !== workspaceId) throw failure;
+      return { id: ack, run, admission: row };
+    }
+    committed();
     // The admitted branch locks the same identity, verifies the fingerprint
     // and reads the existing prompt by dedupe key without creating a turn.
     const { admission, run, promptMessageId } = await store.admitWithPrompt(input);
     if (!exact(admission, input, identity) || admission.executionState !== "pending" ||
-        !promptMessageId || (ack && promptMessageId !== ack) || run.id !== runId ||
+        !promptMessageId || run.id !== runId ||
         run.userId !== userId || run.workspaceId !== workspaceId || run.sessionId !== sessionId) throw failure;
     return { id: promptMessageId, run, admission };
   });
@@ -39,14 +45,9 @@ export async function publishWorker(env: Env, dispatch: NonNullable<HostedSessio
   } catch {
     // One fresh repository read covers a lost or failed readback. The normal
     // submission still owns its original quota grant and execution handoff.
-    try {
-      return await recover();
-    } catch {
-      if (committed || ack) await settleUnclaimedStartupFailure({
-        env, sessionId, workspaceId, userId, identity, run: { id: runId },
-        correlationId: crypto.randomUUID(), error: failure,
-      });
-      throw failure;
-    }
+    // A lost transport may race the commit itself. A read-only request to
+    // the same object waits behind its publication gate, even if now closed.
+    if (!ack) await checkParent(env, sessionId, workspaceId, dispatch).catch(() => undefined);
+    return recover().catch(() => { throw failure; });
   }
 }
