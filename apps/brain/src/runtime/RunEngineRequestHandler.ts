@@ -104,7 +104,7 @@ import {
   type RunInterruptRegistry,
 } from "./RunInterruptRegistry";
 import { settleEmptyRuntimeLifecycle, settleFencedNativeLifecycle, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
-import { acknowledgePersistedNativeStop } from "./PersistedNativeStop";
+import { acknowledgePersistedNativeStop, retryPendingStopFence, unownedStopScope } from "./PersistedNativeStop";
 import {
   InMemoryRunContextCompactionRegistry,
   type RunContextCompactionRegistry,
@@ -331,6 +331,12 @@ export class RunEngineRequestHandler {
     }
   }
 
+  private isUnownedIdentity(identity: TurnRuntimeIdentity): boolean {
+    return this.turnRuntimeIdentities.get(identity.turnId) === identity &&
+      !this.interruptRegistry.hasActiveOwner(identity.turnId) &&
+      !this.approvalResolutionRegistry.has(identity.turnId) && !this.nativeTurnOwners.has(identity.turnId);
+  }
+
   private async repairEarlyRollback(key: string, saved: EarlyRollback, startupOwner = false) {
     const { identity, runId, sessionId, userId, workspaceId, lease } = saved;
     const { turnId, threadId, runAttemptId } = identity;
@@ -352,14 +358,22 @@ export class RunEngineRequestHandler {
     if ((!startupOwner && this.interruptRegistry.hasActiveOwner(turnId)) ||
         this.approvalResolutionRegistry.has(turnId) || this.nativeTurnOwners.has(turnId)) return;
 
+    // The receipt sweep precedes settlement. A saved Stop must fence the
+    // row first, then this receipt can only retire its exact generation.
+    let pending = admission.executionState === "pending";
+    if (pending && stored?.pendingInterruptReason?.trim()) {
+      if (!stored.ownerUserId || !await retryPendingStopFence(this.env, admission, () => this.isUnownedIdentity(stored))) return;
+      pending = false;
+    }
+
     // A running row already has its own durable intent, including after an
     // ambiguous settlement COMMIT. Only normal wake fencing may recover it.
-    if (admission.executionState === "running" || (saved.retireOnly && admission.executionState === "pending")) {
+    if (admission.executionState === "running" || (saved.retireOnly && pending)) {
       await this.ctx.storage.delete(key);
       return;
     }
     const claimId = stored?.plannedExecutionClaimId ?? saved.claimId;
-    if (admission.executionState === "pending") {
+    if (pending) {
       await this.mapTurnToRun(turnId, runId, {
         ...candidate, plannedExecutionClaimId: claimId, preparing: true,
         pendingInterruptReason: stored?.pendingInterruptReason,
@@ -368,7 +382,7 @@ export class RunEngineRequestHandler {
     try {
       const result = await new StartupHandoff(this.env, this.ctx.storage).rollback({
         turnId, runAttemptId, threadId, claimId, runId, sessionId, userId, workspaceId,
-      }, lease, crypto.randomUUID(), admission.executionState === "pending" ? "reconcile_handoff" : "retire_handoff");
+      }, lease, crypto.randomUUID(), pending ? "reconcile_handoff" : "retire_handoff");
       await this.ctx.storage.delete(key).catch(() => console.warn("[run/admission] Rollback cleanup deferred"));
       if (result.status === "rolled_back") return { turnId, claimId };
     } catch (error) {
@@ -411,13 +425,20 @@ export class RunEngineRequestHandler {
       // for a previous turn sharing its run ID. Revisit it on the next wake.
       if (this.reconcilingRuns.has(identity.runId) || this.withExecutionLock.hasQueuedOrActiveRun(identity.runId)) continue;
       await this.withReconciliationLock(identity.runId, async () => {
-        const stillCurrent = () => this.turnRuntimeIdentities.get(identity.turnId) === identity &&
-          !this.interruptRegistry.hasActiveOwner(identity.turnId) &&
-          !this.approvalResolutionRegistry.has(identity.turnId) && !this.nativeTurnOwners.has(identity.turnId);
+        const stillCurrent = () => this.isUnownedIdentity(identity);
         if (!stillCurrent()) return;
-        const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
-        if (!sameRuntimeAdmission(identity, admission) || admission.harnessSelection?.selection != null) return;
-        if (!admission.workspaceId) return;
+        const observed = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
+        if (!sameRuntimeAdmission(identity, observed) || observed.harnessSelection?.selection != null) return;
+        // A planned claim is only intent. Retry Stop before either pending
+        // branch, independently of whether a handoff receipt was written.
+        const retryStop = observed.executionState === "pending" && Boolean(identity.pendingInterruptReason?.trim());
+        const admission = retryStop
+          ? await retryPendingStopFence(this.env, observed, stillCurrent).catch(() => {
+              console.warn("[run/runtime] Pending Stop fence will retry on wake");
+              return null;
+            })
+          : observed;
+        if (!admission?.workspaceId || !stillCurrent()) return;
         if (!claimId) {
           // Stop can fence a pending admission before startup records intent.
           // Its durable command permits interruption only, never lease cleanup.
@@ -426,7 +447,7 @@ export class RunEngineRequestHandler {
           if (admission.executionState !== "settled") {
             if (admission.executionState !== "recovery_required") return;
             try {
-              const unclaimed = await withTurnAdmissionRepository(this.env, repository =>
+              const unclaimed = retryStop || await withTurnAdmissionRepository(this.env, repository =>
                 repository.hasRecoveryClaim({ turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId: null }));
               if (!unclaimed || !stillCurrent()) return;
               const result = await settleFencedNativeLifecycle({
@@ -800,10 +821,7 @@ export class RunEngineRequestHandler {
       readAdmission: () => withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(payload.turnId)),
       readTerminal: async () => (await readAllLifecycleEvents(store, payload.turnId)).find(isTerminalLifecycleEvent),
       markRecoveryRequired: current => withTurnAdmissionRepository(this.env, repository =>
-        repository.markRecoveryRequiredForUnownedStop({
-          userId: current.userId, sessionId: current.sessionId, workspaceId: current.workspaceId!,
-          runId: current.runId, threadId: current.threadId, turnId: current.turnId, runAttemptId: current.runAttemptId,
-        })),
+        repository.markRecoveryRequiredForUnownedStop(unownedStopScope(current))),
       interruptFenced: async () => {
         const result = await settleFencedNativeLifecycle({
           store,
@@ -1901,7 +1919,8 @@ export class RunEngineRequestHandler {
         const pendingAdmission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(turnId));
         const recordedIdentity = this.turnRuntimeIdentities.get(turnId) ?? storedIdentity;
         const claimId = recordedIdentity.plannedExecutionClaimId ?? crypto.randomUUID();
-        if (sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) && pendingAdmission.executionState === "pending") {
+        const claimable = sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) && pendingAdmission.executionState === "pending";
+        if (claimable && !recordedIdentity.pendingInterruptReason?.trim()) {
           // Persist intent BEFORE the PG claim. A crash on either side can only
           // reconcile this ID; a replay cannot overwrite a live/recovery owner.
           this.turnRuntimeIdentities.set(turnId, TurnRuntimeIdentitySchema.parse({
@@ -1909,7 +1928,12 @@ export class RunEngineRequestHandler {
           }));
           await this.persistTurnToRunMap();
         }
-        const claimable = sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) && pendingAdmission.executionState === "pending";
+        // A failed Stop fence leaves SQL pending. Never hand off a saved
+        // Stop, including one published while the intent write awaited I/O.
+        if (claimable && this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason?.trim()) {
+          await protectRollback("closed");
+          return runEngineErrorResponse(request, this.env, "Stop is pending for this turn.", 409, "TURN_EXECUTION_NOT_CLAIMABLE");
+        }
         handoffStarted = claimable;
         const claimResult = claimable ? await new StartupHandoff(this.env, this.ctx.storage).claim({
           turnId, runAttemptId, threadId, claimId, runId: payload.runId,

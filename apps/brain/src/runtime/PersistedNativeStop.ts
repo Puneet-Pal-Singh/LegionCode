@@ -1,5 +1,7 @@
 import type { TurnAdmissionRecord } from "@repo/persistence";
 import type { LifecycleEvent } from "@repo/platform-protocol";
+import { withTurnAdmissionRepository } from "../services/turn-admissions/TurnAdmissionPersistenceFactory";
+import type { Env } from "../types/ai";
 
 type Reconciliation =
   | { readonly status: "requested" }
@@ -8,6 +10,42 @@ type Reconciliation =
 type PersistedStopReceipt =
   | { readonly status: "interrupt_requested" }
   | { readonly status: "settled"; readonly terminalEvent: LifecycleEvent };
+
+export function unownedStopScope(current: TurnAdmissionRecord) {
+  if (!current.workspaceId) throw new Error("Missing Stop workspace");
+  return {
+    userId: current.userId, sessionId: current.sessionId, workspaceId: current.workspaceId,
+    runId: current.runId, threadId: current.threadId, turnId: current.turnId, runAttemptId: current.runAttemptId,
+  };
+}
+
+/** The caller holds the run lock for a persisted Stop. The normal Stop UPDATE
+ * also accepts running rows, so serialize this retry with startup claims and
+ * recheck pending ownership inside the attempt lock. */
+export async function retryPendingStopFence(env: Env, observed: TurnAdmissionRecord, stillCurrent: () => boolean) {
+  if (observed.executionState !== "pending" || !stillCurrent()) return null;
+  try {
+    await withTurnAdmissionRepository(env, repository =>
+      repository.withStartupLock(observed.runAttemptId, async () => {
+        const current = await repository.getByTurnId(observed.turnId);
+        if (!sameAdmissionIdentity(observed, current) || current.executionState !== "pending" ||
+            current.harnessSelection?.selection != null || !stillCurrent()) return;
+        await repository.markRecoveryRequiredForUnownedStop(unownedStopScope(current));
+      }));
+  } catch {
+    // A lost COMMIT acknowledgement is indistinguishable from rollback here.
+  }
+  if (!stillCurrent()) return null;
+  return withTurnAdmissionRepository(env, async repository => {
+    const fenced = await repository.getByTurnId(observed.turnId);
+    if (!sameAdmissionIdentity(observed, fenced) || fenced.executionState !== "recovery_required" ||
+        fenced.harnessSelection?.selection != null) return null;
+    const unclaimed = await repository.hasRecoveryClaim({
+      turnId: fenced.turnId, runAttemptId: fenced.runAttemptId, claimId: null,
+    });
+    return unclaimed && stillCurrent() ? fenced : null;
+  });
+}
 
 /** Called only AFTER the exact Stop command is durably committed. An unowned
  * attempt must be fenced before reconciling its canonical lifecycle.
