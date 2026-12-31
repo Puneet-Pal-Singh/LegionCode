@@ -180,9 +180,18 @@ export const ExecuteRunPayloadSchema = z.object({
         });
       }
     }),
+  // Private execution input only. Keep excerpts out of run metadata and public events.
+  privateWorkerHistory: z.string().min(1).max(4096)
+    .refine(value => new TextEncoder().encode(value).length <= 4096).optional(),
   messages: z.array(CoreMessageSchema).min(1),
   tools: z.record(SerializableToolDefinitionSchema).optional(),
 }).superRefine((payload, context) => {
+  if (payload.privateWorkerHistory !== undefined && (!payload.identity || !payload.userId ||
+      payload.identity.workspaceId !== payload.workspaceId || payload.input.sessionId !== payload.sessionId ||
+      payload.input.agentType !== "coding" || payload.input.metadata?.shareParentHistory !== true)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["privateWorkerHistory"],
+      message: "Worker history requires an authorized parent turn." });
+  }
   if (payload.input.prompt.length > 0 || hasUserImageMessage(payload.messages)) {
     return;
   }
