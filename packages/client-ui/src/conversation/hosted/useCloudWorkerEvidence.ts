@@ -1,9 +1,11 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 import {
   ConversationScopeHttpError,
   PlatformClientOperationError,
   createLifecycleOrderingState,
   interruptAndAwaitTerminal,
+  isRetryableLifecycleTransportError,
+  replayLifecycleEventsWithRetry,
   sameConversationScope,
   type AppServerClient,
 } from "@legioncode/sdk";
@@ -28,6 +30,39 @@ interface Evidence {
   updatedAt: string;
   error: string | null;
   stop: (() => Promise<void>) | null;
+}
+
+// Only initial reads can wait for admission. Stop always rechecks once
+// and fails closed if the attempt is no longer available.
+async function admission(client: AppServerClient, worker: WorkerBinding, signal: AbortSignal,
+  waiting: (missing: boolean) => void) {
+  let delay = 500;
+  while (true) {
+    signal.throwIfAborted();
+    try {
+      const scope = await readWorkerScope(client, worker, signal);
+      if (scope) return scope;
+      waiting(true);
+    } catch (error) {
+      signal.throwIfAborted();
+      const retry = error instanceof ConversationScopeHttpError
+        ? error.retryable && error.status !== 401 && error.status !== 403 && error.code !== "TURN_ADMISSION_RECOVERY_REQUIRED"
+        : isRetryableLifecycleTransportError(error) || error instanceof TypeError ||
+          (error instanceof Error && (error.name === "TimeoutError" || error.name === "NetworkError"));
+      if (!retry) throw error;
+      waiting(false);
+    }
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(done, delay);
+      function done() {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
+      }
+      signal.addEventListener("abort", done, { once: true });
+    });
+    delay = Math.min(delay * 2, 30_000);
+  }
 }
 
 function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolean,
@@ -104,18 +139,18 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
 
   async function read() {
     try {
-      scope = await readWorkerScope(client, worker, signal);
-      if (!scope) {
-        show(settled ? "Saved worker activity is unavailable." : null, settled ? "Unavailable" : "Preparing");
-        return;
-      }
+      const reconnect = () => show("Could not read worker activity.", "Reconnecting");
+      scope = await admission(client, worker, signal, missing =>
+        missing ? show(null, "Preparing") : reconnect());
+      signal.throwIfAborted();
       const lifecycle = workerLifecycle(client, scope, worker.userId);
       // Bound duplicate tracking during history replay to a validated page.
       while (!signal.aborted) {
         const order = createLifecycleOrderingState(scope.turnId, cursor, scope);
-        const page = acceptLifecycleReplayPage(await lifecycle.replayLifecycleEvents({
-          turnId: scope.turnId, afterSequence: cursor, limit: 128,
-        }, { signal }), order);
+        const page = acceptLifecycleReplayPage(await replayLifecycleEventsWithRetry({
+          replay: lifecycle.replayLifecycleEvents,
+          options: { signal, onLifecycleContinuationStatus: reconnect },
+        }, { turnId: scope.turnId, afterSequence: cursor, limit: 128 }), order);
         if (signal.aborted) return;
         for (const event of page.events) activity.accept(event);
         cursor = order.lastSequence;
@@ -206,18 +241,6 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
 
   const fallback = savedWorkerPhase(session);
   const value = result?.owner === owner ? result.value : null;
-  // A session notification or reconnect can establish admission after an
-  // initial missing scope. Do not restart a healthy stream on metadata churn.
-  const waiting = value?.phase === "Preparing" || (!settled && value?.phase === "Unavailable");
-  const observed = session.updatedAt;
-  const checked = useRef(observed);
-  useLayoutEffect(() => {
-    if (waiting && checked.current !== observed) refresh();
-    checked.current = observed;
-    if (!waiting) return;
-    window.addEventListener("online", refresh);
-    return () => window.removeEventListener("online", refresh);
-  }, [observed, waiting, refresh]);
   const useSessionPhase = !value || (settled && value.error && value.phase !== "Recovery required") ||
     (value.phase === "Queued" && !value.history.length && (status === "paused" || status === "waiting_for_approval"));
   return {
