@@ -1,3 +1,4 @@
+import { hostedWorkerMessagesMigration } from "./0061-hosted-worker-messages.js";
 import { taskCheckoutOriginalReferenceMigration } from "./0054-task-checkout-original-reference.js";
 import { buildRuntimeEventInboxStatusSqlList } from "../runtime-events/types.js";
 import { identitySessionBootstrapMigration } from "./0002-identity-session-bootstrap.js";
@@ -154,4 +155,5 @@ export const persistenceMigrations = [
   cloudDispatchMigration,
   workerDeliveryMigration,
   hostedWorkersMigration,
+  hostedWorkerMessagesMigration,
 ] as const;

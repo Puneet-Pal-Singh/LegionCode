@@ -156,10 +156,11 @@ export interface StartTurnResult {
 
 export interface ProviderCallInput {
   readonly workerDelivery?: import("@repo/event-store").WorkerDelivery;
-  readonly onLocalWorkerMessage?: (receipt: Pick<ObservedDelegation, "delegationId" | "title"> & {
-    childTurnId: string;
-    messageTarget: NonNullable<ObservedDelegation["messageTarget"]>;
-  }) => Promise<void>;
+  readonly onLocalWorkerMessage?: (receipt: Pick<ObservedDelegation, "delegationId" | "title"> &
+    { childTurnId: TurnId } & (
+      | { messageTarget: NonNullable<ObservedDelegation["messageTarget"]>; messagesApplied?: never }
+      | { messagesApplied: number; messageTarget?: never }
+    )) => Promise<void>;
   /** Recheck after asynchronous admission before starting background work. */
   readonly steeringPending?: () => boolean;
   /** Build workers may request scoped edits and parent-selected verification through normal tool policy. */
