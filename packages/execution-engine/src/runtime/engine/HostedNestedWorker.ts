@@ -170,6 +170,7 @@ export class HostedNestedWorkers extends NestedWorkspaceScheduler {
             budget: childBudget, reserve: parent.reserve, steps: childBudget.remaining.steps, workspace,
             canInspect: parent.canInspect, admit: parent.admit, countStep: parent.countStep,
             messagingCurrent: parent.messagingCurrent, liveWindow: parent.liveWindow,
+            assertActionLease: parent.assertActionLease,
           }));
       } finally {
         if (parent.local) await workspace.close();

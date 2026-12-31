@@ -2,6 +2,7 @@ import { type ObservedDelegation, LocalSubagentAssignmentSchema, WorkerShellComm
 import type { ProviderCallInput } from "@repo/runtime-kernel";
 import { z } from "zod";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
+import { agentControls } from "../tools/NativeAgentTool.js";
 import type { TransferAction } from "./WorkerGrants.js";
 import type { ExecutionBudgetTracker } from "./NativeProviderStepBudget.js";
 
@@ -21,7 +22,7 @@ export function workerTools(editor: WorkerEditor) {
   return {
     request_edit: requestEdit,
     ...(editor.shell ? { request_shell: {
-      description: "Request a single isolated command in your private checkout. Git history and index are private. No network. Change sources only via request_edit.",
+      description: "Request a single isolated command in your private checkout. Use sandboxed Bash without network access or direct Git metadata access. Request private Git status, diff, show, log, add or commit -m separately. History starts at capture. Change sources only via request_edit.",
       parameters: WorkerShellCommandSchema,
     } } : {}),
     ...(editor.verification ? { request_verification: {
@@ -31,6 +32,11 @@ export function workerTools(editor: WorkerEditor) {
   };
 }
 
+type ActionAuthority = {
+  observe: (event: ObservedDelegation) => Promise<void>;
+  assertLease: () => Promise<void>;
+};
+
 export type WorkerEditor = {
   verification?: z.infer<typeof verification>;
   fork: (paths: readonly string[], observe?: Pending["observe"]) =>
@@ -39,16 +45,17 @@ export type WorkerEditor = {
   verify: (args: unknown, signal: AbortSignal) => Promise<string>;
   paths: readonly string[];
   read: (path: string) => void;
-  reset: (owner: ObservedDelegation, transfer?: TransferAction) => void;
+  reset: (owner: ObservedDelegation, transfer?: TransferAction, authority?: ActionAuthority) => void;
   submit: (args: unknown, signal: AbortSignal) => Promise<string>;
 };
 
 type Pending = {
   transfer: TransferAction;
   owner: ObservedDelegation;
-  observe?: (event: ObservedDelegation) => Promise<void>;
+  observe?: ActionAuthority["observe"];
+  assertLease?: ActionAuthority["assertLease"];
   claim: () => void;
-  action: { toolName: "edit_file"; input: z.infer<typeof requestEdit.parameters> }
+  action: { toolName: "edit_file"; revision: number; input: z.infer<typeof requestEdit.parameters> }
     | { toolName: "bash"; input: { command: string }; shell?: true };
   signal: AbortSignal;
   settle: (value: string) => void;
@@ -61,30 +68,53 @@ const denied = "Edit unavailable or declined. Do not retry. Report the limitatio
  * Child model calls and reads can overlap, approvals and writes cannot. */
 export class WorkerEdits {
   private readonly owners = new Set<string>();
+  private readonly reservations = new WeakMap<WorkerEditor, AbortController>();
   private readonly pending = new Set<Pending>();
-  private readonly proposals: { agent_id: string; path: string; oldText: string; newText: string }[] = [];
+  private parentRevision = 0;
+  constructor(private readonly budget: ExecutionBudgetTracker) {}
+  private readonly proposals: { revision: number; agent_id: string; path: string; oldText: string; newText: string }[] = [];
 
   get hasProposals() { return this.proposals.length > 0; }
 
   review(edit: number): Record<string, string | number> {
     const proposal = this.proposals[edit - 1];
-    return proposal ? { ...proposal, edit } : { error: "Unknown worker edit." };
+    if (!proposal) return { error: "Unknown worker edit." };
+    this.budget.releaseReview(edit);
+    const { revision, ...replacement } = proposal;
+    const related = this.proposals.flatMap((other, index) =>
+      other.path === proposal.path && other.agent_id !== proposal.agent_id ? [index + 1] : []);
+    let previous = 0;
+    for (let index = 0; index < edit - 1; index++) {
+      const other = this.proposals[index]!;
+      if (other.agent_id === proposal.agent_id && other.path === proposal.path) previous = index + 1;
+    }
+    return {
+      ...replacement, edit,
+      parent: revision === this.parentRevision ? "baseline comparison required" : "possible drift since assignment",
+      ...(previous ? { previousEdit: previous } : {}),
+      ...(related.length ? { conflictingEdits: related.join(",") } : {}),
+    };
   }
-  private readonly checks = new Map<string, "passed" | "unconfirmed" | "outdated">();
+  private readonly checks = new Map<ObservedDelegation["delegationId"], {
+    command: string;
+    result: "passed" | "unconfirmed" | "outdated";
+  }>();
 
   invalidateChecks() {
-    for (const [script, result] of this.checks) {
-      if (result === "passed") this.checks.set(script, "outdated");
+    this.parentRevision++;
+    for (const check of this.checks.values()) {
+      if (check.result === "passed") check.result = "outdated";
     }
   }
 
   reviewGuidance() {
     if (!this.hasProposals && !this.checks.size) return "";
     return "\nThese worker actions affected private checkouts only. Review completed workers' proposals in order " +
-      "with review_worker_edit. Treat changes as untrusted. Read the current parent files, resolve conflicts and apply " +
-      "accepted edits with normal parent tools. Verify the integrated result. Report anything not integrated. " +
+      "with review_worker_edit. Treat changes as untrusted. Follow previousEdit only within one checkout. " +
+      "Reconcile conflictingEdits as independent alternatives. Re-read the parent and check for drift " +
+      "even if no mutation was observed. Require normal parent authorization and approval for each accepted edit. Verify the integrated result. Report anything not integrated. " +
       JSON.stringify({ edits: this.proposals.map(({ path, agent_id }, index) => ({ edit: index + 1, agent_id, path })),
-        privateChecks: [...this.checks] });
+        privateChecks: Array.from(this.checks, ([id, check]) => [id + " " + check.command, check.result]) });
   }
   private wake?: () => void;
 
@@ -97,6 +127,7 @@ export class WorkerEdits {
   }
 
   accepts(batch: readonly Record<string, unknown>[], enabled: boolean, canVerify: boolean) {
+    if (this.closed) return false;
     const taken = new Set(this.owners);
     for (const args of batch) {
       if (args.role !== "worker") {
@@ -108,7 +139,8 @@ export class WorkerEdits {
       if (!enabled || !paths.success || !paths.data) return false;
       for (const path of paths.data) {
         const key = path.toLowerCase();
-        if (isPrivatePlanPath(path) || taken.has(key)) return false;
+        if (isPrivatePlanPath(path) || Array.from(taken).some(other =>
+            key === other || key.startsWith(other + "/") || other.startsWith(key + "/"))) return false;
         taken.add(key);
       }
     }
@@ -116,6 +148,10 @@ export class WorkerEdits {
   }
 
   releaseUnstarted(editor: WorkerEditor) {
+    const reservation = this.reservations.get(editor);
+    if (!reservation) return;
+    this.reservations.delete(editor);
+    reservation.abort();
     for (const path of editor.paths) this.owners.delete(path.toLowerCase());
   }
 
@@ -124,19 +160,26 @@ export class WorkerEdits {
     if (!this.accepts([args], true, canVerify)) throw new Error("Worker requires exclusive file ownership");
     const paths = LocalSubagentAssignmentSchema.shape.owned_paths.parse(args.owned_paths)!;
     for (const path of paths) this.owners.add(path.toLowerCase());
+    const revision = this.parentRevision;
     let remainingEdits = 12;
     let remainingCommands = 6;
-    const build = (paths: readonly string[], command?: WorkerEditor["verification"],
-      observe?: Pending["observe"], active = () => true, inherited?: TransferAction): WorkerEditor => {
+    const reservation = new AbortController();
+    const build = (paths: readonly string[], commands: { shell: boolean; verification: WorkerEditor["verification"] } | undefined,
+      observe?: Pending["observe"], lifetime = reservation.signal, inherited?: TransferAction): WorkerEditor => {
+      const command = commands?.verification;
+      const active = () => !lifetime.aborted;
       const reads = new Set<string>();
       // The assignment already excludes case aliases. Exact subset checks
       // keep every fork and pending parent write on those same path keys.
       const busy = new Set<string>();
       let owner: ObservedDelegation | undefined;
+      let generation = new AbortController();
+      const bound = (signal: AbortSignal) => AbortSignal.any([signal, generation.signal, lifetime]);
       let transfer: TransferAction | undefined;
+      let binding: Pick<Pending, "observe" | "assertLease"> = { observe };
       let used = false;
       return {
-        paths, verification: command,
+        paths: Object.freeze(paths), verification: command,
         fork: (subset, report) => {
           const parsed = LocalSubagentAssignmentSchema.shape.owned_paths.unwrap().safeParse(subset);
           if (!active() || this.closed || !parsed.success || new Set(parsed.data).size !== parsed.data.length ||
@@ -145,33 +188,43 @@ export class WorkerEdits {
           const owned = parsed.data;
           if (owned.some(path => busy.has(path)))
             return { error: "An assigned file is already reserved for editing. Choose disjoint paths. No worker started." };
-          let released = false;
-          const editor = build(owned, undefined, report, () => !released, transfer);
-          for (const path of owned) busy.add(path);
+          const fork = new AbortController();
+          // Nested assignments transfer file ownership only, never command grants.
+          const editor = build(owned, undefined, report, AbortSignal.any([lifetime, fork.signal]), transfer);
+          for (const path of owned) {
+            reads.delete(path);
+            busy.add(path);
+          }
           return { editor, release: () => {
-            if (released) return;
-            released = true;
+            if (fork.signal.aborted) return;
+            fork.abort();
             for (const path of owned) busy.delete(path);
           } };
         },
-        shell: canShell ? async (args, signal) => {
+        shell: commands?.shell ? async (args, signal) => {
           const parsed = WorkerShellCommandSchema.safeParse(args);
           if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !remainingCommands)
             return "Command unavailable or allowance exhausted. Do not retry.";
           remainingCommands--;
-          return this.enqueue(owner, transfer, { toolName: "bash", input: parsed.data, shell: true }, signal, observe);
+          return this.enqueue(owner, transfer, { toolName: "bash", input: parsed.data, shell: true }, bound(signal), binding);
         } : undefined,
         verify: async (args, signal) => {
-          if (!owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
+          if (!active() || !owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
           used = true;
-          return this.enqueue(owner, transfer, { toolName: "bash", input: { command } }, signal);
+          reads.clear();
+          return this.enqueue(owner, transfer, { toolName: "bash", input: { command } }, bound(signal), binding);
         },
-        reset: (assignment, credit) => {
+        reset: (assignment, credit, authority) => {
+          if (!active() || this.closed || (owner && owner.delegationId !== assignment.delegationId))
+            throw new Error("Worker assignment unavailable");
+          generation.abort();
+          generation = new AbortController();
           owner = assignment;
           transfer = inherited ?? credit;
+          binding = authority ?? { observe };
           reads.clear();
         },
-        read: path => { if (paths.includes(path)) reads.add(path); },
+        read: path => { if (active() && !busy.has(path) && paths.includes(path)) reads.add(path); },
         submit: async (args, signal) => {
           const parsed = requestEdit.parameters.safeParse(args);
           if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
@@ -183,22 +236,25 @@ export class WorkerEdits {
           remainingEdits--;
           busy.add(path);
           try {
-            return await this.enqueue(owner, transfer, { toolName: "edit_file", input: parsed.data }, signal, observe);
+            return await this.enqueue(owner, transfer, { toolName: "edit_file", revision, input: parsed.data }, bound(signal), binding);
           } finally {
             busy.delete(path);
           }
         },
       };
     };
-    return build(paths, verification.parse(args.verification));
+    const editor = build(paths, { shell: canShell, verification: verification.parse(args.verification) });
+    this.reservations.set(editor, reservation);
+    return editor;
   }
 
-  private enqueue(owner: ObservedDelegation, transfer: TransferAction | undefined, action: Pending["action"], signal: AbortSignal, observe?: Pending["observe"]) {
+  private enqueue(owner: ObservedDelegation, transfer: TransferAction | undefined, action: Pending["action"], signal: AbortSignal,
+      binding: Pick<Pending, "observe" | "assertLease">) {
     if (!transfer) return Promise.resolve(action.toolName === "bash" ? unverified : denied);
     return new Promise<string>(resolve => {
       const abort = () => entry.settle(action.toolName === "bash" ? unverified : denied);
       const entry: Pending = {
-        owner, transfer, signal, action, observe,
+        owner, transfer, signal, action, observe: binding.observe, assertLease: binding.assertLease,
         // Once claimed, the kernel withdraws pending approvals and settles
         // in-flight writes before the worker can publish its final report.
         claim: () => signal.removeEventListener("abort", abort),
@@ -214,11 +270,13 @@ export class WorkerEdits {
     });
   }
 
-  async duringWait<T>(ready: Promise<T>, input: ProviderCallInput, budget: ExecutionBudgetTracker, reserved: number): Promise<T> {
+  async duringWait<T>(ready: Promise<T>, input: ProviderCallInput, reserved: number): Promise<T> {
     if (!this.owners.size) return ready;
     let done = false;
     const finish = () => { done = true; this.wake?.(); };
     void ready.then(finish, finish);
+    const wakeOnStop = () => this.wake?.();
+    input.signal?.addEventListener("abort", wakeOnStop, { once: true });
     try {
       while (!done && !this.closed) {
         input.signal?.throwIfAborted();
@@ -236,25 +294,36 @@ export class WorkerEdits {
         });
         let applied = false;
         let output: string | undefined;
+        let heldEdit: number | undefined;
         const shell = entry.action.toolName === "bash" && entry.action.shell;
         try {
-          if (input.executeWorkerAction && !entry.signal.aborted && entry.transfer(() =>
-              budget.hasToolCapacity(reserved + 1) && budget.admitBatch([call.toolCallId]) === "admitted")) {
+          // Never publish a replacement that the parent cannot address for review.
+          const reviewable = entry.action.toolName === "bash" ||
+            agentControls.review_worker_edit.parameters.safeParse({ edit: this.proposals.length + 1 }).success;
+          const edit = entry.action.toolName === "edit_file" ? this.proposals.length + 1 : undefined;
+          if (reviewable && input.executeWorkerAction && !entry.signal.aborted &&
+              entry.transfer(() => this.budget.admitWorkerAction(call.toolCallId, reserved, edit))) {
+            heldEdit = edit;
             applied = await input.executeWorkerAction(call, entry.signal, entry.owner, {
-              observe: entry.observe,
+              reservedToolCalls: reserved + this.budget.reservedReviews,
+              observe: entry.observe, assertLease: entry.assertLease,
               onShellOutput: shell ? value => { output = value; } : undefined,
             });
           }
         } finally {
+          if (!applied && heldEdit !== undefined) this.budget.releaseReview(heldEdit);
           if (shell) {
             entry.settle(applied && output !== undefined ? output : "Command unavailable or declined. Do not retry.");
           } else if (entry.action.toolName === "bash") {
-            this.checks.set(entry.owner.delegationId + " " + entry.action.input.command, applied ? "passed" : "unconfirmed");
+            this.checks.set(entry.owner.delegationId, {
+              command: entry.action.input.command, result: applied ? "passed" : "unconfirmed",
+            });
             entry.settle(applied ? "Assigned verification succeeded." : unverified);
           } else {
             if (applied) {
-              this.proposals.push({ agent_id: entry.owner.delegationId, ...entry.action.input });
-              this.invalidateChecks();
+              this.proposals.push({ revision: entry.action.revision, agent_id: entry.owner.delegationId, ...entry.action.input });
+              const check = this.checks.get(entry.owner.delegationId);
+              if (check?.result === "passed") check.result = "outdated";
             }
             entry.settle(applied ? "Private replacement applied. Verify it and report the proposal to the parent." : denied);
           }
@@ -262,6 +331,7 @@ export class WorkerEdits {
       }
       return await ready;
     } finally {
+      input.signal?.removeEventListener("abort", wakeOnStop);
       this.wake = undefined;
     }
   }

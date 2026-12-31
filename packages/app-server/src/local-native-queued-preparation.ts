@@ -80,10 +80,10 @@ export function prepareLocalNativeQueuedExecution(options: {
       proveUnusedReservation: async (saved, executorBinding) =>
         matchesReservation(saved, executorBinding) && await reserved.lease.proveUnusedPreparation() &&
         matchesReservation(saved, executorBinding),
-      createExecutionPorts: (saved, executorBinding, executionSignal, authorization, delegation) => {
+      createExecutionPorts: (saved, executorBinding, executionSignal, authorization, delegation, watchAuthority) => {
         if (!matchesReservation(saved, executorBinding))
           return Promise.reject(unavailable());
-        return captured.createExecutionPorts(saved, executorBinding, AbortSignal.any([signal, executionSignal]), authorization, delegation);
+        return captured.createExecutionPorts(saved, executorBinding, AbortSignal.any([signal, executionSignal]), authorization, delegation, watchAuthority);
       },
     } : { artifactCapture: "omitted_read_only" };
     return Object.freeze({ capability: Object.freeze(capability), predecessorTurnId });

@@ -203,6 +203,9 @@ export function ChatInterface({
     prepareRequest: chatProps.prepareHostedMutation,
     timeoutMs: null,
   }), [chatProps.prepareHostedMutation]);
+  const approvalClient = useMemo(() => createHostedAppServerClient({
+    prepareRequest: chatProps.prepareHostedMutation,
+  }), [chatProps.prepareHostedMutation]);
   const mutationClient = useMemo(() => createWebPlatformClient({ prepareRequest: chatProps.prepareHostedMutation }), [chatProps.prepareHostedMutation]);
   const compactActiveTurn = useCallback(async () => {
     const scope = conversationScope;
@@ -573,6 +576,7 @@ export function ChatInterface({
       continuation={continuationRecovery}
       approval={{
         pending: pendingApproval,
+        workerReview: lifecycleProjection ? { client: approvalClient, projection: lifecycleProjection } : undefined,
         grantOptions,
         decisions: displayedApprovalDecisions,
         busyDecision: approvalBusyDecision,
