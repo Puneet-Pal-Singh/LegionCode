@@ -6,7 +6,7 @@ import { basename, dirname, join } from "node:path";
 import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 
 const suffix = ".checkout-v1";
-const recordName = /^(worker-[A-Za-z0-9]{6})\.checkout-v1$/u;
+const recordName = /^(worker-[A-Za-z0-9]{6})\.checkout-v1(?:\.[a-f0-9]{48})?$/u;
 const maxBytes = 12 * 1024 * 1024;
 const maxEntries = 150_000; // 50k captured entries plus private Git objects and metadata
 const invalid = () => new Error("Worker checkout recovery evidence unavailable");
@@ -37,8 +37,8 @@ function receipt(path: string, stat: BigIntStats) {
   return digest(path, identity(stat), stat.isDirectory() ? "directory" : String(stat.ctimeNs));
 }
 
-function binding(root: string, parent: BigIntStats, checkout: BigIntStats, journal: BigIntStats, pid: number) {
-  return digest("checkout-v1", root, identity(parent), identity(checkout), identity(journal), String(pid));
+function binding(root: string, parent: BigIntStats, checkout: string, journal: BigIntStats, pid: number) {
+  return digest("checkout-v1", root, identity(parent), checkout, identity(journal), String(pid));
 }
 
 // The profile writer is exclusive. Keep evidence outside both the captured
@@ -56,7 +56,7 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       if (size > maxBytes) throw invalid();
       await file.writeFile(data, "ascii");
     }
-    await append(process.pid + " " + binding(root, parent, checkout, original, process.pid) + "\n");
+    await append(process.pid + " " + binding(root, parent, identity(checkout), original, process.pid) + "\n");
     await file.sync();
     let metadata = new Set<string>();
     async function inventory() {
@@ -162,13 +162,37 @@ export type RetireWorkerStorage = (request: Readonly<{
   checkout: readonly Entry[];
   scratch: readonly Entry[];
   signal: AbortSignal;
+  pending?: number;
+  mode?: "scratch" | "stage";
 }>) => Promise<"retired" | "unknown">;
 
+// LCWR/2 leaves one checksummed claim, or a root plus journal claim.
+// Validate the complete suffix before interpreting any of the text records.
+function retirementEvidence(bytes: Buffer, journal: BigIntStats) {
+  const claims: Buffer[] = [];
+  let end = bytes.length;
+  while (end >= 160 && bytes.toString("ascii", end - 160, end - 152) === "LCWCLAIM") {
+    end -= 160;
+    const claim = bytes.subarray(end, end + 160);
+    if (claims.length === 2 || !createHash("sha256").update(claim.subarray(0, 128)).digest().equals(claim.subarray(128)) ||
+        claim.readBigUInt64BE(80) !== journal.ino || claim.readBigUInt64BE(88) !== journal.birthtimeNs ||
+        claim.readBigUInt64BE(112) !== journal.dev || claim.readBigUInt64BE(120) !== BigInt(end)) throw invalid();
+    claims.unshift(claim);
+  }
+  const [first, final] = claims;
+  const kind = first?.toString("ascii", 8, 9);
+  if (end > maxBytes || (kind && !["f", "d", "r"].includes(kind)) ||
+      (final && (kind !== "r" || final[8] !== 106))) throw invalid();
+  const root = first && [journal.dev, first.readBigUInt64BE(96), first.readBigUInt64BE(104)]
+    .map(value => value.toString(16)).join(":");
+  return { lines: bytes.toString("latin1", 0, end).split("\n"), pending: claims.length, root, kind,
+    movedSuffix: final?.toString("hex", 9, 33) };
+}
+
 async function recover(root: string, parent: BigIntStats, budget: Budget, signal: AbortSignal,
-    retire: RetireWorkerStorage | undefined) {
-  const path = root + suffix;
+    retire: RetireWorkerStorage | undefined, path: string) {
   const journal = await inspect(path, parent.dev);
-  if (!journal.isFile() || journal.size < 67n || journal.size > BigInt(maxBytes)) throw invalid();
+  if (!journal.isFile() || journal.size < 67n || journal.size > BigInt(maxBytes + 320)) throw invalid();
   const file = await open(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const checkJournal = async () => {
@@ -180,16 +204,25 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
     const bytes = Buffer.alloc(Number(journal.size) + 1);
     if ((await file.read(bytes, 0, bytes.length, 0)).bytesRead !== bytes.length - 1) throw invalid();
     await checkJournal();
-    const lines = bytes.subarray(0, -1).toString("latin1").split("\n");
+    const { lines, pending, root: recordedRoot, kind, movedSuffix } = retirementEvidence(bytes.subarray(0, -1), journal);
+    if (path !== root + suffix && (!movedSuffix || path !== root + suffix + "." + movedSuffix)) throw invalid();
     const header = /^([1-9]\d{0,9}) ([a-f0-9]{64})$/u.exec(lines.shift() ?? "");
     if (!header || lines.pop() !== "") throw invalid();
     const pid = Number(header[1]);
-    const checkout = await inspect(root, parent.dev);
-    if (!checkout.isDirectory() || header[2] !== binding(root, parent, checkout, journal, pid) || !expired(pid)) return;
+    if (!expired(pid)) return;
+    const present = await lstat(root, { bigint: true }).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    });
+    const checkout = present && await inspect(root, parent.dev);
+    if (checkout ? !checkout.isDirectory() || movedSuffix || (pending && recordedRoot !== identity(checkout))
+        : kind !== "r") throw invalid();
+    const rootId = checkout ? identity(checkout) : recordedRoot;
+    if (!rootId || header[2] !== binding(root, parent, rootId, journal, pid)) throw invalid();
     // Append at most one private review disposition to the original, expired
     // journal. It never counts as closure or authority to retire anything.
     const disposition = lines.at(-1)?.startsWith("review ") ? lines.pop() : undefined;
     async function escalate(reason: "closure" | "native") {
+      if (pending) throw invalid();
       if (disposition === "review " + reason) return;
       const note = "review " + reason + "\n";
       if (disposition || journal.size + BigInt(note.length) > BigInt(maxBytes)) throw invalid();
@@ -239,8 +272,8 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
     }
     const entries: Entry[] = [];
     const scratchEntries: Entry[] = [];
-    await visit(root, ".", parent.dev, budget, (name, stat) => {
-      if (name === "." ? identity(stat) !== identity(checkout) : !owned.has(receipt(name, stat))) throw invalid();
+    if (checkout) await visit(root, ".", parent.dev, budget, (name, stat) => {
+      if (name === "." ? identity(stat) !== rootId : !owned.has(receipt(name, stat))) throw invalid();
       entries.push({ name: join(basename(root), name), stat });
     });
     if (scratch) {
@@ -250,6 +283,7 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       });
       if (present) {
+        if (!checkout) throw invalid();
         await visit(folder, ".", parent.dev, budget, (name, stat) => {
           const relative = join(prefix, name);
           if (!temporary.has(receipt(relative, stat))) throw invalid();
@@ -264,7 +298,7 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
     signal.throwIfAborted();
     const result = await retire({
       profile, anchor: parent, journal: { name: basename(path), stat: journal },
-      checkout: entries, scratch: scratchEntries, signal,
+      checkout: entries, scratch: scratchEntries, signal, pending,
     });
     if (result !== "retired") throw invalid();
   } finally { await file.close(); }
@@ -326,7 +360,7 @@ async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorks
         descendants++;
         await checkpoint();
       } };
-      try { await recover(join(parent, match[1]!), original, budget, signal, retire); }
+      try { await recover(join(parent, match[1]!), original, budget, signal, retire, join(parent, entry.name)); }
       catch {
         if (signal.aborted) return;
         console.error("Private worker checkout retained for safety.");
