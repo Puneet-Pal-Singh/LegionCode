@@ -149,7 +149,7 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
     child?: { signal: AbortSignal; checkout: ObservedDelegation["delegationId"] },
   ): Promise<ToolResult> {
-    const authorization = await this.authorization.authorize({
+    let authorization = await this.authorization.authorize({
       run,
       itemId,
       toolCall,
@@ -157,13 +157,16 @@ export class ToolExecutionCoordinator {
     if (child) {
       if (authorization.status !== "rejected") {
         const approved = authorization.toolCall;
-        const sameScope = toolCall.toolName === "edit_file"
-          ? approved.input.path === toolCall.input.path
-          : toolCall.toolName === "bash" && approved.input.command === toolCall.input.command &&
-            Object.keys(approved.input).length === 1;
+        const sameScope = (toolCall.toolName === "edit_file" || toolCall.toolName === "bash") &&
+          Object.keys(approved.input).length === Object.keys(toolCall.input).length &&
+          Object.entries(toolCall.input).every(([key, value]) => approved.input[key] === value);
         if (!sameScope || approved.toolName !== toolCall.toolName || approved.toolCallId !== toolCall.toolCallId)
           throw new RuntimeKernelError("tool_policy_denied", "Worker scope changed during authorization");
       }
+      // Approval presentations are durable. Never ask for a blind approval
+      // or publish the private action to make it reviewable.
+      if (authorization.status === "approval_required")
+        authorization = { status: "rejected", code: "tool_policy_denied", reason: "Private review unavailable" };
       this.children.set(toolCall.toolCallId, child);
     }
     try {
@@ -185,8 +188,13 @@ export class ToolExecutionCoordinator {
   ): Promise<ToolResult> {
     const canonicalToolCall =
       authorization.status === "rejected" ? toolCall : authorization.toolCall;
-    await this.startCall(itemId, canonicalToolCall);
+    const child = this.children.get(toolCall.toolCallId);
+    const release = child
+      ? await this.lifecycle.startPrivateToolCall(itemId, canonicalToolCall, child.checkout)
+      : undefined;
+    if (!child) await this.startCall(itemId, canonicalToolCall);
     if (authorization.status === "rejected") {
+      release?.();
       // No worker ran. Reject this call and let the provider choose a permitted next step.
       const failure = toProtocolError(new RuntimeKernelError(authorization.code, authorization.reason));
       await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
@@ -231,6 +239,8 @@ export class ToolExecutionCoordinator {
         );
       }
       throw error;
+    } finally {
+      release?.();
     }
   }
 
@@ -312,6 +322,10 @@ export class ToolExecutionCoordinator {
         "turn was interrupted before tool completion",
       );
     }
+    if (this.children.has(toolCall.toolCallId)) {
+      await this.lifecycle.completeToolCall(toolCall.toolCallId, { checkout: "private" });
+      return { toolCallId: toolCall.toolCallId, output: result.output };
+    }
     await this.emitWorkerResultEvents(
       run,
       itemId,
@@ -371,6 +385,9 @@ export class ToolExecutionCoordinator {
     }
     if (initial.kind === "cancelled") {
       throw new RuntimeKernelError("turn_cancelled", initial.reason);
+    }
+    if (this.children.has(toolCall.toolCallId)) {
+      return { kind: "failed", disposition: "recoverable", failure: toPublicProtocolError({ code: "policy_denied" }) };
     }
     if (approval !== null) {
       throw new RuntimeKernelError(
@@ -475,7 +492,7 @@ export class ToolExecutionCoordinator {
         runId: run.id, runAttemptId, turnId: turn.id, workspace, toolCall, approval, signal,
         workerCheckout: this.children.get(toolCall.toolCallId)?.checkout,
         awaitCommandExit: toolCall.toolName === "bash" && this.children.has(toolCall.toolCallId),
-        onOutput: (delta) => dispatchOpen
+        onOutput: this.children.has(toolCall.toolCallId) ? undefined : (delta) => dispatchOpen
           ? liveOutput.onOutput(delta)
           : rejectedOutput("Tool output arrived after its original dispatch settled"),
       });

@@ -3,6 +3,7 @@ import {
   ToolCallItemContentSchema,
   type LifecycleEvent,
 } from "@repo/platform-protocol";
+import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 import type {
   RuntimeKernelDependencies,
   StartTurnInput,
@@ -283,10 +284,18 @@ async function readCanonicalLocalToolRequest(
   if (
     inputs.length !== 1 ||
     recorded?.type !== "tool_call.input_delta" ||
-    JSON.stringify(schema.parse(recorded.payload.input)) !==
-      JSON.stringify(parsed)
+    (input.workerCheckout === undefined &&
+      JSON.stringify(schema.parse(recorded.payload.input)) !== JSON.stringify(parsed))
   ) {
     throw new Error("Approved tool input does not match execution");
+  }
+  if (input.workerCheckout !== undefined) {
+    const marker = recorded.payload.input;
+    if (requireApproval || !marker || typeof marker !== "object" || Array.isArray(marker) ||
+        marker.checkout !== "private" || marker.delegationId !== input.workerCheckout ||
+        !RuntimeLifecycleCoordinator.claimPrivateToolCall(input.toolCall, input.workerCheckout,
+          tool.itemId, input.turnId, input.runAttemptId))
+      throw new Error("Private worker request is not active");
   }
   return { events, tool, recorded, parsed };
 }
