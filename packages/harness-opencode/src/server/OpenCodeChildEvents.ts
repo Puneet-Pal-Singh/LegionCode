@@ -167,6 +167,7 @@ function requiresOrder(event: OpenCodeEvent): boolean {
     case "session.execution.interrupted":
     case "session.model.selected":
     case "session.step.started":
+    case "session.usage.updated":
     case "session.text.ended":
     case "session.tool.input.started":
     case "session.tool.called":
