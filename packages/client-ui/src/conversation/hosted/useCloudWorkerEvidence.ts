@@ -9,11 +9,11 @@ import {
   replayLifecycleEventsWithRetry,
   sameConversationScope,
   type AppServerClient,
+  linkedChatPresentation, savedCloudState, type LinkedChatState,
   type ConversationScope,
 } from "@legioncode/sdk";
 import { acceptLifecycleReplayPage } from "@legioncode/sdk/platform/lifecycle-ordering";
 import { ProtocolTimestampSchema, type HostedSession } from "@repo/platform-protocol";
-import { pausedWorkerLabel } from "./cloudDispatch.js";
 import { CloudWorkerActivity } from "./cloudWorkerActivity.js";
 import { readWorkerScope, workerLifecycle, type WorkerBinding, type WorkerScope } from "./cloudWorkerScope.js";
 
@@ -21,7 +21,15 @@ export interface WorkerResult {
   turn: string; outcome: string; answer?: string; issue: string | null;
 }
 
+const connectionLabels = {
+  preparing: "Preparing", reconnecting: "Reconnecting", recovery: "Recovery required", unavailable: "Unavailable",
+};
+type Connection = keyof typeof connectionLabels;
+
 interface Evidence {
+  state: LinkedChatState;
+  scope?: ConversationScope;
+  connection?: Connection;
   result?: WorkerResult;
   phase: string;
   latest: string;
@@ -97,7 +105,8 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
   let recovery = false;
   let stopping = false;
   let canStop = false;
-  let lastPhase: string | undefined;
+  let lastConnection: Connection | undefined;
+  let lastState: LinkedChatState | undefined;
   let lastError: string | null = null;
   let lastStop = false;
 
@@ -106,20 +115,24 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     following.abort();
   }
 
-  function show(error: string | null = null, phase?: string) {
+  function show(error: string | null = null, connection?: Connection) {
     if (signal.aborted) return;
     const view = activity.snapshot();
-    const display = activity.terminal ?? (stopping ? "Stopping" : phase ?? view.phase);
+    const state = activity.terminal ? view.state : stopping ? "stopping" :
+      connection === "recovery" ? "blocked" : view.state;
+    const display = activity.terminal ? view.phase : stopping ? "Stopping" :
+      connection ? connectionLabels[connection] : view.phase;
     const enabled = canStop && !stopping && !activity.terminal;
     // The tray consumes phase, settlement and Stop, never streaming deltas.
-    if (!activity.terminal && lastPhase === display && lastError === error && lastStop === enabled) return;
-    lastPhase = display;
+    if (!activity.terminal && lastConnection === connection && lastState === state && lastError === error && lastStop === enabled) return;
+    lastConnection = connection;
+    lastState = state;
     lastError = error;
     lastStop = enabled;
     const generation = following;
     publish({
-      ...view,
-      retry: display === "Unavailable" ? () => {
+      ...view, state, connection, scope: scope ?? undefined,
+      retry: connection === "unavailable" ? () => {
         if (generation === following && !signal.aborted && !activity.terminal && !recovery && !stopping) restart();
       } : undefined,
       result: activity.terminal && scope ? { turn: scope.turnId, outcome: activity.terminal,
@@ -165,7 +178,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
       stopping = false;
       if (!signal.aborted && !activity.terminal) {
         if (!recovery) restart();
-        else show("Worker recovery required.", "Recovery required");
+        else show("Worker recovery required.", "recovery");
       }
     }
   }
@@ -174,7 +187,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     following.abort();
     following = new AbortController();
     canStop = false;
-    show(null, "Reconnecting");
+    show(null, "reconnecting");
     void read();
   }
 
@@ -183,17 +196,17 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     if (settled) return;
     settled = true;
     canStop = false;
-    if (!activity.terminal && !recovery && !stopping && lastPhase !== "Unavailable") restart();
+    if (!activity.terminal && !recovery && !stopping && lastConnection !== "unavailable") restart();
   }
 
   async function read() {
     const tail = following.signal;
     try {
-      const reconnect = () => show("Could not read worker activity.", "Reconnecting");
+      const reconnect = () => show("Could not read worker activity.", "reconnecting");
       const verified = await admission(client, worker, tail, settled, missing =>
-        missing && !settled ? show(null, "Preparing") : reconnect());
+        missing && !settled ? show(null, "preparing") : reconnect());
       tail.throwIfAborted();
-      if (!verified) return show("Worker admission is unavailable.", "Unavailable");
+      if (!verified) return show("Worker admission is unavailable.", "unavailable");
       let failures = 0;
       function retryReplay() {
         tail.throwIfAborted();
@@ -219,8 +232,8 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
         if (activity.terminal) return show();
         if (page.nextSequence === null) break;
       }
-      if (recovery) return show("Worker recovery required.", "Recovery required");
-      if (settled) return show("Terminal activity is unavailable.", "Unavailable");
+      if (recovery) return show("Worker recovery required.", "recovery");
+      if (settled) return show("Terminal activity is unavailable.", "unavailable");
 
       // Let the SDK hold the live tail and own transport retry. Re-enable
       // Stop only after it has drained replay for this exact attempt.
@@ -233,7 +246,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
           // Stop future tail reads, but consume any terminal already
           // validated in this recovery page.
           following.abort();
-          show("Worker recovery required.", "Recovery required");
+          show("Worker recovery required.", "recovery");
         },
         onLifecycleContinuationStatus(status) {
           if (tail.aborted || recovery || activity.terminal) return;
@@ -255,16 +268,16 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     } catch (error) {
       if (tail.aborted) return;
       canStop = false;
-      if (recovery) return show("Worker recovery required.", "Recovery required");
+      if (recovery) return show("Worker recovery required.", "recovery");
       if (error instanceof ConversationScopeHttpError && error.code === "TURN_ADMISSION_RECOVERY_REQUIRED") {
-        show("Worker admission needs recovery.", "Recovery required");
+        show("Worker admission needs recovery.", "recovery");
         return;
       }
       if (error instanceof PlatformClientOperationError && error.code === "capability_unsupported") {
-        show("Worker activity is unavailable on this client.", "Unavailable");
+        show("Worker activity is unavailable on this client.", "unavailable");
         return;
       }
-      show("Could not read worker activity.", "Unavailable");
+      show("Could not read worker activity.", "unavailable");
     }
   }
 
@@ -325,7 +338,7 @@ export async function waitForCloudWorker(client: AppServerClient, userId: string
       release = subscribe(client, worker, false, (value, scope) => {
         if (signal.aborted || (scope && !sameConversationScope(scope, expected))) return cancel();
         if (value.result && scope) resolve(value.result);
-        else if (value.phase === "Recovery required" || value.phase === "Unavailable") cancel();
+        else if (value.connection === "recovery" || value.connection === "unavailable") cancel();
       }, expected);
     });
   } finally {
@@ -335,15 +348,8 @@ export async function waitForCloudWorker(client: AppServerClient, userId: string
 }
 
 export function savedWorkerPhase(session: HostedSession) {
-  if (session.status === "completed") return "Completed";
-  if (session.status === "failed") return "Failed";
-  if (session.waitingForInputTurnId) return "Waiting for input";
-  switch (session.status) {
-    case "waiting_for_approval": return "Waiting for approval";
-    case "paused": return pausedWorkerLabel(session);
-    case "running": return "Working";
-    case "idle": return !session.threadId && !session.lastTerminalTurnId ? "Awaiting assignment" : "Idle";
-  }
+  if (session.status === "idle" && !session.threadId && !session.lastTerminalTurnId) return "Awaiting assignment";
+  return linkedChatPresentation(savedCloudState(session)).phase;
 }
 
 export function useCloudWorkerEvidence(client: AppServerClient, session: HostedSession): Evidence {
@@ -376,9 +382,15 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
 
   const fallback = savedWorkerPhase(session);
   const value = result?.owner === owner ? result.value : null;
-  const useSessionPhase = !value || (settled && !value.result && value.phase !== "Recovery required") ||
-    (value.phase === "Queued" && !value.history.length && (status === "paused" || status === "waiting_for_approval"));
+  const saved = savedCloudState(session);
+  const useSessionPhase = !value || (settled && !value.result && value.connection !== "recovery") ||
+    (value.state === "queued" && (saved === "blocked" || saved === "waiting_for_approval" || saved === "waiting_for_user_input")) ||
+    (value.state === "unknown" && !value.connection) ||
+    (value.state === "interrupted" && saved === "stopped" && value.scope?.turnId === terminalId);
   return {
+    state: useSessionPhase ? saved : value.state,
+    scope: value?.scope,
+    connection: value?.connection,
     result: value?.result,
     phase: useSessionPhase ? fallback : value.phase,
     latest: value?.latest ?? (fallback === "Awaiting assignment" ? "Open the chat to verify delivery or recover the assignment." : "Waiting for worker activity"),

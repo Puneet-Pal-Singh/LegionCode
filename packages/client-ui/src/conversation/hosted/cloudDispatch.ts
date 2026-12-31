@@ -1,7 +1,7 @@
 import {
   executeCloudTurn, type CloudModel, type LinkedChat, type AppServerClient, type ConversationScope, type CloudWorkerJob,
 } from "@legioncode/sdk";
-import { CloudDispatchSchema, runIdFromTurnId, turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
+import { CloudDispatchSchema, turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
 export {
   planCloudWorkers as planWorkers, cloudWorkerPrompt as workerPrompt, type CloudProposal as Proposal, type CloudWorkerJob as CloudJob,
 } from "@legioncode/sdk";
@@ -91,18 +91,6 @@ export function cloudChildren(host: CloudHost) {
   return host.sessions.filter(s => !s.archivedAt && s.userId === host.owner &&
     s.workspaceId === host.workspaceId && s.dispatch?.owner === host.owner &&
     s.dispatch.source.kind === host.source.kind && s.dispatch.source.id === host.source.id);
-}
-
-// A user stop pauses the session queue, but ends the current turn.
-export function pausedWorkerLabel(session: HostedSession) {
-  const terminal = session.lastTerminalTurn;
-  if (!session.activeRunId && !session.waitingForInputTurnId && terminal?.outcome === "stopped" &&
-      terminal.turnId === session.lastTerminalTurnId && session.latestRunId) {
-    try {
-      if (runIdFromTurnId(terminal.turnId) === session.latestRunId) return "Stopped";
-    } catch { /* Older turn IDs can lack the run segment. Keep the session status. */ }
-  }
-  return "Paused";
 }
 
 export function workerTitle(session: HostedSession) {
