@@ -2,7 +2,7 @@ import { claimChat, openChat, type ChatOwner } from "./PrivateChat.js";
 import { openCloudReview, accessCloudReview, matchesCloudReview } from "./PrivateCloudReview.js";
 import {
   normalizeUserInputResponse, publicUserInputResponse,
-  UserInputRequestSchema,
+  UserInputRequestSchema, PublicUserInputRequestSchema,
   type ItemId,
   type JsonRecord,
   type UserId,
@@ -47,7 +47,7 @@ export class NativeUserInput {
       ? openCloudReview(proposal.owner, requestId, form.cloudAssignments, proposal.assignments, this.signal) : undefined;
     this.pending = { requestId, form, resolve, responding: false, chat, review };
     try {
-      await this.lifecycle.requestUserInput(itemId, requestId, form);
+      await this.lifecycle.requestUserInput(itemId, requestId, PublicUserInputRequestSchema.parse(form));
       this.signal.throwIfAborted();
       return await new Promise<UserInputResponse>((accept, reject) => {
         const abort = () => reject(new RuntimeKernelError("turn_cancelled", "Question interrupted"));

@@ -740,7 +740,7 @@ export {
 export {
   childChatRequest, chatLaunchForm, chatLaunchIssues,
   UserInputQuestionSchema,
-  UserInputRequestSchema,
+  UserInputRequestSchema, PublicUserInputRequestSchema,
   UserInputResponseSchema,
   SubmitUserInputResponseRequestSchema,
   type SubmitUserInputResponseRequest,

@@ -48,15 +48,26 @@ export const UserInputRequestSchema = z.object({
   prompt: z.string().max(8192).nullable(),
   questions: z.array(UserInputQuestionSchema).min(1).max(8),
 }).strict().superRefine((request, context) => {
-  if (request.chatExchange && (request.cloudAssignments || request.questions.length !== 1 ||
-      request.questions[0]?.id !== "chatExchange" ||
-      (request.chatExchange.launchedPair && request.chatExchange.action !== "wait_for_chat") ||
-      (request.chatExchange.message !== undefined && request.chatExchange.privateRef !== undefined) ||
-      (request.chatExchange.action === "send_message_to_chat"
-        ? !(request.chatExchange.message || request.chatExchange.privateRef)
-        : request.chatExchange.message !== undefined ||
-          (request.chatExchange.privateRef !== undefined && request.chatExchange.action !== "start_child_chats"))))
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid chat exchange" });
+  if (request.chatExchange) {
+    const { action, target, launchedPair, message, privateRef } = request.chatExchange;
+    const field = request.questions[0];
+    const paired = action === "start_child_chats" || launchedPair;
+    const label = {
+      read_chat: "Read chat · " + target,
+      wait_for_chat: launchedPair ? "Wait for chats" : "Wait for chat · " + target,
+      send_message_to_chat: "Send message to chat · " + target,
+      start_child_chats: "Start chats",
+    }[action];
+    const validBody = action === "send_message_to_chat"
+      ? (message !== undefined) !== (privateRef !== undefined)
+      : message === undefined && (privateRef === undefined || action === "start_child_chats");
+    if (!validBody || request.cloudAssignments || request.prompt !== null || request.questions.length !== 1 ||
+        field?.id !== "chatExchange" || field.header !== null || field.question !== label ||
+        !field.required || field.multiple || !field.allowCustom || field.customMultiple ||
+        field.maxAnswerLength !== 8192 || field.options.length || (paired && target !== "local and Cloud chats") ||
+        (launchedPair && action !== "wait_for_chat"))
+      context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid chat exchange" });
+  }
   const review = request.questions[0];
   if (request.cloudAssignments && (request.prompt !== null || request.questions.length !== 1 ||
       review?.id !== "cloudDispatch" || review.header !== "Cloud review" || review.question !== "Review Cloud assignments" ||
@@ -68,6 +79,12 @@ export const UserInputRequestSchema = z.object({
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Question form exceeds its byte bound" });
 });
 export type UserInputRequest = z.infer<typeof UserInputRequestSchema>;
+
+/** The native provider can supply a message, but the lifecycle can only carry its reference. */
+export const PublicUserInputRequestSchema = UserInputRequestSchema.refine(({ chatExchange: chat }) =>
+  !chat || (chat.message === undefined &&
+    ((chat.action === "send_message_to_chat" || chat.action === "start_child_chats") === !!chat.privateRef)),
+"Invalid public chat request");
 
 export const UserInputResponseSchema = z.object({
   answers: z.record(QuestionIdSchema, z.object({
