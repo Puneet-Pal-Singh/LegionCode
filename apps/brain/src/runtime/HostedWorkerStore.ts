@@ -37,8 +37,12 @@ export async function hostedWorkerStore(
     list: () => run(store => store.list()),
     create: (identity, remaining) => run(store => store.create(identity, remaining)),
     resume: (id, previous) => run(store => store.resume(id, previous)),
-    check: async (id, generation, dispatch) => {
-      if (dispatch) await leases.assertWorkerLease(id);
+    check: (id, generation) => run(store => store.check(id, generation)),
+    assertLease: async (id, generation, checkoutId) => {
+      // Nested checkouts have their own physical lease. The direct worker
+      // retains the generation and admission fence for the entire subtree.
+      await leases.assertWorkerLease(id);
+      if (checkoutId !== id) await leases.assertWorkerLease(checkoutId);
       await run(store => store.check(id, generation));
     },
     finish: async (...args) => {

@@ -16,7 +16,8 @@ export interface HostedWorkerStore {
   resume(id: string, previous: number): Promise<(SavedWorker & {
     messages: { role: "user" | "assistant"; content: string }[];
   }) | undefined>;
-  check(id: string, generation: number, dispatch?: boolean): Promise<void>;
+  check(id: string, generation: number): Promise<void>;
+  assertLease(id: string, generation: number, checkoutId: string): Promise<void>;
   finish(id: string, generation: number, remaining: Remaining, assignment: string, writable: boolean): Promise<boolean>;
   retire(id: string, generation: number, state: "closed" | "stopped" | "non_resumable"): Promise<void>;
 }
@@ -140,6 +141,16 @@ export class NativeAgentSession {
     this.wake();
   }
 
+  async assertLease(id: string, generation: number, checkoutId = id) {
+    const worker = this.workers.get(id);
+    if (!this.store || !worker || worker.generation !== generation || worker.closed || worker.result ||
+        (checkoutId !== id && !this.commands.listNested().some(child => child.agent_id === checkoutId && child.parent === id)))
+      throw new Error("Invalid hosted worker lease");
+    worker.controller.signal.throwIfAborted();
+    await this.store.assertLease(id, generation, checkoutId);
+    worker.controller.signal.throwIfAborted();
+  }
+
   check() {
     if (this.failure) throw this.failure.cause;
     this.shutdown.signal.throwIfAborted();
@@ -230,14 +241,14 @@ export class NativeAgentSession {
     const signal = batch.signal ?? new AbortController().signal;
     const cloud = { ...batch.cloud, reserve, budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
     const generation = current.generation;
-    const gateway: Batch["gateway"] = store ? {
+    const gatewayFor = (checkout: string): Batch["gateway"] => store ? {
       generateText: async request => {
         await store.check(id, generation);
         request.signal?.throwIfAborted();
         return batch.gateway.generateText({
           ...request,
           beforeWorkerDispatch: async () => {
-            await store.check(id, generation, true);
+            await this.assertLease(id, generation, checkout);
             request.signal?.throwIfAborted();
             await request.beforeWorkerDispatch?.();
           },
@@ -257,7 +268,13 @@ export class NativeAgentSession {
       }
       await batch.observe(event);
     };
-    const job = runChild({ ...batch, cloud, gateway, observe }, task, 0, signal, current);
+    const job = runChild({
+      ...batch, cloud, gateway: gatewayFor(id), observe,
+      nestedCheckoutGateway: (owner, checkout) => {
+        if (owner !== id || checkout === id) throw new Error("Invalid nested checkout owner");
+        return gatewayFor(checkout);
+      },
+    }, task, 0, signal, current);
     current.acceptsMessage = () => !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
     current.job = job.then(async result => {
       if (result.status === "completed" && current.exhaustedGeneration !== generation) {
