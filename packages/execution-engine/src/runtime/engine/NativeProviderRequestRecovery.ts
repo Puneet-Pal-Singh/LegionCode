@@ -1,4 +1,6 @@
-import { ProviderError } from "../provider/base/ProviderAdapter.js";
+import { LLMTimeoutError } from "../llm/LLMGateway.js";
+import { ProviderGenerationError } from "../provider/adapters/ProviderGenerationError.js";
+import { ProviderError, UnconfirmedWorkerTransportError } from "../provider/base/ProviderAdapter.js";
 import { classifyProviderRejection, providerRetryDelay } from "../provider/ProviderRequestPolicy.js";
 
 const DEFAULT_RATE_LIMIT_DELAY_MS = 60_000;
@@ -49,7 +51,7 @@ export async function runWithProviderRequestRecovery<T>(
       if (minimum > MAX_AUTOMATIC_WAIT_MS ||
           (retryCount >= maxRetries && failure.hinted)) {
         // Never shorten Retry-After to fit the automatic wait budget.
-        throw new ProviderError("native", "Provider requested a longer cooldown", undefined, {
+        throw new SanitizedRequestFailure(canDrainOnProviderLoss(error), "native", "Provider requested a longer cooldown", undefined, {
           statusCode: failure.status,
           code: "PROVIDER_COOLDOWN",
           retryable: false,
@@ -58,7 +60,7 @@ export async function runWithProviderRequestRecovery<T>(
       }
       if (retryCount >= maxRetries) {
         if (failure.network) {
-          throw new ProviderError("native", "Provider connection failed", undefined, {
+          throw new SanitizedRequestFailure(canDrainOnProviderLoss(error), "native", "Provider connection failed", undefined, {
             code: "NETWORK_ERROR",
             retryable: true,
           });
@@ -72,6 +74,24 @@ export async function runWithProviderRequestRecovery<T>(
       await sleep(delayMs, options.signal);
     }
   }
+}
+
+class SanitizedRequestFailure extends ProviderError {
+  constructor(readonly fromTransport: boolean, ...args: ConstructorParameters<typeof ProviderError>) {
+    super(...args);
+  }
+}
+
+/** Keep admitted children running only for a transport failure. A cooldown
+ * forbids replaying this request but does not revoke another job's lease. */
+export function canDrainOnProviderLoss(error: unknown): boolean {
+  // Never infer permission to keep running from an error string, a retryable
+  // database exception, or a timeout during cost settlement.
+  if (error instanceof SanitizedRequestFailure) return error.fromTransport;
+  return error instanceof UnconfirmedWorkerTransportError ||
+    error instanceof LLMTimeoutError ||
+    ((error instanceof ProviderError || error instanceof ProviderGenerationError) &&
+      diagnoseProviderFailure(error).retryable);
 }
 
 /** Interpret HTTP, adapter and SDK evidence once. Do not carry vendor

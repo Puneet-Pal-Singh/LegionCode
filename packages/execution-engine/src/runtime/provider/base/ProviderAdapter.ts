@@ -128,3 +128,13 @@ export class ProviderError extends Error {
     this.code = metadata.code;
   }
 }
+
+
+/** A guarded response was lost after dispatch. The request is never retryable.
+ * No transport detail or original cause may cross the custody boundary. */
+export class UnconfirmedWorkerTransportError extends ProviderError {
+  constructor() {
+    super("native", "Child result provider request could not be authorized or reconciled", undefined,
+      { code: "SUBAGENT_REPORT_UNCONFIRMED", retryable: false });
+  }
+}

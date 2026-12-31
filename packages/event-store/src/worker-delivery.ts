@@ -11,7 +11,7 @@ const Message = z.object({
   kind: z.enum(["progress", "result", "inbox"]), content: z.string().min(1).max(16384),
 }).strict();
 const Entry = Message.extend({
-  state: z.enum(["retained", "pending", "claimed", "dispatched", "accepted", "retryable", "uncertain", "cancelled"]),
+  state: z.enum(["retained", "staged", "pending", "claimed", "dispatched", "accepted", "retryable", "uncertain", "cancelled"]),
   claim: key.optional(),
   priorClaims: z.array(key).max(32).optional(),
 });
@@ -22,7 +22,12 @@ const Command = z.discriminatedUnion("type", [
   z.object({ type: z.literal("retain"), message: Message.extend({
     kind: z.literal("result"), messageId: z.literal("final"),
   }) }).strict(),
-  z.object({ type: z.literal("enqueue"), message: Message, existingOnly: z.boolean().optional() }).strict(),
+  z.object({ type: z.literal("enqueue"), message: Message, existingOnly: z.boolean().optional(),
+    stageReport: z.literal(true).optional() }).strict(),
+  // Trusted provider acknowledgement, scoped to the exact dispatched batch.
+  z.object({ type: z.literal("reconcile"), claim: key, receipt: z.array(Recipient.extend({
+    kind: Message.shape.kind, messageId: key,
+  })).min(1).max(32) }).strict(),
   z.object({ type: z.literal("claim"), claim: key, recipient: Recipient.optional() }).strict(),
   z.object({ type: z.literal("closeInbox"), recipient: Recipient }).strict(),
   ...(["dispatch", "accept", "release", "uncertain"] as const).map(type =>
@@ -50,6 +55,11 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
   const command = Command.parse(input);
   if (command.type === "enqueue" || command.type === "retain") {
     const m = command.message;
+    const stage = command.type === "enqueue" && command.stageReport;
+    if (stage && (m.kind !== "result" || m.messageId !== "final" || m.content.length > 4096 ||
+        !m.childTurnId.startsWith(m.workerId + "_") ||
+        !/^[1-9]\d*$/u.test(m.childTurnId.slice(m.workerId.length + 1))))
+      throw new Error("Invalid worker report");
     const prior = entries.find(e => (e.kind === "inbox") === (m.kind === "inbox") &&
       e.workerId === m.workerId && e.childTurnId === m.childTurnId && e.messageId === m.messageId);
     if (prior) {
@@ -64,6 +74,14 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
       return result;
     }
     if (command.existingOnly) throw new Error("Worker inbox sealed");
+    // Persist the private body once. Only a root claim can move staged
+    // reports into a provider batch. Nested retained reports never enter it.
+    if (stage) {
+      if (entries.length >= 128) throw new Error("Worker report capacity exhausted");
+      entries.push({ ...m, state: "staged" });
+      messages.push(m);
+      return result;
+    }
     const outstanding = entries.filter(e => e.state !== "accepted" && e.state !== "cancelled" && e.state !== "retained");
     if (entries.length >= (m.kind === "result" ? 128 : 96) ||
         (m.kind === "progress" && outstanding.filter(e => e.kind === "progress").length >= 8) ||
@@ -91,8 +109,11 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
     if (entries.some(e => e.claim === command.claim || e.priorClaims?.includes(command.claim))) throw new Error("Worker claim already used");
     if (scoped.some(e => ["uncertain", "dispatched", "cancelled"].includes(e.state)))
       throw new Error("Worker delivery requires reconciliation");
+    let available = 32 - entries.filter(e =>
+      !["accepted", "cancelled", "retained", "staged"].includes(e.state)).length;
     for (const entry of scoped) {
       if (entry.state === "accepted" || entry.state === "retained") continue;
+      if (entry.state === "staged" && available-- <= 0) continue;
       // A superseded or released claimant must never regain authority over
       // a later request by replaying its old dispatch callback.
       if (entry.claim) {
@@ -108,6 +129,16 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
   }
   const expected = command.type === "dispatch" || command.type === "release" ? "claimed" : "dispatched";
   const batch = entries.filter(e => e.claim === command.claim);
+  if (command.type === "reconcile") {
+    if (batch.length !== command.receipt.length || batch.some((entry, index) => {
+      const item = command.receipt[index]!;
+      return entry.workerId !== item.workerId || entry.childTurnId !== item.childTurnId ||
+        entry.kind !== item.kind || entry.messageId !== item.messageId ||
+        !["dispatched", "uncertain", "accepted"].includes(entry.state);
+    })) throw new Error("Worker receipt does not match dispatch");
+    for (const entry of batch) entry.state = "accepted";
+    return result;
+  }
   if (!batch.length || batch.some(e => e.state !== expected)) throw new Error("Stale worker delivery claim");
   for (const entry of batch) {
     entry.state = command.type === "dispatch" ? "dispatched" : command.type === "release" ? "retryable" :

@@ -9,7 +9,7 @@ import { ProviderIdSchema } from "@repo/shared-types";
 import type { ILLMGateway, LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import { normalizeProviderTextResponse } from "../llm/ProviderTextResponse.js";
 import { LegacyProviderTranscriptPartNormalizer } from "../llm/TranscriptPartNormalizer.js";
-import { ProviderError, type GenerationResult } from "./base/ProviderAdapter.js";
+import { ProviderError, UnconfirmedWorkerTransportError, type GenerationResult } from "./base/ProviderAdapter.js";
 import {
   createProtectedProviderAdapter,
   type ProtectedProviderInferenceOptions,
@@ -281,6 +281,10 @@ export function createProtectedProviderGateway(
           const { dispatchToken } = await custody.dispatchProviderRequest(lookup);
           if (!dispatchToken) throw invalidChildProviderRequest();
           dispatch = { ...lookup, dispatchToken };
+        }).catch((error: unknown) => {
+          if (dispatch && error instanceof ProviderError && error.retryable === true)
+            throw new UnconfirmedWorkerTransportError();
+          throw error;
         });
         // A successful HTTP exchange can still contain incomplete output.
         // Leave the dispatched receipt unacknowledged unless synthesis finished.
@@ -305,7 +309,7 @@ export function createProtectedProviderGateway(
           await custody.markProviderRequestAmbiguous(dispatch).catch(() => undefined);
         }
         if (signal?.aborted) signal.throwIfAborted();
-        if (error instanceof ChildProviderHistoryUnavailableError) throw error;
+        if (error instanceof ChildProviderHistoryUnavailableError || error instanceof UnconfirmedWorkerTransportError) throw error;
         // Bound failures remain private, including transport errors and custody details.
         throw invalidChildProviderRequest();
       }

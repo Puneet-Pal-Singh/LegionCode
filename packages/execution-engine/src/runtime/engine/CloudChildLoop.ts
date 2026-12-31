@@ -17,6 +17,7 @@ export interface CloudChildControls {
   workspace: CloudChildWorkspace & { localInbox?: CloudChildWorkspace["mailbox"]["inbox"] };
   parentDelegationId?: ObservedDelegation["delegationId"];
   local?: boolean;
+  lostTransport?: boolean;
   progress?: (signal: AbortSignal) => Promise<void> | undefined;
   budget: import("./WorkerBudget.js").WorkerBudget;
   editor?: WorkerEditor;
@@ -129,7 +130,9 @@ export async function inspectIndependently(
   try {
     return await runInspection(workers, controls, child, task, base, workers.signal, observe, generate, delegate);
   } finally {
-    await workers.drain(true);
+    // runInspection releases its provider reservation before we join the jobs.
+    // Their linked signal still interrupts the whole subtree on explicit Stop.
+    await workers.drain(!controls.lostTransport || signal.aborted);
   }
 }
 
