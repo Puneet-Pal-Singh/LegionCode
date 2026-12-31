@@ -15,6 +15,26 @@ const operations = {
   send_message_to_chat: { description: "Ask a named chat for information in a tool-free turn. Never forward history or secrets. Delivery does not prove completion.", parameters: message },
 };
 
+// Reserve numbered labels for linked slots. Never fall back to a title
+// when a number is malformed or is only a prefix of a longer identifier.
+const workerLabel = /^(?:cloud )?(?:worker|agent) [1-4](?=:|[,.!?]?(?:\s|$))/iu;
+
+function addressee(request: string, outbound: boolean) {
+  const destination = outbound ? request : request.replace(
+    /^(?:the\s+)?(?:latest\s+|recent\s+)?(?:messages?|replies|updates?|status)\s+(?:of|from|in|for)\s+/iu, "");
+  const recipient = destination
+    .replace(/^(?:(?:a|the)\s+)?(?:message|work|tasks?|assignments?|checks?|build|tests?)\s+to\s+/iu, "")
+    .replace(/^(?:(?:to|for|on|from)\s+)?(?:the\s+)?/iu, "")
+    .replace(/^(?:chat|thread)\s+(?:(?:named|called)\s+)?/iu, "");
+  const quoted = /^(?:"([^"]+)"|“([^”]+)”|'([^']+)'|\x60([^\x60]+)\x60)(?=:|[,.!?]?(?:\s|$))/u.exec(recipient);
+  const name = quoted?.slice(1).find(Boolean) ?? workerLabel.exec(recipient)?.[0] ??
+    recipient.split(/[:\n]|[,.!?](?=\s|$)|\s+(?:to|for|about|if|whether|what|when|where|why|how|that|saying|please)\b/iu, 1)[0];
+  const label = name?.trim();
+  if (!label || (/^(?:cloud\s+)?(?:worker|agent)\s+\d/iu.test(label) &&
+      workerLabel.exec(label)?.[0] !== label)) return;
+  return label;
+}
+
 // Only the current human request can name another chat. Earlier messages,
 // repository text and tool results cannot introduce a new destination.
 export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean, localChildren = false) {
@@ -23,6 +43,7 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
     last?.content.flatMap(part => part.type === "text" ? [part.text] : []).join(" ") ?? "";
   const text = raw.trim();
   const tools: Record<string, CoreTool> = {};
+  const access: { tools: typeof tools; text: string; recipient?: string; dispatched: boolean } = { tools, text, dispatched: false };
   const launch = allowSend && localChildren && childChatRequest(text);
   if (launch) {
     tools.start_child_chats = operations.start_child_chats;
@@ -30,7 +51,7 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
       description: "Wait up to 30 seconds for this turn's original local and Cloud attempts. No arguments.",
       parameters: operations.start_child_chats.parameters,
     };
-    return { tools, text };
+    return access;
   }
   const command = /^(?:please\s+)?(?:\/chat\s+)?(read|check|wait|send|ask|message|tell|contact|review|summarize|consult)\b/iu.exec(text);
   const intent = command?.[1]?.toLowerCase();
@@ -39,12 +60,16 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   const target = text.slice(command?.[0].length ?? 0).trimStart();
   const destination = intent === "send"
     ? /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(.+)/iu.exec(target)?.[1] : undefined;
+  const outbound = !!intent && ["send", "ask", "message", "tell", "contact"].includes(intent);
+  const recipient = addressee(target, outbound);
+  if (!recipient) return access;
+  access.recipient = recipient;
   if (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
       (destination && /^(?:the\s+|(?:a|one|two|three|four|[1-4])\s+)?(?:new\s+)?cloud\b/iu.test(destination) &&
-        !/^(?:the\s+)?cloud (?:worker|agent) [1-4]\b/iu.test(destination)))
-    return { tools, text };
+        !workerLabel.test(destination.replace(/^the\s+/iu, ""))))
+    return access;
   if (!intent || /^Work only in this Cloud checkout\./mu.test(text) ||
-      !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return { tools, text };
+      !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return access;
 
   // Waiting returns saved text too. Explicit read restrictions cover both
   // observations, while "do not message it" only forbids outbound delivery.
@@ -53,9 +78,9 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   const noSend = /\b(?:do not|don['’]t|never)\s+(?:send|ask|message|contact|tell)\b/iu.test(text);
   if (!noRead && intent !== "wait") tools.read_chat = operations.read_chat;
   if (!noRead && !noWait) tools.wait_for_chat = operations.wait_for_chat;
-  if (allowSend && !noRead && !noSend && ["send", "ask", "message", "tell", "contact"].includes(intent))
+  if (outbound && allowSend && !noRead && !noSend)
     tools.send_message_to_chat = operations.send_message_to_chat;
-  return { tools, text };
+  return access;
 }
 
 export function chatForm(access: ReturnType<typeof chatAccess>, name: string, args: unknown) {
@@ -63,21 +88,24 @@ export function chatForm(access: ReturnType<typeof chatAccess>, name: string, ar
   const action = name as keyof typeof operations;
   if (action === "start_child_chats" || (action === "wait_for_chat" && access.tools.start_child_chats)) {
     if (!operations.start_child_chats.parameters.safeParse(args).success || !childChatRequest(access.text)) return;
+    if (action === "start_child_chats") {
+      if (access.dispatched) return;
+      access.dispatched = true;
+    }
     return chatLaunchForm(action);
   }
   const value = operations[action].parameters.safeParse(args);
   if (!value.success) return;
-  const to = value.data.target;
-  // A partial label such as Worker 3 in Worker 30 cannot authorize a slot.
-  const targetLabel = to.toLowerCase();
-  const mentioned = /^(?:cloud )?(?:worker|agent) [1-4]$/iu.test(targetLabel)
-    ? Array.from(access.text.matchAll(/\b(?:cloud )?(?:worker|agent) [1-4]\b/giu))
-      .some(match => match[0].toLowerCase() === targetLabel)
-    : access.text.toLowerCase().includes(targetLabel);
-  if (!mentioned || to.length < 3) return;
+  const to = access.recipient;
+  if (!to || to.length < 3 || to.toLowerCase() !== value.data.target.toLowerCase()) return;
+  // Consume authorization before handing off, even if the receipt never arrives.
+  if (action === "send_message_to_chat") {
+    if (access.dispatched) return;
+    access.dispatched = true;
+  }
   const label = { read_chat: "Read chat", wait_for_chat: "Wait for chat", send_message_to_chat: "Send message to chat" }[action];
   return UserInputRequestSchema.parse({
-    prompt: null, chatExchange: { action, ...value.data },
+    prompt: null, chatExchange: { action, ...value.data, target: to },
     questions: [{ id: "chatExchange", header: null, question: label + " · " + to,
       required: true, multiple: false, allowCustom: true, customMultiple: false, maxAnswerLength: 8192, options: [] }],
   });
