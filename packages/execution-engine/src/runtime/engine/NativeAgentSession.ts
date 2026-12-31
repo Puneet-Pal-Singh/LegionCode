@@ -6,6 +6,7 @@ import { workerOptions } from "./NativeWorkerPreflight.js";
 import { checkAssignment, identify, runChild, type Batch } from "./NativeAgentBatch.js";
 import { runWithNativeCancellationPolling } from "./NativeRunCancellation.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
+import { HostedWorkerTree } from "./HostedWorkerTree.js";
 import { WorkerBudget, type WorkerLimits } from "./WorkerBudget.js";
 import { limitsSchema, normalizeWorkerGrant, WorkerBudgetSnapshotSchema, type WorkerBudgetBalance } from "./WorkerGrants.js";
 
@@ -127,6 +128,7 @@ function describe(worker: Worker, started: number): JsonRecord {
 /** Scoped to an admitted attempt. Only the runtime owns controllers and raw tool context. */
 export class NativeAgentSession {
   private readonly workers = new Map<string, Worker>();
+  private readonly descendants = new Set<string>();
   private readonly launches = new Set<Batch["callId"]>();
   private failure?: { cause: unknown };
   private readonly shutdown = new AbortController();
@@ -208,16 +210,6 @@ export class NativeAgentSession {
     this.wake();
   }
 
-  async assertLease(id: string, generation: number, checkoutId = id) {
-    const worker = this.workers.get(id);
-    if (!this.store || !worker || worker.generation !== generation || worker.closed || worker.result ||
-        (checkoutId !== id && !this.commands.listNested().some(child => child.agent_id === checkoutId && child.parent === id)))
-      throw new Error("Invalid hosted worker lease");
-    worker.controller.signal.throwIfAborted();
-    await this.store.assertLease(id, generation, checkoutId);
-    worker.controller.signal.throwIfAborted();
-  }
-
   check() {
     if (this.failure) throw this.failure.cause;
     this.shutdown.signal.throwIfAborted();
@@ -292,7 +284,7 @@ export class NativeAgentSession {
       this.check();
       // Identity derivation yields. Recheck the attempt before publishing a
       // handle so racing starts cannot replace a running worker.
-      if (!this.hasRoom || this.workers.has(identity.delegationId) || this.lookup(task.name) ||
+      if (!this.hasRoom || this.workers.has(identity.delegationId) || this.descendants.has(identity.delegationId) || this.lookup(task.name) ||
           this.launches.has(batch.callId)) return { error: "Duplicate assignment or worker limit reached." };
       if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
       if (!batch.cloud.budget.available || !withinPolicy(batch.cloud.budget.balance, this.ceiling))
@@ -413,22 +405,46 @@ export class NativeAgentSession {
       messagingCurrent: () => !current.closed && !current.controller.signal.aborted && store?.permissionsCurrent() !== false && !signal.aborted &&
         current.generation === generation,
       budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
-    const gatewayFor = (checkout: string): Batch["gateway"] => store ? {
+    const tree = new HostedWorkerTree(id, generation, this.commands.mailbox, this.descendants);
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      current.controller.signal.throwIfAborted();
+      if (this.workers.get(id) !== current || current.generation !== generation || current.closed || current.result ||
+          current.claiming || current.checkpointing || !store?.permissionsCurrent())
+        throw new Error("Inactive hosted worker generation");
+    };
+    type Id = ObservedDelegation["delegationId"];
+    const assertLease = async (checkout: Id) => {
+      if (!store) throw new Error("Missing hosted worker custody");
+      assertCurrent();
+      for (const lease of tree.path(checkout)) {
+        await store.assertLease(id, generation, lease);
+        assertCurrent();
+        tree.path(checkout);
+      }
+    };
+    const gatewayFor = (checkout: Id): Batch["gateway"] => store ? {
       generateText: async request => {
+        assertCurrent();
+        tree.path(checkout);
         await store.check(id, generation);
+        assertCurrent();
+        tree.path(checkout);
         request.signal?.throwIfAborted();
         return batch.gateway.generateText({
           ...request,
           beforeWorkerDispatch: async () => {
-            await this.assertLease(id, generation, checkout);
+            await assertLease(checkout);
             request.signal?.throwIfAborted();
             await request.beforeWorkerDispatch?.();
-            // Dispatch persistence can yield to a live permission change.
-            // Only this fence can prove refusal before the provider call.
-            request.signal?.throwIfAborted();
-            if (!store.permissionsCurrent()) {
+            // Dispatch persistence can yield to Stop or a live permission change.
+            try {
+              request.signal?.throwIfAborted();
+              assertCurrent();
+              tree.path(checkout);
+            } catch (cause) {
               await request.refuseWorkerDispatch?.();
-              throw new Error("Hosted worker permissions changed");
+              throw cause;
             }
           },
         });
@@ -436,10 +452,9 @@ export class NativeAgentSession {
     } : batch.gateway;
     // Stop may interrupt a lease check or inbox close before runChild reaches
     // its terminal callback. Track only acknowledged starts for this subtree.
-    const open = new Map<string, ObservedDelegation>();
-    const interruptOpen = async () => {
-      for (const child of [...open.values()].reverse()) {
-        open.delete(child.delegationId);
+    const interruptOpen = async (owner?: Id) => {
+      for (const child of tree.interrupted(owner)) {
+        tree.settle(child.delegationId);
         try {
           await batch.observe(child);
         } catch (cause) {
@@ -452,27 +467,26 @@ export class NativeAgentSession {
       const direct = event.delegationId === id;
       const terminal = event.status === "completed" || event.status === "failed" || event.status === "interrupted";
       if (store) {
-        if (direct) {
-          if (event.parentDelegationId || event.childTurnId !== id + "_" + generation)
-            throw new Error("Invalid worker generation");
-        } else if (event.parentDelegationId !== id) throw new Error("Invalid nested worker parent");
-        if (event.childTurnStarted || event.inspection?.state === "running" || event.workerAction?.state === "running")
+        if (current.generation !== generation || this.workers.get(id) !== current ||
+            (!direct && (this.workers.has(event.delegationId) || this.lost.has(event.delegationId))))
+          throw new Error("Invalid hosted worker generation");
+        if (event.childTurnStarted) {
+          assertCurrent();
           await store.check(id, generation);
+          assertCurrent();
+        }
+        if (!tree.validate(event)) return;
+        if (event.inspection?.state === "running" || event.workerAction?.state === "running")
+          await assertLease(event.delegationId);
         if (terminal) {
           // Never retry an ambiguous append. Children settle before their owner.
-          open.delete(event.delegationId);
-          if (direct && (signal.aborted || current.controller.signal.aborted)) await interruptOpen();
+          tree.settle(event.delegationId);
+          if (event.status === "interrupted" || (direct && (signal.aborted || current.controller.signal.aborted)))
+            await interruptOpen(event.delegationId);
         }
       }
       await batch.observe(event);
-      if (store && event.childTurnStarted) {
-        const { delegationId, parentDelegationId, providerChildId, childTurnId, title, reportedModel } = event;
-        open.set(delegationId, {
-          delegationId, parentDelegationId, providerChildId, childTurnId, title, reportedModel,
-          provider: "native", status: "interrupted",
-          ...(event.cloudTask ? { cloudTask: "Private worker assignment" } : {}),
-        });
-      }
+      if (store && event.childTurnStarted) tree.acknowledge(event);
       // Parent Stop fences all remaining leases in the turn terminal transaction.
       // An explicit worker control owns its retirement after the job drains.
       if (store && direct && !signal.aborted && !current.closed &&
@@ -482,7 +496,10 @@ export class NativeAgentSession {
     const job = runChild({
       ...batch, cloud, gateway: gatewayFor(id), observe,
       nestedCheckoutGateway: (owner, checkout) => {
-        if (owner !== id || checkout === id) throw new Error("Invalid nested checkout owner");
+        if (store) {
+          assertCurrent();
+          tree.reserve(owner, checkout);
+        }
         return gatewayFor(checkout);
       },
     }, task, 0, signal, current);
