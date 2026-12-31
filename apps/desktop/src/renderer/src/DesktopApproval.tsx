@@ -43,6 +43,7 @@ export function DesktopApproval({ client, admission, projection, canStop, onStop
     : null;
 
   return <ApprovalDock key={approval.approvalId}
+    workerReview={{ client, projection }}
     question={question}
     categoryLabel={presentation?.available ? presentation.execution.kind === "files" ? "File change" : "Terminal" : isMcp ? "MCP tool" : "Local action"}
     title={isMcp ? "Approve once to send these arguments to the tool." : presentation.title}
@@ -51,11 +52,12 @@ export function DesktopApproval({ client, admission, projection, canStop, onStop
     decisions={decisions}
     busyDecision={busyDecision}
     error={command.error ?? stopError ?? (decisions.length === 0 ? "This runtime request has no supported decision option. Stop remains available." : null)}
-    onResolve={(decision, scope) => {
+    onResolve={(decision, scope, workerReviewId) => {
       setStopError(null);
       return command.resolve(
         decision === "deny" ? "denied" : decision === "abort" ? "cancelled" : "approved",
         decision === "allow_persistent_rule" ? scope : undefined,
+        workerReviewId,
       );
     }}
     onStop={() => {

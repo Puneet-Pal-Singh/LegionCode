@@ -65,6 +65,7 @@ export function classifyToolFailure(
 
 export interface RuntimeToolGatewayInput {
   readonly workerCheckout?: string;
+  readonly workerPolicy?: Parameters<import("@repo/runtime-kernel").WorkerProtocolPort["executeTool"]>[0]["workerPolicy"];
   readonly taskId: string;
   readonly toolName: string;
   readonly toolInput: Record<string, unknown>;
@@ -246,6 +247,7 @@ export class RuntimeToolGateway {
           if (!executor || (input.workerCheckout !== undefined && this.workersSealed))
             throw new Error("Worker checkout is not active");
           return executor.execute(plugin, action, payload, {
+            ...(input.workerCheckout !== undefined ? { workerPolicy: input.workerPolicy } : {}),
             scope: this.input.scope.executionScope,
             onOutput: input.onOutput,
             signal: input.signal,

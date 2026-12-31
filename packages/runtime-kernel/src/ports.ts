@@ -73,6 +73,9 @@ export interface ProviderPort {
     observe: (event: ObservedDelegation) => Promise<void>,
   ): Promise<JsonRecord>;
   enqueueThreadInput?(input: AcceptedThreadInput): void;
+  /** Live review slots that have not already been charged to an admitted batch. */
+  reservedWorkerReviews?(): number;
+  cancelQueuedWorkerReview?(id: string): boolean;
   /** The next step drains an admitted call without requesting a model. */
   hasQueuedToolCalls?(): boolean;
   /** Peek only at the very next admitted sibling. Never scan past another tool. */
@@ -82,6 +85,8 @@ export interface ProviderPort {
 }
 
 export interface ToolAuthorizationPort {
+  /** Live owner of this private checkout's permission generation. */
+  workerPermissions?(): { revision: number; invalidated: AbortSignal } | undefined;
   authorize(input: {
     run: Run;
     itemId: ItemId;
@@ -136,6 +141,13 @@ export interface WorkerProtocolPort {
     awaitCommandExit?: boolean;
     /** Host-only routing identity. Never sourced from model arguments. */
     workerCheckout?: ObservedDelegation["delegationId"];
+    /** Host-only, scoped to the exact frozen action and its original approval. */
+    workerPolicy?: {
+      current(): boolean;
+      reauthorize(): Promise<boolean>;
+      /** Hosted generation and checkout lineage, bound by the live session. */
+      assertLease?(): Promise<void>;
+    };
     /** Data only; runtime binds the active tool/attempt. UTF-8 admission is
      * limited to 16 KiB per delta and 64 KiB per tool; resolves after persistence. */
     onOutput?: (delta: string) => Promise<void>;

@@ -47,7 +47,7 @@ async function resolve(host: CloudHost | null, peer: LocalPeer | undefined, targ
   const label = target.trim().toLowerCase();
   const matches = (row: Target) => row.id === target || row.title.trim().toLowerCase() === label;
   const local = peer ? (await peer.list()).filter(matches) : [];
-  const worker = /^(?:cloud )?(?:worker|agent) ([12])$/iu.exec(label);
+  const worker = /^(?:cloud )?(?:worker|agent) ([1-4])$/iu.exec(label);
   if (!host?.workspaceId || (peer && !worker)) return local;
   const sessions = (await host.client.listSessions({ includeActivity: true })).filter(s =>
     s.userId === host.owner && s.workspaceId === host.workspaceId && !s.archivedAt && s.repository);
@@ -60,6 +60,8 @@ async function resolve(host: CloudHost | null, peer: LocalPeer | undefined, targ
     ({ id: s.id, title: s.title, hosted: s, busy: s.status === "running" || !!s.activeRunId }));
   if (worker) {
     const linked = rows.filter(r => r.hosted && related(r.hosted) && r.hosted.dispatch?.worker === Number(worker[1]));
+    // A same-named project chat can make a slot ambiguous, never authorize it.
+    if (rows.some(row => matches(row) && !linked.includes(row))) return [];
     return [...local, ...linked];
   }
   if (label === "parent chat" && origin?.dispatch?.source.kind === "hosted")

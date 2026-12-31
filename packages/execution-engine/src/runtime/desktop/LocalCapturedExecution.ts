@@ -191,7 +191,6 @@ export async function prepareLocalCapturedExecution(
   };
   return {
     worker,
-    signal: lease.signal,
     tools,
     turnArtifacts: supplied.turnArtifacts,
     gitSnapshots: {

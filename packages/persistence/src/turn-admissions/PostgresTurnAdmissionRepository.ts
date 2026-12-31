@@ -45,6 +45,7 @@ interface AdmissionRow extends SqlRow {
   original_prompt_id?: string | null;
   continuation_terminal_sequence?: number | string | null;
   admission_state?: "reserved" | "admitted";
+  execution_claim_id?: string | null;
   execution_state?: "pending" | "running" | "recovery_required" | "settled";
   request_fingerprint?: string | null;
   admission_order?: number | string | null;
@@ -802,8 +803,11 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     workspaceId: string;
     threadId: string;
     claimId: string;
-    purpose?: "execute" | "no_exposure_settlement";
-  }, confirmOwnership: () => Promise<void>): Promise<{ status: "claimed" | "already_claimed" | "recovery_required" | "settled" | "conflict"; admission: TurnAdmissionRecord | null }> {
+    purpose?: "execute" | "no_exposure_settlement" | "reconcile_handoff";
+  }, confirmOwnership: (state: "pending" | "committed") => Promise<void>): Promise<{
+    status: "claimed" | "committed" | "rolled_back" | "already_claimed" | "recovery_required" | "settled" | "conflict";
+    admission: TurnAdmissionRecord | null;
+  }> {
     input = structuredClone(input);
     return await this.client.transaction(async (tx) => {
       await lockStartup(tx, input.runAttemptId);
@@ -826,6 +830,13 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         admission.threadId !== input.threadId
       ) return { status: "conflict", admission };
       if (admission.executionState === "settled") return { status: "settled", admission };
+      const reconcile = input.purpose === "reconcile_handoff";
+      if (reconcile && admission.executionState === "running" && row.execution_claim_id === input.claimId) {
+        // A lost COMMIT acknowledgement is not a rollback. Only the original
+        // claimant can verify its live limiter receipt and finish this handoff.
+        await confirmOwnership("committed");
+        return { status: "committed", admission };
+      }
       if (admission.executionState !== "pending") {
         return { status: admission.executionState === "recovery_required" ? "recovery_required" : "already_claimed", admission };
       }
@@ -839,6 +850,13 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
           "hosted_harness_execution_unavailable",
         );
       }
+      // The original transaction has finished and the exact admission is
+      // still pending. Dispose its unused grant under the acquisition lock
+      // before taking a settlement-only claim, even if that write later fails.
+      if (reconcile) {
+        if (row.execution_claim_id != null) return { status: "conflict", admission };
+        await confirmOwnership("pending");
+      }
       const claimed = await tx.query<AdmissionRow>(CLAIM_EXECUTION_SQL, [
         input.turnId,
         input.claimId,
@@ -846,7 +864,8 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       const receipt = mapAdmission(requiredRow(claimed.rows[0]));
       // The update is provisional. A failed generation check or transfer rolls
       // it back. No replacement can acquire the attempt until commit/rollback.
-      await confirmOwnership();
+      if (reconcile) return { status: "rolled_back", admission: receipt };
+      await confirmOwnership("pending");
       return { status: "claimed", admission: receipt };
     });
   }

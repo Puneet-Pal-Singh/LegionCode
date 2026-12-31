@@ -113,6 +113,7 @@ import {
   ReadTurnArtifactCommitResponseSchema,
   type ReadTurnArtifactCommitRequest,
   type ReadTurnArtifactCommitResponse,
+  WorkerApprovalScopeSchema, type WorkerApprovalScope, type WorkerApprovalReview,
   type SubmitLifecycleApprovalRequest,
   type SubmitUserInputResponseRequest,
   type InterruptSubagentParams,
@@ -300,6 +301,7 @@ export type AppServerClient = {
   closeDeviceSlot(params: CloseDeviceSlot, signal?: AbortSignal): Promise<boolean>;
   cloudReview(params: PrivateReviewRequest, signal?: AbortSignal): Promise<PrivateReviewResult>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
+  readWorkerApproval(scope: WorkerApprovalScope, signal?: AbortSignal): Promise<WorkerApprovalReview>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
   readLocalWorkerReplies(params: LocalWorkerRepliesRequest, signal?: AbortSignal): Promise<LocalWorkerRepliesResponse>;
   readWorkerReplies(params: WorkerRepliesRequest, signal?: AbortSignal): Promise<WorkerRepliesResponse>;
@@ -707,6 +709,15 @@ export function createAppServerClient(
     submitLifecycleApproval: async (params) => request(options, {
       method: "turn/approval", params,
     }, AppServerResultSchemas["turn/approval"]),
+    async readWorkerApproval(scope, signal) {
+      const method = "turn/workerApproval";
+      const params = WorkerApprovalScopeSchema.parse(scope);
+      const review = await request(options, { method, params }, AppServerResultSchemas[method], signal);
+      signal?.throwIfAborted();
+      if (JSON.stringify(review.scope) !== JSON.stringify(params))
+        throw invalidResponse(method, "Worker approval changed");
+      return review;
+    },
     async readLocalWorkerReplies(params, signal) {
       const method = "turn/localWorkerReplies";
       const { transcript, turnId, runAttemptId, delegationId, childTurnIds } = params;

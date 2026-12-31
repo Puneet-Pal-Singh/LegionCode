@@ -1,5 +1,6 @@
-import { MAX_DIRECT_WORKERS, type ObservedDelegation } from "@repo/platform-protocol";
+import { MAX_DIRECT_WORKERS } from "@repo/platform-protocol";
 import { decideDirectGrants, transferHeldTools, type WorkerLimits, type WorkerWindow } from "./WorkerGrants.js";
+import type { WorkerBudget } from "./WorkerBudget.js";
 import type { KernelWorkerQuota, WorkerUsage } from "./KernelWorkerQuota.js";
 
 // A direct generation and all of its descendants share one allocation.
@@ -34,26 +35,30 @@ export class HostedKernelQuota {
     }
   }
 
-  hold(window: WorkerWindow, signal: AbortSignal) {
+  hold(window: WorkerWindow, signal: AbortSignal, budget: WorkerBudget) {
     signal.throwIfAborted();
+    const initialTools = budget.balance.tools;
     const charge = { ...window, delegations: 0 };
     this.charges.push(charge);
     let steps = 0;
     let output = 0;
     let settled = false;
     const settle = () => {
+      if (settled) return;
+      // The drained lifetime balance includes unused descendant credit. A
+      // follow-up may have offered only part of that balance to this turn.
+      const spent = initialTools - budget.balance.tools;
+      const transferred = window.tools - charge.tools;
+      if (spent < transferred || spent > window.tools)
+        throw new Error("Hosted worker tool charges do not match the allocation");
       settled = true;
       charge.steps = steps;
       charge.output_tokens = output;
-      charge.tools = 0;
+      charge.tools = spent - transferred;
     };
     const canInspect = (count: number) => !settled && !signal.aborted && count <= charge.tools;
     return {
       settle,
-      observe: (event: ObservedDelegation) => {
-        if (event.parentDelegationId) return;
-        if (event.status === "completed" || event.status === "failed" || event.status === "interrupted") settle();
-      },
       account: (tokens: number) => {
         output += Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : window.output_tokens;
         // Unusable responses can be accounted after a failure observation.

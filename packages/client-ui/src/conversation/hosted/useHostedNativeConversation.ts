@@ -45,7 +45,7 @@ import { useHostedConversationHistory } from "./useHostedConversationHistory.js"
 import { HostedRecoveryObservation } from "./hostedRecoveryObservation.js";
 import { buildChatAppendMessage } from "../chatImageAttachments.js";
 
-type ApprovalDecision = Pick<SubmitLifecycleApprovalRequest, "approvalId" | "decision" | "grantScope">;
+type ApprovalDecision = Pick<SubmitLifecycleApprovalRequest, "approvalId" | "decision" | "grantScope" | "workerReviewId">;
 type ApprovalCommand = { readonly decision: ApprovalDecision; readonly operation: Promise<void> };
 type Owner = { readonly identity: HostedConversationIdentity; readonly controller: AbortController };
 interface DeliveryState {
@@ -449,7 +449,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     const pending = approvalCommand.current;
     if (pending) {
       if (pending.decision.approvalId === chosen.approvalId && pending.decision.decision === chosen.decision &&
-        pending.decision.grantScope === chosen.grantScope) return pending.operation;
+        pending.decision.workerReviewId === chosen.workerReviewId && pending.decision.grantScope === chosen.grantScope) return pending.operation;
       throw new Error("A different decision for this approval is still pending.");
     }
     let capturedCommand: ApprovalCommand;

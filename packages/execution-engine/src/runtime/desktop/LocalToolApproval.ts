@@ -1,8 +1,10 @@
 import {
+  WorkerApprovalScopeSchema,
   LifecycleEventSchema,
   ToolCallItemContentSchema,
   type LifecycleEvent,
 } from "@repo/platform-protocol";
+import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 import type {
   RuntimeKernelDependencies,
   StartTurnInput,
@@ -10,6 +12,8 @@ import type {
   WorkerProtocolPort,
 } from "@repo/runtime-kernel";
 import { createGrantMatcherKey } from "../contracts/RegistryToolAuthorization.js";
+
+export class LocalToolPolicyDenied extends Error {}
 
 type ExecutionInput = Parameters<WorkerProtocolPort["executeTool"]>[0];
 
@@ -62,7 +66,24 @@ export async function assertLocalToolApproved(options: LocalToolApprovalOptions)
     input.toolCall.toolName,
     parsed,
   );
-  const metadata = request.payload.metadata;
+  let metadata = request.payload.metadata;
+  if (input.workerCheckout !== undefined) {
+    const marker = WorkerApprovalScopeSchema.safeParse(
+      metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata.workerReview : undefined,
+    );
+    const action = recorded.payload.input;
+    if (!marker.success || !action || typeof action !== "object" || Array.isArray(action) ||
+        action.childTurnId !== marker.data.childTurnId || marker.data.userId !== run.userId || marker.data.workspaceId !== run.workspaceId ||
+        marker.data.threadId !== run.threadId || marker.data.turnId !== input.turnId ||
+        marker.data.runAttemptId !== input.runAttemptId || marker.data.delegationId !== input.workerCheckout ||
+        marker.data.toolCallId !== input.toolCall.toolCallId || marker.data.toolName !== input.toolCall.toolName ||
+        marker.data.approvalId !== request.approvalId || marker.data.itemId !== request.itemId ||
+        approval.decidedBy !== run.userId || approval.grantScope || approval.reason !== null ||
+        approval.runId !== run.id || approval.turnId !== input.turnId || approval.runAttemptId !== input.runAttemptId ||
+        approval.toolCallId !== input.toolCall.toolCallId) throw new Error("Private approval scope changed");
+    // The exact matcher stays on the in-process receipt. Replay carries only the marker.
+    metadata = { ...approval.requestMetadata };
+  }
   if (
     typeof metadata !== "object" ||
     metadata === null ||
@@ -120,7 +141,12 @@ export async function assertLocalToolAuthorized(
   if (!supportsLocalToolAuthorization(input.toolCall.toolName)) {
     throw new Error("This worker cannot recheck scoped authorization");
   }
-  if (input.approval !== null) return assertLocalToolApproved(options);
+  if (input.approval !== null) {
+    await assertLocalToolApproved(options);
+    if (input.workerCheckout !== undefined && !await input.workerPolicy?.reauthorize())
+      throw new LocalToolPolicyDenied("Worker permission changed during review");
+    return;
+  }
   const { events, tool, parsed } = await readCanonicalLocalToolRequest(options, false);
   const attemptStarted = events[2];
   if (attemptStarted?.type !== "run_attempt.started" ||
@@ -171,7 +197,7 @@ export async function assertLocalToolAuthorized(
     authorization.toolCall.toolCallId !== toolCall.toolCallId ||
     authorization.toolCall.toolName !== toolCall.toolName ||
     JSON.stringify(schema.parse(authorization.toolCall.input)) !== JSON.stringify(parsed)) {
-    throw new Error("The canonical policy does not authorize this exact tool request");
+    throw new LocalToolPolicyDenied("The canonical policy does not authorize this exact tool request");
   }
   input.signal?.throwIfAborted();
 }
@@ -283,10 +309,18 @@ async function readCanonicalLocalToolRequest(
   if (
     inputs.length !== 1 ||
     recorded?.type !== "tool_call.input_delta" ||
-    JSON.stringify(schema.parse(recorded.payload.input)) !==
-      JSON.stringify(parsed)
+    (input.workerCheckout === undefined &&
+      JSON.stringify(schema.parse(recorded.payload.input)) !== JSON.stringify(parsed))
   ) {
     throw new Error("Approved tool input does not match execution");
+  }
+  if (input.workerCheckout !== undefined) {
+    const marker = recorded.payload.input;
+    if (!marker || typeof marker !== "object" || Array.isArray(marker) ||
+        marker.checkout !== "private" || marker.delegationId !== input.workerCheckout ||
+        !RuntimeLifecycleCoordinator.claimPrivateToolCall(input.toolCall, input.workerCheckout,
+          tool.itemId, input.turnId, input.runAttemptId))
+      throw new Error("Private worker request is not active");
   }
   return { events, tool, recorded, parsed };
 }

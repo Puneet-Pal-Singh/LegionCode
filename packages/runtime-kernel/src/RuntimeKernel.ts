@@ -28,6 +28,7 @@ import { ApprovalCoordinator } from "./ApprovalCoordinator.js";
 import { CanonicalApprovalDeadlinePort } from "./CanonicalApprovalDeadlinePort.js";
 import {
   RuntimeKernelError,
+  WorkerAuthorityLost,
   RuntimeLifecycleSettlementError,
   toProtocolError,
 } from "./errors.js";
@@ -204,19 +205,22 @@ export class RuntimeKernel {
         this.assertTurnIdentity(run, turn);
         const lifecycle = this.createLifecycle(run, turn, attempt, input);
         await lifecycle.start();
-        if (this.dependencies.signal?.aborted) {
+        if (this.dependencies.signal?.reason instanceof WorkerAuthorityLost) {
+          await this.recoverFailedTurn(lifecycle, this.dependencies.signal.reason);
+        } else if (this.dependencies.signal?.aborted) {
           await lifecycle.interrupt(cancellationReason(this.dependencies.signal) ?? "Turn interrupted during preparation");
         } else {
           await this.recoverFailedTurn(lifecycle, error);
         }
         this.pendingInterrupts.delete(turn.id);
       }
+      if (this.dependencies.signal?.reason instanceof WorkerAuthorityLost) throw this.dependencies.signal.reason;
       throw error;
     }
     this.preparedTurns.set(prepared.turn.id, prepared);
     const pendingReason = this.pendingInterrupts.get(prepared.turn.id);
-    if (pendingReason) {
-      this.pendingInterrupts.delete(prepared.turn.id);
+    this.pendingInterrupts.delete(prepared.turn.id);
+    if (pendingReason && !(prepared.executionSignal.reason instanceof WorkerAuthorityLost)) {
       let quiescent = true;
       if (prepared.delegated && input.execution?.kind === "delegated" && input.execution.recovery === "same_attempt" && !prepared.lifecycle.isTerminalDecided) {
         try { await prepared.delegated.stop(); await prepared.delegated.requireQuiescence(); }
@@ -487,6 +491,10 @@ export class RuntimeKernel {
               : undefined,
           );
         }
+        if (prepared.executionSignal.reason instanceof WorkerAuthorityLost) {
+          await this.recoverFailedTurn(lifecycle, prepared.executionSignal.reason);
+          throw prepared.executionSignal.reason;
+        }
         if (isTurnCancelled(error) || prepared.executionSignal.aborted) {
           await lifecycle.interrupt(
             this.pendingInterrupts.get(turn.id) ??
@@ -627,6 +635,10 @@ export class RuntimeKernel {
     }
   }
 
+  readWorkerApproval(scope: import("@repo/platform-protocol").WorkerApprovalScope) {
+    return this.approvalCoordinators.get(scope.turnId)?.readWorkerApproval(scope);
+  }
+
   async resolveApproval(
     turnId: Turn["id"],
     approvalId: Parameters<ApprovalCoordinator["resolve"]>[0],
@@ -701,9 +713,15 @@ export class RuntimeKernel {
     const dispatched = new Set<string>();
     const toolResults: ToolResult[] = [];
     let previewNumber = 0;
+    let privateWorkerContext = false;
+    // Background inspections can arrive between provider steps. Read the
+    // shared owner's current balance at each admission, never a snapshot.
+    const availableCalls = () => this.maxToolCalls -
+      (this.requireNativePorts().provider.reservedWorkerReviews?.() ?? 0);
     // A child may report a dispatched tool in a subsequent iteration.
     // All callbacks must share one counter rather than a per-iteration binding.
     let toolCallCount = 0;
+    let refundedReviews = 0;
     for (; toolCallCount <= this.maxToolCalls; toolCallCount += 1) {
       prepared.executionSignal.throwIfAborted();
       const refreshContext = async (): ReturnType<ContextAssemblyPort["assemble"]> => {
@@ -745,8 +763,12 @@ export class RuntimeKernel {
               call.toolName === "bash" && WorkerShellCommandSchema.safeParse(call.input).success;
             const verification = !options?.onShellOutput && call.toolName === "bash" && Object.keys(call.input).length === 1 &&
               LocalSubagentAssignmentSchema.shape.verification.unwrap().safeParse(call.input.command).success;
+            // Account for collection and unread proposals against the independent
+            // kernel limit too. The current provider step still needs its slot.
+            const reserved = options?.reservedToolCalls ?? 0;
             if (signal.aborted || (call.toolName !== "edit_file" && !verification && !shell) || dispatched.has(call.toolCallId) ||
-                toolCallCount + 1 >= this.maxToolCalls) return false;
+                !Number.isSafeInteger(reserved) || reserved < 0 ||
+                toolCallCount + 1 + reserved >= this.maxToolCalls) return false;
             dispatched.add(call.toolCallId);
             toolCallCount++;
             const record = (state: "running" | "completed" | "interrupted" | "failed") =>
@@ -756,12 +778,17 @@ export class RuntimeKernel {
                   id: call.toolCallId, tool: shell ? "request_shell" : verification ? "request_verification" : "request_edit", state,
                 },
               }));
+            // Approval and refusal can expose private context before execution succeeds.
+            privateWorkerContext = true;
             await record("running");
             let result: ToolResult;
             try {
               result = await tools.execute(run, runAttemptId, turn, workspace,
                 ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
-                prepared.executionSignal, { signal, checkout: owner.delegationId });
+                prepared.executionSignal, {
+                  signal, checkout: owner.delegationId, childTurnId: owner.childTurnId ?? owner.delegationId,
+                  assertLease: options?.assertLease,
+                });
             } catch (error) {
               if (!prepared.executionSignal.aborted && !prepared.lifecycle.isTerminalDecided) {
                 try {
@@ -789,6 +816,7 @@ export class RuntimeKernel {
           } : undefined,
         onLocalWorkerMessage: async ({ delegationId, title, childTurnId, messageTarget, messagesApplied }) => {
           prepared.executionSignal.throwIfAborted();
+          privateWorkerContext = true;
           await prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse({
             provider: "native", status: "working", reportedModel: null, providerChildId: delegationId,
             delegationId, title, childTurnId,
@@ -799,7 +827,9 @@ export class RuntimeKernel {
           prepared.executionSignal.throwIfAborted();
           await prepared.lifecycle.updateUsage(usage);
         },
+        hasPrivateWorkerContext: () => privateWorkerContext,
         onVisibleDelta: (delta: string) => {
+          if (privateWorkerContext) return Promise.resolve();
           previewId ??= ItemIdSchema.parse(`itm_${turn.id.slice(4)}_preview_${++previewNumber}`);
           return prepared.lifecycle.appendPreview(previewId, delta, prepared.executionSignal);
         },
@@ -901,7 +931,7 @@ export class RuntimeKernel {
             `Turn ${turn.id} could not reserve terminal settlement`,
           );
         }
-        if (step.reasoning) {
+        if (step.reasoning && !privateWorkerContext) {
           const lifecycle = this.lifecycles.get(turn.id);
           if (!lifecycle) {
             throw new RuntimeKernelError(
@@ -911,7 +941,7 @@ export class RuntimeKernel {
           }
           await lifecycle.appendAssistantReasoning(
             ItemIdSchema.parse(
-              `itm_${turn.id.slice(4)}_reasoning_${toolCallCount}`,
+              `itm_${turn.id.slice(4)}_reasoning_${toolCallCount + refundedReviews}`,
             ),
             step.reasoning.text,
             step.reasoning.displaySafe,
@@ -924,7 +954,7 @@ export class RuntimeKernel {
           finalItemId: step.itemId,
         };
       }
-      if (toolCallCount >= this.maxToolCalls) {
+      if (toolCallCount >= availableCalls()) {
         throw new RuntimeKernelError(
           "tool_loop_limit_exceeded",
           `Turn ${turn.id} exceeded ${this.maxToolCalls} tool calls`,
@@ -942,8 +972,8 @@ export class RuntimeKernel {
         throw new RuntimeKernelError("invalid_tool_input", "Question tool and form must match");
       }
       dispatched.add(step.content.toolCallId);
-      if (!step.commentary) await prepared.lifecycle.discardPreview();
-      if (step.commentary) {
+      if (!step.commentary || privateWorkerContext) await prepared.lifecycle.discardPreview();
+      if (step.commentary && !privateWorkerContext) {
         const lifecycle = this.lifecycles.get(turn.id);
         if (!lifecycle) {
           throw new RuntimeKernelError(
@@ -953,12 +983,12 @@ export class RuntimeKernel {
         }
         await lifecycle.appendAssistantCommentary(
           ItemIdSchema.parse(
-            `itm_${turn.id.slice(4)}_commentary_${toolCallCount}`,
+            `itm_${turn.id.slice(4)}_commentary_${toolCallCount + refundedReviews}`,
           ),
           step.commentary,
         );
       }
-      if (step.reasoning) {
+      if (step.reasoning && !privateWorkerContext) {
         const lifecycle = this.lifecycles.get(turn.id);
         if (!lifecycle) {
           throw new RuntimeKernelError(
@@ -968,7 +998,7 @@ export class RuntimeKernel {
         }
         await lifecycle.appendAssistantReasoning(
           ItemIdSchema.parse(
-            `itm_${turn.id.slice(4)}_reasoning_${toolCallCount}`,
+            `itm_${turn.id.slice(4)}_reasoning_${toolCallCount + refundedReviews}`,
           ),
           step.reasoning.text,
           step.reasoning.displaySafe,
@@ -991,11 +1021,19 @@ export class RuntimeKernel {
         }
         if (providerInput.steeringPending() && step.content.toolName !== "list_agents" &&
             step.content.toolName !== "wait_agent") {
+          if (provider.cancelQueuedWorkerReview?.(step.content.toolCallId)) {
+            // Refund the loop increment without reusing durable item IDs.
+            toolCallCount--;
+            refundedReviews++;
+          }
           toolResults.push({ toolCallId: step.content.toolCallId, output: {
             cancelled: true, reason: "steering_received",
           } });
           continue;
         }
+        // Inspections, mailbox reports and proposal reviews can all supply
+        // private evidence without ever performing a mutation.
+        privateWorkerContext = true;
         const output = await provider.spawnAgents(providerInput, step.content, event => {
           const payload = ObservedDelegationSchema.parse(event);
           const read = payload.inspection;
@@ -1005,7 +1043,7 @@ export class RuntimeKernel {
             if (dispatched.has(read.id)) {
               throw new RuntimeKernelError("invalid_tool_input", "Repeated inspection identity");
             }
-            if (toolCallCount + 1 >= this.maxToolCalls) {
+            if (toolCallCount + 1 >= availableCalls()) {
               throw new RuntimeKernelError("tool_loop_limit_exceeded", "Inspection exceeds turn limit");
             }
             dispatched.add(read.id);
@@ -1030,7 +1068,7 @@ export class RuntimeKernel {
         // the normal provider so cost, cancellation and identity checks still run.
         const reads = [step];
         const paths = new Set([firstPath]);
-        while (reads.length < MAX_CONCURRENT_FILE_READS && toolCallCount + 1 < this.maxToolCalls &&
+        while (reads.length < MAX_CONCURRENT_FILE_READS && toolCallCount + 1 < availableCalls() &&
                !prepared.lifecycle.hasPendingThreadInputs()) {
           const path = provider.queuedFileReadPath?.();
           if (!path || paths.has(path)) break;
@@ -1264,7 +1302,11 @@ export class RuntimeKernel {
         resumeWorkspaceQuiescent,
         resumeWorkspaceQuiescent ? undefined : "worker_not_quiescent",
       );
-      await prepared.lifecycle.interrupt(reason);
+      if (prepared.executionSignal.reason instanceof WorkerAuthorityLost) {
+        await this.recoverFailedTurn(prepared.lifecycle, prepared.executionSignal.reason);
+      } else {
+        await prepared.lifecycle.interrupt(reason);
+      }
     } finally {
       this.approvalCoordinators.delete(prepared.turn.id);
     }
