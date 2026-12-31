@@ -89,3 +89,7 @@ export const CloseDeviceSlotSchema = z.object({
     !!slot && "sessionId" in slot && slot.sessionId === sessionId;
 });
 export type CloseDeviceSlot = z.infer<typeof CloseDeviceSlotSchema>;
+export const DeviceSlotReceiptSchema = z.object({
+  slot: CloseDeviceSlotSchema, admitted: z.boolean(),
+}).strict();
+export type DeviceSlotReceipt = z.infer<typeof DeviceSlotReceiptSchema>;

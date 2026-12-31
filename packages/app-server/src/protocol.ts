@@ -1,4 +1,4 @@
-import { CloseDeviceSlotSchema, PrivateReviewRequestSchema, PrivateReviewResultSchema } from "@repo/platform-protocol";
+import { DeviceSlotReceiptSchema, CloseDeviceSlotSchema, PrivateReviewRequestSchema, PrivateReviewResultSchema } from "@repo/platform-protocol";
 import { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 export { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema, type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "./local-subagent-graph-schema.js";
 import { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema } from "./local-subagent-graph-schema.js";
@@ -1097,7 +1097,7 @@ const turnResults = {
   "turn/localWorkerReplies": LocalWorkerRepliesResult,
   "turn/workerReplies": WorkerRepliesResult,
   "turn/approval": ApprovalReceiptSchema,
-  "turn/userInput": z.union([UserInputReceiptSchema, PrivateReviewResultSchema, CloseDeviceSlotSchema]),
+  "turn/userInput": z.union([UserInputReceiptSchema, PrivateReviewResultSchema, DeviceSlotReceiptSchema]),
   "turn/interruptSubagent": InterruptSubagentResultSchema,
   "turn/messageSubagent": MessageSubagentResultSchema,
   "turn/permissions": TurnPermissionsResultSchema,

@@ -1,3 +1,4 @@
+import { admittedWorker } from "../../services/turn-admissions/ReviewedWorker";
 import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
 import { withWorkspaceRepository } from "../../services/workspaces/WorkspacePersistenceFactory";
 import {
@@ -16,7 +17,7 @@ import type {
   SubmitUserInputResponseRequest,
 } from "@repo/platform-protocol";
 import {
-  PrivateReviewResultSchema,
+  CloudDispatchSchema, PrivateReviewResultSchema,
   InterruptSubagentResultSchema,
   type InterruptSubagentParams,
   MessageSubagentResultSchema,
@@ -103,7 +104,18 @@ export function composeHostedLifecycleOperations(
       });
       if (!response.ok || await response.json() !== true)
         throw new AppServerOperationError(409, "conflict", "Worker publication closure unconfirmed.");
-      return params;
+      // The worker gate has now drained prior publications. Read failures
+      // must leave completion retryable, never silently shrink a report.
+      const child = { userId, workspaceId, sessionId };
+      const admitted = await admittedWorker(env, child, dispatch);
+      if (admitted) {
+        const session = await withTranscriptRepository(env, async store =>
+          (await store.listSessions(userId, sessionId)).sessions.find(row => row.id === sessionId));
+        if (!session?.threadId || session.userId !== userId || session.workspaceId !== workspaceId ||
+            JSON.stringify(CloudDispatchSchema.parse(session.dispatch)) !== JSON.stringify(dispatch) ||
+            !await admittedWorker(env, child, dispatch, session.threadId)) throw notFound("Worker unavailable");
+      }
+      return { slot: params, admitted };
     },
     async cloudReview(params) {
       try {

@@ -1,4 +1,4 @@
-import { CloseDeviceSlotSchema, type CloseDeviceSlot, PrivateReviewResultSchema, type PrivateReviewRequest, type PrivateReviewResult } from "@repo/platform-protocol";
+import { DeviceSlotReceiptSchema, CloseDeviceSlotSchema, type CloseDeviceSlot, PrivateReviewResultSchema, type PrivateReviewRequest, type PrivateReviewResult } from "@repo/platform-protocol";
 import { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 import { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema,
   type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "@legioncode/app-server/protocol";
@@ -297,7 +297,7 @@ export type AppServerClient = {
   readLocalSubagentLifecycleEventChunk(params: LocalSubagentLifecycleEventChunkParams, options?: { readonly signal?: AbortSignal }): Promise<ReadLifecycleEventChunkResponse>;
   replayLifecycleEvents(params: ReplayLifecycleEventsRequest, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
-  closeDeviceSlot(params: CloseDeviceSlot, signal?: AbortSignal): Promise<void>;
+  closeDeviceSlot(params: CloseDeviceSlot, signal?: AbortSignal): Promise<boolean>;
   cloudReview(params: PrivateReviewRequest, signal?: AbortSignal): Promise<PrivateReviewResult>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
@@ -686,9 +686,10 @@ export function createAppServerClient(
     }, AppServerResultSchemas["turn/diff"]),
     closeDeviceSlot: async (input, signal) => {
       const params = CloseDeviceSlotSchema.parse(input);
-      const result = await request(options, { method: "turn/userInput", params }, CloseDeviceSlotSchema, signal);
-      if (JSON.stringify(result) !== JSON.stringify(params))
+      const result = await request(options, { method: "turn/userInput", params }, DeviceSlotReceiptSchema, signal);
+      if (JSON.stringify(result.slot) !== JSON.stringify(params))
         throw invalidResponse("turn/userInput", "Publication closure scope changed");
+      return result.admitted;
     },
     cloudReview: async (params, signal) => {
       const result = await request(options, { method: "turn/userInput", params }, PrivateReviewResultSchema, signal);

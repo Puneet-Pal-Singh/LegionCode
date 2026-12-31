@@ -1,4 +1,4 @@
-import type { CloseDeviceSlot, PrivateReviewRequest, PrivateReviewResult } from "@repo/platform-protocol";
+import type { DeviceSlotReceipt, CloseDeviceSlot, PrivateReviewRequest, PrivateReviewResult } from "@repo/platform-protocol";
 import type { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 import type { LocalSubagentGraphReads } from "./local-subagent-graph-reads.js";
 import { LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES, LOCAL_SUBAGENT_REQUESTS_MAX_RESPONSE_BYTES } from "./local-subagent-graph-schema.js";
@@ -203,7 +203,7 @@ export type AppServerComposition = {
     readWorkerReplies(params: WorkerRepliesRequest): Promise<WorkerRepliesResponse>;
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
-    closeDeviceSlot(params: CloseDeviceSlot): Promise<CloseDeviceSlot>;
+    closeDeviceSlot(params: CloseDeviceSlot): Promise<DeviceSlotReceipt>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
     cloudReview(params: PrivateReviewRequest): Promise<PrivateReviewResult>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
