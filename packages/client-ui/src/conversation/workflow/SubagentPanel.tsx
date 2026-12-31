@@ -13,6 +13,13 @@ import { formatTurnDuration } from "./workflowPresentation.js";
 import { SubagentMark } from "./SubagentMark.js";
 import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 
+const providerLabels = {
+  native: "Native",
+  codex: "Codex",
+  opencode: "OpenCode",
+  claude: "Claude",
+} satisfies Record<Subagent["report"]["provider"], string>;
+
 export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
   const workspace = useSubagentWorkspace();
   if (!workspace?.agents.length) return null;
@@ -370,7 +377,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
       {current.detail && visible && <div className="min-h-0 flex-1 overflow-auto px-[16px] pb-4 pt-3">{current.detail}</div>}
       {!current.detail && <Replies key={current.id} agent={current} nested={children} />}
       {!current.chat && !current.localRoot && report.provider !== "native" &&
-        <p className="shrink-0 px-4 pb-2 text-xs text-zinc-500">Read-only · {report.provider === "codex" ? "Codex" : "OpenCode"}</p>}
+        <p className="shrink-0 px-4 pb-2 text-xs text-zinc-500">Read-only · {providerLabels[report.provider]}</p>}
       <CloudChildComposer agent={current} />
     </section>
   );

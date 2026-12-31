@@ -24,7 +24,10 @@ function requestingWorker(projection: TurnWorkflowProjection, event: LifecycleEv
   const origin = "metadata" in event.payload && readRecord(event.payload.metadata)?.externalSessionId;
   const matches = projection.delegations?.filter(report =>
     report.runAttemptId === event.runAttemptId && !report.attemptEnded && !report.parentEnded &&
-    (report.provider === "opencode" ? report.providerChildId === origin :
+    // OpenCode can ask before execution starts. Keep that initial request
+    // unscoped to a child turn so it cannot follow a later generation.
+    (report.provider === "opencode" ? !report.reviewChild && report.providerChildId === origin &&
+      (report.childTurnId === undefined ? report.status === "unknown" : report.status === "working") :
       report.provider === "native" && call && report.inspections?.some(action =>
         action.id === call && action.state === "running" && "checkout" in action)));
   const worker = matches?.length === 1 && matches[0];

@@ -1101,6 +1101,9 @@ export class RuntimeKernel {
         prepared.executionSignal.throwIfAborted();
         const dispatch = provider.spawnAgents(providerInput, step.content, event => {
           const payload = ObservedDelegationSchema.parse(event);
+          if (payload.provider !== "native") {
+            throw new RuntimeKernelError("invalid_tool_input", "Native dispatch requires native worker evidence");
+          }
           const read = payload.inspection;
           // The batch itself consumes the loop increment. Count each distinct
           // child request once, before dispatch, including denied requests.
