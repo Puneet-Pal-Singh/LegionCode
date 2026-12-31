@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename } from "node:fs/promises";
 import { dirname, isAbsolute, join, sep } from "node:path";
-import { createWorkerGitDirectory, createWorkerScratch } from "./local-worker-directories.js";
+import { createCommandScratch, createWorkerGitDirectory, createWorkerScratch } from "./local-worker-directories.js";
 import { startWorkerJournal } from "./local-worker-recovery.js";
 import { eligibleChildPath } from "./local-subagent-policy.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
@@ -59,21 +59,6 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
   type Scratch = Awaited<ReturnType<typeof createWorkerScratch>>;
   let scratch: Scratch | undefined;
   let scratchFailure = false;
-  let emptyScratch: BigIntStats | undefined;
-
-  // Only an empty, still-pinned directory may cross command boundaries.
-  // Never expose a previous command's HOME or TMPDIR contents.
-  async function acquireScratch() {
-    if (scratch) {
-      await scratch.assertCurrent();
-      const current = await privateDirectory(scratch.path);
-      if (emptyScratch && same(current, emptyScratch) && current.ctimeNs === emptyScratch.ctimeNs) return scratch;
-      await scratch.detach();
-      scratch = undefined;
-    }
-    scratch = await createWorkerScratch(parent, checkRoot);
-    return scratch;
-  }
 
   async function prepareRepository() {
     signal.throwIfAborted();
@@ -96,24 +81,35 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
           }
         }
       },
-      withScratch: async <T>(operation: (held: Scratch) => Promise<T>) => {
+      withScratch: async <T>(operation: (held: Scratch, containerFd: number) => Promise<T>) => {
         if (scratchFailure) throw changed();
         await journal.beforeCommand();
         scratchFailure = true;
-        const held = await acquireScratch();
-        await held.assertCurrent();
-        await directory.assertCurrent();
-        await journal.busy(held.path);
+        scratch ??= await createWorkerScratch(parent, checkRoot);
+        const container = scratch;
+        const child = await createCommandScratch(container);
+        let settled = false;
         try {
-          await held.assertCurrent();
-          return await operation(held);
-        } finally {
-          // The private runner awaits child close even on cancellation.
-          await held.assertCurrent();
+          await child.assertCurrent();
           await directory.assertCurrent();
-          emptyScratch = await journal.settled(held.path, directory.assertCurrent);
-          await held.assertCurrent();
-          scratchFailure = false;
+          const admitted = await journal.busy(container, child);
+          try {
+            if (!admitted) throw changed();
+            await child.assertCurrent();
+            return await operation(child, container.fd);
+          } finally {
+            // The private runner awaits child close even on cancellation.
+            await child.assertCurrent();
+            await directory.assertCurrent();
+            await journal.settled(container, child, async () => {
+              await child.assertCurrent();
+              await directory.assertCurrent();
+            });
+            settled = true;
+          }
+        } finally {
+          await child.detach();
+          scratchFailure = !settled;
         }
       },
     };

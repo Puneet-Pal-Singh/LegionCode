@@ -43,6 +43,8 @@ function binding(root: string, parent: BigIntStats, checkout: string, journal: B
   return digest("checkout-v1", root, identity(parent), checkout, identity(journal), String(pid));
 }
 
+type ScratchPin = Readonly<{ path: string; original: BigIntStats }>;
+
 // The profile writer is exclusive. Keep evidence outside both the captured
 // tree and the command sandbox. Never persist source names or command text.
 export async function startWorkerJournal(root: string, parent: BigIntStats, checkout: BigIntStats,
@@ -60,10 +62,39 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
     }
     await append(process.pid + " " + binding(root, parent, identity(checkout), original, process.pid) + "\n");
     await file.sync();
-    let retainedEntries = 0;
+    let scratchReceipts = new Set<string>();
     let retainedBytes = 0n;
-    let lastScratch: { token: string; entries: number; bytes: bigint } | undefined;
+    let containerReceipt: string | undefined;
     let metadata = new Set<string>();
+    // Older children are immutable. Only the current, freshly pinned child
+    // may contribute new descendants to the container's complete snapshot.
+    async function scratchInventory(container: ScratchPin, child: ScratchPin, launching: boolean) {
+      const prefix = basename(container.path);
+      const leaf = basename(child.path);
+      if (dirname(child.path) !== container.path || !/^command-[A-Za-z0-9]{6}$/u.test(leaf)) throw invalid();
+      const records = new Set<string>();
+      let bytes = 0n;
+      let previous = 0;
+      let found = false;
+      await visit(container.path, ".", parent.dev, { remaining: scratchEntryLimit }, (name, stat) => {
+        const token = receipt(join(prefix, name), stat);
+        if (name === ".") {
+          if (token !== containerReceipt) throw invalid();
+        } else if (name === leaf) {
+          if (!stat.isDirectory() || (stat.mode & 0o077n) !== 0n ||
+              identity(stat) !== identity(child.original) || scratchReceipts.has(token)) throw invalid();
+          found = true;
+        } else if (!name.startsWith(leaf + "/")) {
+          if (!scratchReceipts.has(token)) throw invalid();
+          previous++;
+        } else if (launching) throw invalid();
+        if (name !== ".") records.add(token);
+        const allocated = stat.blocks * 512n;
+        bytes += stat.size > allocated ? stat.size : allocated;
+      }, 0, true);
+      if (!found || previous !== scratchReceipts.size) throw invalid();
+      return { records, bytes };
+    }
     async function inventory() {
       await checkRoot();
       const records = new Set<string>();
@@ -77,7 +108,7 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       record: (name: string, stat: BigIntStats) => append(receipt(name, stat) + "\n"),
       async beforeCommand() {
         // Leave space for a full scratch snapshot and its settlement markers.
-        if (retainedEntries >= scratchEntryLimit || retainedBytes >= scratchByteLimit ||
+        if (scratchReceipts.size + 1 >= scratchEntryLimit || retainedBytes >= scratchByteLimit ||
             size + scratchEntryLimit * 73 + 256 > maxBytes) throw invalid();
         // A detached child may survive the writer. Never infer its death
         // from the writer PID or the age of the directory.
@@ -86,44 +117,29 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
           if (before.size !== metadata.size || [...before].some(token => !metadata.has(token))) throw invalid();
         }
       },
-      async busy(scratch: string) {
-        const name = basename(scratch);
-        if (!/^worker-tmp-[A-Za-z0-9]{6}$/u.test(name) || dirname(scratch) !== dirname(root)) throw invalid();
-        const stat = await inspect(scratch, parent.dev);
-        if (!stat.isDirectory()) throw invalid();
-        await append("busy " + name + " " + receipt(name, stat) + "\n");
+      async busy(scratch: ScratchPin, child: ScratchPin) {
+        const name = basename(scratch.path);
+        if (!/^worker-tmp-[A-Za-z0-9]{6}$/u.test(name) || dirname(scratch.path) !== dirname(root)) throw invalid();
+        containerReceipt ??= receipt(name, scratch.original);
+        const before = await scratchInventory(scratch, child, true);
+        await append("busy " + name + " " + containerReceipt + "\n");
         await file.sync();
         const profile = await open(dirname(root), constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
         try {
           if (identity(await profile.stat({ bigint: true })) !== identity(parent)) throw invalid();
           await profile.sync();
         } finally { await profile.close(); }
+        return before.bytes < scratchByteLimit;
       },
-      async settled(scratch: string, assertGit: () => Promise<void>) {
+      async settled(scratch: ScratchPin, child: ScratchPin, assertPins: () => Promise<void>) {
         await append("closed\n");
         await file.sync();
         // Even status can refresh the index. Journal only the verified delta
         // so repeated operations do not multiply the baseline object count.
         const next = await inventory();
-        await assertGit();
-        const changes: string[] = [];
-        const prefix = basename(scratch);
-        let empty: BigIntStats | undefined;
-        const budget = { remaining: scratchEntryLimit };
-        let bytes = 0n;
-        let token: string | undefined;
-        await visit(scratch, ".", parent.dev, budget, (name, stat) => {
-          // Count both sparse logical length and physical allocation.
-          const allocated = stat.blocks * 512n;
-          bytes += stat.size > allocated ? stat.size : allocated;
-          if (name === ".") {
-            token = receipt(prefix, stat);
-            empty = stat;
-          } else {
-            empty = undefined;
-            changes.push("scratch " + receipt(join(prefix, name), stat));
-          }
-        }, 0, true);
+        const { records, bytes } = await scratchInventory(scratch, child, false);
+        await assertPins();
+        const changes = [...records].map(token => "scratch " + token);
         for (const token of metadata) if (!next.has(token)) changes.push("-" + token);
         for (const token of next) if (!metadata.has(token)) changes.push(token);
         if (changes.length) await append(changes.join("\n") + "\n");
@@ -132,18 +148,9 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         await file.sync();
         // Keep closure and receipts durable even when this command filled
         // the allowance. No subsequent command may allocate more scratch.
-        if (!token) throw invalid();
-        // A fresh snapshot replaces only the same pinned allocation. Keep
-        // detached allocations charged until the checkout itself closes.
-        if (lastScratch?.token === token) {
-          retainedEntries -= lastScratch.entries;
-          retainedBytes -= lastScratch.bytes;
-        }
-        lastScratch = { token, entries: scratchEntryLimit - budget.remaining, bytes };
-        retainedEntries += lastScratch.entries;
-        retainedBytes += bytes;
+        scratchReceipts = records;
+        retainedBytes = bytes;
         metadata = next;
-        return empty;
       },
       // Only restart recovery may retire the journal, after proving expiry.
       async close() {

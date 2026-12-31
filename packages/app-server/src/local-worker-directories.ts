@@ -7,7 +7,7 @@ function changed(): never {
 }
 
 function verify(stat: BigIntStats, original: BigIntStats) {
-  if (!stat.isDirectory() || stat.dev !== original.dev || stat.ino !== original.ino ||
+  if (!stat.isDirectory() || stat.ino <= 0n || stat.birthtimeNs <= 0n || stat.dev !== original.dev || stat.ino !== original.ino ||
       stat.birthtimeNs !== original.birthtimeNs || stat.uid !== BigInt(process.geteuid!()) ||
       (stat.mode & 0o077n) !== 0n) changed();
 }
@@ -24,7 +24,7 @@ async function hold(path: string, assertParent: () => Promise<void>) {
     }
     await assertCurrent();
     return {
-      path, fd: handle.fd, assertCurrent,
+      path, original, fd: handle.fd, assertCurrent,
       detach: () => handle.close(),
     };
   } catch (error) {
@@ -45,4 +45,10 @@ export async function createWorkerScratch(parent: string, assertParent: () => Pr
   await assertParent();
   const path = await mkdtemp(join(parent, "worker-tmp-"));
   return hold(path, assertParent);
+}
+
+export async function createCommandScratch(container: Awaited<ReturnType<typeof createWorkerScratch>>) {
+  await container.assertCurrent();
+  const path = await mkdtemp(join(container.path, "command-"));
+  return hold(path, container.assertCurrent);
 }

@@ -24,7 +24,7 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
     run: (request: ReturnType<typeof parseWorkerCommand>) => ReturnType<typeof runPrivateWorkerProcess>,
     scratch: string,
   ) => Promise<T>) {
-    return repository.withScratch(async scratch => {
+    return repository.withScratch(async (scratch, containerFd) => {
       async function verify() {
         active.throwIfAborted();
         await scratch.assertCurrent();
@@ -35,7 +35,7 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
       return operation(async request => {
         await verify();
         const result = await runPrivateWorkerProcess({
-          ...request, git, root, scratch: scratch.path, signal: active,
+          ...request, git, root, scratch: scratch.path, containerFd, signal: active,
           rootFd: storage.pin.rootDirectory.fd, scratchFd: scratch.fd, gitFd: repository.directory.fd,
         });
         await verify();

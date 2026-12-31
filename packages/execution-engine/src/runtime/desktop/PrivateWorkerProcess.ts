@@ -30,6 +30,7 @@ export function workerToolsAvailable(git: string): boolean {
 type Request = {
   root: string;
   rootFd: number;
+  containerFd: number;
   scratchFd: number;
   gitFd: number;
   scratch: string;
@@ -37,20 +38,28 @@ type Request = {
   signal: AbortSignal;
 } & ({ kind: "bash"; command: string } | { kind: "git"; args: readonly string[] });
 
-// Borrowed descriptors stay with the host. Recheck all three immediately
+// Borrowed descriptors stay with the host. Recheck every pin immediately
 // before launching, including the private writable directory for this mode.
 function verifyDirectories(input: Request) {
   const { root, scratch } = input;
-  if (dirname(root) !== dirname(scratch) || !/^worker-[a-zA-Z0-9]{6}$/u.test(basename(root)) ||
-      !/^worker-tmp-[a-zA-Z0-9]{6}$/u.test(basename(scratch))) throw failure();
-  for (const [path, fd] of [[root, input.rootFd], [scratch, input.scratchFd],
-    [join(root, ".git"), input.gitFd]] as const) {
-    if (!Number.isSafeInteger(fd) || fd < 3) throw failure();
+  const container = dirname(scratch);
+  if (!isAbsolute(root) || dirname(root) !== dirname(container) ||
+      !/^worker-[a-zA-Z0-9]{6}$/u.test(basename(root)) ||
+      !/^worker-tmp-[a-zA-Z0-9]{6}$/u.test(basename(container)) ||
+      !/^command-[a-zA-Z0-9]{6}$/u.test(basename(scratch))) throw failure();
+  const seen = new Set<bigint>();
+  let device: bigint | undefined;
+  for (const [path, fd] of [[root, input.rootFd], [container, input.containerFd],
+    [scratch, input.scratchFd], [join(root, ".git"), input.gitFd]] as const) {
+    if (!Number.isSafeInteger(fd) || fd < 3 || realpathSync(path) !== path) throw failure();
     const held = fstatSync(fd, { bigint: true });
     const current = lstatSync(path, { bigint: true });
-    if (!held.isDirectory() || held.dev !== current.dev || held.ino !== current.ino ||
+    device ??= held.dev;
+    if (!held.isDirectory() || !current.isDirectory() || held.dev !== device || held.dev !== current.dev ||
+        held.ino <= 0n || held.ino !== current.ino || seen.has(held.ino) || held.birthtimeNs <= 0n ||
         held.birthtimeNs !== current.birthtimeNs || held.uid !== BigInt(process.geteuid!()) ||
-        (held.mode & 0o077n) !== 0n) throw failure();
+        held.uid !== current.uid || held.mode !== current.mode || (held.mode & 0o077n) !== 0n) throw failure();
+    seen.add(held.ino);
   }
 }
 
@@ -63,7 +72,8 @@ function quote(path: string) {
 // locations. Only Git gets access to the repository's private object store.
 function profile(input: Request) {
   const { root, scratch, kind, git } = input;
-  const ancestors = [];
+  // The container is traversal-only. Only the fresh child receives a subpath grant.
+  const ancestors = [`(literal ${quote(dirname(scratch))})`];
   for (let path = dirname(root); path !== "/"; path = dirname(path))
     ancestors.push(`(literal ${quote(path)})`);
   const metadata = quote(join(root, ".git"));
@@ -92,7 +102,7 @@ ${kind === "bash" ? `(deny file-read* (subpath ${metadata}))` : ""}`;
 }
 
 function environment(input: Request) {
-  const base = { PATH: "/usr/bin:/bin", LC_ALL: "C", HOME: input.scratch, TMPDIR: input.scratch };
+  const base = { PATH: "/usr/bin:/bin", LC_ALL: "C", HOME: input.scratch, TMPDIR: input.scratch, TMP: input.scratch };
   return input.kind === "bash" ? base : {
     ...base, GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "", GIT_CEILING_DIRECTORIES: dirname(input.root),
@@ -106,6 +116,8 @@ function display(parts: Buffer[], input: Request) {
   return redactCommandText(Buffer.concat(parts).toString("utf8"))
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, "")
     .replaceAll(input.root, ".").replaceAll(input.scratch, "[scratch]")
+    .replaceAll(dirname(input.scratch), "[scratch]")
+    .replaceAll(basename(dirname(input.scratch)), "[scratch]").replaceAll(basename(input.scratch), "[command]")
     .replaceAll(dirname(input.root), "[private]").replace(/\/(?:Users|home)\/[^/\s]+/gu, "~");
 }
 
