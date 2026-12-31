@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { LinkedWorkerActions } from "./LinkedWorkerStop.js";
 import { ParentApprovals, useParentTarget, workerPermissions, type WorkerProjection } from "./ParentApproval.js";
-import { useWorkerSelection } from "./workerSelection.js";
+import { useWorkerSelection, workerScope } from "./workerSelection.js";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
 import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
@@ -25,7 +25,7 @@ export interface Subagent {
   turnId?: string;
   delegationId?: string;
   workerId?: string;
-  localRoot?: { turnId: string; runAttemptId: string };
+  localRoot?: { threadId: string; turnId: string; runAttemptId: string };
   parentId?: string;
   localReplyReader?: {
     readWorkerReplies(...args: Parameters<AppServerClient["readWorkerReplies"]>): ReturnType<AppServerClient["readLocalWorkerReplies"]>;
@@ -68,7 +68,7 @@ type Register = (agents: readonly Subagent[]) => () => void;
 const Registrations = createContext<Register | null>(null);
 const Commands = createContext<ReturnType<typeof useCloudChildCommands>>(undefined);
 export const useWorkerCommands = () => useContext(Commands);
-const TabRequest = createContext(0);
+const TabRequest = createContext({ scope: "", request: 0 });
 export const useSubagentTabRequest = () => useContext(TabRequest);
 const OpenWorker = createContext<Directory["open"] | null>(null);
 export const useOpenWorker = () => useContext(OpenWorker);
@@ -100,13 +100,14 @@ export function useSubagents(projection: WorkerProjection, show: boolean, live: 
       const permissions = workerPermissions(projection, report, live ? target : undefined);
       return {
         permissions, activeRequest: permissions.some(item => item.review) ? "approval" as const : undefined,
-        threadId, turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
+        threadId: runtimeAttempt?.runAttemptId === report.runAttemptId ? threadId : undefined,
+        turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
         id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
         name: count === 1 ? title : title + " " + count,
         report,
       };
     });
-  }, [reports, threadId, turnId, live, projection, target]);
+  }, [reports, runtimeAttempt, threadId, turnId, live, projection, target]);
   const nested = useContext(NestedReports);
   usePublishSubagents(nested ? undefined : agents);
   return nested ?? agents;
@@ -140,18 +141,27 @@ export function SubagentWorkspace({ scope, show, children }: {
       return next;
     });
   }, [scope]);
+  const binding = useMemo(() => workerScope(scope), [scope]);
   const agents = useMemo(() => {
     const unique = new Map<string, Subagent>();
     for (const [group, owner] of groups) {
       if (owner !== scope) continue;
-      for (const agent of group) unique.set(agent.id, agent);
+      for (const agent of group) {
+        const thread = agent.localRoot?.threadId ?? agent.threadId;
+        if (thread && thread !== binding?.threadId) continue;
+        if (agent.chat && !binding) continue;
+        unique.set(agent.id, agent);
+      }
     }
     return [...unique.values()].sort((a, b) =>
       Number(b.report.status === "working") - Number(a.report.status === "working") ||
       (b.report.lastObservedAt ?? "").localeCompare(a.report.lastObservedAt ?? "") || a.id.localeCompare(b.id));
-  }, [scope, groups]);
+  }, [scope, groups, binding]);
   const { id, request, open } = useWorkerSelection(scope, agents, show);
-  const commands = useCloudChildCommands(scope, owner?.scope === scope ? owner.value : undefined, agents.find(agent => agent.id === id));
+  const active = owner?.scope === scope && owner.value.scope.workspaceId === binding?.workspaceId &&
+    owner.value.scope.sessionId === binding?.source ? owner.value : undefined;
+  const commands = useCloudChildCommands(scope, active, agents.find(agent => agent.id === id));
+  const tab = useMemo(() => ({ scope, request }), [scope, request]);
   const value = useMemo<Directory>(() => ({
     open, agents, selected: id, request, back: () => open(null),
   }), [agents, id, request, open]);
@@ -161,7 +171,7 @@ export function SubagentWorkspace({ scope, show, children }: {
         <ReplyReaders.Provider value={registerReader}>
           <ReplyReader.Provider value={reader?.scope === scope ? reader.client : undefined}>
             <Commands.Provider value={commands}>
-              <TabRequest.Provider value={request}>
+              <TabRequest.Provider value={tab}>
                 <OpenWorker.Provider value={open}>
                   <Workspace.Provider value={value}>
                     <StartedChatDirectory scope={scope}>

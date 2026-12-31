@@ -1,21 +1,28 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
+import { ProtocolTimestampSchema, ThreadIdSchema, WorkspaceIdSchema } from "@repo/platform-protocol";
 import type { Subagent } from "./SubagentWorkspace.js";
 
 const part = z.string().min(1);
 const workspace = z.union([
   z.tuple([part, part, part, part]), // Web
   z.tuple([z.literal(true), part, part, part, part]), // Desktop
+  z.tuple([z.literal(true), z.null(), WorkspaceIdSchema, ProtocolTimestampSchema, ThreadIdSchema]),
 ]);
 
-function storageKey(scope: string) {
+export function workerScope(scope: string) {
   try {
-    if (workspace.safeParse(JSON.parse(scope)).success) return "lc.worker.v1:" + scope;
+    const parsed = workspace.safeParse(JSON.parse(scope));
+    if (!parsed.success) return;
+    const values = parsed.data;
+    const [workspaceId, source, threadId] = values.slice(-3);
+    if (typeof workspaceId !== "string" || typeof source !== "string" || typeof threadId !== "string") return;
+    return { workspaceId, source, threadId, key: "lc.worker.v1:" + scope };
   } catch { /* An incomplete workspace has no persistent selection. */ }
 }
 
 function initial(scope: string) {
-  const key = storageKey(scope);
+  const key = workerScope(scope)?.key;
   let cached: string | null = null;
   try {
     if (key) cached = sessionStorage.getItem(key);
@@ -33,7 +40,7 @@ export function useWorkerSelection(scope: string, agents: readonly Subagent[], s
   const open = useCallback((id: string | null) => {
     const view = current.current;
     if (view.scope !== scope || (id !== null && !view.agents.some(agent => agent.id === id))) return;
-    setState(last => ({ ...last, id, cached: null, request: last.request + 1 }));
+    setState(last => last.scope === scope ? { ...last, id, cached: null, request: last.request + 1 } : last);
     view.show();
   }, [scope]);
   useLayoutEffect(() => {
