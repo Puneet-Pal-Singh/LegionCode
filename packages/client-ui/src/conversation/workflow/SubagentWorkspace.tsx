@@ -18,11 +18,11 @@ export interface Subagent {
   turnId?: string;
   delegationId?: string;
   workerId?: string;
-  localTurns?: readonly string[];
+  localRoot?: { turnId: string; runAttemptId: string };
+  parentId?: string;
   localReplyReader?: {
     readWorkerReplies(...args: Parameters<AppServerClient["readWorkerReplies"]>): ReturnType<AppServerClient["readLocalWorkerReplies"]>;
   };
-  replyPreview?: string;
   reportUnconfirmed?: boolean;
   detail?: ReactNode;
   stop?: () => void;
@@ -75,8 +75,8 @@ export function usePublishSubagents(agents?: readonly Subagent[]) {
   }, [register, agents]);
 }
 
-// A replayed local turn belongs to its graph even after the inspector closes.
-export const NestedReports = createContext<((turn: string, agents: readonly Subagent[]) => void) | null>(null);
+// Transcript replay can display the roster but cannot register a second directory.
+export const NestedReports = createContext<readonly Subagent[] | null>(null);
 
 export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[]) {
   const agents = useMemo(() => {
@@ -94,12 +94,9 @@ export function useSubagents(turnId: string, reports?: readonly WorkflowDelegati
       };
     });
   }, [reports, turnId]);
-  const capture = useContext(NestedReports);
-  useLayoutEffect(() => {
-    if (agents?.length) capture?.(turnId, agents);
-  }, [capture, turnId, agents]);
-  usePublishSubagents(capture ? undefined : agents);
-  return agents;
+  const nested = useContext(NestedReports);
+  usePublishSubagents(nested ? undefined : agents);
+  return nested ?? agents;
 }
 
 // Register only mounted turn surfaces. Scope changes invalidate both selection

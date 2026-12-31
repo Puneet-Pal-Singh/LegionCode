@@ -9,7 +9,7 @@ import { ArrowLeft, ChevronRight } from "lucide-react";
 import { CurrentOperation, WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { formatModelDisplayName } from "../../provider/modelDisplayName.js";
-import { activityCounts, outcome, SubagentActivity } from "./SubagentActivity.js";
+import { activityCounts, rosterSummary, outcome, SubagentActivity } from "./SubagentActivity.js";
 import { formatTurnDuration } from "./workflowPresentation.js";
 import { SubagentMark } from "./SubagentMark.js";
 import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
@@ -25,14 +25,13 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
         className={cn(summaryRowClass, summaryActionClass, "gap-1 text-zinc-400")}>
         <span className="flex gap-1">{agents.slice(0, 3).map(agent =>
           <SubagentMark key={agent.id} name={agent.id} size={16} />)}</span>
-        <span className="truncate tabular-nums">{activityCounts(agents).summary}</span>
+        <span className="truncate tabular-nums">{agents.some(agent => agent.localRoot) ? rosterSummary(agents) : activityCounts(agents).summary}</span>
       </button>
     </section>
   );
 }
 
 function latestPreview(agent: Subagent) {
-  if (agent.replyPreview) return agent.replyPreview;
   const { replies, childTurnId } = agent.report;
   const answer = replies.filter(reply => reply.childTurnId === childTurnId).at(-1)?.text;
   return answer?.trimStart().split(/\r?\n/, 1)[0]?.trim();
@@ -230,7 +229,7 @@ function LastActivity({ at, now }: { at?: string; now: number }) {
 function owns(parent: Subagent, child: Subagent) {
   const id = child.report.parentDelegationId;
   if (!child.turnId || parent === child) return false;
-  if (parent.localTurns) return !!id && parent.workerId === id && parent.localTurns.includes(child.turnId);
+  if (child.localRoot || parent.localRoot) return child.parentId === parent.id;
   if (parent.turnId !== child.turnId || parent.attemptId !== child.attemptId) return false;
   if (id) return parent.delegationId === id;
   const path = child.report.reportedAgentPath;
@@ -273,6 +272,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         return [
           <h4 key={group} className="mb-2 mt-2 px-2 text-base font-normal text-zinc-500">{group} · {agents.length}</h4>,
           ...agents.sort((a, b) => (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0)).map(agent => {
+            const parent = agent.parentId && workspace.agents.find(row => row.id === agent.parentId);
             const preview = group === "Done" && latestPreview(agent);
             return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
               onClick={() => workspace.open(agent.id)}
@@ -280,7 +280,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
               <SubagentMark name={agent.id} size={23} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-center justify-between gap-2">
-                  <span className="truncate font-normal">{agent.name}</span>
+                  <span className="truncate font-normal">{agent.name}{parent && <span className="text-zinc-500"> · via {parent.name}</span>}</span>
                   {group === "Active" ? (
                     <span className="shrink-0 text-xs text-zinc-400"><Elapsed agent={agent} /></span>
                   ) : <LastActivity at={agent.report.lastObservedAt} now={now} />}
@@ -303,14 +303,12 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   const { report } = current;
   const parent = workspace?.agents.find(agent => owns(agent, current));
   const children = workspace?.agents.filter(agent => owns(current, agent));
-  // Preserve the local transcript and its scroll position while drilling down.
-  const host = parent?.localTurns ? parent : current;
   const goBack = () => parent ? workspace?.open(parent.id) : workspace?.back();
   const effort = report.reportedReasoningEffort?.replace(/^./, char => char.toUpperCase());
   const modelName = report.reportedModel && formatModelDisplayName({ id: report.reportedModel, name: "" });
   const model = [modelName, effort].filter(Boolean).join(" · ");
   return (
-    <section key={host.id} className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
+    <section key={current.id} className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
         event.preventDefault();
@@ -338,7 +336,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           {current.reportUnconfirmed && <span className="text-amber-200">Report delivery unconfirmed</span>}
         </div>
       </header>
-      {host.detail && visible && <div hidden={host !== current} className="min-h-0 flex-1 overflow-auto px-[16px] pb-4 pt-3">{host.detail}</div>}
+      {current.detail && visible && <div className="min-h-0 flex-1 overflow-auto px-[16px] pb-4 pt-3">{current.detail}</div>}
       {!current.detail && <Replies key={current.id} agent={current} nested={children} />}
       <CloudChildComposer agent={current} />
     </section>

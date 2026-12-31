@@ -2,7 +2,7 @@ import { LOCAL_SUBAGENT_ROLES, SteerTurnCommandSchema } from "@repo/platform-pro
 import { useCallback, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
 import {
   applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection,
-  createLocalSubagentGraphReadOwner, followLocalSubagentGraph, type AppServerClient, type LifecycleProjection,
+  createLocalSubagentGraphReadOwner, followLocalSubagentGraph, projectLocalSubagentRoster, type AppServerClient, type LifecycleProjection,
 } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
 import { createWorkerDrafts, useWorkerDraft, type Draft, type WorkerDrafts } from "./workerDrafts.js";
@@ -25,21 +25,6 @@ type TranscriptDrain = { current: Promise<void> | null };
 
 function directoryId(scope: Scope, worker: string) {
   return JSON.stringify([scope.turnId, scope.runAttemptId, worker]);
-}
-
-function groupAssignments(children: readonly Member[]) {
-  const groups = new Map<string, Member[]>();
-  for (const child of children) {
-    const id = child.worker?.id ?? child.delegationId;
-    const group = groups.get(id) ?? [];
-    group.push(child);
-    groups.set(id, group);
-  }
-  return [...groups].map(([id, group]) => {
-    group.sort((a, b) => (a.worker?.generation ?? 0) - (b.worker?.generation ?? 0));
-    const startedAt = group[0]?.startedAt;
-    return { id, member: group.pop()!, previous: group, start: startedAt ? Date.parse(startedAt) : Infinity };
-  }).sort((a, b) => a.start - b.start || a.id.localeCompare(b.id));
 }
 
 function assignmentActivity(assignments: readonly Member[], messages: Props["messages"], attempt: string) {
@@ -147,28 +132,15 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     following.current = continuation;
     const visibilityChanged = () => continuation.visibilityChanged();
     document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("online", visibilityChanged);
     continuation.refresh();
     return () => {
+      window.removeEventListener("online", visibilityChanged);
       continuation.close();
       following.current = null;
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [client, scope, owner]);
-
-  useLayoutEffect(() => {
-    if (page?.status !== "unavailable") return;
-    const reconnect = () => {
-      if (document.visibilityState === "hidden" || !navigator.onLine) return;
-      setLaterPage(false);
-      void following.current?.graph(null);
-    };
-    window.addEventListener("online", reconnect);
-    document.addEventListener("visibilitychange", reconnect);
-    return () => {
-      window.removeEventListener("online", reconnect);
-      document.removeEventListener("visibilitychange", reconnect);
-    };
-  }, [page?.status]);
 
   // A verified terminal page can arrive before the next graph refresh.
   // Keep its outcome by turn, never by the worker reused for a follow-up.
@@ -213,46 +185,43 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
   }, [client, settle, stopping]);
 
   const graph = page?.status === "available" ? page : null;
-  const live = !parentEnded && !!graph && (graph.root.executionEvidence === "started" || graph.root.executionEvidence === "bound") &&
-    graph.root.seal !== "stopped";
-  const members = useMemo(() => graph?.children.map((member): Member => {
-    const terminal = settled.get(member.scope.turnId);
-    if (!terminal || member.settledAt) return member;
-    return { ...member, executionEvidence: terminal.state, settledAt: terminal.occurredAt };
-  }) ?? [], [graph, settled]);
-  const [nested, setNested] = useState(new Map<string, readonly Subagent[]>());
-  const capture = useCallback((turn: string, agents: readonly Subagent[]) => {
-    setNested(last => {
-      const next = new Map(last);
-      next.delete(turn);
-      next.set(turn, agents);
-      // A graph page contains at most 24 assignments.
-      if (next.size > 24) next.delete(next.keys().next().value!);
-      return next;
-    });
-  }, []);
-  const descendants = useMemo(() => members.flatMap(member => {
-    const reports = nested.get(member.scope.turnId) ?? [];
-    if (live && !member.settledAt &&
-        (member.executionEvidence === "started" || member.executionEvidence === "bound")) return reports;
-    // The graph can settle while the transcript is closed. Keep the worker
-    // selectable for replay without attributing the owner's outcome to it.
-    return reports.map((agent): Subagent => {
-      const { report } = agent;
-      if (report.status !== "working") return member.settledAt || member.executionEvidence === "evicted"
-        ? { ...agent, report: { ...report, attemptEnded: true } } : agent;
-      return { ...agent, report: {
-        ...report, status: "unknown", parentEnded: true, cloudPreview: undefined,
-        inspections: report.inspections?.filter(item => item.state !== "running"),
-      } };
-    });
-  }), [members, nested, live]);
-  usePublishSubagents(descendants);
-  const agents = useMemo(() => groupAssignments(members).map(({ id, member, previous }): Subagent => {
-    const active = member.executionEvidence === "started" || member.executionEvidence === "bound";
-    const status = active && live ? "working" : member.executionEvidence === "evicted" ? "interrupted" :
-      member.executionEvidence === "completed" || member.executionEvidence === "failed" || member.executionEvidence === "interrupted"
-        ? member.executionEvidence : "unknown";
+  const { live, members, roots } = useMemo(() => projectLocalSubagentRoster(graph, parentEnded, settled),
+    [graph, parentEnded, settled]);
+  // Keep the selected reply query stable across unrelated graph revisions.
+  const readerFor = useMemo(() => {
+    type Reader = NonNullable<Subagent["localReplyReader"]>;
+    const readers = new Map<string, Reader>();
+    return (member: Member) => {
+      const { threadId, turnId, runId, runAttemptId } = member.scope;
+      const child = { threadId, turnId, runId, runAttemptId, delegationId: member.delegationId };
+      const key = JSON.stringify(child);
+      const existing = readers.get(key);
+      if (existing) return existing;
+      const reader: Reader = {
+        readWorkerReplies: (params, signal) => client.readLocalWorkerReplies({
+          ...params, transcript: { ...scope, child },
+        }, signal),
+      };
+      if (readers.size >= 24) readers.delete(readers.keys().next().value!);
+      readers.set(key, reader);
+      return reader;
+    };
+  }, [scope, client]);
+  const descendants = useMemo(() => roots.flatMap(root => root.children.map(({
+    owner, entry, status, parentEnded, attemptEnded,
+  }): Subagent => ({
+    id: directoryId(owner.scope, entry.delegationId),
+    localRoot: scope, parentId: directoryId(scope, root.id),
+    turnId: owner.scope.turnId, attemptId: owner.scope.runAttemptId,
+    delegationId: entry.delegationId, name: entry.name, localReplyReader: readerFor(owner),
+    report: {
+      provider: "native", title: entry.name, status, parentEnded, attemptEnded, replies: [],
+      parentDelegationId: entry.parentDelegationId, childTurnId: entry.delegationId + "_1",
+      reportedModel: entry.reportedModel, reportedReasoningEffort: entry.reportedReasoningEffort,
+      firstObservedAt: entry.startedAt, lastObservedAt: entry.updatedAt,
+    },
+  }))), [roots, scope, readerFor]);
+  const direct = useMemo(() => roots.map(({ id, member, previous, active, status }): Subagent => {
     const reportUnconfirmed = status === "completed" && member.resultState === "cancelled";
     const updates = (task: Member) => messages?.flatMap(receipt =>
       receipt.target && receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
@@ -268,9 +237,8 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     const interactive = live && member.executionEvidence === "started" && !stopping.has(member.scope.turnId);
     return {
       id: directoryId(scope, id), workerId: id, turnId: scope.turnId, name: member.name, attemptId: scope.runAttemptId,
-      replyPreview: member.replyPreview,
+      localRoot: scope,
       reportUnconfirmed,
-      localTurns: [...previous, member].map(task => task.scope.turnId),
       activeRequest: interactive && requests?.revision === graph?.revision
         ? requests?.requests.find(request => request.turnId === member.scope.turnId)?.kind : undefined,
       report: {
@@ -286,11 +254,11 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       detail: <>
         {previous.map(prior => (
           <div key={prior.delegationId}>
-            <EarlierTranscript capture={capture} drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
+            <EarlierTranscript nested={descendants.filter(agent => agent.turnId === prior.scope.turnId)} drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
             <EarlierDraft drafts={drafts} turn={prior.scope.turnId} />
           </div>
         ))}
-        <ChildTranscript capture={capture} drafts={drafts} updates={updates(member)} inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
+        <ChildTranscript nested={descendants.filter(agent => agent.turnId === member.scope.turnId)} drafts={drafts} updates={updates(member)} inspections={inspections} key={member.delegationId} client={client} root={scope} child={member}
           drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
           interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
             scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
@@ -302,7 +270,8 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
           send={draft => void message(member, draft)} />
       </>,
     };
-  }), [capture, members, requests, graph?.revision, settle, drafts, messages, actions, parentEnded, message, live, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
+  }), [roots, descendants, members, requests, graph?.revision, settle, drafts, messages, actions, parentEnded, message, live, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
+  const agents = useMemo(() => [...direct, ...descendants], [direct, descendants]);
   usePublishSubagents(agents);
 
   return (
@@ -390,8 +359,8 @@ function EarlierTranscript(props: Parameters<typeof ChildTranscript>[0]) {
   );
 }
 
-function ChildTranscript({ capture, drafts, client, root, child, updates, inspections, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
-  capture: (turn: string, agents: readonly Subagent[]) => void;
+function ChildTranscript({ nested, drafts, client, root, child, updates, inspections, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
+  nested: readonly Subagent[];
   drafts: WorkerDrafts;
   interactive?: boolean;
   onSettled?: (turn: string, terminal: NonNullable<LifecycleProjection["terminal"]>) => void;
@@ -408,14 +377,6 @@ function ChildTranscript({ capture, drafts, client, root, child, updates, inspec
   const delegationId = child.delegationId;
   const transcript = useMemo(() => ({ ...root, child: { threadId, turnId, runId, runAttemptId, delegationId } }),
     [root, threadId, turnId, runId, runAttemptId, delegationId]);
-  const publishNested = useMemo(() => {
-    const localReplyReader: NonNullable<Subagent["localReplyReader"]> = {
-      readWorkerReplies: (params, signal) => client.readLocalWorkerReplies({ ...params, transcript }, signal),
-    };
-    return (turn: string, agents: readonly Subagent[]) => {
-      if (turn === turnId) capture(turn, agents.map(agent => ({ ...agent, localReplyReader })));
-    };
-  }, [capture, client, transcript, turnId]);
   const [projection, setProjection] = useState(() => createLifecycleProjection(child.scope.turnId));
   const accepted = useRef(projection);
   const attempted = useRef({ hint: 0, afterSequence: 0 });
@@ -534,7 +495,7 @@ function ChildTranscript({ capture, drafts, client, root, child, updates, inspec
       {projection.recovery && !projection.terminal && <p role="status">Worker recovery pending</p>}
       {current && projection.pendingApproval ? renderApproval?.(projection) : null}
       {projection.lastSequence > 0 ? (
-        <NestedReports.Provider value={publishNested}>
+        <NestedReports.Provider value={nested}>
           <WorkflowRequestsActive.Provider value={current}>
             <CanonicalWorkflowSurface projection={projection} live={current}
               workerActivity={inspections?.length || updates?.length ? <>

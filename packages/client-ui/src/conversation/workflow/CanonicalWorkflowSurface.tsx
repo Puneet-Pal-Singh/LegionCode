@@ -47,14 +47,15 @@ function NativeWorkflowTitle({ projection, duration, attemptId }: {
   duration: string;
   attemptId: string;
 }) {
-  const count = useSubagentWorkspace()?.agents.filter(agent => agent.turnId === projection.turnId && agent.attemptId === attemptId).length;
+  const count = useSubagentWorkspace()?.agents.filter(agent =>
+    agent.localRoot?.turnId === projection.turnId && agent.localRoot.runAttemptId === attemptId).length;
   return resolveWorkflowTitle(projection, duration, count);
 }
 
 // Keep the local graph, commands and drafts mounted under the stable workflow
 // key. Only the inline activity moves into its pre-steer segment.
 function EarlierLocalActivity({ attempt }: { attempt: string }) {
-  const agents = useSubagentWorkspace()?.agents.filter(agent => agent.attemptId === attempt && agent.detail);
+  const agents = useSubagentWorkspace()?.agents.filter(agent => agent.localRoot?.runAttemptId === attempt);
   return agents?.length ? <SubagentActivity agents={agents} /> : null;
 }
 
