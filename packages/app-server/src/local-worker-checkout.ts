@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { NativeFilesystemBridge, NativeFilesystemError } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import { requestEdit } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
@@ -14,6 +15,8 @@ type WorkerEdit = { path: string; oldText: string; newText: string };
 
 export interface WorkerCheckout {
   readonly filesystemRoot: string;
+  /** Host-only comparison against the captured bytes, never the edited copy. */
+  parentMatchesBaseline(path: string, signal: AbortSignal, policy: Permits): Promise<boolean>;
   readonly commandAvailable: boolean;
   /** Host only. Requires independent kernel authorization for this exact command. */
   command(command: string, signal: AbortSignal): Promise<string>;
@@ -28,10 +31,15 @@ function unavailable(): never {
   throw new NativeFilesystemError(5, "Worker checkout source unavailable");
 }
 
+function fingerprint(bytes: Uint8Array) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
 // Capture actual working files, including uncommitted changes. Directory cursors
 // and file contents come only from the native helper on the original grant FD.
 async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFilesystemBridge,
     storage: Storage, permits: Permits, signal: AbortSignal) {
+  const baseline = new Map<string, string>();
   const directories = ["."];
   let remaining = 50_000;
   let bytesLeft = 128 * 1024 * 1024;
@@ -74,11 +82,13 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
           bytesLeft -= content.length;
           if (bytesLeft < 0) throw new Error("Worker checkout byte limit exceeded");
           await storage.create(name, content);
+          baseline.set(name, fingerprint(content));
         }
       }
       cursor = page.nextCursor;
     } while (cursor);
   }
+  return baseline;
 }
 
 /** The binding authorizes host capture. Supply the child's additional policy
@@ -133,7 +143,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     const source = new NativeFilesystemBridge({
       helperPath: host.helperPath, rootDirectory: binding.rootDirectory, observeExecution: binding.observeNativeExecution,
     });
-    await capture(binding, source, storage, policy, lifetime);
+    const baseline = await capture(binding, source, storage, policy, lifetime);
     await assertCurrent();
     const shell = enableShell ? await openWorkerShell(storage, assertCurrent, lifetime, policy) : undefined;
     const retired = new WeakSet<Permits>();
@@ -156,10 +166,24 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       active.throwIfAborted();
       return file;
     }
+    async function matchesParent(path: string, active: AbortSignal, permits: Permits) {
+      const expected = baseline.get(path);
+      if (!expected || permits !== currentPolicy || !await permits(path, false, active)) unavailable();
+      await assertCurrent();
+      const file = await source.readBytes({ path, signal: active });
+      if (file.path !== path || !await permits(path, false, active)) unavailable();
+      await assertCurrent();
+      active.throwIfAborted();
+      return fingerprint(file.content) === expected;
+    }
+
     lifetime.throwIfAborted();
     lifetime.addEventListener("abort", onAbort, { once: true });
     return {
       filesystemRoot: pin.path, assertCurrent, close,
+      parentMatchesBaseline(path, signal, permits) {
+        return run(AbortSignal.any([signal, generation.signal]), active => matchesParent(path, active, permits));
+      },
       get commandAvailable() { return !!shell && !lifetime.aborted; },
       command(command, signal) {
         const permits = currentPolicy;
@@ -203,8 +227,9 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
           const next = replaceExactText(content, parsed.data, { maxOutputBytes: childSourceByteLimit });
           if (!safeChildSource(next.content, path)) unavailable();
           await storage.replace(path, Buffer.from(next.content), active, async () => {
-            if (!await permits(path, false, active)) unavailable();
-            await assertCurrent();
+            // Recheck the live grant immediately before private publication.
+            // A parent integration still needs a fresh comparison and approval.
+            if (!await matchesParent(path, active, permits)) unavailable();
           });
         });
       },
