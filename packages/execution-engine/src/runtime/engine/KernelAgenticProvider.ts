@@ -7,6 +7,7 @@ import { describeWorkerOffer, nestedCoordination } from "./AgenticLoopSystemProm
 import { NestedWorkspaceScheduler } from "./HostedNestedWorker.js";
 import { childReservations, type CloudChildControls } from "./CloudChildLoop.js";
 import { WorkerMailbox, WorkerReportRecovery, workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
+import { HostedKernelQuota } from "./HostedKernelQuota.js";
 import { KernelWorkerQuota, rejectedWorkers, workerCeiling } from "./KernelWorkerQuota.js";
 import { limitsSchema, replyTokens, type WorkerLimits, type WorkerWindow } from "./WorkerGrants.js";
 import { WorkerBudget } from "./WorkerBudget.js";
@@ -227,6 +228,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private stepsExecuted = 0;
   private delegated = false;
   private agents?: NativeAgentSession;
+  private readonly hostedQuota?: HostedKernelQuota;
   private readonly edits = new WorkerEdits();
   private wakeLocalWait?: () => void;
   private readonly scheduled = new Map<string, {
@@ -408,6 +410,11 @@ export class KernelAgenticProvider implements ProviderPort {
       // At prepare(0) the calls are admitted and scheduled holds their waits.
       available: launches => this.parentWindow(this.localWaits.length + this.scheduled.size + launches * 2),
     });
+    if (options.cloudChildren) {
+      if (options.childResultInference) throw new Error("Conflicting worker hosts");
+      this.hostedQuota = new HostedKernelQuota(this.workerCeiling(), this.execution);
+      this.execution.usage = this.hostedQuota.usage;
+    }
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
     this.chat = chatAccess(taskContext.activeTask, options.input.mode === "build", options.localChildren);
@@ -613,8 +620,10 @@ export class KernelAgenticProvider implements ProviderPort {
       if (this.agents?.hasHandles) Object.assign(tools, agentControls);
       if (!this.edits.hasProposals) delete tools.review_worker_edit;
       if (this.agents?.hasRoom !== false && this.execution.canRequestModel(this.spent + 4) &&
-          this.execution.hasToolCapacity(3)) tools.spawn_agent = agentControls.spawn_agent;
+          this.hostedQuota?.plan(this.parentWindow(1))) tools.spawn_agent = agentControls.spawn_agent;
       else delete tools.spawn_agent;
+      if (!this.hostedQuota?.plan(this.parentWindow(1), undefined, true) || "error" in this.workerCapabilities())
+        delete tools.followup_task;
     } else if (this.batchMailbox && !this.delegated &&
         this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(1)) {
       tools.spawn_agents = nativeAgentTool;
@@ -637,7 +646,7 @@ export class KernelAgenticProvider implements ProviderPort {
       description: "Collect the next local result in arrival order. Continue independent work before waiting.",
       parameters: agentControls.list_agents.parameters,
     };
-    if (!this.execution.usage || this.localAssignments.length >= MAX_DIRECT_WORKERS || this.options.childResultInference?.directCapacity?.() === 0 ||
+    if (!this.options.childResultInference?.bindWorkerQuota || this.localAssignments.length >= MAX_DIRECT_WORKERS || this.options.childResultInference?.directCapacity?.() === 0 ||
         !this.execution.canRequestModel(this.spent + 2) ||
         !this.execution.hasToolCapacity(this.localWaits.length + 2)) delete tools.subagent_spawn;
     this.scopeLaunchTools(tools);
@@ -726,6 +735,17 @@ export class KernelAgenticProvider implements ProviderPort {
     call: ToolCallItemContent,
     observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
   ): Promise<ToolResult["output"]> {
+    const result = await this.dispatchAgentCall(input, call, observe);
+    if (!result.error && !result.cancelled) return result;
+    const counts = rejectedWorkers([{ toolName: call.toolName, args: call.input }]);
+    return counts ? { ...result, shortfall: counts.trim() } : result;
+  }
+
+  private async dispatchAgentCall(
+    input: ProviderCallInput,
+    call: ToolCallItemContent,
+    observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
+  ): Promise<ToolResult["output"]> {
     if (call.toolName === "review_worker_edit" && this.edits.hasProposals) {
       const { edit } = agentControls.review_worker_edit.parameters.parse(call.input);
       return this.edits.review(edit);
@@ -808,8 +828,7 @@ export class KernelAgenticProvider implements ProviderPort {
         }
       }
     } else tasks = parseAgentTasks(call.input);
-    const steps = Math.floor((this.options.maxSteps - this.spent - (workspace ? 2 : 1)) / tasks.length);
-    if (steps < (workspace ? 2 : 1) || (workspace && !this.execution.hasToolCapacity(2))) {
+    if (!workspace && !this.execution.canRequestModel(this.spent + tasks.length)) {
       return { error: "Insufficient capacity. Finish the remaining work directly." };
     }
     const { runId, conversationId, agentType, isRunCancelled, llmGateway } = this.options;
@@ -904,22 +923,39 @@ export class KernelAgenticProvider implements ProviderPort {
           output = { name: task.name, status: "scheduled" };
         }
       } else if (workspace) {
-        if (!this.agents) throw new Error("Missing hosted worker session");
-        if (!this.agents.reserve) this.agents.setReserve(childReservations(estimate.synthesis, new Map(), allowed));
-        const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
-        output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
-          workspace, steps, editor, budget: new WorkerBudget(agentControls.spawn_agent.parameters.shape.budget.parse(workerArgs?.budget)),
-          reserve: this.agents.reserve,
-          canInspect: count => this.execution.hasToolCapacity(count + 1),
-          admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
-          countStep: () => {
-            // The last wait is already charged. Only parent synthesis remains.
-            if (!this.execution.canRequestModel(this.spent + (this.collectingLastReports ? 1 : 2)))
-              throw new Error("Child step limit reached");
-            this.childSteps++;
-          },
-        } }, target, wake);
-        if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
+        if (!this.agents || !this.hostedQuota || !input.signal) throw new Error("Missing hosted worker session");
+        const capability = this.workerCapabilities();
+        const request = limitsSchema.parse(workerArgs?.budget);
+        const plan = this.hostedQuota.plan(this.parentWindow(), request, Boolean(target));
+        if ("error" in capability || !plan) {
+          output = { error: "error" in capability ? capability.error : "Insufficient hosted worker capacity." };
+        } else {
+          if (!this.agents.reserve) this.agents.setReserve(childReservations(estimate.synthesis, new Map(), allowed));
+          const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
+          const hold = this.hostedQuota.hold(plan.window, input.signal);
+          output = await this.agents.start({
+            ...batch, steeringPending: input.steeringPending,
+            observe: async event => {
+              await observe(event);
+              hold.observe(event);
+            },
+            account: async usage => {
+              hold.account(usage.completionTokens);
+              await batch.account(usage);
+            },
+            cloud: {
+              workspace, editor, reserve: this.agents.reserve, ...hold.controls,
+              budget: new WorkerBudget(plan.grant, this.hostedQuota.ceiling),
+            },
+          }, target, wake);
+          if (output.cancelled || output.error) {
+            hold.settle();
+            if (editor) this.edits.releaseUnstarted(editor);
+          } else {
+            if (typeof output.agent_id !== "string") throw new Error("Missing hosted worker receipt");
+            this.hostedQuota.started(output.agent_id);
+          }
+        }
       } else {
         const review = async () => {
           this.childSteps += batch.tasks.length;
@@ -976,10 +1012,10 @@ export class KernelAgenticProvider implements ProviderPort {
     assertSignalNotAborted(input.signal);
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (this.limit) throw this.limit;
-    if (!this.agents && this.options.cloudChildren) {
+    if (!this.agents && this.options.cloudChildren && this.hostedQuota) {
       // Only read authorized metadata here. Reply history requires a successful
       // continuation claim. Bind the budget reservation at first real dispatch.
-      this.agents = new NativeAgentSession(undefined, this.options.cloudChildren);
+      this.agents = new NativeAgentSession(undefined, this.options.cloudChildren, this.hostedQuota.ceiling);
       await this.agents.restore(this.options.llmGateway);
       assertSignalNotAborted(input.signal);
     }
@@ -1312,13 +1348,18 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       const capacityIssue = assignments.length && !resume
         ? this.options.childResultInference?.capacityIssue?.(assignments.length) : undefined;
+      const hosted = this.hostedQuota && toolCalls.filter(call => call.toolName === "spawn_agent");
+      const slots = hosted?.length ? this.hostedQuota?.plan(this.parentWindow(toolCalls.length))?.slots ?? 0 : 0;
+      const hostedIssue = hosted?.length && hosted.length > slots
+        ? "Hosted workspace capacity " + slots + ". Submit only a fully authorized batch that fits."
+        : undefined;
       const grants = resume ? [] : assignments.map(call => limitsSchema.safeParse(call.args.budget));
       const requested = grants.reduce((sum, grant) => sum + (grant.success ? grant.data?.max_delegations ?? 0 : 0), 0);
       const free = Math.max(0, MAX_NESTED_WORKERS - this.execution.charged.delegations);
       const grantIssue = requested > free
         ? "Nested delegations requested " + requested + ", available " + free + ", shortfall " + (requested - free) + "."
         : undefined;
-      const issue = capacityIssue ?? grantIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
+      const issue = capacityIssue ?? hostedIssue ?? grantIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
         assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
       const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
