@@ -297,9 +297,12 @@ export class NativeAgentSession {
             request.signal?.throwIfAborted();
             await request.beforeWorkerDispatch?.();
             // Dispatch persistence can yield to a live permission change.
-            // Keep the original claim fenced if generation must be refused.
+            // Only this fence can prove refusal before the provider call.
             request.signal?.throwIfAborted();
-            if (!store.permissionsCurrent()) throw new Error("Hosted worker permissions changed");
+            if (!store.permissionsCurrent()) {
+              await request.refuseWorkerDispatch?.();
+              throw new Error("Hosted worker permissions changed");
+            }
           },
         });
       },

@@ -216,6 +216,11 @@ export class WorkerInbox {
           dispatched = true;
           this.signal.throwIfAborted();
         },
+        refuseWorkerDispatch: async () => {
+          if (!dispatched) throw new Error("Missing worker dispatch");
+          await this.delivery({ type: "refuseInbox", claim, recipient: this.recipient });
+          dispatched = false;
+        },
         accept: async () => {
           this.signal.throwIfAborted();
           if (!dispatched) throw new Error("Missing worker dispatch");
