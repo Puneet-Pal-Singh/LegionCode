@@ -100,10 +100,18 @@ interface PreparedTurn {
   readonly executionSignal: AbortSignal;
   agentDispatch?: Promise<unknown>;
   agentShutdown?: Promise<void>;
+  shutdownFailureSettlement?: Promise<never>;
   readonly hookTriggerEvents: {
     readonly sessionStart: LifecycleEvent;
     readonly userPromptSubmit: LifecycleEvent;
   } | null;
+}
+
+class AgentShutdownError extends RuntimeKernelError {
+  constructor(cause: unknown) {
+    // Keep private diagnostics outside the protocol error mapper.
+    super("worker_failed", "Worker shutdown could not be confirmed", undefined, undefined, { cause });
+  }
 }
 
 export class RuntimeKernel {
@@ -461,6 +469,9 @@ export class RuntimeKernel {
         workspace,
       };
     } catch (error) {
+      if (error instanceof AgentShutdownError) {
+        return await this.failAgentShutdown(prepared, error);
+      }
       if (!lifecycle.isTerminalDecided && !lifecycle.requiresHarnessRecovery) {
         if (!isArtifactSettlementError(error)) {
           const interrupted =
@@ -545,8 +556,40 @@ export class RuntimeKernel {
     // A foreground batch owns its siblings until dispatch settles, even on rejection.
     return prepared.agentShutdown ??= (async () => {
       if (prepared.agentDispatch) await Promise.allSettled([prepared.agentDispatch]);
-      await this.requireNativePorts().provider.stopAgents?.(failure && !prepared.executionSignal.aborted
-        ? { kind: "provider_failed", cause: failure.causeError } : { kind: "finalize" });
+      try {
+        await this.requireNativePorts().provider.stopAgents?.(failure && !prepared.executionSignal.aborted
+          ? { kind: "provider_failed", cause: failure.causeError } : { kind: "finalize" });
+      } catch (cause) {
+        if (!prepared.executionSignal.aborted) throw cause;
+        throw new AgentShutdownError(cause);
+      }
+    })();
+  }
+
+  private failAgentShutdown(prepared: PreparedTurn, failure: AgentShutdownError): Promise<never> {
+    // The execution loop and Stop can observe the same rejection. Own the
+    // failure append once, including when its acknowledgement is uncertain.
+    return prepared.shutdownFailureSettlement ??= (async () => {
+      const { turn, lifecycle, artifacts } = prepared;
+      this.pendingInterrupts.delete(turn.id);
+      try {
+        if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
+          await this.awaitGuardedQuiescence(turn.id);
+        }
+        try {
+          await this.settleArtifacts(turn.id, lifecycle, artifacts, true, false, "worker_not_quiescent");
+        } catch (error) {
+          // A missing snapshot disposition must not skip the terminal attempt.
+          failure = new AgentShutdownError(new AggregateError([failure, error]));
+        }
+        await this.recoverFailedTurn(lifecycle, failure);
+      } catch (error) {
+        throw new RuntimeLifecycleSettlementError("failed",
+          new AggregateError([failure, error], "Worker shutdown and failure settlement both failed"));
+      } finally {
+        this.approvalCoordinators.delete(turn.id);
+      }
+      throw failure;
     })();
   }
 
@@ -590,7 +633,7 @@ export class RuntimeKernel {
         }
         executionSettled = true;
       } catch (error) {
-        if (!isTurnCancelled(error) && !lifecycle.isTerminal) {
+        if (error instanceof AgentShutdownError || (!isTurnCancelled(error) && !lifecycle.isTerminal)) {
           throw error;
         }
       }
@@ -607,7 +650,12 @@ export class RuntimeKernel {
       // Bound unrelated tools, but never abandon admitted agents or their
       // lifecycle appends. Draining them does not prove workspace quiescence.
       if (!executionSettled && !prepared.delegated) {
-        await this.stopAgents(prepared);
+        try {
+          await this.stopAgents(prepared);
+        } catch (error) {
+          if (error instanceof AgentShutdownError) return this.failAgentShutdown(prepared, error);
+          throw error;
+        }
         if (lifecycle.isTerminal) return;
       }
       this.pendingInterrupts.delete(turnId);

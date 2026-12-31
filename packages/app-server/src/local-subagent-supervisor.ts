@@ -778,11 +778,11 @@ export function createSubagentSupervisor(options: Options) {
         waits.delete(waitId);
       },
       async ready(all: boolean) {
+        // Transport recovery waits here before finish. Stop must join the
+        // child terminals even when physical release is still outstanding.
         if (all) await Promise.race([drain(), stopRequested]);
         else if (jobs.length - pending.size <= collected && pending.size)
-          await Promise.race([Promise.race(pending), stopRequested]);
-        // Transport recovery calls ready before finish. Stop must reach the
-        // child terminal barrier even if physical release is still pending.
+          await Promise.race([...pending, stopRequested]);
         if (stopping || childLifetime.aborted) return stop("Parent execution ended");
         assertActive();
       },
