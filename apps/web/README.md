@@ -22,6 +22,8 @@ pnpm --filter @legioncode/web dev
 ```
 
 The web app dev server binds to port `5174` with `strictPort: true`.
+
+If port 5174 is busy, stop the process using it before restarting the Web dev server.
 The landing app (`apps/landing`) dev server binds to `5173` and
 proxies `/agents/*` to this port, so a single origin serves both
 surfaces in dev. See `apps/landing/vite.config.ts` for the port
