@@ -47,12 +47,20 @@ export class RunAdmissionService {
     const policy = buildAdmissionPolicy(admissionInput, this.env);
 
     await this.limiterClient.enforce(identity, policy, correlationId);
-    const lease = await withTurnAdmissionRepository(this.env, repository =>
-      repository.withStartupLock(identity.runAttemptId, () =>
-        this.limiterClient.acquire(identity, policy, correlationId),
-      ),
-    );
-    return { lease };
+    let issued: StartupLease | undefined;
+    try {
+      return await withTurnAdmissionRepository(this.env, repository =>
+        repository.withStartupLock(identity.runAttemptId, async () => {
+          issued = await this.limiterClient.acquire(identity, policy, correlationId);
+          return { lease: issued };
+        }),
+      );
+    } catch (error) {
+      // The limiter may have issued a grant before PG commit or connection
+      // cleanup failed. No caller received it. Release only that generation.
+      if (issued) await this.release({ lease: issued }, correlationId);
+      throw error;
+    }
   }
 
   /** Called under the SQL startup lock. Only timeout recovery lacks a grant. */
