@@ -51,7 +51,6 @@ type Options = {
   admission: TurnAdmission;
   history: readonly TurnAdmission[];
   sessions?: ReturnType<typeof workerSessions>;
-  events: LocalPersistence["lifecycleEvents"];
   policyUnchanged(): boolean;
   configuration: LocalTurnConfiguration;
   modelSnapshot: BYOKDiscoveredProviderModel;
@@ -197,7 +196,7 @@ export function createSubagentSupervisor(options: Options) {
       if (editor && (assignment.role !== "worker" || admission.run.mode !== "auto_edit" ||
           JSON.stringify(assignment.owned_paths) !== JSON.stringify(editor.paths))) throw new Error("Worker scope changed");
       // A new root never inherits an editor, paths, verification or shell.
-      if (agentId && !editor && assignment.owned_paths) throw new Error("Worker scope changed");
+      if (agentId && (assignment.budget || (!editor && assignment.owned_paths))) throw new Error("Worker scope changed");
       if (assignment.role === "worker" && !editor && !agentId) throw new Error("No editor for worker");
       return { callId, assignment, editor, waitId: ToolCallIdSchema.parse(`toolcall_${randomUUID()}`) };
     });
@@ -235,7 +234,7 @@ export function createSubagentSupervisor(options: Options) {
         resume && (!previous?.channel.history || previous.active || previous.closed || previous.interrupted ||
           !acknowledged.has(previous.binding.bindingId) || previous.name !== title || previous.role !== role))
       throw new Error("The original worker is no longer available.");
-    const restored = prior && await workerContinuation(prior, priorRoots.get(prior.root)!, results, options.events);
+    const restored = prior && await workerContinuation(prior, priorRoots.get(prior.root)!, results);
     assertAccepting();
     if (prior && (!options.policyUnchanged() || saved.get(prior.id) !== prior)) throw new Error("Worker authority changed");
     const now = new Date().toISOString();
@@ -256,7 +255,7 @@ export function createSubagentSupervisor(options: Options) {
     ].join("\n\n");
     const reasoningEffort = prior || previous ? reasoning_effort : reasoning_effort ?? options.configuration.reasoningEffort;
     const child = createLocalTurnAdmission({
-      thread, configuration: { ...options.configuration, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}), mode: "plan" }, workspaceId: thread.workspaceId, prompt,
+      thread, configuration: { ...options.configuration, reasoningEffort, mode: "plan" }, workspaceId: thread.workspaceId, prompt,
       clientRequestId: callId, workerId: admission.run.workerId, permissionProfileId: admission.run.permissionProfileId,
       providerId: admission.run.providerId, modelId: admission.run.modelId,
     }, "plan");
@@ -463,8 +462,9 @@ export function createSubagentSupervisor(options: Options) {
         input.toolCall.input.verification === call.verification &&
         JSON.stringify(input.toolCall.input.owned_paths) === JSON.stringify(call.owned_paths) &&
         input.toolCall.input.task === call.task && input.toolCall.input.title === call.title) {
+      const output = await spawn(call, toolCallId);
       proposed.delete(toolCallId);
-      return { kind: "completed", output: await spawn(call, toolCallId) };
+      return { kind: "completed", output };
     }
     if (toolName !== "subagent_wait" || !waits.has(toolCallId) || jobs.length !== calls.size)
       throw new Error("Wait requires every assigned child to be attached.");
@@ -496,7 +496,9 @@ export function createSubagentSupervisor(options: Options) {
     },
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
-      hasContinuations: () => options.policyUnchanged() && saved.size > 0,
+      // Provider tool discovery must also work before a new root spawns
+      // and after its only assignment was a restored continuation.
+      hasContinuations: () => live.size > 0 || (options.policyUnchanged() && saved.size > 0),
       gateway, custody: bindCustody(results, scope, acknowledge), schedule, assignmentIssue, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {
         const waitId = proposed.get(id);

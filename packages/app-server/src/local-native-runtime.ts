@@ -440,7 +440,7 @@ export function createLocalNativeRuntime(
             const sessions = bound.workerCheckout && workerSessions(bound, admission,
               [credentialReference, configuration.productMode, initialPolicy], history[0]!.turn.id);
             supervisor = createSubagentSupervisor({
-              sessions, history, events: options.persistence.lifecycleEvents,
+              sessions, history,
               policyUnchanged: () => revision === 0,
               admission, configuration: childConfiguration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, modelSnapshot, toolAuthorization, approvals,

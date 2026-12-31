@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
+  closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
   readdirSync, readFileSync, realpathSync, writeFileSync,
 } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
@@ -53,7 +53,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   const { run, turn, runAttemptId } = admission;
   const scope = digest([run.userId, run.workspaceId, run.threadId, contextStart, run.workerId,
     run.providerId, run.modelId, run.permissionProfileId, run.mode, binding.workspace.grantedAt,
-    binding.workspace.repositoryIdentity, authority]);
+    binding.workspace.repositoryIdentity, binding.metadataIdentity, authority]);
   const path = join(parent, "worker-sessions-v1-" + scope);
   function checkParent() {
     binding.assertCurrent();
@@ -64,11 +64,13 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     if (stat.dev.toString(16) !== anchor.device || stat.ino.toString(16) !== anchor.inode ||
         stat.birthtimeNs.toString(16) !== anchor.birthtimeNs) throw new Error("Worker profile changed");
   }
-  checkParent();
-  mkdirSync(path, { mode: 0o700, recursive: true });
-  const original = directory(path);
+  let original: ReturnType<typeof directory> | undefined;
   function check() {
     checkParent();
+    if (!original) {
+      mkdirSync(path, { mode: 0o700, recursive: true });
+      original = directory(path);
+    }
     const stat = directory(path);
     if (stat.dev !== original.dev || stat.ino !== original.ino || stat.birthtimeNs !== original.birthtimeNs)
       throw new Error("Worker session directory changed");
@@ -107,6 +109,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   }
 
   function list() {
+    if (!existsSync(path)) return [];
     check();
     const files = new Set(readdirSync(path));
     const latest = new Map<string, number>();
@@ -117,7 +120,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     const saved: WorkerCheckpoint[] = [];
     for (const [hash, generation] of latest) {
       const prefix = hash + "." + generation;
-      if (!files.has(prefix + ".seal")) continue;
+      if (!files.has(prefix + ".ready")) continue;
       const owner = read(prefix + ".lease", lease);
       const record = read(prefix + ".seal", checkpoint);
       if (key(owner) !== prefix || key(record) !== prefix || record.token !== owner.token ||
@@ -134,6 +137,9 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
       if (owner.token !== saved.token || owner.root !== turn.id || owner.attempt !== runAttemptId ||
           saved.root !== turn.id || saved.attempt !== runAttemptId) throw new Error("Stale worker lease");
       insert(key(saved) + ".seal", saved);
+      // Publish only after both the seal and its directory entry are
+      // durable. A torn write must never resurrect an earlier generation.
+      insert(key(saved) + ".ready", true);
     },
   };
 }

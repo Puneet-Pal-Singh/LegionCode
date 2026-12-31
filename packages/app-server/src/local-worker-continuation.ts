@@ -7,7 +7,7 @@ import type { WorkerCheckpoint } from "./local-worker-sessions.js";
 // Only resolve a private answer for an explicit new assignment. No old tool
 // calls, queued messages, approvals, edits or parent history are re-dispatched.
 export async function workerContinuation(saved: WorkerCheckpoint, parent: TurnAdmission,
-    results: LocalPersistence["childResults"], events: LocalPersistence["lifecycleEvents"]) {
+    results: LocalPersistence["childResults"]) {
   const { run, turn, runAttemptId } = parent;
   const root = { userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
     runId: run.id, turnId: turn.id, runAttemptId };
@@ -26,7 +26,8 @@ export async function workerContinuation(saved: WorkerCheckpoint, parent: TurnAd
       child.threadId !== saved.threadId || child.runId !== saved.runId || delegationId !== saved.delegationId ||
       results.resolveGraphTranscript(scope, child, delegationId)?.bindingId !== saved.bindingId) throw unavailable();
   const artifact = member.result.input.artifact;
-  const tail = await events.replay({ turnId: saved.turnId, afterSequence: member.sequence - 3,
+  const tail = await results.forBinding(member.binding).replay({
+    turnId: saved.turnId, afterSequence: member.sequence - 3,
     limit: 3, endAtTail: true });
   const [answer, attempt, terminal] = tail.events;
   if (answer?.type !== "item.completed" || attempt?.type !== "run_attempt.succeeded" ||
