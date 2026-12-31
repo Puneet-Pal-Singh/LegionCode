@@ -40,22 +40,25 @@ interface CanonicalWorkflowSurfaceProps {
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
-// Only Native turns subscribe to their inspector's accepted graph. The graph
-// stays mounted when collapsed so the count follows the same attempt as the tab.
+// A steer can place the summary and inspector in different activity slices.
+function useLocalRoster(turnId: string, attemptId: string) {
+  return useSubagentWorkspace()?.agents.filter(agent =>
+    agent.localRoot?.turnId === turnId && agent.localRoot.runAttemptId === attemptId);
+}
+
 function NativeWorkflowTitle({ projection, duration, attemptId }: {
   projection: TurnWorkflowProjection;
   duration: string;
   attemptId: string;
 }) {
-  const count = useSubagentWorkspace()?.agents.filter(agent =>
-    agent.localRoot?.turnId === projection.turnId && agent.localRoot.runAttemptId === attemptId).length;
+  const count = useLocalRoster(projection.turnId, attemptId)?.length;
   return resolveWorkflowTitle(projection, duration, count);
 }
 
 // Keep the local graph, commands and drafts mounted under the stable workflow
 // key. Only the inline activity moves into its pre-steer segment.
-function EarlierLocalActivity({ attempt }: { attempt: string }) {
-  const agents = useSubagentWorkspace()?.agents.filter(agent => agent.localRoot?.runAttemptId === attempt);
+function EarlierLocalActivity({ turnId, attempt }: { turnId: string; attempt: string }) {
+  const agents = useLocalRoster(turnId, attempt);
   return agents?.length ? <SubagentActivity agents={agents} /> : null;
 }
 
@@ -74,7 +77,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const terminal = projection.terminal;
   const agents = useSubagents(projection.turnId, showSubagents ? projection.delegations : undefined);
   const local = precedingActivity && showSubagents && projection.nativeSubagentSpawnWorkerId && projection.runtimeAttempt
-    ? <EarlierLocalActivity attempt={projection.runtimeAttempt.runAttemptId} /> : subagents;
+    ? <EarlierLocalActivity turnId={projection.turnId} attempt={projection.runtimeAttempt.runAttemptId} /> : subagents;
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [override, setOverride] = useState<boolean>();
   const expanded = turnDisclosure?.expanded ?? override ?? expandWorkflow;
@@ -129,7 +132,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     projection.settledAt,
     Date.now(),
   );
-  const title = subagents && projection.runtimeAttempt
+  const title = projection.nativeSubagentSpawnWorkerId && projection.runtimeAttempt
     ? <NativeWorkflowTitle projection={projection} duration={duration} attemptId={projection.runtimeAttempt.runAttemptId} />
     : resolveWorkflowTitle(projection, duration, agents?.length);
 
