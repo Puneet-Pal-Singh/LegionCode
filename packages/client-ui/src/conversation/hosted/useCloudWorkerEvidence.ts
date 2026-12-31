@@ -32,6 +32,7 @@ interface Evidence {
   updatedAt: string;
   error: string | null;
   stop: (() => Promise<void>) | null;
+  retry?: () => void;
 }
 
 function retryAdmission(error: unknown) {
@@ -115,8 +116,12 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     lastPhase = display;
     lastError = error;
     lastStop = enabled;
+    const generation = following;
     publish({
       ...view,
+      retry: display === "Unavailable" ? () => {
+        if (generation === following && !signal.aborted && !activity.terminal && !recovery && !stopping) restart();
+      } : undefined,
       result: activity.terminal && scope ? { turn: scope.turnId, outcome: activity.terminal,
         answer: view.answer, issue: view.issue } : undefined,
       phase: display,
@@ -355,9 +360,12 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
     if (!ready) return;
     const controller = new AbortController();
     const release = subscribe(owner.client, owner.worker, owner.settled, snapshot => {
+      const retry = snapshot.retry;
       const command = snapshot.stop;
       const stop = !owner.settled && command ? () => command(controller.signal) : null;
-      setResult({ owner, value: { ...snapshot, stop } });
+      setResult({ owner, value: { ...snapshot, stop,
+        retry: retry && (() => { if (!controller.signal.aborted) retry(); }),
+      } });
     });
     return () => { controller.abort(); release(); };
   }, [owner, ready]);
@@ -377,5 +385,6 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
     updatedAt: value?.updatedAt || ProtocolTimestampSchema.safeParse(session.updatedAt).data || "",
     error: missing ? "Worker activity is unavailable on this client." : value?.error ?? null,
     stop: value?.stop ?? null,
+    retry: value?.retry,
   };
 }

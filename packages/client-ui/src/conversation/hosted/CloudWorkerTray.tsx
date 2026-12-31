@@ -55,7 +55,7 @@ function WorkerCard({ host, session, report }: {
   // A failed tool call does not end the run or remove its Stop action.
   const display = phase === "Completed" && evidence.result && evidence.issue ? "Needs review" : phase;
   const { id, activeRunId } = session;
-  const { stop, result } = evidence;
+  const { stop, result, retry } = evidence;
   const binding = workerBinding(session);
   const hostRef = useRef(host);
   useLayoutEffect(() => { hostRef.current = host; }, [host]);
@@ -71,8 +71,8 @@ function WorkerCard({ host, session, report }: {
     }
     return { runId: activeRunId, interrupt: () => pending ??= interrupt(stop) };
   }, [id, activeRunId, session.dispatch?.runId, stop]);
-  useLayoutEffect(() => report(id, { binding, client: host.client, phase: display, result, stop: action }),
-    [report, id, binding, host.client, display, result, action]);
+  useLayoutEffect(() => report(id, { binding, client: host.client, phase: display, result, retry, stop: action }),
+    [report, id, binding, host.client, display, result, retry, action]);
   const refreshed = useRef<string | undefined>(undefined);
   const terminal = evidence.result?.turn;
   useEffect(() => {

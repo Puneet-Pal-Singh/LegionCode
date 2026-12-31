@@ -41,6 +41,9 @@ function linkedChat(chat: Chat, session?: HostedSession): Subagent {
     },
     detail: <div className="flex items-center justify-between gap-2 text-sm">
       <span className="mr-auto">{chat.location}</span>
+      {chat.retry && <button type="button" onClick={chat.retry} className="shrink-0 rounded-lg px-2 py-1 text-xs hover:bg-white/10">
+        Retry activity
+      </button>}
       <LinkedWorkerStop key={chat.binding ?? chat.stop?.runId} title={chat.title} stop={chat.stop} />
       <button type="button" onClick={chat.open} className="shrink-0 rounded-lg px-2 py-1 hover:bg-white/10">
         Open chat

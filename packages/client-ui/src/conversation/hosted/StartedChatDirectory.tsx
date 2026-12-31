@@ -7,7 +7,7 @@ import { savedWorkerPhase, type WorkerResult } from "./useCloudWorkerEvidence.js
 import { chatAnswerPreview } from "./chatExchange.js";
 
 export type WorkerView = Pick<SpawnedChat, "phase" | "stop"> & {
-  binding: string; client: CloudHost["client"]; result?: WorkerResult;
+  binding: string; client: CloudHost["client"]; result?: WorkerResult; retry?: () => void;
 };
 
 export function workerBinding(session: HostedSession) {
@@ -17,7 +17,7 @@ export function workerBinding(session: HostedSession) {
     session.activeRunId, session.latestRunId, session.lastTerminalTurnId]);
 }
 
-type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open" | "stop"> & { location: "Local" | "Cloud"; preview?: string; binding?: string; client?: CloudHost["client"] };
+type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open" | "stop"> & { location: "Local" | "Cloud"; retry?: () => void; preview?: string; binding?: string; client?: CloudHost["client"] };
 type Register = (entries: Entry[]) => () => void;
 const RegisterChats = createContext<Register | null>(null);
 const empty: readonly Entry[] = [];
@@ -58,7 +58,7 @@ export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost 
         result.turn === session.lastTerminalTurnId ? result.answer : undefined;
       rows.push({ id: session.id, location: "Cloud", title: workerTitle(session),
         preview: chatAnswerPreview(answer),
-        binding: workerBinding(session), client: host.client, stop: view?.stop,
+        binding: workerBinding(session), client: host.client, stop: view?.stop, retry: view?.retry,
         phase: view?.phase ?? savedWorkerPhase(session), open: () => host.open(session.id) });
     }
     // Composer edits recreate host, local and handler objects. Publish only
@@ -68,7 +68,7 @@ export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost 
       const old = previous.rows[index];
       return old && row.location === old.location && row.id === old.id && row.title === old.title &&
         row.phase === old.phase && row.preview === old.preview && row.binding === old.binding &&
-        row.client === old.client && row.stop?.runId === old.stop?.runId &&
+        row.client === old.client && row.retry === old.retry && row.stop?.runId === old.stop?.runId &&
         (row.location === "Local" || row.stop === old.stop);
     })) {
       previous.rows = rows;
