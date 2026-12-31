@@ -539,7 +539,9 @@ export class NativeAgentSession {
       const cancelled = current.controller.signal;
       if (signal.aborted || cancelled.aborted) await interruptOpen();
       if (cancelled.aborted && cause === cancelled.reason) return;
-      if (!signal.aborted && !this.shutdown.signal.aborted) this.failure ??= { cause };
+      // Shutdown also closes admission during a recovery drain. Only the
+      // parent signal or an explicit subtree cancellation can suppress work.
+      if (!signal.aborted && !(this.shutdown.signal.aborted && cancelled.aborted)) this.failure ??= { cause };
     }).finally(() => {
       if (deferred.length && current.idle.length) current.expired = current.idle.splice(0);
       deferred.length = 0;
