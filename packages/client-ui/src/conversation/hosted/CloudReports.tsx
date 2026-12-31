@@ -34,24 +34,67 @@ function canReceive(parent: HostedSession | undefined) {
     parent.lastTerminalTurn?.outcome !== "stopped";
 }
 
-function RecoverReview(props: { host: CloudHost; parent: HostedSession | undefined; worker: HostedSession }) {
-  const progress = useRef<NonNullable<Parameters<typeof reconcileReview>[4]>>({ afterSequence: null });
-  const [paused, setPaused] = useState(false);
-  const current = useRef(props);
-  useLayoutEffect(() => { current.current = props; });
-  useLayoutEffect(() => {
-    if (paused) return;
-    const controller = new AbortController();
-    const { host, parent, worker } = current.current;
-    void reconcileReview(host, parent, worker, controller.signal, progress.current).catch(() => {
-      if (!controller.signal.aborted) setPaused(true);
-    });
-    return () => controller.abort();
-  }, [paused, props.host.client]);
+type ScopedProps = Props & { parent: HostedSession | undefined };
+type Progress = NonNullable<Parameters<typeof reconcileReview>[4]>;
 
-  return paused ? <div className="px-3 py-1 text-xs text-zinc-400" role="status">
+function recoveryJobs({ host, sessions }: ScopedProps) {
+  const jobs = new Map<string, HostedSession>();
+  const byId = new Map(sessions.map(session => [session.id, session]));
+  for (const batch of cloudBatches(host)) {
+    if (batch[0]?.settled) continue;
+    // Session activity can reorder the tray. Select in immutable ticket order.
+    const ticket = batch.find(row => {
+      const dispatch = byId.get(row.id)?.dispatch;
+      return dispatch?.review && dispatch.requestId === row.request;
+    });
+    const worker = ticket && byId.get(ticket.id);
+    if (!worker) continue;
+    const key = JSON.stringify([batch, worker.id, worker.threadId, worker.userId, worker.workspaceId,
+      worker.archivedAt, worker.dispatch]);
+    jobs.set(key, worker);
+  }
+  return jobs;
+}
+
+// Keep one replay in flight. A paused ticket retains its own validated cursor
+// while other tickets reconcile and while their summaries are being sent.
+function useReviewRecovery(props: ScopedProps, enabled: boolean) {
+  const { host, parent } = props;
+  const jobs = recoveryJobs(props);
+  const cursors = useRef(new Map<string, Progress>());
+  const [paused, setPaused] = useState<readonly string[]>([]);
+  const next = enabled ? [...jobs.keys()].find(key => !paused.includes(key)) : undefined;
+  const current = useRef({ ...props, jobs });
+  useLayoutEffect(() => {
+    current.current = { ...props, jobs };
+    for (const key of cursors.current.keys()) if (!jobs.has(key)) cursors.current.delete(key);
+    if (paused.some(key => !jobs.has(key))) setPaused(paused.filter(key => jobs.has(key)));
+  });
+  useLayoutEffect(() => {
+    cursors.current.clear();
+    setPaused(keys => keys.length ? [] : keys);
+  }, [host.client]);
+  useLayoutEffect(() => {
+    if (!next) return;
+    const { host, parent, jobs } = current.current;
+    const worker = jobs.get(next);
+    if (!worker) return;
+    const controller = new AbortController();
+    const progress = cursors.current.get(next) ?? { afterSequence: null };
+    cursors.current.set(next, progress);
+    const pause = () => {
+      if (!controller.signal.aborted) setPaused(keys => [...keys, next]);
+    };
+    void reconcileReview(host, parent, worker, controller.signal, progress).then(() => {
+      // A conflicting ticket can end reconciliation without retiring this one.
+      if (!controller.signal.aborted && recoveryJobs(current.current).has(next)) pause();
+    }, pause);
+    return () => controller.abort();
+  }, [next, host.client, parent?.latestRunId, parent?.lastTerminalTurnId]);
+
+  return enabled && !next && paused.some(key => jobs.has(key)) ? <div className="px-3 py-1 text-xs text-zinc-400" role="status">
     Couldn’t finish checking the parent history. Worker answers are saved.{" "}
-    <button type="button" className="underline" onClick={() => setPaused(false)}>Recheck</button>
+    <button type="button" className="underline" onClick={() => setPaused([])}>Recheck</button>
   </div> : null;
 }
 
@@ -67,7 +110,7 @@ export function CloudReports(props: Props) {
   return <ScopedReports key={scope} {...props} parent={parent} />;
 }
 
-function ScopedReports(props: Props & { parent: HostedSession | undefined }) {
+function ScopedReports(props: ScopedProps) {
   const { host, parent } = props;
   const current = useRef(props);
   useLayoutEffect(() => { current.current = props; });
@@ -133,18 +176,9 @@ function ScopedReports(props: Props & { parent: HostedSession | undefined }) {
       if (mounted.current) setState("ready");
     })().catch(() => { if (mounted.current) setState("failed"); }).finally(() => { busy.current = false; });
   });
+  const recovery = useReviewRecovery(props, state === "ready" && available && !pending && !!(parent || host.reportParent));
   if (state === "ready") {
-    if (available && !pending && (parent || host.reportParent)) {
-      for (const batch of cloudBatches(host)) {
-        if (batch[0]?.settled) continue;
-        const worker = props.sessions.find(session => session.dispatch?.review &&
-          batch.some(row => row.id === session.id && row.request === session.dispatch?.requestId));
-        if (!worker) continue;
-        const key = JSON.stringify([batch, parent?.latestRunId, parent?.lastTerminalTurnId, worker.id, worker.threadId, worker.userId, worker.workspaceId,
-          worker.archivedAt, worker.dispatch]);
-        return <RecoverReview key={key} host={host} parent={parent} worker={worker} />;
-      }
-    }
+    if (recovery) return recovery;
     // A fresh chat may not have an admitted parent turn to receive mail yet.
     // Show verified worker output here without creating a synthetic user turn.
     const source = props.host.source;
