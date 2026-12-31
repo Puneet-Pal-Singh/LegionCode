@@ -1,5 +1,5 @@
 import type { JsonRecord, ObservedDelegation } from "@repo/platform-protocol";
-import { WorkerQuestions, type Endpoint } from "./WorkerQuestions.js";
+import { WorkerQueueFull, WorkerQuestions, type Endpoint } from "./WorkerQuestions.js";
 import { agentControls } from "../tools/NativeAgentTool.js";
 
 import type { ProviderCallInput } from "@repo/runtime-kernel";
@@ -13,11 +13,19 @@ type Message = Awaited<ReturnType<Delivery>>[number];
 
 // A transport error can hide a committed admission. The protected journal
 // compares the full original entry. This probe cannot insert or replay work.
-async function admitPrivate(delivery: Delivery, message: Message, sealed: boolean, current?: () => boolean) {
+async function admitPrivate(delivery: Delivery, message: Message, sealed: boolean, current?: () => boolean,
+  reconcile = false) {
+  if (reconcile) {
+    await delivery({ type: "enqueue", existingOnly: true, message });
+    return true;
+  }
   try {
     const inserted = await delivery({ type: "enqueue", existingOnly: sealed, message });
     return inserted.length > 0;
   } catch (error) {
+    // The journal exposes this pre-insert quota rejection as a plain
+    // Error. Never classify unrelated storage or transport failures as full.
+    if (error instanceof Error && error.message === "Worker delivery capacity exhausted") throw new WorkerQueueFull();
     if (sealed || !current?.()) throw error;
     await delivery({ type: "enqueue", existingOnly: true, message });
     return true;
@@ -147,6 +155,9 @@ export class WorkerInbox {
   private tail = Promise.resolve();
   private waiting = 0;
   private pending = false;
+  // The attempt journal bounds these IDs. A claim can overtake a later
+  // reconciliation, which must not re-publish queued after applied.
+  private readonly claimed = new Set<string>();
   private readonly unpublished = new Set<string>();
   private notify?: () => void;
 
@@ -183,8 +194,12 @@ export class WorkerInbox {
     return result;
   }
 
-  async enqueue(messageId: string, content: string, active?: () => boolean) {
-    if (this.waiting >= 4 || this.signal.aborted) return false;
+  async enqueue(messageId: string, content: string, active?: () => boolean, reconcile = false) {
+    if (this.signal.aborted) return false;
+    if (this.waiting >= 4) {
+      if (active) throw new WorkerQueueFull();
+      return false;
+    }
     this.waiting++;
     try {
       return await this.serialize(async () => {
@@ -193,8 +208,8 @@ export class WorkerInbox {
         // The journal still checks identity and content, without admitting new work.
         const inserted = await admitPrivate(this.delivery, {
           ...this.recipient, kind: "inbox", messageId, content,
-        }, this.sealed, active);
-        if (inserted) {
+        }, this.sealed, active, reconcile);
+        if (inserted && !this.claimed.has(messageId)) {
           this.pending = true;
           this.unpublished.add(messageId);
           this.notify?.();
@@ -210,7 +225,8 @@ export class WorkerInbox {
         }
         return true;
       });
-    } catch {
+    } catch (error) {
+      if (active) throw error;
       return false;
     } finally {
       this.waiting--;
@@ -230,6 +246,7 @@ export class WorkerInbox {
       this.signal.throwIfAborted();
       const claim = crypto.randomUUID();
       const batch = await this.delivery({ type: "claim", recipient: this.recipient, claim });
+      for (const { messageId } of batch) this.claimed.add(messageId);
       this.pending = false;
       if (!batch.length) return;
       let dispatched = false;
@@ -336,11 +353,11 @@ export class WorkerMailbox {
     return this.exhausted.length;
   }
 
-  async enqueue(message: Message, stageReport = false, current?: () => boolean) {
+  async enqueue(message: Message, stageReport = false, current?: () => boolean, reconcile = false) {
     if (!this.delivery) throw new Error("Worker delivery unavailable");
     const inserted = stageReport
       ? (await this.delivery({ type: "enqueue", message, stageReport: true })).length > 0
-      : await admitPrivate(this.delivery, message, false, current);
+      : await admitPrivate(this.delivery, message, false, current, reconcile);
     // A duplicate after a lost receipt must still wake a restored parent.
     if (!inserted && !stageReport) return false;
     this.revision++;
@@ -455,8 +472,8 @@ export class WorkerMailbox {
     const messageId = await workerMessageId("root", "root", callId);
     return this.questions.send({
       sender: this.questions.root, recipient: worker.endpoint, target: id, input: parsed.data, messageId,
-      active: current, contentLimit: local ? 2048 : 16384, enqueue: content => local ? local(content) :
-        worker.directed?.enqueue(messageId, content, current) ?? false,
+      active: current, contentLimit: local ? 2048 : 16384, enqueue: (content, reconcile) => local ? local(content) :
+        worker.directed?.enqueue(messageId, content, current, reconcile) ?? false,
     });
   }
 
@@ -474,7 +491,7 @@ export class WorkerMailbox {
     const messageId = await workerMessageId(owner, turn, callId);
     return this.questions.send({
       sender: sender.endpoint, recipient: child.endpoint, target: id, input: parsed.data, messageId,
-      active: current, enqueue: content => inbox.enqueue(messageId, content, current), record,
+      active: current, enqueue: (content, reconcile) => inbox.enqueue(messageId, content, current, reconcile), record,
     });
   }
 
@@ -530,12 +547,12 @@ export class WorkerMailbox {
       return this.questions.send({
         sender: connection.endpoint, recipient: recipient?.endpoint ?? this.questions.root,
         target: destination, input: parsed.data, messageId, active: current,
-        enqueue: async content => {
+        enqueue: async (content, reconcile) => {
           if (recipient) return recipient.directed
-            ? recipient.directed.enqueue(messageId, content, current)
+            ? recipient.directed.enqueue(messageId, content, current, reconcile)
             : recipient.receive(content, messageId, { id, owner, turn: childTurnId });
           // A journal duplicate confirms a previous write after a lost receipt.
-          await this.enqueue({ workerId: id, childTurnId, messageId, kind: "progress", content }, false, current);
+          await this.enqueue({ workerId: id, childTurnId, messageId, kind: "progress", content }, false, current, reconcile);
           return true;
         },
         record: () => record(destination),
