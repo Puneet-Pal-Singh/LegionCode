@@ -3,6 +3,7 @@ import { constants, type BigIntStats } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { createWorkerGitDirectory, withWorkerScratch } from "./local-worker-directories.js";
+import { startWorkerJournal } from "./local-worker-recovery.js";
 import { eligibleChildPath } from "./local-subagent-policy.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { LocalWorkspaceRootPin } from "./local-workspace-root-pin.js";
@@ -31,8 +32,9 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
     const stat = await privateDirectory(parent);
     if (stat.dev.toString(16) !== anchor.device || stat.ino.toString(16) !== anchor.inode ||
         stat.birthtimeNs.toString(16) !== anchor.birthtimeNs) throw changed();
+    return stat;
   }
-  await checkParent();
+  const profile = await checkParent();
   signal.throwIfAborted();
   const root = await mkdtemp(join(parent, "worker-"));
   const original = await privateDirectory(root);
@@ -53,12 +55,14 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
     await check(".", true);
   }
 
+  let journal: Awaited<ReturnType<typeof startWorkerJournal>>;
   let scratchFailure = false;
   async function prepareRepository() {
     signal.throwIfAborted();
-    git = await createWorkerGitDirectory(root, checkRoot);
+    const directory = await createWorkerGitDirectory(root, checkRoot);
+    git = directory;
     return {
-      directory: git,
+      directory,
       paths: [...entries].filter(([, stat]) => stat.isFile()).map(([path]) => path),
       async verify(permits: (path: string, directory: boolean, signal: AbortSignal) => Promise<boolean>,
           active: AbortSignal) {
@@ -74,14 +78,29 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
           }
         }
       },
-      withScratch: <T>(operation: Parameters<typeof withWorkerScratch<T>>[2]) => {
+      withScratch: async <T>(operation: Parameters<typeof withWorkerScratch<T>>[2]) => {
         if (scratchFailure) throw changed();
-        return withWorkerScratch(parent, checkRoot, operation, () => { scratchFailure = true; });
+        await journal.busy();
+        const result = await withWorkerScratch(parent, checkRoot, operation, () => { scratchFailure = true; });
+        await directory.assertCurrent();
+        await journal.settled();
+        return result;
       },
     };
   }
 
   async function cleanup() {
+    let removed = false;
+    try {
+      await dispose();
+      await checkParent();
+      removed = true;
+    } finally {
+      await journal?.close(removed);
+    }
+  }
+
+  async function dispose() {
     await checkParent();
     await check(".", true);
     await git?.dispose();
@@ -122,6 +141,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       await writeNew(path, content, signal);
     }
     await check(path, directory);
+    await journal.record(path, entries.get(path)!);
   }
 
   // Only replace a captured entry. A cancelled stage has no effect on the
@@ -146,6 +166,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       entries.set(path, installed);
       entries.delete(stage);
       await check(path, false);
+      await journal.record(path, installed);
     } finally {
       if (!published && entries.has(stage)) {
         await check(stage, false);
@@ -157,6 +178,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
 
   let pin: LocalWorkspaceRootPin | undefined;
   try {
+    journal = await startWorkerJournal(root, profile, original, checkRoot);
     const handle = await open(root, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
     pin = new LocalWorkspaceRootPin(root, handle, signal, original, () => signal.throwIfAborted(),
       retained => quarantined.add(retained));

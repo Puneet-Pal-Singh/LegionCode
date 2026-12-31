@@ -1,3 +1,4 @@
+import { recoverWorkerStorage } from "./local-worker-recovery.js";
 import { readProfileAnchor } from "./local-workspace-remount.js";
 import { LocalSkills } from "./skills/service.js";
 import { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
@@ -100,8 +101,11 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
   const persistence = new LocalPersistence({ storageDirectory: config.storageDirectory });
   try {
     const createProbeExecution = options?.createProbeExecution;
+    const profileAnchor = await readProfileAnchor(config.storageDirectory);
+    if (config.nativeFilesystemHelperPath && profileAnchor)
+      await recoverWorkerStorage(config.storageDirectory, profileAnchor);
     const workspaceService = new LocalWorkspaceService({
-      profileAnchor: await readProfileAnchor(config.storageDirectory),
+      profileAnchor,
       workerCheckout: config.nativeFilesystemHelperPath ? {
         storageDirectory: config.storageDirectory, helperPath: config.nativeFilesystemHelperPath,
       } : undefined,

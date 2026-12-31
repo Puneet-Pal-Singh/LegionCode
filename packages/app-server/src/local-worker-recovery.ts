@@ -1,0 +1,204 @@
+import { createHash } from "node:crypto";
+import { constants, lstatSync, realpathSync, rmdirSync, unlinkSync, type BigIntStats } from "node:fs";
+import { lstat, open, opendir, realpath, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
+
+const suffix = ".checkout-v1";
+const recordName = /^(worker-[A-Za-z0-9]{6})\.checkout-v1$/u;
+const maxBytes = 12 * 1024 * 1024;
+const maxEntries = 150_000; // 50k captured entries plus private Git objects and metadata
+const invalid = () => new Error("Worker checkout recovery evidence unavailable");
+
+function identity(stat: BigIntStats) {
+  if (stat.uid !== BigInt(process.geteuid!()) || stat.ino <= 0n || stat.birthtimeNs <= 0n ||
+      (!stat.isDirectory() && !(stat.isFile() && stat.nlink === 1n))) throw invalid();
+  return [stat.dev, stat.ino, stat.birthtimeNs].map(value => value.toString(16)).join(":");
+}
+
+async function inspect(path: string, device: bigint, privateOnly = true) {
+  const stat = await lstat(path, { bigint: true });
+  validate(stat, device, privateOnly);
+  if (await realpath(path) !== path) throw invalid();
+  return stat;
+}
+
+function validate(stat: BigIntStats, device: bigint, privateOnly: boolean) {
+  identity(stat);
+  if (stat.dev !== device || (stat.mode & (privateOnly ? 0o077n : 0o022n)) !== 0n) throw invalid();
+}
+
+function digest(...fields: string[]) {
+  return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+}
+
+function receipt(path: string, stat: BigIntStats) {
+  return digest(path, identity(stat), stat.isDirectory() ? "directory" : String(stat.ctimeNs));
+}
+
+function binding(root: string, parent: BigIntStats, checkout: BigIntStats, journal: BigIntStats, pid: number) {
+  return digest("checkout-v1", root, identity(parent), identity(checkout), identity(journal), String(pid));
+}
+
+// The profile writer is exclusive. Keep evidence outside both the captured
+// tree and the command sandbox. Never persist source names or command text.
+export async function startWorkerJournal(root: string, parent: BigIntStats, checkout: BigIntStats,
+    checkRoot: () => Promise<void>) {
+  await checkRoot();
+  const path = root + suffix;
+  const file = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  try {
+    const original = await file.stat({ bigint: true });
+    let size = 0;
+    async function append(data: string) {
+      size += data.length;
+      if (size > maxBytes) throw invalid();
+      await file.writeFile(data, "ascii");
+    }
+    await append(process.pid + " " + binding(root, parent, checkout, original, process.pid) + "\n");
+    await file.sync();
+    let initialized = false;
+    return {
+      record: (name: string, stat: BigIntStats) => append(receipt(name, stat) + "\n"),
+      async busy() {
+        // A detached child may survive the writer. Never infer its death
+        // from the writer PID or the age of the directory.
+        await append("busy\n");
+        await file.sync();
+      },
+      async settled() {
+        if (!initialized) {
+          await checkRoot();
+          const records: string[] = [];
+          await visit(root, ".git", parent.dev, { remaining: maxEntries }, (name, stat) => {
+            records.push(receipt(name, stat));
+          });
+          await append(records.join("\n") + "\n");
+          initialized = true;
+        }
+        await append("idle\n");
+      },
+      async close(removed: boolean) {
+        try {
+          if (!removed) return;
+          const current = await inspect(path, parent.dev);
+          if (identity(current) !== identity(original)) throw invalid();
+          await unlink(path);
+        } finally { await file.close(); }
+      },
+    };
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+}
+
+type Budget = { remaining: number };
+async function visit(root: string, path: string, device: bigint, budget: Budget,
+    accept: (name: string, stat: BigIntStats) => void, depth = 0): Promise<void> {
+  if (--budget.remaining < 0 || depth > 64) throw invalid();
+  const name = join(root, path);
+  const git = path.startsWith(".git/");
+  const stat = await inspect(name, device, !git);
+  accept(path, stat);
+  if (!stat.isDirectory()) return;
+  for await (const entry of await opendir(name)) {
+    if (entry.name.endsWith(".lock") && (git || path === ".git")) throw invalid();
+    await visit(root, join(path, entry.name), device, budget, accept, depth + 1);
+  }
+}
+
+function expired(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
+  try { process.kill(pid, 0); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  return false;
+}
+
+async function recover(root: string, parent: BigIntStats, budget: Budget) {
+  const path = root + suffix;
+  const journal = await inspect(path, parent.dev);
+  if (!journal.isFile() || journal.size < 67n || journal.size > BigInt(maxBytes)) throw invalid();
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const checkJournal = async () => {
+      const current = await inspect(path, parent.dev);
+      if (receipt(path, current) !== receipt(path, journal) ||
+          identity(await file.stat({ bigint: true })) !== identity(journal)) throw invalid();
+    };
+    await checkJournal();
+    const bytes = Buffer.alloc(Number(journal.size) + 1);
+    if ((await file.read(bytes, 0, bytes.length, 0)).bytesRead !== bytes.length - 1) throw invalid();
+    await checkJournal();
+    const lines = bytes.subarray(0, -1).toString("latin1").split("\n");
+    const header = /^([1-9]\d{0,9}) ([a-f0-9]{64})$/u.exec(lines.shift() ?? "");
+    if (!header || lines.pop() !== "") throw invalid();
+    const pid = Number(header[1]);
+    const checkout = await inspect(root, parent.dev);
+    if (!checkout.isDirectory() || header[2] !== binding(root, parent, checkout, journal, pid) || !expired(pid)) return;
+    let busy = false;
+    const owned = new Set<string>();
+    for (const line of lines) {
+      if (line === "busy" && !busy) busy = true;
+      else if (line === "idle" && busy) busy = false;
+      else if (/^[a-f0-9]{64}$/u.test(line)) owned.add(line);
+      else throw invalid();
+    }
+    if (busy) return;
+
+    // Preflight every descendant before deleting any. A missing entry is
+    // harmless after interrupted disposal. A new or changed one vetoes it.
+    await checkJournal();
+    const entries = new Map<string, string>();
+    await visit(root, ".", parent.dev, budget, (name, stat) => {
+      const token = receipt(name, stat);
+      if (name === "." ? identity(stat) !== identity(checkout) : !owned.has(token)) throw invalid();
+      entries.set(name, token);
+    });
+    // Do not yield between the final path checks and removal. The exclusive
+    // writer is still held and no workspace has been exposed at this point.
+    function current(name: string) {
+      const target = join(root, name);
+      const stat = lstatSync(target, { bigint: true });
+      validate(stat, parent.dev, !name.startsWith(".git/"));
+      if (receipt(name, stat) !== entries.get(name) || realpathSync.native(target) !== target) throw invalid();
+      return stat;
+    }
+    const checkParent = async () => {
+      if (identity(await inspect(dirname(root), parent.dev)) !== identity(parent)) throw invalid();
+      await checkJournal();
+    };
+    for (const name of [...entries.keys()].reverse()) {
+      await checkParent();
+      current(".");
+      const directory = dirname(name);
+      if (directory !== ".") current(directory);
+      const target = join(root, name);
+      if (current(name).isDirectory()) rmdirSync(target);
+      else unlinkSync(target);
+    }
+    await checkParent();
+    await unlink(path);
+  } finally { await file.close(); }
+}
+
+// Only during startup, after LocalPersistence acquires the profile writer
+// lock and before the first workspace binding or worker can be issued.
+export async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorkspaceIdentity) {
+  try {
+    const original = await inspect(parent, BigInt("0x" + anchor.device));
+    if (!original.isDirectory() || identity(original) !== [anchor.device, anchor.inode, anchor.birthtimeNs].join(":"))
+      throw invalid();
+    const budget = { remaining: maxEntries };
+    let scanned = 0;
+    let candidates = 0;
+    for await (const entry of await opendir(parent)) {
+      if (++scanned > 8192 || budget.remaining <= 0) break;
+      const match = recordName.exec(entry.name);
+      if (!match || !entry.isFile()) continue;
+      if (++candidates > 32) break;
+      try { await recover(join(parent, match[1]!), original, budget); }
+      catch { console.error("Private worker checkout retained for safety."); }
+    }
+  } catch { console.error("Private worker checkout recovery unavailable."); }
+}
