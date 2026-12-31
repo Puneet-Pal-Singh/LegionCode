@@ -85,6 +85,10 @@ export async function validExecutionDomain(
     return null;
   }
 }
+export function isWorkerCheckout(scope: WorkspaceScope): boolean {
+  return /^attempt_worker_[a-f0-9]{64}$/u.test(scope.runAttemptId);
+}
+
 /** Existing session rows, including sealed/expired rows, are permanent marked
  * attempt fences. Missing state never authorizes replacement or proves cleanup. */
 export async function assertExecutionDomainAdmission(
@@ -109,9 +113,9 @@ export async function assertExecutionDomainAdmission(
     if (existingKey !== key && !sameAttempt) continue;
     // A worker attempt owns exactly one physical sandbox. Neither a concurrent
     // open nor a late retry may attach another session to its deterministic ID.
-    if (sameAttempt && /^attempt_worker_[a-f0-9]{64}$/u.test(incoming.workspaceScope.runAttemptId) &&
+    if ((isWorkerCheckout(stored.workspaceScope) || isWorkerCheckout(incoming.workspaceScope)) &&
         (existingKey !== key || !sameWorkspaceScope(stored.workspaceScope, incoming.workspaceScope) ||
-          stored.lease.leaseId !== incoming.lease.leaseId || isRetiredExecutionSession(stored))) throw denied();
+          !sameSandboxExecutionLease(stored.lease, incoming.lease) || isRetiredExecutionSession(stored))) throw denied();
     if (isRetiredExecutionSession(stored)) {
       // Legacy remains unmarked, including its established one-generation
       // recovery. History still rejects later marked reclassification under

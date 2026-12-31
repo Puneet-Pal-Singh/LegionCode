@@ -56,7 +56,7 @@ import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare
 import { OwnedNativeCommandSession, hasUnsettledNativeCommand, nativeClosureEvidence, nativeCommandScope, sameExecutionLease, type NativeSessionFields } from "./OwnedNativeCommandSession";
 import { readNativeCheckoutDeployment, readNativeContainerDeploymentEvidence, type NativeContainerDeploymentEvidence } from "./NativeContainerDeploymentReader";
 import type { NativeBootstrapObservation, OwnedNativeSandboxPort } from "../toolbox/contracts/OwnedSandboxCommand";
-import { assertExecutionDomainAdmission, isRetiredExecutionSession, retiredExecutionBinding, validExecutionDomain, hasExecutionDomain,
+import { isWorkerCheckout, assertExecutionDomainAdmission, isRetiredExecutionSession, retiredExecutionBinding, validExecutionDomain, hasExecutionDomain,
   type ExecutionDomainSessionFields, type RetiredExecutionSessionRecord } from "./ExecutionSessionDomain";
 import { parseNativeCommandClosure } from "@repo/shared-types/native-command-closure";
 import { executionDomainDigest, sameExecutionDomain, snapshotExecutionDomain, type ServerExecutionDomainBinding } from "@repo/worker-protocol/private/execution-domain";
@@ -1227,6 +1227,9 @@ export class AgentRuntime extends DurableObject<Env> {
     if (owned.length === 0) throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
     // Revoke bearer/capability before any awaited drain. Existing operations
     // may finish their original proof, but no fresh creator can use this row.
+    // Keep a durable wakeup even if the owner disappears during Stop.
+    if (owned.some(([, row]) => isWorkerCheckout(row.workspaceScope)))
+      await this.armWorkerCleanup(Date.now() + CLEANUP_RETRY_BASE_MS);
     await this.markSandboxCleanupInProgress(owned);
     if (owned.some(([, session]) => hasUnsettledNativeCommand(session))) {
       await this.scheduleExecutionSessionAlarm();
@@ -1400,6 +1403,15 @@ export class AgentRuntime extends DurableObject<Env> {
       const native = existing && this.matchesLease(existing.lease, session.lease)
         ? { nativeWorkspace: existing.nativeWorkspace, nativeCommand: existing.nativeCommand, nativeCheckout: existing.nativeCheckout }
         : intent ? { nativeCheckout: { intent, phase: "reserved" as const } } : {};
+      if (isWorkerCheckout(session.workspaceScope)) {
+        const lease = session.lease;
+        if (!sameWorkspaceScope(session.workspaceScope, lease.workspaceScope) || lease.owner !== sessionId ||
+            lease.generation !== 0 || !Number.isSafeInteger(lease.expiresAt) || lease.expiresAt <= Date.now())
+          throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
+        // An early alarm is harmless. A published row without an alarm can
+        // outlive the host that was supposed to release this checkout.
+        await this.armWorkerCleanup(lease.expiresAt);
+      }
       await this.ctx.storage.put(
         this.getExecutionSessionKey(sessionId),
         { ...incoming, ...native, ...(nativeSandboxBinding ? { nativeSandboxBinding } : {}) },
@@ -1507,6 +1519,11 @@ export class AgentRuntime extends DurableObject<Env> {
     });
     if ([...sessions.values()].some(isQualificationRecord)) throw new Error("QUALIFICATION_PLANE_ONLY");
     return Array.from(sessions.entries()).filter((entry): entry is [string, RuntimeSessionRecord] => !isQualificationRecord(entry[1]) && !isRetiredExecutionSession(entry[1]));
+  }
+
+  private async armWorkerCleanup(deadline: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > deadline) await this.ctx.storage.setAlarm(deadline);
   }
 
   private async scheduleExecutionSessionAlarm(): Promise<void> {
