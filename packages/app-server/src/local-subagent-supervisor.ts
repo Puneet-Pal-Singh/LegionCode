@@ -315,6 +315,8 @@ export function createSubagentSupervisor(options: Options) {
   let stopSettlement: Promise<void> | undefined;
   let notifyStop!: () => void;
   const stopRequested = new Promise<void>(resolve => { notifyStop = resolve; });
+  if (childLifetime.aborted) notifyStop();
+  else childLifetime.addEventListener("abort", notifyStop, { once: true });
   let finishing = false;
   let transportRecovery = false;
 
@@ -734,6 +736,7 @@ export function createSubagentSupervisor(options: Options) {
         checkouts.delete(checkout);
       }));
       drained = results.every(result => result.status === "fulfilled");
+      if (drained) childLifetime.removeEventListener("abort", notifyStop);
       return drained;
     },
     // Retain the original failure across repeated release checks. Never
@@ -760,8 +763,12 @@ export function createSubagentSupervisor(options: Options) {
         waits.delete(waitId);
       },
       async ready(all: boolean) {
-        if (all) await drain();
-        else if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);
+        // Transport recovery waits here before finish. Stop must join the
+        // child terminals even when physical release is still outstanding.
+        if (all) await Promise.race([drain(), stopRequested]);
+        else if (jobs.length - pending.size <= collected && pending.size)
+          await Promise.race([...pending, stopRequested]);
+        if (stopping || childLifetime.aborted) return stop("Parent execution ended");
         assertActive();
       },
       followup(target: string, message: string, registeredId?: string, wake?: WorkerMessageInput) {
