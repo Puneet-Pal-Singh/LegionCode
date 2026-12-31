@@ -147,7 +147,7 @@ export function createAppServerHttpTransport(
         const result = await readBoundedJson(
           response,
           options.maxResponseBytes === undefined ? APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES : options.maxResponseBytes,
-          envelope.method === "turn/workerReplies" || envelope.method === "turn/localWorkerReplies" ? 0 : options.responsePreviewLimit ?? 120,
+          envelope.method === "turn/workerApproval" || envelope.method === "turn/workerReplies" || envelope.method === "turn/localWorkerReplies" ? 0 : options.responsePreviewLimit ?? 120,
         );
         if (result === undefined) {
           throw new AppServerTransportError(
@@ -244,7 +244,7 @@ export function createAppServerHttpTransport(
 function isHostedLifecycleMethod(method: AppServerRequest["method"]): boolean {
   return method === "turn/interrupt" || method === "turn/lifecycleEvents" ||
     method === "turn/lifecycleEventChunk" || method === "turn/diff" || method === "turn/workerReplies" ||
-    method === "turn/approval" || method === "turn/interruptSubagent" ||
+    method === "turn/workerApproval" || method === "turn/approval" || method === "turn/interruptSubagent" ||
     method === "turn/messageSubagent" || method === "turn/permissions" || method === "turn/compact";
 }
 
