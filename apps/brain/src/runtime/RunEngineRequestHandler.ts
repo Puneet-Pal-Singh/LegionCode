@@ -106,7 +106,7 @@ import {
   type RunInterruptRegistry,
 } from "./RunInterruptRegistry";
 import { settleEmptyRuntimeLifecycle, settleFencedNativeLifecycle, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
-import { acknowledgePersistedNativeStop, retryPendingStopFence, unownedStopScope } from "./PersistedNativeStop";
+import { acknowledgePersistedNativeStop, confirmStartupStopFence, retryPendingStopFence, unownedStopScope } from "./PersistedNativeStop";
 import {
   InMemoryRunContextCompactionRegistry,
   type RunContextCompactionRegistry,
@@ -452,6 +452,25 @@ export class RunEngineRequestHandler {
             })
           : observed;
         if (!admission?.workspaceId || !stillCurrent()) return;
+        if (!retryStop && identity.pendingInterruptReason && admission.executionState === "recovery_required") {
+          // The timeout claim can outlive a failed append. Replay must not
+          // finish it as a failure once Stop owns the terminal decision.
+          try {
+            if (await confirmStartupStopFence(this.env, admission)) {
+              if (!stillCurrent()) return;
+              await settleEmptyRuntimeLifecycle({
+                store: this.lifecycleStore, identity: settlementIdentity(identity),
+                outcome: { type: "interrupted", reason: identity.pendingInterruptReason },
+              });
+              // Retain the command until a fresh read confirms settlement.
+              return;
+            }
+          } catch {
+            console.warn("[run/runtime] Startup Stop confirmation will retry on wake");
+            return;
+          }
+          if (!stillCurrent()) return;
+        }
         if (!claimId) {
           // Stop can fence a pending admission before startup records intent.
           // Its durable command permits interruption only, never lease cleanup.

@@ -47,6 +47,20 @@ export async function retryPendingStopFence(env: Env, observed: TurnAdmissionRec
   });
 }
 
+/** A timeout may have committed its private fence before Stop but lost
+ * the terminal append. Confirm only that provider-free claim, never take
+ * over an executor's UUID or acquire a pending admission. */
+export async function confirmStartupStopFence(env: Env, observed: TurnAdmissionRecord) {
+  const receipt = await withTurnAdmissionRepository(env, repository =>
+    repository.claimExecution({
+      ...unownedStopScope(observed),
+      claimId: `settlement:${observed.runAttemptId}`,
+      purpose: "confirm_no_exposure_settlement",
+    }, async () => { throw new Error("Stop confirmation cannot acquire an attempt"); }));
+  return receipt.status === "committed" && sameAdmissionIdentity(observed, receipt.admission) &&
+    receipt.admission.executionState === "recovery_required" && receipt.admission.harnessSelection?.selection == null;
+}
+
 /** Called only AFTER the exact Stop command is durably committed. An unowned
  * attempt must be fenced before reconciling its canonical lifecycle.
  * Neither the Stop command nor its settlement proves resource closure. */
