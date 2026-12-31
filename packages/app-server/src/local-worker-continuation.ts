@@ -1,8 +1,28 @@
 import { createHash } from "node:crypto";
 import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
 import type { LocalPersistence } from "@repo/event-store/local";
-import { MAX_DIRECT_WORKERS, type TurnAdmission } from "@repo/platform-protocol";
+import { EventIdSchema, MAX_DIRECT_WORKERS, type TurnAdmission } from "@repo/platform-protocol";
 import type { WorkerCheckpoint } from "./local-worker-sessions.js";
+
+type Graph = Extract<Awaited<ReturnType<LocalPersistence["childResults"]["readGraph"]>>, { status: "available" }>;
+
+// The kernel's explicit recovery decision is sealed against the exact parent
+// terminal and child artifact. A failed parent alone never grants recovery.
+export function checkpointDelivery(graph: Graph, bindingId: string,
+    recoverTransport: boolean): WorkerCheckpoint["delivery"] | undefined {
+  const { root } = graph;
+  if (root.seal !== "finalizing" || !root.latestEventId ||
+      (root.executionEvidence !== "completed" && root.executionEvidence !== "failed")) return;
+  const member = graph.children.find(item => item.binding.bindingId === bindingId);
+  const result = member?.result;
+  if (member?.executionEvidence !== "completed" || result?.input.status !== "completed") return;
+  const evidence = { parentTerminal: EventIdSchema.parse(root.latestEventId), artifactId: result.input.artifact.artifactId };
+  if (result.state === "consumed" && result.disposition === null)
+    return { ...evidence, kind: "consumed" };
+  if (recoverTransport && root.executionEvidence === "failed" && root.latestEventType === "turn.failed" &&
+      result.state === "cancelled" && result.disposition === "parent_terminal")
+    return { ...evidence, kind: "transport_recovery" };
+}
 
 // Only resolve a private answer for an explicit new assignment. No old tool
 // calls, queued messages, approvals, edits or parent history are re-dispatched.
@@ -15,8 +35,10 @@ export async function workerContinuation(saved: WorkerCheckpoint, parent: TurnAd
   const unavailable = () => new Error("Worker checkpoint unavailable");
   if (turn.id !== saved.root || runAttemptId !== saved.attempt) throw unavailable();
   const graph = await results.readGraph(scope, { limit: MAX_DIRECT_WORKERS * 2, after: null });
-  if (graph.status !== "available" || graph.root.seal !== "finalizing" ||
-      (graph.root.executionEvidence !== "completed" && graph.root.executionEvidence !== "failed")) throw unavailable();
+  if (graph.status !== "available") throw unavailable();
+  const delivery = checkpointDelivery(graph, saved.bindingId, saved.delivery.kind === "transport_recovery");
+  if (!delivery || delivery.kind !== saved.delivery.kind || delivery.parentTerminal !== saved.delivery.parentTerminal ||
+      delivery.artifactId !== saved.delivery.artifactId) throw unavailable();
   const member = graph.children.find(item => item.binding.bindingId === saved.bindingId);
   if (!member || member.name !== saved.name || member.modelId !== run.modelId ||
       member.reasoningEffort !== saved.effort || member.binding.worker?.role !== saved.role ||

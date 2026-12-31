@@ -1,4 +1,4 @@
-import { workerContinuation } from "./local-worker-continuation.js";
+import { checkpointDelivery, workerContinuation } from "./local-worker-continuation.js";
 import type { workerSessions, WorkerLease, WorkerCheckpoint } from "./local-worker-sessions.js";
 import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
@@ -216,6 +216,7 @@ export function createSubagentSupervisor(options: Options) {
   let opened = false;
   let stopping = false;
   let finishing = false;
+  let transportRecovery = false;
 
   function assertActive() {
     signal.throwIfAborted();
@@ -423,16 +424,20 @@ export function createSubagentSupervisor(options: Options) {
   const drain = async () => (await Promise.all(jobs)).every(Boolean);
   let publication: Promise<void> | undefined;
   async function publish() {
-    if (!options.sessions || !options.policyUnchanged() || stopping || childLifetime.aborted) return;
+    if (!opened || !options.sessions || !options.policyUnchanged() || stopping || childLifetime.aborted) return;
+    const graph = await results.readGraph(scope, { limit: MAX_DIRECT_WORKERS * 2, after: null });
+    if (graph.status !== "available" || stopping || childLifetime.aborted || !options.policyUnchanged()) return;
     const failures: unknown[] = [];
     for (const worker of live.values()) {
       const { lease, binding, channel } = worker;
       if (!lease || worker.interrupted || worker.closed ||
           worker.active || !channel.history || !channel.budget.available) continue;
+      const delivery = checkpointDelivery(graph, binding.bindingId, transportRecovery);
+      if (!delivery) continue;
       const { turnId, threadId, runId, runAttemptId } = binding.child;
       try {
         options.sessions.seal({
-          ...lease, turnId, threadId, runId, runAttemptId, bindingId: binding.bindingId,
+          ...lease, delivery, turnId, threadId, runId, runAttemptId, bindingId: binding.bindingId,
           delegationId: binding.delegationId, name: worker.name, role: worker.role,
           effort: worker.reasoningEffort, remaining: channel.budget.remaining,
         });
@@ -611,7 +616,9 @@ export function createSubagentSupervisor(options: Options) {
         if (recoverTransport !== true)
           await Promise.all(interruptActive("Parent execution ended"));
         await drain();
-        if (!stopping && !signal.aborted) await results.sealRoot({ ...scope, reason: "finalizing" });
+        if (stopping || signal.aborted) return;
+        await results.sealRoot({ ...scope, reason: "finalizing" });
+        transportRecovery = recoverTransport === true && !stopping && !signal.aborted;
       },
     },
     stop,

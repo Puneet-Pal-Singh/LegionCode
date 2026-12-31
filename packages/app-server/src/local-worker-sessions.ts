@@ -6,7 +6,7 @@ import {
 import { isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
 import {
-  DelegationIdSchema, LocalSubagentAssignmentSchema, RunAttemptIdSchema, RunIdSchema,
+  ArtifactIdSchema, DelegationIdSchema, EventIdSchema, LocalSubagentAssignmentSchema, RunAttemptIdSchema, RunIdSchema,
   ThreadIdSchema, TurnIdSchema, type TurnAdmission,
 } from "@repo/platform-protocol";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
@@ -17,6 +17,10 @@ const lease = z.object({
   root: TurnIdSchema, attempt: RunAttemptIdSchema,
 }).strict();
 const checkpoint = lease.extend({
+  delivery: z.object({
+    kind: z.enum(["consumed", "transport_recovery"]),
+    parentTerminal: EventIdSchema, artifactId: ArtifactIdSchema,
+  }).strict(),
   bindingId: z.string().uuid(), delegationId: DelegationIdSchema,
   threadId: ThreadIdSchema, turnId: TurnIdSchema, runId: RunIdSchema, runAttemptId: RunAttemptIdSchema,
   name: LocalSubagentAssignmentSchema.shape.title,
@@ -54,7 +58,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
   const scope = digest([run.userId, run.workspaceId, run.threadId, contextStart, run.workerId,
     run.providerId, run.modelId, run.permissionProfileId, run.mode, binding.workspace.grantedAt,
     binding.workspace.repositoryIdentity, binding.metadataIdentity, authority]);
-  const path = join(parent, "worker-sessions-v1-" + scope);
+  const path = join(parent, "worker-sessions-v2-" + scope);
   function checkParent() {
     binding.assertCurrent();
     const root = binding.filesystemRoot;
