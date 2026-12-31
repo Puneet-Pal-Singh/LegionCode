@@ -227,6 +227,7 @@ async function runInspection(workers: HostedNestedWorkers,
     const instructions = assignmentInstructions + (workers.running ? nestedCoordination : "");
     const request: LLMTextRequest = {
       ...base, signal, messages, beforeWorkerDispatch: delivery?.beforeWorkerDispatch,
+      refuseWorkerDispatch: delivery?.refuseWorkerDispatch,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
       maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, outputLeft - reserve),
       tools: final ? undefined : canDelegate ? {
