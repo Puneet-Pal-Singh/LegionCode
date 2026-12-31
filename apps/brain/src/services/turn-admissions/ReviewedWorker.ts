@@ -73,9 +73,8 @@ export async function withAdmissionEvidence(env: Env, result: PrivateReviewResul
           JSON.stringify(CloudDispatchSchema.parse(session.dispatch)) === JSON.stringify(slot.dispatch) &&
           await admittedWorker(env, child, slot.dispatch, session.threadId)) admitted.push(slot.sessionId);
     } catch {
-      // An unreadable child stays unconfirmed. Never discard another slot's
-      // evidence or authorize a retry from this read.
-      continue;
+      // A partial receipt would permanently exclude unreadable workers on replay.
+      throw new DomainError("CLOUD_ADMISSION_UNAVAILABLE", "Cloud admission evidence is unavailable.", 502, true);
     }
   }
   return { ...result, admitted };

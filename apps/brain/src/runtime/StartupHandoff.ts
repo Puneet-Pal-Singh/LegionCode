@@ -31,14 +31,22 @@ export class StartupHandoff {
     // and connection failures can all precede the ownership callback.
     const service = new RunAdmissionService(this.env);
     const ttl = buildAdmissionPolicy(scope, this.env).leaseTtlSeconds;
+    const protect = () => this.storage.put(this.key(scope), {
+      ...receipt.data, expiresAt: Date.now() + ttl * 1_000 + 15 * 60_000,
+    });
     try {
-      await this.storage.put(this.key(scope), {
-        ...receipt.data, expiresAt: Date.now() + ttl * 1_000 + 15 * 60_000,
-      });
-    } catch (error) {
-      // No transfer was attempted. Only a still submission-owned grant matches.
-      await service.release({ lease: receipt.data }, correlationId);
-      throw error;
+      await protect();
+    } catch {
+      // A failed write (including a lost ACK) ends dispatch. Reuse the same
+      // private receipt for wake and attempt settlement even if storage is down.
+      const saved = await protect().then(() => true, () => false);
+      try {
+        return await this.repair(scope, receipt.data, correlationId, true);
+      } catch (error) {
+        if (!saved && !(error instanceof DomainError && error.code === "RUN_STARTUP_OWNERSHIP_LOST"))
+          await protect();
+        throw error;
+      }
     }
 
     let transferring = false;
@@ -49,7 +57,10 @@ export class StartupHandoff {
           await service.claimAttempt(scope.runAttemptId, receipt.data, scope.claimId, correlationId);
         }),
       );
-      await this.forget(scope);
+      // Stop may have closed the row since the initial pending read. Leave
+      // the receipt for locked disposal instead of assuming runtime cleanup.
+      if (result.status !== "settled" && result.status !== "recovery_required")
+        await this.forget(scope);
       return result;
     } catch {
       const result = await this.repair(scope, receipt.data, correlationId);
@@ -57,6 +68,36 @@ export class StartupHandoff {
       if (!transferring && result.status === "committed")
         return { status: "already_claimed" as const, admission: result.admission };
       return result;
+    }
+  }
+
+  /** A terminal projection alone says nothing about a private grant. Only
+   * unclaimed SQL rows permit rollback disposal. A committed claim keeps its
+   * physical owner even when the terminal projection is already visible. */
+  async retireClosed(scope: Claim): Promise<boolean> {
+    try {
+      const raw = await this.storage.get(this.key(scope));
+      if (raw === undefined) return true;
+      const saved = SavedReceipt.safeParse(raw);
+      if (!saved.success || saved.data.expiresAt <= Date.now()) return this.forget(scope);
+      if (saved.data.claimId !== scope.claimId ||
+          saved.data.leaseId !== runAdmissionLeaseForAttempt(scope.runAttemptId).leaseId) return false;
+
+      const result = await withTurnAdmissionRepository(this.env, repository =>
+        repository.claimExecution({ ...scope, purpose: "retire_handoff" }, async state => {
+          if (state !== "pending") throw new Error("Expected an unclaimed handoff");
+          await new RunAdmissionLimiterClient(this.env).reconcileHandoff(
+            saved.data, scope.claimId, state, crypto.randomUUID(),
+          );
+        }),
+      );
+      if (result.status !== "settled" && result.status !== "recovery_required") return false;
+      return this.forget(scope);
+    } catch {
+      // Neither Stop nor replay depends on limiter availability. Keep the
+      // receipt and planned claim together so a later wake can retry.
+      console.warn("[run/admission] Closed handoff cleanup remains unresolved");
+      return false;
     }
   }
 
@@ -73,12 +114,31 @@ export class StartupHandoff {
     return this.repair(scope, saved.data, crypto.randomUUID());
   }
 
-  private async repair(scope: Claim, receipt: z.infer<typeof Receipt>, correlationId: string) {
-    const reconcile = () => withTurnAdmissionRepository(this.env, repository =>
-      repository.claimExecution({ ...scope, purpose: "reconcile_handoff" }, state =>
-        new RunAdmissionLimiterClient(this.env).reconcileHandoff(receipt, scope.claimId, state, correlationId),
-      ),
-    );
+  async rollback(scope: Claim, lease: RunAdmissionLease, correlationId: string) {
+    const receipt = Receipt.parse({ ...lease, claimId: scope.claimId });
+    if (receipt.leaseId !== runAdmissionLeaseForAttempt(scope.runAttemptId).leaseId)
+      throw new DomainError("RUN_ADMISSION_LEASE_OWNERSHIP_UNKNOWN", "Startup ownership could not be confirmed.", 409, false, correlationId);
+    return this.repair(scope, receipt, correlationId, true, false);
+  }
+
+  private async repair(scope: Claim, receipt: z.infer<typeof Receipt>, correlationId: string, settlementOnly = false, ownsReceipt = true) {
+    const limiter = new RunAdmissionLimiterClient(this.env);
+    const reconcile = async () => {
+      let disposed = false;
+      const result = await withTurnAdmissionRepository(this.env, repository =>
+        repository.claimExecution({ ...scope, purpose: "reconcile_handoff" }, async state => {
+          // Once disposal was attempted, a matching running SQL claim can
+          // only be adopted for settlement with the exact disposal proof.
+          const check = state === "committed" && settlementOnly ? "disposed" : state;
+          if (state === "pending") settlementOnly = true;
+          await limiter.reconcileHandoff(receipt, scope.claimId, check, correlationId);
+          disposed = check === "disposed";
+        }),
+      );
+      return disposed && result.status === "committed"
+        ? { status: "rolled_back" as const, admission: result.admission }
+        : result;
+    };
     try {
       // A lost disposal ACK or a failed settlement transaction is safe to
       // read back under a new lock. Further transient failures defer to wake.
@@ -86,10 +146,10 @@ export class StartupHandoff {
         if (error instanceof DomainError && !error.retryable) throw error;
         return reconcile();
       });
-      await this.forget(scope);
+      if (ownsReceipt) await this.forget(scope);
       return result;
     } catch (error) {
-      if (error instanceof DomainError && error.code === "RUN_STARTUP_OWNERSHIP_LOST")
+      if (ownsReceipt && error instanceof DomainError && error.code === "RUN_STARTUP_OWNERSHIP_LOST")
         await this.forget(scope);
       throw error;
     }
@@ -99,7 +159,7 @@ export class StartupHandoff {
     return `startup-handoff:${scope.turnId}`;
   }
 
-  async forget(scope: Pick<Claim, "turnId">): Promise<boolean> {
+  private async forget(scope: Pick<Claim, "turnId">): Promise<boolean> {
     // A cleanup failure must never cause another execution claim. Keep the
     // terminal marker for a later sweep if storage did not confirm deletion.
     try {

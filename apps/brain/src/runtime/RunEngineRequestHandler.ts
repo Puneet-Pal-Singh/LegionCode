@@ -65,6 +65,7 @@ import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/InitialThreadTitleScheduler";
 import { prepareRuntimeExecutionResources } from "./RuntimeExecutionResources";
 import { runAdmissionLeaseForAttempt } from "./RunAdmissionLimiterClient";
+import { buildAdmissionPolicy } from "./RunAdmissionPolicy";
 import { StartupHandoff } from "./StartupHandoff";
 import { RunAdmissionService, settledAdmissionRejection } from "./RunAdmissionService";
 import type { NativeAttemptObserver, NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
@@ -213,6 +214,23 @@ const TurnRuntimeIdentitySchema = RunInterruptIdentitySchema.extend({
 }).strict();
 type TurnRuntimeIdentity = z.infer<typeof TurnRuntimeIdentitySchema>;
 
+// Before the admission read succeeds, a bootstrap is only a candidate. Keep
+// it private and separate from authorized runtime mappings until SQL matches.
+const EARLY_ROLLBACK_PREFIX = "startup-rollback:";
+const EarlyRollback = z.object({
+  identity: TurnScopeBootstrapSchema,
+  runId: RunIdSchema,
+  sessionId: RunInterruptIdentitySchema.shape.sessionId,
+  claimId: z.string().uuid(),
+  userId: z.string().min(1),
+  workspaceId: BrainWorkspaceIdSchema,
+  lease: z.object({
+    created: z.literal(true), generation: z.string().min(1).max(256), leaseId: z.string().min(1),
+  }).strict(),
+  expiresAt: z.number().int().positive(),
+}).strict();
+type EarlyRollback = z.infer<typeof EarlyRollback>;
+
 function settlementIdentity(identity: TurnRuntimeIdentity) {
   return {
     turnId: identity.turnId,
@@ -312,10 +330,78 @@ export class RunEngineRequestHandler {
     }
   }
 
+  private async repairEarlyRollback(key: string, saved: EarlyRollback, startupOwner = false) {
+    const { identity, runId, sessionId, userId, workspaceId, lease } = saved;
+    const { turnId, threadId, runAttemptId } = identity;
+    if (saved.expiresAt <= Date.now() || lease.leaseId !== runAdmissionLeaseForAttempt(runAttemptId).leaseId ||
+        workspaceIdFromExternalId(identity.workspaceId) !== workspaceIdFromExternalId(workspaceId)) {
+      await this.ctx.storage.delete(key);
+      return;
+    }
+    await this.ensureTurnToRunMapLoaded();
+    const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(turnId));
+    const candidate = { ...identity, runId, sessionId, ownerUserId: userId };
+    const stored = this.turnRuntimeIdentities.get(turnId);
+    if (!sameRuntimeAdmission(candidate, admission) || admission.workspaceId !== workspaceId ||
+        admission.harnessSelection?.selection != null ||
+        (stored && !sameRuntimeAdmission({ ...stored, ownerUserId: stored.ownerUserId ?? userId }, admission))) {
+      await this.ctx.storage.delete(key);
+      return;
+    }
+    if ((!startupOwner && this.interruptRegistry.hasActiveOwner(turnId)) ||
+        this.approvalResolutionRegistry.has(turnId) || this.nativeTurnOwners.has(turnId)) return;
+
+    // A running row already has its own durable intent, including after an
+    // ambiguous settlement COMMIT. Only normal wake fencing may recover it.
+    if (admission.executionState === "running") {
+      await this.ctx.storage.delete(key);
+      return;
+    }
+    const claimId = stored?.plannedExecutionClaimId ?? saved.claimId;
+    if (admission.executionState === "pending") {
+      await this.mapTurnToRun(turnId, runId, {
+        ...candidate, plannedExecutionClaimId: claimId, preparing: true,
+        pendingInterruptReason: stored?.pendingInterruptReason,
+      });
+    }
+    try {
+      const result = await new StartupHandoff(this.env, this.ctx.storage).rollback({
+        turnId, runAttemptId, threadId, claimId, runId, sessionId, userId, workspaceId,
+      }, lease, crypto.randomUUID());
+      await this.ctx.storage.delete(key).catch(() => console.warn("[run/admission] Rollback cleanup deferred"));
+      if (result.status === "rolled_back") return { turnId, claimId };
+    } catch (error) {
+      if (!(error instanceof DomainError && error.code === "RUN_STARTUP_OWNERSHIP_LOST")) throw error;
+      await this.ctx.storage.delete(key);
+    }
+  }
+
+  private async retryEarlyRollbacks(): Promise<void> {
+    const entries = await this.ctx.storage.list({ prefix: EARLY_ROLLBACK_PREFIX, limit: 32 });
+    for (const [key, raw] of entries) {
+      const saved = EarlyRollback.safeParse(raw);
+      if (!saved.success || saved.data.expiresAt <= Date.now()) {
+        await this.ctx.storage.delete(key);
+        continue;
+      }
+      const { runId } = saved.data;
+      if (this.reconcilingRuns.has(runId) || this.withExecutionLock.hasQueuedOrActiveRun(runId)) continue;
+      await this.withReconciliationLock(runId, async () => {
+        try {
+          await this.repairEarlyRollback(key, saved.data);
+        } catch {
+          console.warn("[run/admission] Early rollback remains unresolved");
+        }
+      });
+    }
+  }
+
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
   async reconcileRuntimeClaims(replayTurnId?: TurnId): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
+    await this.retryEarlyRollbacks().catch(() => console.warn("[run/admission] Rollback sweep deferred"));
     let cleanupAttempts = 0;
+    let retired = false;
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
       if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
@@ -328,28 +414,30 @@ export class RunEngineRequestHandler {
             this.nativeTurnOwners.has(identity.turnId)) return;
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
         if (!sameRuntimeAdmission(identity, admission) || admission.harnessSelection?.selection != null) return;
+        if (!admission.workspaceId) return;
+        const scope = {
+          turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId,
+          threadId: identity.threadId, runId: identity.runId, sessionId: identity.sessionId,
+          userId: admission.userId, workspaceId: admission.workspaceId,
+        };
+        const handoff = new StartupHandoff(this.env, this.ctx.storage);
         if (admission.executionState === "settled") {
-          // The terminal append and settled projection commit together. Retire
-          // completed markers in bounded batches without losing a concurrent Stop.
-          if (cleanupAttempts < 32 && this.turnRuntimeIdentities.get(identity.turnId) === identity) {
-            cleanupAttempts++;
-            const cleared = await new StartupHandoff(this.env, this.ctx.storage).forget(identity);
-            if (!cleared || this.turnRuntimeIdentities.get(identity.turnId) !== identity) return;
-            this.turnRuntimeIdentities.set(identity.turnId, {
-              ...identity, plannedExecutionClaimId: undefined, pendingInterruptReason: undefined, preparing: undefined,
-            });
-          }
+          // Terminal history does not prove that a rolled-back grant was freed.
+          if (cleanupAttempts >= 32 || this.turnRuntimeIdentities.get(identity.turnId) !== identity) return;
+          cleanupAttempts++;
+          const cleared = await handoff.retireClosed(scope);
+          if (!cleared || this.turnRuntimeIdentities.get(identity.turnId) !== identity) return;
+          this.turnRuntimeIdentities.set(identity.turnId, {
+            ...identity, plannedExecutionClaimId: undefined, pendingInterruptReason: undefined, preparing: undefined,
+          });
+          retired = true;
           return;
         }
         if (admission.executionState === "pending") {
-          if (!identity.preparing || !admission.workspaceId) return;
+          if (!identity.preparing) return;
           // A wake may complete rollback settlement, never resume execution.
           try {
-            const repaired = await new StartupHandoff(this.env, this.ctx.storage).reconcilePending({
-              turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId,
-              threadId: identity.threadId, runId: identity.runId, sessionId: identity.sessionId,
-              userId: admission.userId, workspaceId: admission.workspaceId,
-            });
+            const repaired = await handoff.reconcilePending(scope);
             if (repaired?.status !== "rolled_back") return;
           } catch {
             console.warn("[run/admission] Startup handoff reconciliation remains unresolved");
@@ -366,9 +454,19 @@ export class RunEngineRequestHandler {
         } else if (admission.executionState === "recovery_required" && identity.preparing) {
           // A previous wake may have fenced this claim and stopped before
           // append. Never infer ownership from the recovery state alone.
+          const attempt = { turnId: identity.turnId, runAttemptId: identity.runAttemptId };
           const exact = await withTurnAdmissionRepository(this.env, repository =>
-            repository.hasRecoveryClaim({ turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId }));
-          if (!exact) return;
+            repository.hasRecoveryClaim({ ...attempt, claimId }));
+          if (!exact) {
+            // Only a persisted Stop may settle a fence with no committed claim.
+            // Failed disposal stays retryable even if interruption succeeds.
+            if (!identity.pendingInterruptReason || !await withTurnAdmissionRepository(this.env, repository =>
+              repository.hasRecoveryClaim({ ...attempt, claimId: null }))) return;
+            if (cleanupAttempts < 32) {
+              cleanupAttempts++;
+              await handoff.retireClosed(scope);
+            }
+          }
         }
 
         if (!identity.preparing) {
@@ -413,7 +511,7 @@ export class RunEngineRequestHandler {
         }
       });
     }
-    if (cleanupAttempts) await this.persistTurnToRunMap();
+    if (retired) await this.persistTurnToRunMap();
   }
 
   async handleLifecycleEventsRequest(request: Request): Promise<Response> {
@@ -1087,7 +1185,9 @@ export class RunEngineRequestHandler {
       }
       input = SubmitUserInputResponseRequestSchema.parse(body);
       runId = runIdFromTurnId(input.turnId);
-    } catch {
+    } catch (error) {
+      if (isDomainError(error) && error.code === "CLOUD_ADMISSION_UNAVAILABLE")
+        return runEngineErrorResponse(request, this.env, error.message, error.status, error.code);
       return runEngineErrorResponse(request, this.env, "Invalid question response", 400);
     }
     await this.ensureTurnToRunMapLoaded();
@@ -2067,13 +2167,46 @@ export class RunEngineRequestHandler {
         }
       });
     } catch (error: unknown) {
-      // An early scope read or intent write may fail before the handoff
-      // protects the grant. The limiter also requires a null runtime owner.
+      // A failed read or intent write cannot authorize execution or a bare
+      // release. Keep each candidate separate so stale retries cannot erase
+      // another generation's evidence, even before a runtime map exists.
       const lease = payload.admissionLease;
       if (!handoffStarted && payload.identity && payload.userId && lease?.created === true &&
-          lease.generation && lease.leaseId === runAdmissionLeaseForAttempt(payload.identity.runAttemptId).leaseId &&
-          (startupOwner || !this.interruptRegistry.hasActiveOwner(payload.identity.turnId))) {
-        await new RunAdmissionService(this.env).release({ lease }, payload.correlationId);
+          lease.generation && lease.leaseId === runAdmissionLeaseForAttempt(payload.identity.runAttemptId).leaseId) {
+        const claimId = crypto.randomUUID();
+        const key = EARLY_ROLLBACK_PREFIX + claimId;
+        try {
+          const scope = { userId: payload.userId, workspaceId: workspaceId.data,
+            threadId: payload.identity.threadId, runAttemptId: payload.identity.runAttemptId };
+          const ttl = buildAdmissionPolicy(scope, this.env).leaseTtlSeconds;
+          const saved = EarlyRollback.parse({
+            identity: payload.identity, userId: payload.userId, workspaceId: workspaceId.data,
+            sessionId: payload.sessionId, runId: payload.runId, lease, claimId,
+            expiresAt: Date.now() + ttl * 1_000 + 15 * 60_000,
+          });
+          const protect = () => this.ctx.storage.put(key, saved);
+          const protectedReceipt = await protect().catch(protect).then(() => true, () => false);
+          const rollback = await this.withExecutionLock(payload.runId, async () => {
+            try {
+              // Even if both writes failed, a validated, persisted intent
+              // can still protect a settlement-only claim.
+              return await this.repairEarlyRollback(key, saved, startupOwner);
+            } catch (repairError) {
+              if (!protectedReceipt) await protect();
+              throw repairError;
+            }
+          });
+          if (rollback) {
+            executionClaim = rollback;
+            unusedGrantReleased = true;
+            startupInterruptReason = this.turnRuntimeIdentities.get(rollback.turnId)?.pendingInterruptReason ?? null;
+          }
+        } catch {
+          console.warn("[run/admission] Early startup settlement remains unresolved");
+        }
+        error = unusedGrantReleased
+          ? new DomainError("RUN_HANDOFF_ROLLED_BACK", "The run could not start. Please try again.", 503, true, payload.correlationId)
+          : new DomainError("RUN_STARTUP_UNCONFIRMED", "Check the saved status of this attempt.", 503, true, payload.correlationId);
       }
       const domainError = mapRunExecutionErrorToDomain(
         error,
