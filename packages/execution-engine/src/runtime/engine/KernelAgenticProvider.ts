@@ -1591,7 +1591,7 @@ export class KernelAgenticProvider implements ProviderPort {
       } finally {
         reserve?.release(attempt);
       }
-    }, Boolean(this.options.childChannel && request.beforeWorkerDispatch));
+    }, Boolean(request.beforeWorkerDispatch));
   }
 
   private async requestWithProviderRecovery<T>(
