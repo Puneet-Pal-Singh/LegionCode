@@ -35,6 +35,7 @@ import type { createChildReader } from "@legioncode/execution-engine/runtime/des
 type Worker = {
   lease?: WorkerLease;
   interrupted?: boolean;
+  expiredMessages?: string[];
   released?: boolean;
   binding: Parameters<Results["workerInbox"]>[0];
   inbox: ReturnType<typeof localInbox>;
@@ -413,19 +414,20 @@ export function createSubagentSupervisor(options: Options) {
           if (deferred.length) {
             try {
               await deliverIdle(commands.mailbox, DelegationIdSchema.parse(agentId), child.turn.id, deferred,
-                () => !lifetime.aborted && !stopping && !finishing && !worker.interrupted &&
+                () => !lifetime.aborted && !stopping && !worker.interrupted &&
                   !worker.closed && live.get(agentId) === worker && options.policyUnchanged(),
                 (content, reconcile, messageId) =>
                   inbox.parent(ToolCallIdSchema.parse(messageId), content, async () => {}, reconcile));
               lifetime.throwIfAborted();
               worker.channel.accepting = worker.channel.budget.canContinue;
-              if (update) waiting.delete(update.bindingId);
             } catch {
+              worker.expiredMessages = deferred.map(entry => entry.id);
               worker.channel.contact?.disconnect();
               worker.channel.accepting = false;
               inbox.cancel();
               throw new Error("Private worker inbox transfer unconfirmed");
             } finally {
+              if (update) waiting.delete(update.bindingId);
               deferred.length = 0;
             }
           }
@@ -697,8 +699,8 @@ export function createSubagentSupervisor(options: Options) {
         const agents = [...live].map(([agent_id, worker]) => ({
           ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
           queued_messages: worker.closed || worker.interrupted ? 0 : waiting.get(worker.binding.bindingId)?.length ?? 0,
-          ...(worker.closed || worker.interrupted ? {
-            expired_messages: (waiting.get(worker.binding.bindingId) ?? []).map(entry => entry.id),
+          ...(worker.expiredMessages || worker.closed || worker.interrupted ? {
+            expired_messages: worker.expiredMessages ?? (waiting.get(worker.binding.bindingId) ?? []).map(entry => entry.id),
           } : {}),
           can_follow_up: !!eligible(worker) && options.policyUnchanged(),
           agent_id: worker.lease?.id ?? agent_id, route_id: agent_id, delegation_id: worker.binding.delegationId, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
