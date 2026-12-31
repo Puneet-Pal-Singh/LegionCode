@@ -74,7 +74,13 @@ export function projectLocalSubagentRoster(graph: Graph | null, parentEnded = fa
       const ended = !active || owner !== member;
       const parentEnded = ended && (entry.status === "working" || entry.status === "unknown");
       const status: Status = parentEnded ? "unknown" : entry.status;
-      return { owner, entry, status, parentEnded, attemptEnded: ended };
+      const settled = ended || (status !== "working" && status !== "unknown");
+      const delivery = { ...entry.delivery };
+      if (settled) {
+        delivery.uncertain += delivery.queued;
+        delivery.queued = 0;
+      }
+      return { owner, entry, status, parentEnded, attemptEnded: ended, delivery };
     });
     return { id, member, previous: group.slice(0, -1), active, status, children, start: group[0]?.startedAt };
   }).sort((a, b) => (a.start ?? "").localeCompare(b.start ?? "") || a.id.localeCompare(b.id));

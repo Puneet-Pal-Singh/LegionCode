@@ -63,8 +63,13 @@ const embeddedRequests = z.discriminatedUnion("status", [
   stale, unavailable, requestPage.extend({ requests: requestRows.max(LOCAL_SUBAGENT_EMBEDDED_REQUEST_LIMIT) }),
 ]);
 
+const receiptCount = sequence.max(96);
 const nestedWorker = z.object({
   ownerTurnId: TurnIdSchema,
+  delivery: z.object({
+    queued: receiptCount, applied: receiptCount, cancelled: receiptCount, uncertain: receiptCount,
+  }).strict().refine(counts => Object.values(counts).reduce((sum, count) => sum + count, 0) <= 96),
+  undeliveredMessages: sequence.min(1).max(4).optional(),
   parentDelegationId: DelegationIdSchema,
   delegationId: DelegationIdSchema,
   name: z.string().min(1).max(256),

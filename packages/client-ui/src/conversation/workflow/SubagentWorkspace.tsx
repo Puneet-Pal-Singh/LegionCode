@@ -10,6 +10,7 @@ export interface Subagent {
   report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
     "attemptEnded" | "inboxReceipts" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
+    delivery?: { uncertain: number; cancelled: number };
     firstObservedAt?: string;
     lastObservedAt?: string;
   };

@@ -208,7 +208,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     };
   }, [scope, client]);
   const descendants = useMemo(() => roots.flatMap(root => root.children.map(({
-    owner, entry, status, parentEnded, attemptEnded,
+    owner, entry, status, parentEnded, attemptEnded, delivery,
   }): Subagent => ({
     id: directoryId(owner.scope, entry.delegationId),
     localRoot: scope, parentId: directoryId(scope, root.id),
@@ -216,6 +216,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     delegationId: entry.delegationId, name: entry.name, localReplyReader: readerFor(owner),
     report: {
       provider: "native", title: entry.name, status, parentEnded, attemptEnded, replies: [],
+      delivery, undeliveredMessages: entry.undeliveredMessages,
       parentDelegationId: entry.parentDelegationId, childTurnId: entry.delegationId + "_1",
       reportedModel: entry.reportedModel, reportedReasoningEffort: entry.reportedReasoningEffort,
       firstObservedAt: entry.startedAt, lastObservedAt: entry.updatedAt,

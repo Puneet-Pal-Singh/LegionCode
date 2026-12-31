@@ -136,8 +136,8 @@ function PrivateReply({ text, truncated, unconfirmed }: { text: string; truncate
 
 function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagent[] }) {
   const { report } = agent;
-  const uncertain = report.inboxReceipts?.filter(receipt => receipt.state === "uncertain").length ?? 0;
-  const cancelled = report.inboxReceipts?.filter(receipt => receipt.state === "cancelled").length ?? 0;
+  const uncertain = report.delivery?.uncertain ?? report.inboxReceipts?.filter(receipt => receipt.state === "uncertain").length ?? 0;
+  const cancelled = report.delivery?.cancelled ?? report.inboxReceipts?.filter(receipt => receipt.state === "cancelled").length ?? 0;
   const remaining = Math.max(0, (report.undeliveredMessages ?? 0) - uncertain - cancelled);
   const { saved, issue, retry, loading } = useWorkerReplies(agent);
   const answer = report.childTurnId && saved?.get(report.childTurnId);
