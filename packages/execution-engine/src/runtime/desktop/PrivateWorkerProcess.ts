@@ -77,6 +77,8 @@ function profile(input: Request) {
   for (let path = dirname(root); path !== "/"; path = dirname(path))
     ancestors.push(`(literal ${quote(path)})`);
   const metadata = quote(join(root, ".git"));
+  // Bash starts with an empty, pinned HOME. Without a filesystem quota,
+  // grant no creation rights there. Git retains its existing metadata grant.
   const writable = kind === "git" ? metadata : quote(scratch);
   const binaries = kind === "git" ? [git] : tools;
   return `(version 1)
@@ -92,7 +94,7 @@ function profile(input: Request) {
 (allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
 ${kind === "git" ? `(allow file-read* (subpath "${dirname(dirname(git))}/lib"))` : ""}
 (allow process-exec file-read* ${binaries.map(path => `(literal "${path}")`).join(" ")})
-(allow file-write-create file-write-data file-write-unlink file-write-mode (subpath ${writable}))
+${kind === "git" ? `(allow file-write-create file-write-data file-write-unlink file-write-mode (subpath ${metadata}))` : ""}
 (deny file-write-unlink (literal ${writable}))
 (deny file-link)
 (deny file-write-create (require-not (require-any (vnode-type REGULAR-FILE) (vnode-type DIRECTORY))))

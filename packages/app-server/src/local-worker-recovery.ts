@@ -11,6 +11,7 @@ const maxBytes = 12 * 1024 * 1024;
 const maxEntries = 150_000; // 50k captured entries plus private Git objects and metadata
 const scratchEntryLimit = 8192;
 const scratchByteLimit = 64n * 1024n * 1024n;
+const directoryReserve = 64n * 1024n;
 const invalid = () => new Error("Worker checkout recovery evidence unavailable");
 
 function identity(stat: BigIntStats) {
@@ -66,9 +67,9 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
     let retainedBytes = 0n;
     let containerReceipt: string | undefined;
     let metadata = new Set<string>();
-    // Older children are immutable. Only the current, freshly pinned child
-    // may contribute new descendants to the container's complete snapshot.
-    async function scratchInventory(container: ScratchPin, child: ScratchPin, launching: boolean) {
+    // Only host-created directories belong in this inventory. Never adopt
+    // unexpected descendants even if their owner and mode look private.
+    async function scratchInventory(container: ScratchPin, child: ScratchPin) {
       const prefix = basename(container.path);
       const leaf = basename(child.path);
       if (dirname(child.path) !== container.path || !/^command-[A-Za-z0-9]{6}$/u.test(leaf)) throw invalid();
@@ -87,7 +88,7 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         } else if (!name.startsWith(leaf + "/")) {
           if (!scratchReceipts.has(token)) throw invalid();
           previous++;
-        } else if (launching) throw invalid();
+        } else throw invalid();
         if (name !== ".") records.add(token);
         const allocated = stat.blocks * 512n;
         bytes += stat.size > allocated ? stat.size : allocated;
@@ -108,7 +109,10 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       record: (name: string, stat: BigIntStats) => append(receipt(name, stat) + "\n"),
       async beforeCommand() {
         // Leave space for a full scratch snapshot and its settlement markers.
-        if (scratchReceipts.size + 1 >= scratchEntryLimit || retainedBytes >= scratchByteLimit ||
+        // The container plus one fresh directory per launch.
+        const needed = containerReceipt ? 1n : 2n;
+        if (scratchReceipts.size + 2 > scratchEntryLimit ||
+            retainedBytes + needed * directoryReserve > scratchByteLimit ||
             size + scratchEntryLimit * 73 + 256 > maxBytes) throw invalid();
         // A detached child may survive the writer. Never infer its death
         // from the writer PID or the age of the directory.
@@ -121,7 +125,7 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         const name = basename(scratch.path);
         if (!/^worker-tmp-[A-Za-z0-9]{6}$/u.test(name) || dirname(scratch.path) !== dirname(root)) throw invalid();
         containerReceipt ??= receipt(name, scratch.original);
-        const before = await scratchInventory(scratch, child, true);
+        const before = await scratchInventory(scratch, child);
         await append("busy " + name + " " + containerReceipt + "\n");
         await file.sync();
         const profile = await open(dirname(root), constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -137,7 +141,7 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         // Even status can refresh the index. Journal only the verified delta
         // so repeated operations do not multiply the baseline object count.
         const next = await inventory();
-        const { records, bytes } = await scratchInventory(scratch, child, false);
+        const { records, bytes } = await scratchInventory(scratch, child);
         await assertPins();
         const changes = [...records].map(token => "scratch " + token);
         for (const token of metadata) if (!next.has(token)) changes.push("-" + token);
