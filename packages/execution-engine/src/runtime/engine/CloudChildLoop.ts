@@ -224,7 +224,7 @@ async function runInspection(workers: HostedNestedWorkers,
     const before = currentWindow();
     const { steps, tools: toolsLeft, output_tokens: outputLeft } = before;
     if (steps <= 0 || outputLeft <= 0) throw new Error("Worker budget exhausted");
-    const final = steps === 1 || toolsLeft <= 0 || outputLeft < 512;
+    let final = steps === 1 || toolsLeft <= 0 || outputLeft < 512;
     controls.sealed = final;
     if (workers.running && final) {
       // No more coordination turns. Release senders before joining them.
@@ -237,6 +237,12 @@ async function runInspection(workers: HostedNestedWorkers,
       } else {
         await workers.wait();
       }
+    }
+    const ready = currentWindow();
+    if (!final && (ready.steps <= 1 || !ready.tools || ready.output_tokens < 512)) {
+      final = true;
+      controls.sealed = true;
+      if (workers.running) await workers.drain();
     }
     waiting = false;
     const reports = workers.take();
@@ -261,7 +267,9 @@ async function runInspection(workers: HostedNestedWorkers,
     // An independent parent step must leave room for a reply and synthesis.
     const protectReply = workers.running && !delivery && !updates.length && window.steps > 2 && window.output_tokens >= 768;
     const reserve = final ? 0 : protectReply ? 512 : 256;
-    const finalReason = !toolsLeft ? "tools" : steps === 1 ? "steps" : "output_tokens";
+    if (!window.steps) throw new WorkerBudgetError("steps");
+    if (window.output_tokens <= reserve) throw new WorkerBudgetError("output_tokens");
+    const finalReason = !ready.tools ? "tools" : ready.steps <= 1 ? "steps" : "output_tokens";
     const instructions = assignmentInstructions + (workers.running ? nestedCoordination : "");
     const request: LLMTextRequest = {
       ...base, signal, messages, beforeWorkerDispatch: delivery?.beforeWorkerDispatch,
@@ -273,7 +281,7 @@ async function runInspection(workers: HostedNestedWorkers,
         ...(canSpawn ? { spawn_agent: hostedSpawn } : {}),
         ...(workers.running ? { interrupt_agent: agentControls.interrupt_agent } : {}),
       },
-      system: instructions + " " + accountForWorkers + offers.guidance +
+      system: instructions + " " + accountForWorkers + (final ? "" : offers.guidance) +
         (canDelegate ? " " + workerAssignmentGuidance : "") +
         (final || controls.inspectionOnly || !controls.contact ? "" : workerMessageGuidance) +
         (final ? " Finish now with available evidence. Tools unavailable due to " + finalReason + "."
@@ -285,12 +293,23 @@ async function runInspection(workers: HostedNestedWorkers,
     let refused: LLMTextResponse | undefined;
     try {
       signal.throwIfAborted();
+      // Cost admission can wait for other transports. Keep the offer ceiling
+      // and intersect it with the actual capacity just before dispatch.
+      const live = currentWindow();
+      const dispatch = {
+        steps: Math.min(window.steps, live.steps),
+        tools: Math.min(window.tools, live.tools),
+        output_tokens: Math.min(window.output_tokens, live.output_tokens),
+      };
+      if (!dispatch.steps) throw new WorkerBudgetError("steps");
+      if (dispatch.output_tokens <= reserve) throw new WorkerBudgetError("output_tokens");
+      if (!final && !dispatch.tools) throw new WorkerBudgetError("tools");
       if (step || controls.generation || nested) controls.countStep();
       try {
         response = await controls.budget.generate({
-          ...request,
+          ...request, maxOutputTokens: Math.min(request.maxOutputTokens!, dispatch.output_tokens - reserve),
           onTransport: original => controls.reserve.track(task, original),
-        }, generate, false, async rejected => { refused = rejected; }, { window, mode, protectReply });
+        }, generate, false, async rejected => { refused = rejected; }, { window: dispatch, mode, protectReply });
       } catch (error) {
         // The gateway already accounted for this response. When synthesis
         // remains, give every refused call its own private result.

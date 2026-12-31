@@ -39,7 +39,8 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
     const paths = assignment.owned_paths;
     if (paths && mode === "inspection") return nestedDenial("workspace", "scope");
     const fork = paths && parent.editor?.fork(paths, observe);
-    if ((paths && !fork) || (fork && "error" in fork)) return nestedDenial("workspace", "scope");
+    if (paths && !fork) return nestedDenial("workspace", "scope");
+    if (fork && "error" in fork) return nestedDenial("workspace", "scope");
     const room = typeof window === "number" ? { ...parent.budget.remaining, steps: window } : window;
     const decision = parent.budget.tryReserveWorkspace(room, assignment.budget, mode);
     if (!decision.ok) {
@@ -47,7 +48,7 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
       return nestedDenial("workspace", decision.reason);
     }
     const { budget, settle } = decision.value;
-    return { budget, editor: fork?.editor, settle: () => {
+    return { budget, editor: fork && { ...fork.editor, shell: undefined, verification: undefined }, settle: () => {
       fork?.release();
       settle();
     } };
