@@ -17,7 +17,12 @@ export interface Subagent {
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
-  chat?: { id: string; location: "Local" | "Cloud"; phase: string };
+  chat?: {
+    id: string;
+    location: "Local" | "Cloud";
+    phase: string;
+    source?: { kind: "local" | "hosted"; id: string; workspaceId?: string | null };
+  };
   permissions?: ReturnType<typeof workerPermissions>;
   activeRequest?: "approval" | "user_input";
   threadId?: string;
@@ -42,7 +47,8 @@ export const useWorkerReplyReader = () => useContext(ReplyReader);
 const ReplyReaders = createContext<((reader: Reader) => () => void) | null>(null);
 const ChildCommands = createContext<((owner: ChildOwner) => () => void) | null>(null);
 
-export function useCloudChildOwner(client: ChildOwner["client"] & Reader, scope?: ConversationScope | null) {
+export function useCloudChildOwner(client: ChildOwner["client"] & Reader, scope?: ConversationScope | null,
+  reports?: readonly WorkflowDelegation[]) {
   const register = useContext(ChildCommands);
   const registerReader = useContext(ReplyReaders);
   // Hosted controls pass null after settlement. Local controls omit cloudScope.
@@ -50,10 +56,10 @@ export function useCloudChildOwner(client: ChildOwner["client"] & Reader, scope?
   useLayoutEffect(() => hosted ? registerReader?.(client) : undefined, [hosted, registerReader, client]);
   const { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } = scope ?? {};
   useLayoutEffect(() => {
-    if (workspaceId && sessionId && threadId && turnId && runId && runAttemptId) {
-      return register?.({ client, scope: { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } });
+    if (reports?.length && workspaceId && sessionId && threadId && turnId && runId && runAttemptId) {
+      return register?.({ client, reports, scope: { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } });
     }
-  }, [register, client, workspaceId, sessionId, threadId, turnId, runId, runAttemptId]);
+  }, [register, client, reports, workspaceId, sessionId, threadId, turnId, runId, runAttemptId]);
 }
 
 interface Directory {
@@ -150,6 +156,9 @@ export function SubagentWorkspace({ scope, show, children }: {
         const thread = agent.localRoot?.threadId ?? agent.threadId;
         if (thread && thread !== binding?.threadId) continue;
         if (agent.chat && !binding) continue;
+        const source = agent.chat?.source;
+        if (source?.kind === "hosted" && (!binding || source.id !== binding.source || source.workspaceId !== binding.workspaceId)) continue;
+        if (source?.kind === "local" && source.id !== binding?.threadId) continue;
         unique.set(agent.id, agent);
       }
     }

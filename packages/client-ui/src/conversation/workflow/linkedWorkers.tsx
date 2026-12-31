@@ -50,7 +50,10 @@ function linkedChat(chat: Chat, session?: HostedSession, host?: CloudHost): Suba
   return {
     id: JSON.stringify(["chat", chat.location, chat.id, dispatch?.turnId, dispatch?.attemptId, dispatch?.requestId]),
     name: chat.title,
-    chat: { id: chat.id, location: chat.location, phase: chat.phase },
+    chat: {
+      id: chat.id, location: chat.location, phase: chat.phase,
+      source: dispatch && { ...dispatch.source, workspaceId: session?.workspaceId },
+    },
     activeRequest: session?.activeRunId && session.status === "waiting_for_approval" ? "approval" :
       session?.waitingForInputTurnId ? "user_input" : undefined,
     report: {

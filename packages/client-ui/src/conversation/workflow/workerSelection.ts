@@ -44,7 +44,8 @@ export function useWorkerSelection(scope: string, agents: readonly Subagent[], s
     view.show();
   }, [scope]);
   useLayoutEffect(() => {
-    if (state.cached && agents.some(agent => agent.id === state.cached)) open(state.cached);
+    if (state.cached && agents.some(agent => agent.id === state.cached &&
+        (agent.localRoot || agent.threadId || agent.chat))) open(state.cached);
   }, [state.cached, agents, open]);
   useLayoutEffect(() => {
     if (!state.key || !state.request) return;

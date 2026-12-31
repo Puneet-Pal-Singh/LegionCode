@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { AppServerClient, ConversationScope } from "@legioncode/sdk";
+import type { AppServerClient, ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
 import {
   InterruptSubagentParamsSchema, MessageSubagentParamsSchema, workspaceIdFromExternalId,
 } from "@repo/platform-protocol";
@@ -8,6 +8,7 @@ import type { Subagent } from "./SubagentWorkspace.js";
 export type ChildOwner = {
   client: Pick<AppServerClient, "interruptSubagent" | "messageSubagent">;
   scope: ConversationScope;
+  reports: readonly WorkflowDelegation[];
 };
 
 type CommandState = {
@@ -45,6 +46,11 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
       !agent.report.childTurnId || !agent.report.cloudTask || agent.report.status !== "working" || agent.report.parentEnded ||
       owner.scope.turnId !== agent.turnId || owner.scope.runAttemptId !== agent.attemptId) return;
 
+  // The visible activity slice may lag the command owner's live projection.
+  const live = owner.reports.find(row => row.delegationId === agent.delegationId &&
+    row.runAttemptId === agent.attemptId && row.childTurnId === agent.report.childTurnId);
+  if (!live || live.provider !== "native" || !live.cloudTask || live.status !== "working" ||
+      live.parentEnded || live.attemptEnded) return;
   const { client } = owner;
   const { id, delegationId } = agent;
   const key = JSON.stringify([owner.scope.runId, owner.scope.runAttemptId, id, agent.report.childTurnId]);
@@ -62,7 +68,7 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
     });
   }
 
-  const receipts = agent.report.inboxReceipts;
+  const receipts = live.inboxReceipts;
   const receipt = entry.messageId
     ? receipts?.find(item => item.messageId === entry.messageId)
     : entry.draft ? undefined : receipts?.filter(item => !item.messageId.startsWith("toolcall_")).at(-1);
