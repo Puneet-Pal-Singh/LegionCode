@@ -13,6 +13,7 @@ const limitsSchema = LocalSubagentAssignmentSchema.shape.budget;
 const reply = 256;
 // After spawn, retain a coordination reply, collection and final synthesis.
 const parent = { steps: 3, tools: 2, output: 3 * reply };
+const synthesis = { steps: 1, tools: 0, output: reply };
 const inspection = { steps: 2, tools: 1, output: 2 * reply };
 
 /** One serial model stream. Cost remains with the run/session provider.
@@ -62,7 +63,12 @@ export class WorkerBudget {
   get available() { return !this.closed && !this.busy && this.steps > 0 && this.output > 0; }
   get canContinue() { return this.available && this.steps > 1 && this.output >= 2 * reply && this.tools > 0; }
   private get hasSlot() { return this.delegations > 0 && this.children.size < this.fanout; }
-  get canDelegate() { return this.canContinue && this.hasSlot && this.steps >= 3 && this.output >= 3 * reply; }
+  private get reviewReserve() { return this.children.size ? parent : synthesis; }
+  get canDelegate() {
+    const reserve = this.reviewReserve;
+    return this.canContinue && this.hasSlot && this.steps >= reserve.steps + 2 &&
+      this.tools >= reserve.tools + 1 && this.output >= reserve.output + 2 * reply;
+  }
   get canDelegateWorkspace() {
     return this.canDelegate && this.steps >= 1 + parent.steps + inspection.steps &&
       this.tools >= 1 + parent.tools + inspection.tools && this.output >= reply + parent.output + inspection.output;
@@ -126,11 +132,13 @@ export class WorkerBudget {
   async generate(request: LLMTextRequest, send: (request: LLMTextRequest) => Promise<LLMTextResponse>,
     review = false, rejected?: (response: LLMTextResponse) => Promise<void>): Promise<LLMTextResponse> {
     request.signal?.throwIfAborted();
-    if (!this.available || (review && (!this.hasSlot || this.steps < 2 || this.output < 2 * reply)))
+    const keep = this.reviewReserve;
+    if (!this.available || (review && (!this.hasSlot || this.steps <= keep.steps ||
+        this.tools < keep.tools || this.output < keep.output + reply)))
       throw new Error("Worker model budget exhausted");
     const tools = !review && this.canContinue ? request.tools : undefined;
     const reserve = tools?.spawn_agent ? parent.output + inspection.output :
-      tools?.spawn_agents ? 2 * reply : review || tools ? reply : 0;
+      tools?.spawn_agents ? keep.output + reply : review ? keep.output : tools ? reply : 0;
     const cap = Math.min(request.maxOutputTokens ?? 2048, this.output - reserve);
     if (!Number.isSafeInteger(cap) || cap <= 0) throw new Error("Worker model budget exhausted");
     if (review) {
