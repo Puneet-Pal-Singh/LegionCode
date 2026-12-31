@@ -5,10 +5,7 @@ import type { ItemId, UserInputRequest } from "@repo/platform-protocol";
 import type { CloudHost, LocalPeer } from "./cloudDispatch.js";
 import { startChildChats } from "./startChildChats.js";
 import { exchangeChat } from "./chatExchange.js";
-
-// QuestionDock can remount on a source change. Keep only pending request IDs
-// across mounts, never the destination, message or private result.
-const pendingWrites = new Set<string>();
+import { recoverChatWrite, retireChatWrite, unconfirmed } from "./chatExchangeRecovery.js";
 
 export function ChatExchangeRequest(props: {
   host: CloudHost | null; peer?: LocalPeer;
@@ -32,11 +29,16 @@ export function ChatExchangeRequest(props: {
   useLayoutEffect(() => { latest.current = { scope, props }; });
   const reply = useRef<{ scope: typeof scope; value: string } | undefined>(undefined);
   const [review, setReview] = useState<{ scope: typeof scope; draft: DraftReview }>();
-  const [failure, setFailure] = useState<{ scope: typeof scope; retry?: () => void }>();
-  const ready = props.canRespond();
+  const [failure, setFailure] = useState<{ scope: typeof scope; retry: () => void }>();
+  const ready = !projection.terminal && props.canRespond();
   useLayoutEffect(() => {
     setReview(undefined);
     setFailure(undefined);
+    if (projection.terminal) {
+      retireChatWrite(scope.identity);
+      reply.current = undefined;
+      return;
+    }
     if (!ready) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -45,7 +47,10 @@ export function ChatExchangeRequest(props: {
     const { client, requestId, itemId } = current;
     const { identity, action, launchedPair } = scope;
     const active = () => !signal.aborted && latest.current.scope === scope && latest.current.props.canRespond();
-    const write = action === "send_message_to_chat" || action === "start_child_chats";
+    const item = current.projection.items.find(row => row.itemId === itemId);
+    const write = action === "send_message_to_chat" || action === "start_child_chats"
+      ? recoverChatWrite(scope, Date.parse(item?.request?.requestedAt ?? item?.startedAt ?? "") || 0, active)
+      : undefined;
 
     async function deliver(value: string) {
       if (!active()) return;
@@ -58,7 +63,7 @@ export function ChatExchangeRequest(props: {
             event.requestId !== requestId || event.itemId !== itemId ||
             (runtimeAttempt && (event.threadId !== runtimeAttempt.threadId || event.runAttemptId !== runtimeAttempt.runAttemptId)))
           throw new Error("Unconfirmed chat reply");
-        if (write) pendingWrites.delete(identity);
+        write?.settled();
       } catch {
         if (active()) setFailure({ scope, retry: () => void deliver(value) });
       }
@@ -68,34 +73,32 @@ export function ChatExchangeRequest(props: {
       await Promise.resolve();
       if (!active()) return;
       if (reply.current?.scope === scope) return deliver(reply.current.value);
-      // Claim before dispatch. Aborting a read cannot undo a send or launch,
-      // and resolving the target again could produce a different message ID.
-      if (write && (pendingWrites.has(identity) || reply.current?.scope.identity === identity)) {
-        setFailure({ scope });
-        return;
+      const peer = write ? write.trackPeer(current.peer) : current.peer;
+      async function execute() {
+        if (action === "start_child_chats" || launchedPair) {
+          if (write && !write.observeOnly) write.beforeWrite();
+          return startChildChats(current.host, peer, current.projection, requestId, signal, active,
+            launchedPair ? "wait_for_chat" : "start_child_chats", draft => {
+              if (active()) setReview(draft && { scope, draft });
+            });
+        }
+        return exchangeChat(current.host, peer, current.exchange, identity, signal, write?.active ?? active,
+          JSON.stringify([turnId, runtimeAttempt?.runAttemptId]));
       }
-      if (write) pendingWrites.add(identity);
-      const value = await (action === "start_child_chats" || launchedPair
-        ? startChildChats(current.host, current.peer, current.projection, requestId, signal, active,
-          launchedPair ? "wait_for_chat" : "start_child_chats", draft => {
-            if (active()) setReview(draft && { scope, draft });
-          })
-        : exchangeChat(current.host, current.peer, current.exchange, identity, signal, active,
-          JSON.stringify([turnId, runtimeAttempt?.runAttemptId])))
-        .catch(() => "Chat operation unconfirmed. Check the destination and permissions. Do not resend automatically.");
+      const value = write?.saved ?? await execute().catch(() => unconfirmed);
       if (!active()) return;
+      if (write && write.saved === undefined) write.save(value);
       reply.current = { scope, value };
       return deliver(value);
     }
     void run();
     return () => controller.abort();
-  }, [scope, ready]);
+  }, [scope, ready, projection.terminal]);
   if (ready && review?.scope === scope) return <PairedDraft review={review.draft} />;
   const label = { start_child_chats: "Starting", read_chat: "Reading", wait_for_chat: "Waiting for", send_message_to_chat: "Messaging" }[action];
   return <div className="px-3 py-1 text-sm text-zinc-400" role="status">
     {ready && failure?.scope === scope
-      ? failure.retry ? <button type="button" onClick={failure.retry}>Retry returning the saved result</button>
-        : "Chat operation already attempted. Check the original destination before continuing."
+      ? <button type="button" onClick={failure.retry}>Retry returning the saved result</button>
       : label + " " + target + "…"}
   </div>;
 }
