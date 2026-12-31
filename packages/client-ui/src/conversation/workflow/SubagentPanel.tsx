@@ -6,7 +6,7 @@ import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { CurrentOperation, WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { formatModelDisplayName } from "../../provider/modelDisplayName.js";
 import { activityCounts, rosterSummary, outcome, SubagentActivity } from "./SubagentActivity.js";
 import { formatTurnDuration } from "./workflowPresentation.js";
@@ -212,51 +212,64 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
   );
 }
 
-function LastActivity({ at, now }: { at?: string; now: number }) {
-  if (!at) return null;
-  const minutes = Math.floor((now - Date.parse(at)) / 60_000);
-  if (!Number.isFinite(minutes)) return null;
-  const label = minutes < 1 ? "just now" : minutes < 60 ? minutes + "m ago"
-    : minutes < 1440 ? Math.floor(minutes / 60) + "h ago" : Math.floor(minutes / 1440) + "d ago";
-  return <time dateTime={at} title={new Date(at).toLocaleString()}
-    className="ml-auto shrink-0 text-[length:var(--lc-text-meta)] text-zinc-500 tabular-nums">{label}</time>;
+function LastActivity({ at }: { at?: string }) {
+  if (!at || !Number.isFinite(Date.parse(at))) return null;
+  const date = new Date(at);
+  return <time dateTime={at} title={date.toLocaleString()}
+    className="ml-auto shrink-0 text-[length:var(--lc-text-meta)] text-zinc-500 tabular-nums">
+    {date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
+  </time>;
 }
 
-function parentOf(agents: readonly Subagent[], child: Subagent) {
-  if (child.chat) return;
-  if (child.localRoot) return agents.find(row => row.id === child.parentId &&
-    row.localRoot?.turnId === child.localRoot?.turnId && row.localRoot?.runAttemptId === child.localRoot?.runAttemptId);
-  const { parentDelegationId, reportedAgentPath, provider } = child.report;
-  const path = provider === "codex" && reportedAgentPath?.slice(0, reportedAgentPath.lastIndexOf("/"));
-  if (!parentDelegationId && !path) return;
-  const matches = agents.filter(row => row !== child && !row.localRoot && row.turnId === child.turnId &&
-    row.attemptId === child.attemptId && row.report.provider === provider &&
-    (parentDelegationId ? row.delegationId === parentDelegationId : row.report.reportedAgentPath === path));
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
-function ancestry(agents: readonly Subagent[], child: Subagent) {
-  const parent = parentOf(agents, child);
-  const seen = new Set([child.id]);
-  for (let row = parent; row; row = parentOf(agents, row)) {
-    if (seen.has(row.id)) return;
-    seen.add(row.id);
+function parentIndex(agents: readonly Subagent[]) {
+  const byId = new Map(agents.map(agent => [agent.id, agent]));
+  const index = new Map<string, Subagent | null>();
+  const key = (row: Subagent, kind: string, value: string) =>
+    JSON.stringify([row.turnId, row.attemptId, row.report.provider, kind, value]);
+  for (const agent of agents) {
+    if (agent.chat || agent.localRoot) continue;
+    const add = (id: string) => index.set(id, index.has(id) ? null : agent);
+    if (agent.delegationId) add(key(agent, "id", agent.delegationId));
+    if (agent.report.reportedAgentPath) add(key(agent, "path", agent.report.reportedAgentPath));
   }
-  return parent;
+  const parents = new Map<Subagent, Subagent>();
+  for (const child of agents) {
+    if (child.chat) continue;
+    if (child.localRoot) {
+      const parent = child.parentId && byId.get(child.parentId);
+      if (parent && parent.localRoot?.turnId === child.localRoot.turnId &&
+          parent.localRoot.runAttemptId === child.localRoot.runAttemptId) parents.set(child, parent);
+      continue;
+    }
+    const { parentDelegationId, reportedAgentPath, provider } = child.report;
+    const path = provider === "codex" && reportedAgentPath?.slice(0, reportedAgentPath.lastIndexOf("/"));
+    const parent = parentDelegationId ? index.get(key(child, "id", parentDelegationId)) :
+      path && index.get(key(child, "path", path));
+    if (parent) parents.set(child, parent);
+  }
+  // Resolve each edge once. A chain leading into a cycle is unsafe for Back.
+  const valid = new Map<Subagent, boolean>();
+  for (const agent of agents) {
+    if (valid.has(agent)) continue;
+    const chain = new Set<Subagent>();
+    let row: Subagent | undefined = agent;
+    while (row && !valid.has(row) && !chain.has(row)) {
+      chain.add(row);
+      row = parents.get(row);
+    }
+    const safe = !row || valid.get(row) === true;
+    for (const member of chain) {
+      valid.set(member, safe);
+      if (!safe) parents.delete(member);
+    }
+  }
+  return parents;
 }
 
 export function SubagentPanel({ visible }: { visible: boolean }) {
   const workspace = useSubagentWorkspace();
   const current = workspace?.agents.find(agent => agent.id === workspace.selected);
-  const [now, setNow] = useState(Date.now);
-  const showDirectory = visible && !current && Boolean(workspace?.agents.length);
-  useEffect(() => {
-    if (!showDirectory) return;
-    const tick = () => setNow(Date.now());
-    tick();
-    const timer = window.setInterval(tick, 30_000);
-    return () => window.clearInterval(timer);
-  }, [showDirectory]);
+  const parents = useMemo(() => parentIndex(workspace?.agents ?? []), [workspace?.agents]);
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef<string | undefined>(undefined);
   const returning = useRef<HTMLButtonElement>(null);
@@ -280,7 +293,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         return [
           <h4 key={group} className="mb-2 mt-2 px-2 text-base font-normal text-zinc-500">{group} · {agents.length}</h4>,
           ...agents.sort((a, b) => (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0)).map(agent => {
-            const parent = ancestry(workspace.agents, agent);
+            const parent = parents.get(agent);
             const preview = agent.chat && group !== "Active" ? agent.chat.phase : group === "Done" && latestPreview(agent);
             return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
               onClick={() => workspace.open(agent.id)}
@@ -291,7 +304,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
                   <span className="truncate font-normal">{agent.name}{parent && <span className="text-zinc-500"> · via {parent.name}</span>}</span>
                   {group === "Active" ? (
                     <span className="shrink-0 text-xs text-zinc-400"><Elapsed agent={agent} /></span>
-                  ) : <LastActivity at={agent.report.lastObservedAt} now={now} />}
+                  ) : <LastActivity at={agent.report.lastObservedAt} />}
                 </span>
                 {agent.reportUnconfirmed && <span className="block text-xs text-amber-200">Report delivery unconfirmed</span>}
                 {preview && <span className="mt-0.5 block truncate text-zinc-400">{preview}</span>}
@@ -311,8 +324,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   const { report } = current;
   const approval = current.permissions?.find(permission => permission.review);
   const history = current.permissions?.filter(permission => !permission.review);
-  const parent = workspace && ancestry(workspace.agents, current);
-  const children = workspace?.agents.filter(agent => ancestry(workspace.agents, agent) === current);
+  const parent = parents.get(current);
+  const children = workspace?.agents.filter(agent => parents.get(agent) === current);
   const goBack = () => parent ? workspace?.open(parent.id) : workspace?.back();
   const effort = report.reportedReasoningEffort?.replace(/^./, char => char.toUpperCase());
   const modelName = report.reportedModel && formatModelDisplayName({ id: report.reportedModel, name: "" });
