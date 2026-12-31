@@ -192,10 +192,47 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
         retainedBytes = bytes;
         metadata = next;
       },
+      // Called only after the checkout drained and all pins closed. Unknown
+      // entries or missing receipts leave the full reservation in place.
+      async retained(sources: ReadonlyMap<string, BigIntStats>, journal: BigIntStats) {
+        if (intent || journal.size !== BigInt(size) || identity(journal) !== identity(original)) throw invalid();
+        const budget = { remaining: maxEntries };
+        let bytes = 0n;
+        let entries = 0;
+        function count(stat: BigIntStats) {
+          const allocated = stat.blocks * 512n;
+          bytes += (stat.size > allocated ? stat.size : allocated) + 4096n;
+          entries++;
+        }
+        await checkRoot();
+        await visit(root, ".", parent.dev, budget, (name, stat) => {
+          const source = sources.get(name);
+          if (source ? receipt(name, source) !== receipt(name, stat) : !metadata.has(receipt(name, stat)))
+            throw invalid();
+          count(stat);
+        });
+        if (entries !== sources.size + metadata.size) throw invalid();
+        const container = containerPin;
+        if (container) {
+          const previous = entries;
+          await visit(container.path, ".", parent.dev, budget, (name, stat) => {
+            const token = receipt(join(basename(container.path), name), stat);
+            if (name === "." ? token !== containerReceipt : !scratchReceipts.has(token)) throw invalid();
+            count(stat);
+          }, 0, true);
+          if (entries !== previous + scratchReceipts.size + 1) throw invalid();
+        }
+        await checkRoot();
+        if (receipt(path, await inspect(path, parent.dev)) !== receipt(path, journal)) throw invalid();
+        count(journal);
+        return { bytes, entries };
+      },
       // Only restart recovery may retire the journal, after proving expiry.
       async close() {
-        try { await file.sync(); }
-        finally { await file.close(); }
+        try {
+          await file.sync();
+          return await file.stat({ bigint: true });
+        } finally { await file.close(); }
       },
     };
   } catch (error) {

@@ -1,3 +1,4 @@
+import type { CheckoutReservation } from "./local-worker-capacity.js";
 import { join } from "node:path";
 import { NativeFilesystemBridge, NativeFilesystemError } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import { requestEdit } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
@@ -84,14 +85,17 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
 /** The binding authorizes host capture. Supply the child's additional policy
  * on every generation. A checkout grants neither Git nor command authority. */
 export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding,
-    signal: AbortSignal, policy: Permits, enableShell = false): Promise<WorkerCheckout> {
+    signal: AbortSignal, policy: Permits, enableShell = false, reserved?: CheckoutReservation): Promise<WorkerCheckout> {
   const host = binding.workerCheckout;
   if (!host || !binding.observeNativeExecution || typeof policy !== "function") unavailable();
   const stop = new AbortController();
   const lifetime = AbortSignal.any([signal, binding.signal, stop.signal]);
   lifetime.throwIfAborted();
   await binding.assertReadCurrent();
-  const storage = await openWorkerStorage(host, binding.filesystemRoot, lifetime);
+  const reservation = reserved ?? host.capacity.reserve([enableShell])[0]!;
+  const storage = await openWorkerStorage(host, binding.filesystemRoot, lifetime, reservation, enableShell)
+    .finally(() => reservation.cancel());
+  let captured = false;
   const { pin } = storage;
   async function assertCurrent() {
     lifetime.throwIfAborted();
@@ -119,7 +123,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       stop.abort();
       await tail;
       await pin.close();
-      await storage.cleanup();
+      await storage.cleanup(captured);
     })();
   }
 
@@ -157,6 +161,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       return file;
     }
     lifetime.throwIfAborted();
+    captured = true;
     lifetime.addEventListener("abort", onAbort, { once: true });
     return {
       filesystemRoot: pin.path, assertCurrent, close,

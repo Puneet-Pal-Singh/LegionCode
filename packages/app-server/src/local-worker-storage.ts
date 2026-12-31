@@ -1,7 +1,8 @@
+import type { CheckoutReservation } from "./local-worker-capacity.js";
 import { randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, opendir, readdir, realpath, rename } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename } from "node:fs/promises";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { createCommandScratch, createWorkerGitDirectory, createWorkerScratch } from "./local-worker-directories.js";
 import { startWorkerJournal } from "./local-worker-recovery.js";
 import { eligibleChildPath } from "./local-subagent-policy.js";
@@ -23,69 +24,9 @@ function same(a: BigIntStats, b: BigIntStats) {
   return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
 }
 
-// The profile writer is exclusive, but different turns can open workers
-// concurrently. Serialize the bounded census through root creation. Charge
-// a full slot for each root (including its source, Git history and journal)
-// and conservatively charge unpaired artifacts and scratch separately.
-// Reserve both profile entries up front, even when shell setup is delayed.
-const profileSlots = 12;
-const slotsPerCheckout = 2;
-const reservations = new Map<string, Set<string>>();
-let admission = Promise.resolve();
-
-async function allocateCheckout(parent: string, checkParent: () => Promise<BigIntStats>, signal: AbortSignal) {
-  const previous = admission;
-  let release!: () => void;
-  admission = new Promise<void>(resolve => { release = resolve; });
-  await previous;
-  try {
-    signal.throwIfAborted();
-    const profile = await checkParent();
-    const key = [profile.dev, profile.ino, profile.birthtimeNs].join(":");
-    const issued = reservations.get(key) ?? new Set<string>();
-    // Journal creation or restart recovery may change the directory while
-    // scanning. Retry only within the same total enumeration budget.
-    let scanned = 0;
-    for (let attempt = 0; ; attempt++) {
-      const before = await checkParent();
-      const charged = new Set(issued);
-      for await (const { name } of await opendir(parent)) {
-        signal.throwIfAborted();
-        if (++scanned > 8192) throw changed();
-        if (/^worker-sessions-v2-[a-f0-9]{64}$/u.test(name)) continue;
-        if (!name.startsWith("worker-") && !name.startsWith(".worker-retire-")) continue;
-        // Count even malformed names, symlinks and incomplete allocations.
-        // Never open an entry or rely on its journal to prove it is idle.
-        const journal = /^(worker-[A-Za-z0-9]{6})\.checkout-v1$/u.exec(name);
-        charged.add(journal?.[1] ?? name);
-      }
-      if (charged.size + slotsPerCheckout > profileSlots)
-        throw new Error("Private worker storage allowance exhausted");
-      if ((await checkParent()).ctimeNs === before.ctimeNs) break;
-      if (attempt === 2) throw changed();
-    }
-    signal.throwIfAborted();
-    const root = await mkdtemp(join(parent, "worker-"));
-    // Detachment, failed initialization and quarantine never refund a slot.
-    const name = basename(root);
-    if (issued.has(name)) throw changed();
-    issued.add(name);
-    // A slash cannot collide with a single profile entry.
-    const pendingScratch = name + "/scratch";
-    issued.add(pendingScratch);
-    reservations.set(key, issued);
-    return {
-      root,
-      bindScratch(path: string) {
-        issued.add(basename(path));
-        issued.delete(pendingScratch);
-      },
-    };
-  } finally { release(); }
-}
-
 /** Only the host populates sources. Git metadata has separate journal receipts. */
-export async function openWorkerStorage(host: Host, source: string, signal: AbortSignal) {
+export async function openWorkerStorage(host: Host, source: string, signal: AbortSignal,
+    reservation: CheckoutReservation, shell: boolean) {
   const { storageDirectory: parent, anchor } = host;
   if (!isAbsolute(parent) || !isAbsolute(source) || source === sep || parent === source ||
       parent.startsWith(source + sep) || source.startsWith(parent + sep)) throw changed();
@@ -95,8 +36,11 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
         stat.birthtimeNs.toString(16) !== anchor.birthtimeNs) throw changed();
     return stat;
   }
-  const { root, bindScratch } = await allocateCheckout(parent, checkParent, signal);
   const profile = await checkParent();
+  signal.throwIfAborted();
+  reservation.claim(host.capacity, shell);
+  const root = await mkdtemp(join(parent, "worker-"));
+  await checkParent();
   const original = await privateDirectory(root);
   const entries = new Map<string, BigIntStats>([[".", original]]);
   async function check(path: string, directory: boolean) {
@@ -122,6 +66,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
 
   async function prepareRepository() {
     signal.throwIfAborted();
+    if (!shell || git) throw changed();
     const directory = await createWorkerGitDirectory(root, checkRoot, journal);
     git = directory;
     return {
@@ -145,10 +90,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
         if (scratchFailure) throw changed();
         await journal.beforeCommand();
         scratchFailure = true;
-        if (!scratch) {
-          scratch = await createWorkerScratch(parent, checkRoot, journal);
-          bindScratch(scratch.path);
-        }
+        scratch ??= await createWorkerScratch(parent, checkRoot, journal);
         const container = scratch;
         const child = await createCommandScratch(container, journal);
         let settled = false;
@@ -178,16 +120,21 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
     };
   }
 
-  async function cleanup() {
+  async function cleanup(captured = false) {
+    let receipt: BigIntStats | undefined;
     // The checkout owner has drained operations and closed the root pin.
     // Leave the private tree and its receipts for exclusive restart recovery.
     try {
       try { await scratch?.detach(); }
       finally { await git?.detach(); }
     } finally {
-      await journal?.close();
+      receipt = await journal?.close();
     }
     if (scratchFailure) throw changed();
+    if (captured && receipt) {
+      try { reservation.detached(await journal.retained(entries, receipt)); }
+      catch { console.error("Private worker reservation retained for safety."); }
+    }
   }
 
   async function writeNew(path: string, content: Uint8Array, active: AbortSignal) {
