@@ -1,0 +1,132 @@
+import { spawn } from "node:child_process";
+import { constants, type BigIntStats } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { setImmediate as yieldTurn } from "node:timers/promises";
+
+type Entry = Readonly<{ name: string; stat: BigIntStats }>;
+type Request = Readonly<{
+  profile: string;
+  anchor: BigIntStats;
+  journal: Entry;
+  checkout: readonly Entry[];
+  scratch: readonly Entry[];
+  signal: AbortSignal;
+}>;
+
+const unavailable = () => new Error("Private worker retirement unavailable");
+
+function same(original: BigIntStats, current: BigIntStats) {
+  return original.dev === current.dev && original.ino === current.ino &&
+    original.birthtimeNs === current.birthtimeNs && current.birthtimeNs > 0n &&
+    current.uid === BigInt(process.geteuid!()) && !(current.mode & 0o077n);
+}
+
+// LCWR/1 carries no file contents. Components follow the inventory's
+// preorder so the native reader never has to resolve a relative path.
+async function manifest(request: Request) {
+  const { profile, anchor, journal, checkout, scratch, signal } = request;
+  const count = checkout.length + scratch.length;
+  const root = checkout[0]?.name;
+  if (count > 150_000 || !root || !/^worker-[A-Za-z0-9]{6}$/u.test(root) ||
+      journal.name !== root + ".checkout-v1" ||
+      (scratch.length && !/^worker-tmp-[A-Za-z0-9]{6}$/u.test(scratch[0]!.name))) throw unavailable();
+  const frame = Buffer.alloc(14 + 1060 + 96 + 290 * count);
+  frame.write("LCWR\x01X", 0, "ascii");
+  frame.writeUInt32BE(count, 10);
+  let offset = 14;
+  function encode(name: string, depth: number, stat: BigIntStats, limit = 255) {
+    if (!name || name.includes("\0") || Buffer.byteLength(name) > limit ||
+        Buffer.from(name).toString() !== name || stat.dev !== anchor.dev || stat.ino <= 0n ||
+        stat.birthtimeNs <= 0n || !(stat.isDirectory() || (stat.isFile() && stat.nlink === 1n))) throw unavailable();
+    frame[offset++] = depth;
+    frame[offset++] = stat.isDirectory() ? 1 : 0;
+    for (const value of [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs])
+      offset = frame.writeBigUInt64BE(value, offset);
+    offset += frame.write(name, offset);
+    frame[offset++] = 0;
+  }
+  encode(profile, 0, anchor, 1023);
+  encode(journal.name, 0, journal.stat);
+  for (const tree of [checkout, scratch]) {
+    const parents: string[] = [];
+    for (const [index, entry] of tree.entries()) {
+      if (index % 256 === 0) await yieldTurn(undefined, { signal });
+      const parts = entry.name.split("/");
+      const leaf = parts.pop()!;
+      if (parts.length > 64 || (index === 0) !== (parts.length === 0) ||
+          parts.some((part, i) => part !== parents[i]) || leaf === "." || leaf === "..") throw unavailable();
+      encode(leaf, parts.length, entry.stat);
+      parents.length = parts.length;
+      if (entry.stat.isDirectory()) parents.push(leaf);
+    }
+  }
+  frame.writeUInt32BE(offset - 14, 6);
+  return frame.subarray(0, offset);
+}
+
+async function retire(helper: string, profile: number, journal: number, frame: Buffer, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const child = spawn(helper, [], {
+    stdio: ["pipe", "pipe", "ignore", profile, journal], env: {}, shell: false,
+  });
+  let failed = false;
+  const receipt = Buffer.from("retired\n");
+  let received = 0;
+  const closed = new Promise<boolean>(resolve => {
+    child.once("error", () => { failed = true; });
+    child.once("close", (code, reason) => {
+      resolve(!failed && !reason && code === 0 && received === receipt.length);
+    });
+  });
+  function stop() {
+    failed = true;
+    // The helper checks cancellation between claims. Retain both pins
+    // through actual close, including a failed write or shutdown.
+    try { child.kill("SIGTERM"); } catch { /* still await close */ }
+  }
+  const deadline = setTimeout(stop, 120_000);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    if (!child.stdin || !child.stdout) stop();
+    else {
+      child.stdin.on("error", stop);
+      child.stdout.on("error", stop);
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (!chunk.equals(receipt.subarray(received, received + chunk.length))) stop();
+        received += chunk.length;
+      });
+      if (signal.aborted) stop();
+      child.stdin.end(frame);
+    }
+  } catch { stop(); }
+  try { return await closed; }
+  finally {
+    clearTimeout(deadline);
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+/** Bound by Desktop composition to the private profile, never a workspace grant. */
+export function nativeWorkerRetirement(helper: string, profile: string) {
+  return async (request: Request): Promise<"retired" | "unknown"> => {
+    if (process.platform !== "darwin" || !isAbsolute(helper) || !isAbsolute(profile) ||
+        profile === "/" || request.profile !== profile) return "unknown";
+    const frame = await manifest(request);
+    const executable = await lstat(helper);
+    if (!executable.isFile() || (executable.mode & 0o022) || await realpath(helper) !== helper ||
+        await realpath(profile) !== profile) return "unknown";
+    const directory = await open(profile, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      if (!same(request.anchor, await directory.stat({ bigint: true }))) return "unknown";
+      const file = await open(join(profile, request.journal.name),
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const current = await file.stat({ bigint: true });
+        if (!current.isFile() || current.nlink !== 1n || !same(request.journal.stat, current) ||
+            current.ctimeNs !== request.journal.stat.ctimeNs) return "unknown";
+        return await retire(helper, directory.fd, file.fd, frame, request.signal) ? "retired" : "unknown";
+      } finally { await file.close(); }
+    } finally { await directory.close(); }
+  };
+}
