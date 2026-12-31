@@ -1,3 +1,4 @@
+import { ownsLinkedChat, workerScope } from "../workflow/workerSelection.js";
 import { cloudLinkedChat, type ConversationScope, type LinkedChat, type LinkedChatState } from "@legioncode/sdk";
 import { useCloudSessions } from "../workflow/cloudRoster.js";
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -32,8 +33,10 @@ export const useStartedChats = () => useContext(Directory);
 export function StartedChatDirectory({ scope, children }: { scope: string; children: ReactNode }) {
   const [current, setCurrent] = useState<{ scope: string; entries: Entry[] }>();
   const register = useCallback<Register>(entries => {
-    setCurrent({ scope, entries });
-    return () => setCurrent(last => last?.entries === entries ? undefined : last);
+    const owner = workerScope(scope);
+    const registration = { scope, entries: entries.filter(row => ownsLinkedChat(owner, row.linked.binding)) };
+    setCurrent(registration);
+    return () => setCurrent(last => last === registration ? undefined : last);
   }, [scope]);
   return <RegisterChats.Provider value={register}>
     <Directory.Provider value={current?.scope === scope ? current.entries : empty}>{children}</Directory.Provider>

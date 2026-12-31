@@ -1,7 +1,7 @@
 import { subagentState, subagentStates } from "@legioncode/sdk";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { ParentApprovals, useParentTarget, workerPermissions, type WorkerProjection } from "./ParentApproval.js";
-import { useWorkerSelection, workerScope } from "./workerSelection.js";
+import { ownsLinkedChat, useWorkerSelection, workerScope } from "./workerSelection.js";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
 import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
@@ -155,17 +155,7 @@ export function SubagentWorkspace({ scope, show, children }: {
       for (const agent of group) {
         const thread = agent.localRoot?.threadId ?? agent.threadId;
         if (thread && thread !== binding?.threadId) continue;
-        const chat = agent.chat?.binding;
-        if (chat) {
-          if (!binding) continue;
-          if (chat.location === "Local") {
-            if (chat.parentThreadId !== binding.threadId || chat.workspaceId !== binding.workspaceId) continue;
-          } else {
-            const { source } = chat.dispatch;
-            if (source.kind === "hosted" ? source.id !== binding.source || chat.workspaceId !== binding.workspaceId
-              : source.id !== binding.threadId) continue;
-          }
-        }
+        if (agent.chat && !ownsLinkedChat(binding, agent.chat.binding)) continue;
         unique.set(agent.id, agent);
       }
     }
