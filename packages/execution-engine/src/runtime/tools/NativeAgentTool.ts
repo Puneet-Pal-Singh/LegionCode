@@ -1,6 +1,8 @@
 import { LocalSubagentAssignmentSchema, MAX_DIRECT_WORKERS } from "@repo/platform-protocol";
 import { RuntimeKernelError } from "@repo/runtime-kernel";
 import { z } from "zod";
+import { preflightWorker, workerOptions, type WorkerAccess, type WorkerAdmission, type workerOffer } from "../engine/NativeWorkerPreflight.js";
+import type { WorkerRoute } from "../engine/WorkerProviderCapabilities.js";
 
 const assignment = z.object({
   name: z.string().trim().min(1).max(48).regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]*$/u),
@@ -30,9 +32,7 @@ export const agentControls = {
     parameters: assignment.extend({
       evidence: assignment.shape.evidence.optional(),
       budget: LocalSubagentAssignmentSchema.shape.budget,
-      role: LocalSubagentAssignmentSchema.shape.role.optional(),
-      owned_paths: LocalSubagentAssignmentSchema.shape.owned_paths,
-      verification: LocalSubagentAssignmentSchema.shape.verification,
+      ...workerOptions.shape,
     }),
   },
   list_agents: {
@@ -56,11 +56,57 @@ export const agentControls = {
   close_agent: { description: "Stop an agent and release its private context.", parameters: target },
 };
 
-export type NativeAssignment = z.infer<typeof assignment>;
+const reviewAssignment = assignment.extend(workerOptions.pick({ model: true, reasoning_effort: true }).shape);
+export type NativeAssignment = z.infer<typeof reviewAssignment>;
+
+type Spawn = z.infer<typeof agentControls.spawn_agent.parameters>;
+
+export function workspaceAssignment({ budget: _budget, evidence, ...task }: Spawn) {
+  return { ...task, evidence: evidence ?? "none" };
+}
+
+type Offer = Exclude<ReturnType<typeof workerOffer>, { error: string }>;
+
+function providerFields(offer: Offer) {
+  const [first, ...rest] = offer.efforts;
+  return {
+    model: z.literal(offer.model).optional(),
+    ...(first ? { reasoning_effort: z.enum([first, ...rest]).optional() } : {}),
+  };
+}
+
+export function workspaceParameters(offer: Offer, local: boolean, nested: boolean) {
+  const fields = LocalSubagentAssignmentSchema.shape;
+  const roles = offer.edits ? fields.role : fields.role.exclude(["worker"]);
+  return z.object({
+    ...(local ? { title: fields.title, task: fields.task }
+      : { ...assignment.shape, evidence: assignment.shape.evidence.optional() }),
+    role: local ? roles : roles.optional(),
+    budget: nested ? fields.budget.unwrap().omit({ max_delegations: true }).optional() : fields.budget,
+    context: offer.history ? fields.context : z.literal("fresh").optional(),
+    ...(offer.edits ? { owned_paths: fields.owned_paths } : {}),
+    ...(offer.commands === "verification" ? { verification: fields.verification } : {}),
+    ...providerFields(offer),
+  }).strict();
+}
+
+export function evidenceParameters(offer: Offer) {
+  return z.object({ tasks: z.array(assignment.extend(providerFields(offer))).min(1).max(3) }).strict();
+}
+
+// The strict tool schema owns the envelope. Only selection fields cross the
+// shared preflight boundary, never authority from the assignment.
+const selection = workerOptions.strip();
+export function workerIssue(parent: WorkerRoute, access: WorkerAccess, input: unknown, admission?: WorkerAdmission) {
+  const options = selection.safeParse(input);
+  if (!options.success) return "Invalid worker role, scope, model, effort or context.";
+  const result = preflightWorker(parent, access, options.data, admission);
+  if ("error" in result) return result.error;
+}
 
 export const nativeAgentTool = {
   description: "Request one batch of 1-3 independent read-only analyses when authorized by the system delegation policy. Give each a unique short name, distinct task and only the necessary non-sensitive evidence. Children have no tools or conversation history.",
-  parameters: z.object({ tasks: z.array(assignment).min(1).max(3) }).strict(),
+  parameters: z.object({ tasks: z.array(reviewAssignment).min(1).max(3) }).strict(),
 };
 
 export const nestedReviewTool = {

@@ -1,4 +1,4 @@
-import { agentControls, type NativeAssignment } from "../tools/NativeAgentTool.js";
+import { agentControls, workspaceAssignment, type NativeAssignment } from "../tools/NativeAgentTool.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { NestedScheduler } from "./NestedScheduler.js";
 import type { WorkspaceMode } from "./WorkerBudget.js";
@@ -147,7 +147,7 @@ export class HostedNestedWorkers extends NestedWorkspaceScheduler {
     mode: WorkspaceMode, observe: Parameters<WorkerEditor["fork"]>[1]) {
     const parsed = hostedSpawn.parameters.safeParse(input);
     if (!parsed.success) return nestedDenial("workspace", "invalid_grant");
-    const { name, role, task, evidence, budget, owned_paths, verification } = parsed.data;
+    const { name, role, budget, owned_paths, verification } = parsed.data;
     const lineage = parent.ancestors ?? [];
     if (owner.parentDelegationId !== parent.parentDelegationId || lineage.at(-1) !== parent.parentDelegationId ||
         lineage.includes(owner.delegationId) || owner.childTurnId !== owner.delegationId + "_" + parent.generation)
@@ -163,7 +163,7 @@ export class HostedNestedWorkers extends NestedWorkspaceScheduler {
       if (parent.local && (workspace === parent.workspace || workspace.mailbox !== parent.workspace.mailbox))
         throw new Error("Invalid local descendant lease");
       try {
-        return await run({ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" },
+        return await run(workspaceAssignment(parsed.data),
           this.bind(name, {
             parentDelegationId: owner.delegationId, parentTurn: owner.childTurnId, ancestors: [...lineage, owner.delegationId],
             local: parent.local, generation: 1, editor: lease.editor, inbox: [], inspectionOnly: mode === "inspection",

@@ -187,7 +187,7 @@ function ThreadComposer({
     for (const id of recoveredPrompt.imageIds) removeImage?.(id);
   }, [recoveredPrompt, updateDraft, browserDraft, removeImage, outstanding]);
   const initialMode = desktopDraftMode(configurationOptions, initialConfiguration);
-  const { newChatAgent, newChatPermissions, proactiveDelegation } = useDevicePreferences();
+  const { newChatAgent, newChatPermissions, proactiveDelegation, shareParentHistory } = useDevicePreferences();
   useEffect(() => {
     if (draft !== unboundDraft || draft.value.configurationTouched) return;
     updateDraft(current => seedLocalDraft(current, configurationOptions, initialMode));
@@ -430,6 +430,7 @@ function ThreadComposer({
         device ? { mode: "plan", productMode: "ask_always" } : pendingConfiguration ?? {
           ...configuration,
           proactiveDelegation: proactiveDelegation === true ? true : undefined,
+          shareParentHistory: shareParentHistory === true ? true : undefined,
           ...(attached ? { mcpTools: attached } : {}),
           ...(selectedEffort !== undefined ? { reasoningEffort: selectedEffort } : {}),
         },

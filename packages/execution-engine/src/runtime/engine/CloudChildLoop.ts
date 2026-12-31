@@ -1,11 +1,12 @@
 import { deliverIdle, type IdleMessage } from "./IdleWorkerMessages.js";
-import { accountForWorkers, nestedCoordination, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
+import { workerOffer, type WorkerAdmission, type WorkerAccess } from "./NativeWorkerPreflight.js";
+import { accountForWorkers, describeWorkerOffer, nestedCoordination, workerAssignmentGuidance } from "./AgenticLoopSystemPrompt.js";
 import { workerMessageGuidance, workerMessageTools, type WorkerContact, type WorkerInbox } from "./WorkerMailbox.js";
 import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { projectVisibleTranscriptText, type ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
-import { agentControls, nestedReviewTool, type NativeAssignment } from "../tools/NativeAgentTool.js";
+import { agentControls, nestedReviewTool, workerIssue, workspaceParameters, type NativeAssignment } from "../tools/NativeAgentTool.js";
 import { estimateInputUsage, estimateRequest } from "../llm/RequestAccounting.js";
 import { buildAssistantMessage, buildToolResultMessage, type AgenticLoopToolResult } from "./AgenticLoop.js";
 import { nestedCallId, nestedAncestry } from "./NestedWorkerLineage.js";
@@ -141,10 +142,11 @@ export const inspectionPrompt = readOnlyPrompt(false);
 
 export async function inspectIndependently(
   controls: CloudChildControls, child: ObservedDelegation, task: NativeAssignment,
-  base: Pick<LLMTextRequest, "context" | "signal" | "maxOutputTokens">,
+  base: LLMTextRequest,
   signal: AbortSignal, observe: (event: ObservedDelegation) => Promise<void>,
   generate: (request: LLMTextRequest) => Promise<LLMTextResponse>,
   delegate: (task: NativeAssignment, id: string, nested?: CloudChildControls) => Promise<unknown>,
+  admission?: WorkerAdmission,
 ): Promise<LLMTextResponse> {
   if (controls.parentDelegationId) {
     const ancestry = nestedAncestry(controls.ancestors ?? [controls.parentDelegationId], child);
@@ -170,7 +172,7 @@ export async function inspectIndependently(
   }
   const workers = new HostedNestedWorkers(signal);
   try {
-    return await runInspection(workers, controls, child, task, base, workers.signal, observe, generate, delegate);
+    return await runInspection(workers, controls, child, task, base, workers.signal, observe, generate, delegate, admission);
   } finally {
     // runInspection releases its provider reservation before we join the jobs.
     // Their linked signal still interrupts the whole subtree on explicit Stop.
@@ -183,7 +185,7 @@ export async function inspectIndependently(
 }
 
 async function runInspection(workers: HostedNestedWorkers,
-  ...[controls, child, task, base, signal, observe, generate, delegate]: Parameters<typeof inspectIndependently>
+  ...[controls, child, task, base, signal, observe, generate, delegate, admission]: Parameters<typeof inspectIndependently>
 ): Promise<LLMTextResponse> {
   controls.editor?.reset(child);
   const messages = controls.history ?? [];
@@ -212,6 +214,15 @@ async function runInspection(workers: HostedNestedWorkers,
       (controls.editor.verification ? " Use request_verification alone once to ask the parent to run the assigned script. Report only confirmed results." : "")
     : readOnlyPrompt(Boolean(controls.local));
   const nested = controls.parentDelegationId !== undefined;
+  const access: WorkerAccess = {
+    kind: "workspace", nested: true, source: Boolean(tools.read_file),
+    privateCheckout: !controls.local || !!controls.localWorkspace, reviewedEdits: Boolean(controls.editor), commands: "none",
+  };
+  const offer = workerOffer(base, access, admission);
+  const spawn = "error" in offer ? undefined : {
+    description: hostedSpawn.description + " " + describeWorkerOffer(offer),
+    parameters: workspaceParameters(offer, false, true),
+  };
   const start = controls.budget.remaining;
   const allocation = controls.window ?? { ...start, steps: controls.steps };
   const currentWindow = () => workerWindow(start, { ...allocation, steps: Math.min(controls.steps, allocation.steps) },
@@ -262,7 +273,7 @@ async function runInspection(workers: HostedNestedWorkers,
     const window = currentWindow();
     const offers = workers.offers(controls, window);
     const canDelegate = !final && offers.review.ok;
-    const canSpawn = !final && offers.workspace.ok;
+    const canSpawn = !final && !!spawn && offers.workspace.ok;
     const mode = offers.mode;
     // An independent parent step must leave room for a reply and synthesis.
     const protectReply = workers.running && !delivery && !updates.length && window.steps > 2 && window.output_tokens >= 768;
@@ -278,7 +289,7 @@ async function runInspection(workers: HostedNestedWorkers,
       maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, window.output_tokens - reserve),
       tools: final ? undefined : {
         ...tools, ...(canDelegate ? { spawn_agents: nestedReviewTool } : {}),
-        ...(canSpawn ? { spawn_agent: hostedSpawn } : {}),
+        ...(canSpawn && spawn ? { spawn_agent: spawn } : {}),
         ...(workers.running ? { interrupt_agent: agentControls.interrupt_agent } : {}),
       },
       system: instructions + " " + accountForWorkers + (final ? "" : offers.guidance) +
@@ -415,10 +426,15 @@ async function runInspection(workers: HostedNestedWorkers,
           result = decision.ok ? decision.value : nestedDenial(scope, decision.reason);
         }
       } else {
-        const launch = workers.launch(controls, child, first.args, currentWindow(),
-          (assignment, cloud) => delegate(assignment, id, cloud), mode, observe);
-        result = launch;
-        if (mode === "inspection" && "status" in launch) await workers.drain();
+        const issue = workerIssue(base, access, first.args, admission);
+        if (issue || !spawn?.parameters.safeParse(first.args).success)
+          result = { error: issue ?? "Use only the offered nested worker options." };
+        else {
+          const launch = workers.launch(controls, child, first.args, currentWindow(),
+            (assignment, cloud) => delegate(assignment, id, cloud), mode, observe);
+          result = launch;
+          if (mode === "inspection" && "status" in launch) await workers.drain();
+        }
       }
       signal.throwIfAborted();
       messages.push(buildAssistantMessage("", [{ ...first, args: {} }]), buildToolResultMessage([

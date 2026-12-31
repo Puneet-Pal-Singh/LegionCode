@@ -9,7 +9,7 @@ import type { SidebarView } from "../navigation/sidebarViewPreference.js";
 export const sections = {
   general: { title: "General", icon: Settings2, terms: "sidebar projects order confirmations" },
   appearance: { title: "Appearance", icon: Palette, terms: "theme typography display accessibility" },
-  chat: { title: "Chat", icon: MessageSquareText, terms: "conversation message input composer new threads default model reasoning permissions proactive delegation subagents workers" },
+  chat: { title: "Chat", icon: MessageSquareText, terms: "conversation message input composer new threads default model reasoning permissions proactive delegation subagents workers share parent history privacy consent" },
   notifications: { title: "Notifications", icon: Bell, terms: "alerts toast" },
   shortcuts: { title: "Shortcuts", icon: Keyboard, terms: "keyboard keybindings hotkeys slash commands /skill: $" },
   storage: { title: "Storage", icon: HardDrive, terms: "disk home folders cache cleanup worktrees exports artifacts visualizations" },
@@ -160,6 +160,7 @@ export const groups: PreferenceGroup[] = [
   composerGroup,
   { section: "chat", title: "Native agents", rows: [
     { id: "proactiveDelegation", label: "Proactive delegation", description: "Let the native agent assign work to subagents without an explicit request when available. Existing permissions and approvals still apply." },
+    { id: "shareParentHistory", label: "Share recent history with workers", description: "Allow new local and hosted workers to request excerpts of your messages and assistant replies, plus completed tool call counts, from up to four prior turns in the same chat. Each excerpt is limited to 320 characters, with 4 KiB total. Off by default. This does not enable proactive delegation or sharing with named chats." },
   ] },
   { section: "chat", title: "Conversation", rows: [
     { id: "spellcheck", label: "Spell check", description: "Underline misspelled words while composing messages." },

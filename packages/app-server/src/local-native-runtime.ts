@@ -1,6 +1,8 @@
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
-import { localWorkerHistory } from "./local-subagent-context.js";
+import { workerHistoryTurnLimit } from "@legioncode/execution-engine/runtime/engine/WorkerHistory";
+import { bindWorkerAdmission } from "@legioncode/execution-engine/runtime/engine/NativeWorkerPreflight";
+import { localWorkerHistory, localWorkerTerminal, type LocalWorkerTerminal } from "./local-subagent-context.js";
 import { workerSessions } from "./local-worker-sessions.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
 import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
@@ -181,6 +183,10 @@ export function createLocalNativeRuntime(
       // A Cloud report can only narrow the parent turn's permissions. Its
       // content must never activate a workspace skill or authorize a tool.
       const report = preparedAdmission.clientRequestId.startsWith("agent-report-");
+      if (isWorkerMessage(preparedAdmission.clientRequestId) &&
+          (configuration.shareParentHistory === true || configuration.proactiveDelegation === true)) {
+        throw new Error("Worker messages cannot authorize history or delegation.");
+      }
       if (report && (configuration.mode !== "plan" || configuration.productMode !== PRODUCT_MODES.ASK_ALWAYS)) {
         throw new Error("Cloud reports require a read-only parent turn.");
       }
@@ -259,6 +265,8 @@ export function createLocalNativeRuntime(
         : folder ? "Local workers require an authorized repository workspace."
         : !subagents || (configuration.mode !== subagents.mode && !subagents.build)
           ? "This runtime cannot supervise local workers in the selected mode."
+        : !("workerCheckout" in binding) || !binding.workerCheckout || !binding.observeNativeExecution
+          ? "This workspace cannot provide a private local worker checkout."
         : modelSnapshot.capabilities?.supportsTools === false ? "The selected model does not support tools."
         : !supportsProtectedChildResults(modelSnapshot)
           ? "Local workers require guarded OpenAI Responses result delivery, unavailable on the selected provider route."
@@ -336,9 +344,14 @@ export function createLocalNativeRuntime(
           }
           binding.assertCurrent();
           if (
+            admission.run.providerId !== modelSnapshot.providerId ||
+            admission.run.modelId !== modelSnapshot.id ||
             admission.run.workspaceId !== binding.workspace.workspaceId ||
             admission.run.workerId !== workerId ||
             admission.run.permissionProfileId !== selectedProfileId ||
+            admission.clientRequestId !== preparedAdmission.clientRequestId ||
+            admission.run.userId !== preparedAdmission.run.userId ||
+            (admittedConfiguration.shareParentHistory === true) !== (configuration.shareParentHistory === true) ||
             admittedConfiguration.mode !== configuration.mode ||
             admittedConfiguration.productMode !== configuration.productMode ||
             admittedConfiguration.proactiveDelegation !== configuration.proactiveDelegation ||
@@ -434,17 +447,25 @@ export function createLocalNativeRuntime(
               }),
           };
           // The supervisor copies its configuration into child admissions.
-          const { proactiveDelegation, ...childConfiguration } = configuration;
+          const { proactiveDelegation, shareParentHistory, ...childConfiguration } = configuration;
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             const history = conversation.value.history;
+            const workerHistory = shareParentHistory === true && !isWorkerMessage(preparedAdmission.clientRequestId)
+              ? localWorkerHistory(history, admission, conversation.value.approved) : undefined;
+            bindWorkerAdmission(gateway, {
+              catalog: { binding: "protected", model: modelSnapshot },
+              shareParentHistory, workerHistory,
+            });
             const sessions = bound.workerCheckout && workerSessions(bound, admission,
-              [credentialReference, configuration.productMode, initialPolicy], history[0]!.turn.id, conversation.value.terminalAttempts);
+              [credentialReference, configuration.productMode, initialPolicy,
+                shareParentHistory === true, proactiveDelegation === true],
+              history[0]!.turn.id, conversation.value.terminalAttempts);
             supervisor = createSubagentSupervisor({
               sessions, history,
               policyUnchanged: () => revision === 0,
               admission, configuration: childConfiguration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, modelSnapshot, toolAuthorization, approvals,
-              workerHistory: localWorkerHistory(conversation.value.history, admission),
+              workerHistory,
             });
           }
           const provider = createLocalNativeProviderPorts({
@@ -456,6 +477,8 @@ export function createLocalNativeRuntime(
             skillContext: [personal, context].filter(Boolean).join("\n\n") || undefined,
             gateway,
             metadata: {
+              ...(shareParentHistory === true && !isWorkerMessage(preparedAdmission.clientRequestId)
+                ? { shareParentHistory: true } : {}),
               ...(proactiveDelegation === true && !isWorkerMessage(preparedAdmission.clientRequestId)
                 ? { proactiveDelegation: true } : {}),
               ...(report ? { featureFlags: { agenticLoopMaxToolCalls: 0 } } : {}),
@@ -672,8 +695,9 @@ export function createLocalNativeRuntime(
       if (input.workspace.readiness !== "ready")
         throw new Error("Native workspace is unavailable");
       const configuration = LocalTurnConfigurationSchema.parse(input.configuration);
-      if (configuration.proactiveDelegation === true && (input.thread.parentThreadId || isWorkerMessage(input.clientRequestId))) {
-        throw new Error("Worker messages cannot enable proactive delegation.");
+      if ((configuration.proactiveDelegation === true || configuration.shareParentHistory === true) &&
+          (input.thread.parentThreadId || isWorkerMessage(input.clientRequestId))) {
+        throw new Error("Worker messages cannot authorize history or delegation.");
       }
       if (input.folderPlan && configuration.mode !== "plan")
         throw new Error("Filesystem-only workspaces support Native Plan only");
@@ -718,7 +742,7 @@ export function createLocalNativeRuntime(
 }
 
 function isWorkerMessage(clientRequestId: string): boolean {
-  return clientRequestId.startsWith("agent-report-") || clientRequestId.startsWith("local-child-");
+  return /^(?:agent-report-|local-child-|toolcall_)/u.test(clientRequestId.trim());
 }
 
 function readConfiguration(admission: TurnAdmission): LocalTurnConfiguration {
@@ -828,13 +852,16 @@ async function readConversation(
   signal: AbortSignal,
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
 ): Promise<{ messages: NativeMessages; settledCallIds: string[]; history: TurnAdmission[];
+  approved: Map<TurnAdmission, LocalWorkerTerminal>;
   terminalAttempts: Map<TurnId, TurnAdmission["runAttemptId"]> }> {
+  const approved = new Map<TurnAdmission, LocalWorkerTerminal>();
+  const sharing = readConfiguration(current).shareParentHistory === true;
   const terminalAttempts = new Map<TurnId, TurnAdmission["runAttemptId"]>();
   let settledCallIds: string[] = [];
   let messages: NativeMessages = [];
   const history = await contextAdmissions(persistence.turnAdmissions,
     { id: current.run.threadId, workspaceId: current.run.workspaceId }, () => signal.throwIfAborted(), current);
-  for (const admission of history) {
+  for (const [position, admission] of history.entries()) {
     signal.throwIfAborted();
     messages.push(await localUserProviderMessage(admission, media, signal));
     if (contextAction(admission) === "compact" && admission.userMessage.type === "user_message") {
@@ -855,6 +882,11 @@ async function readConversation(
         throw new Error("Native history lifecycle crosses canonical admission scope");
       if (event.type === "item.started" && event.payload.kind === "assistant_message") assistantIds.add(event.itemId);
       if (event.type === "turn.input.applied") hasAppliedInput = true;
+    }
+    if (sharing && position >= history.length - 1 - workerHistoryTurnLimit) {
+      const terminal = localWorkerTerminal(admission, events);
+      if (terminal && await hasUserOrigin(persistence, admission)) approved.set(admission, terminal);
+      signal.throwIfAborted();
     }
     const tail = events.at(-1);
     if (tail?.type === "turn.completed" || tail?.type === "turn.failed" || tail?.type === "turn.interrupted")
@@ -893,7 +925,20 @@ async function readConversation(
       }
     }
   }
-  return { messages, settledCallIds, history, terminalAttempts };
+  return { messages, settledCallIds, history, approved, terminalAttempts };
+}
+
+// Older queue admissions replaced clientInputId with a generated prompt ID.
+async function hasUserOrigin(persistence: LocalNativeRuntimeOptions["persistence"], admission: TurnAdmission) {
+  if (!admission.clientRequestId.startsWith("thread-input:")) return !isWorkerMessage(admission.clientRequestId);
+  const { run } = admission;
+  const itemId = admission.clientRequestId.slice("thread-input:".length);
+  const item = await persistence.threadInputs?.getById({
+    sessionId: run.threadId, userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId, itemId,
+  });
+  return item?.delivery === "queue" && item.state === "consumed" && !isWorkerMessage(item.clientInputId) &&
+    item.receipt?.status === "started" && item.receipt.itemId === itemId && item.receipt.runId === run.id &&
+    item.receipt.turnId === admission.turn.id && item.receipt.runAttemptId === admission.runAttemptId;
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,

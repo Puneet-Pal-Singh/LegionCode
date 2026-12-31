@@ -8,6 +8,7 @@ import {
   projectTaskContext,
 } from "@legioncode/execution-engine/runtime/engine";
 import { withContextReaders, type ContextReaders } from "../sessions/TranscriptPersistenceFactory";
+import { captureHostedWorkerHistory, type HostedHistoryRequest } from "./HostedWorkerHistory";
 import { projectActiveTranscriptBranch } from "./TranscriptBranchProjection";
 import {
   restoreTranscriptMessage,
@@ -40,6 +41,7 @@ export class DurableConversationContextAssembler {
     /** Canonical original user-message ID for a continuation turn. */
     originalPromptId?: string;
     imageModelMetadata?: ChatImageModelMetadata;
+    workerHistory?: HostedHistoryRequest;
   }): Promise<CoreMessage[]> {
     const { messages: durableTranscript, supersededTurnIds, lifecycleByTurn } =
       await withContextReaders(this.env, this.dependencies, async (readers) => {
@@ -226,6 +228,10 @@ export class DurableConversationContextAssembler {
           ? "The durable transcript is missing the continuation's original root prompt."
           : "The durable transcript is missing the current turn's root prompt.",
       );
+    }
+    if (input.workerHistory && currentRootPrompt) {
+      captureHostedWorkerHistory(input.workerHistory, input.userId, input.sessionId,
+        transcript, currentRootPrompt, lifecycleByTurn);
     }
     const priorTurnIds = transcript
       .flatMap(readCanonicalTurnIds)
