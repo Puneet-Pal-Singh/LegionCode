@@ -1,3 +1,4 @@
+export * from "./cloud-review.js";
 export { MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, WorkerShellCommandSchema, LOCAL_SUBAGENT_ROLES, isSubagentSource, LocalSubagentAssignmentSchema, type LocalSubagentAssignment, type LocalSubagentRole } from "./local-subagents.js";
 export * from "./cloud-inspector.js";
 export {
@@ -650,7 +651,7 @@ export {
   HostedSessionWorkspaceContextSchema,
   HostedSessionPullRequestSchema,
   HostedSessionPullRequestsResponseSchema,
-  cloudReportSender, createCloudWorkerRunId, isCloudExploreRun,
+  cloudReportSender, createCloudWorkerRunId, isCloudExploreRun, isReviewedCloudRun,
   CloudDispatchSchema,
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,

@@ -1,3 +1,4 @@
+import { PrivateReviewResultSchema, type PrivateReviewRequest, type PrivateReviewResult } from "@repo/platform-protocol";
 import { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 import { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema,
   type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "@legioncode/app-server/protocol";
@@ -296,6 +297,7 @@ export type AppServerClient = {
   readLocalSubagentLifecycleEventChunk(params: LocalSubagentLifecycleEventChunkParams, options?: { readonly signal?: AbortSignal }): Promise<ReadLifecycleEventChunkResponse>;
   replayLifecycleEvents(params: ReplayLifecycleEventsRequest, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
+  cloudReview(params: PrivateReviewRequest, signal?: AbortSignal): Promise<PrivateReviewResult>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
   readLocalWorkerReplies(params: LocalWorkerRepliesRequest, signal?: AbortSignal): Promise<LocalWorkerRepliesResponse>;
@@ -681,9 +683,19 @@ export function createAppServerClient(
     getTurnDiff: async (params) => request(options, {
       method: "turn/diff", params,
     }, AppServerResultSchemas["turn/diff"]),
-    submitUserInputResponse: async (params) => request(options, {
-      method: "turn/userInput", params,
-    }, AppServerResultSchemas["turn/userInput"]),
+    cloudReview: async (params, signal) => {
+      const result = await request(options, { method: "turn/userInput", params }, PrivateReviewResultSchema, signal);
+      if (result.turnId !== params.turnId || result.threadId !== params.threadId || result.runAttemptId !== params.runAttemptId ||
+          result.requestId !== params.requestId || JSON.stringify(result.refs) !== JSON.stringify(params.refs) ||
+          result.assignments.length !== params.refs.length || (result.decision && result.decision.slots.length !== params.refs.length))
+        throw invalidResponse("turn/userInput", "Private proposal identity changed");
+      return result;
+    },
+    submitUserInputResponse: async (params) => {
+      const result = await request(options, { method: "turn/userInput", params }, AppServerResultSchemas["turn/userInput"]);
+      if (!("type" in result)) throw invalidResponse("turn/userInput", "Expected a question receipt");
+      return result;
+    },
     submitLifecycleApproval: async (params) => request(options, {
       method: "turn/approval", params,
     }, AppServerResultSchemas["turn/approval"]),

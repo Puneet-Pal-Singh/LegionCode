@@ -1,3 +1,4 @@
+import type { PrivateReviewRequest, PrivateReviewResult } from "@repo/platform-protocol";
 import type { PersonalSkillRequest, PersonalSkillResult } from "@repo/platform-protocol/skills";
 import type { LocalSubagentGraphReads } from "./local-subagent-graph-reads.js";
 import { LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES, LOCAL_SUBAGENT_REQUESTS_MAX_RESPONSE_BYTES } from "./local-subagent-graph-schema.js";
@@ -130,6 +131,7 @@ export type AppServerComposition = {
     turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
     interruptTurn(params: LocalTurnInterruptParams): Promise<InterruptTurnResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+    cloudReview(params: PrivateReviewRequest): Promise<PrivateReviewResult>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   };
   providerService?: LocalProviderService;
@@ -202,6 +204,7 @@ export type AppServerComposition = {
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+    cloudReview(params: PrivateReviewRequest): Promise<PrivateReviewResult>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
     turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
     interruptSubagent(params: InterruptSubagentParams): Promise<InterruptSubagentResult>;
@@ -365,7 +368,8 @@ export async function handleAppServerHttpRequest(
         request.method === "thread/history" ? "History page exceeds the supported response size" : "Lifecycle response exceeds the supported response size",
         request.method === "thread/history" ? "history_page_too_large" : "lifecycle_response_too_large", false);
     }
-    const headers = request.method === "turn/localWorkerReplies" || request.method === "thread/subagentGraph"
+    const headers = (request.method === "turn/userInput" && "review" in request.params) ||
+      request.method === "turn/localWorkerReplies" || request.method === "thread/subagentGraph"
       ? { ...JSON_HEADERS, "cache-control": "private, no-store" } : JSON_HEADERS;
     return { statusCode, headers, payload: response };
   } catch (error) {
@@ -623,6 +627,7 @@ async function dispatch(
       const service = composition.environment === "local"
         ? composition.localTurnService : composition.hostedLifecycleOperationsService;
       if (!service) throw new Error("unsupported");
+      if ("review" in request.params) return service.cloudReview(request.params);
       return service.submitUserInputResponse(request.params);
     }
     case "turn/permissions": {

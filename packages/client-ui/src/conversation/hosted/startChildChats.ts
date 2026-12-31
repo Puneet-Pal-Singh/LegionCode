@@ -39,7 +39,7 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
       if (!active() || !project.checkoutAuthority) throw new Error(issue);
       issue = "Cloud destination unavailable.";
       const [job] = planWorkers({ ...host, cloudRole: launch.cloudRole }, project, [launch.cloud], {
-        turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId,
+        turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId, pairedLaunch: true,
       });
       if (!job) throw new Error("Missing Cloud assignment");
       issue = "Cloud session unconfirmed.";

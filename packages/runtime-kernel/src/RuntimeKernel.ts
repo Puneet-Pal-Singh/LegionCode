@@ -976,7 +976,10 @@ export class RuntimeKernel {
       if (step.userInput !== undefined) {
         // A conversation request is never sent to a workspace executor.
         const toolCallId = step.content.toolCallId;
-        const output = await prepared.questions.ask(step.itemId, toolCallId, step.userInput);
+        const output = await prepared.questions.ask(step.itemId, toolCallId, step.userInput, proposesCloud ? {
+          owner: { userId: prepared.run.userId, threadId: prepared.run.threadId, turnId: turn.id, runAttemptId: prepared.runAttemptId },
+          assignments: step.content.input.assignments,
+        } : undefined);
         toolResults.push({ toolCallId, output });
         continue;
       }

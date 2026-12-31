@@ -106,7 +106,7 @@ interface UseChatCoreResult {
   append: (message: ChatAppendMessage) => Promise<SubmissionOutcome>;
   optimisticUserMessage: Message | null;
   isLoading: boolean;
-  stop: () => void;
+  stop: () => Promise<boolean>;
   runId: string;
   scope: ConversationScope | null;
   serverTurnId: string | null;
@@ -1324,13 +1324,13 @@ export function useChatCore(
   );
 
   const { retryContinuation } = activeTurnProjection;
-  const stop = useCallback(() => {
+  const stop = useCallback(async () => {
     if (!isInterruptAllowed(activeConversationScopeRef.current)) {
       setError(CONVERSATION_RECOVERY_REASON);
-      return;
+      return false;
     }
     if (stopRequestedRef.current) {
-      return;
+      return false;
     }
     const requestRunId = runId;
     const stopGeneration = renderedScopeGeneration;
@@ -1351,9 +1351,16 @@ export function useChatCore(
     setIsStopping(true);
     dispatchRunSummaryRefresh(requestRunId);
 
-    const cancelRun = async (): Promise<void> => {
+    const cancelRun = async (): Promise<boolean> => {
       try {
-        if (submissionAttempt && !submissionAttempt.dispatched) {
+        const question = requestScope && activeTurnProjection.projection?.turnId === requestScope.turnId &&
+          activeTurnProjection.projection.items.some(item => item.request?.state === "pending" && item.request.form?.cloudAssignments);
+        if (question) {
+          await interruptAndAwaitTerminal(lifecycleClient, requestScope, () => {
+            if (stopOwnsInvocation()) abortSubmissionTransport();
+          });
+          if (stopOwnsInvocation()) retryContinuation();
+        } else if (submissionAttempt && !submissionAttempt.dispatched) {
           preAdmissionStopKeyRef.current = runScopeKey;
           if (stopOwnsInvocation()) abortSubmissionTransport();
           setPendingUserMessage(null);
@@ -1376,6 +1383,7 @@ export function useChatCore(
           setOptimisticUserMessageId(null);
         }
         dispatchRunSummaryRefresh(requestRunId);
+        return !!question || (!!requestScope && !submissionAttempt);
       } catch (error) {
         if (stopOwnsInvocation()) {
           stopRequestedRef.current = false;
@@ -1386,6 +1394,7 @@ export function useChatCore(
             error: error instanceof Error ? error.message : String(error),
           });
         }
+        return false;
       } finally {
         if (stopOwnsInvocation() && !submissionAttempt?.active) {
           setIsStopping(false);
@@ -1394,8 +1403,9 @@ export function useChatCore(
       }
     };
 
-    void cancelRun();
+    return cancelRun();
   }, [
+    activeTurnProjection.projection,
     isInterruptAllowed,
     retryContinuation,
     isActiveRunInvocation,

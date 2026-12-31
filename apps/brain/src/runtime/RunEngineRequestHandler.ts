@@ -1,3 +1,7 @@
+import { publishReviewedPrompt, VerifyWorker } from "./ReviewedPromptAdmission";
+import { withAdmissionEvidence } from "../services/turn-admissions/ReviewedWorker";
+import { NativeUserInput } from "@repo/runtime-kernel";
+import { PrivateReviewRequestSchema } from "@repo/platform-protocol";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
 import { UserInputResponses } from "@legioncode/app-server/server";
@@ -982,7 +986,50 @@ export class RunEngineRequestHandler {
     let input: z.infer<typeof SubmitUserInputResponseRequestSchema>;
     let runId: string;
     try {
-      input = SubmitUserInputResponseRequestSchema.parse(await parseRequestBody(request, "lifecycle-user-input"));
+      const body = await parseRequestBody(request, "lifecycle-user-input");
+      if (body && typeof body === "object" && "verifyDispatch" in body) {
+        const worker = VerifyWorker.parse(body);
+        const { verifyDispatch: dispatch, sessionId, workspaceId } = worker;
+        await this.ensureTurnToRunMapLoaded();
+        const verify = async () => {
+          const identity = this.turnRuntimeIdentities.get(dispatch.turnId);
+          if (!identity || !dispatch.review || !dispatch.proposalId || dispatch.source.kind !== "hosted" ||
+              identity.ownerUserId !== dispatch.owner || identity.sessionId !== dispatch.source.id ||
+              identity.runId !== runIdFromTurnId(dispatch.turnId) || identity.runAttemptId !== dispatch.attemptId ||
+              workspaceIdFromExternalId(identity.workspaceId) !== workspaceIdFromExternalId(workspaceId)) return false;
+          const owner = { ...identity, userId: userIdFromExternalId(dispatch.owner) };
+          const scope = await this.userInputResponses.activeProposal(this.lifecycleStore, identity, dispatch.turnId, dispatch.proposalId);
+          if (!scope || this.turnRuntimeIdentities.get(dispatch.turnId)?.pendingInterruptReason ||
+              !NativeUserInput.matchesCloudReview(owner, sessionId, workspaceId, dispatch)) return false;
+          if (!worker.admission) return true;
+          const saved = NativeUserInput.cloudReview(owner, scope,
+            { kind: "hosted", account: dispatch.owner, sessionId: identity.sessionId, workspaceId });
+          return saved ? publishReviewedPrompt(this.env, worker, saved) : false;
+        };
+        // Order publication with Stop and parent responses. Catch inside the
+        // gate so a rejected publication cannot reset the parent object.
+        const result = worker.admission
+          ? await this.ctx.blockConcurrencyWhile(() => verify().catch(() => false))
+          : await verify();
+        return runEngineJsonResponse(request, this.env, result, result ? 200 : 409);
+      }
+      if (body && typeof body === "object" && "privateReview" in body) {
+        const { privateReview, account, workspaceId, sessionId } = z.object({
+          privateReview: PrivateReviewRequestSchema, account: z.string().min(1),
+          workspaceId: BrainWorkspaceIdSchema, sessionId: z.string().uuid(),
+        }).strict().parse(body);
+        await this.ensureTurnToRunMapLoaded();
+        const identity = this.turnRuntimeIdentities.get(privateReview.turnId);
+        if (!identity || identity.ownerUserId !== account || identity.sessionId !== sessionId ||
+            identity.runId !== runIdFromTurnId(privateReview.turnId) ||
+            workspaceIdFromExternalId(workspaceId) !== workspaceIdFromExternalId(identity.workspaceId))
+          return runEngineErrorResponse(request, this.env, "Turn not found", 404);
+        const result = NativeUserInput.cloudReview({ ...identity, userId: userIdFromExternalId(account) },
+          privateReview, { kind: "hosted", account, sessionId, workspaceId });
+        return result ? runEngineJsonResponse(request, this.env, await withAdmissionEvidence(this.env, result)) :
+          runEngineErrorResponse(request, this.env, "This proposal is unavailable", 409);
+      }
+      input = SubmitUserInputResponseRequestSchema.parse(body);
       runId = runIdFromTurnId(input.turnId);
     } catch {
       return runEngineErrorResponse(request, this.env, "Invalid question response", 400);
@@ -993,7 +1040,12 @@ export class RunEngineRequestHandler {
         userIdFromExternalId(identity.ownerUserId) !== input.respondedBy) {
       return runEngineErrorResponse(request, this.env, "Turn not found", 404);
     }
-    const result = await this.userInputResponses.submit(input, identity, this.lifecycleStore);
+    const account = identity.ownerUserId;
+    const result = await this.userInputResponses.submit(input, identity, this.lifecycleStore, undefined, async scope => {
+      const saved = NativeUserInput.cloudReview({ ...identity, userId: userIdFromExternalId(account) },
+        scope, { kind: "hosted", account, sessionId: identity.sessionId, workspaceId: identity.workspaceId });
+      if (saved) return withAdmissionEvidence(this.env, saved);
+    });
     if (result.ok) return runEngineJsonResponse(request, this.env, result.event);
     return runEngineJsonResponse(request, this.env, {
       code: result.status === 409 ? "conflict" : result.status === 400 ? "validation_failed" : "worker_unavailable",

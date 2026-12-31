@@ -1,3 +1,4 @@
+import { reportSessions } from "../hosted/cloudSupervision.js";
 import { cloudReportSender, ThreadIdSchema } from "@repo/platform-protocol";
 import { ChevronDown } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -22,13 +23,13 @@ export function reportSource(requestId: string) {
 }
 
 const batch = z.array(z.object({
-  worker: z.number().int().min(1).max(2), phase: z.string(),
+  worker: z.number().int().min(1).max(4), phase: z.string(), chat: z.string().uuid().optional(),
   answer: z.string().nullish(), issue: z.string().nullish(),
-})).min(1).max(2);
+})).min(1).max(4);
 
 // Decode only the two known delivery envelopes. Sender identity and links
 // always come from the authenticated thread, never from JSON in the body.
-function readableReport(text: string): { body: string; combined?: boolean } {
+function readableReport(text: string): { body: string; rows?: z.infer<typeof batch> } {
   const split = text.indexOf("\n");
   if (split < 0) return { body: text };
   const question = text.startsWith("A project chat asks for information.");
@@ -40,43 +41,32 @@ function readableReport(text: string): { body: string; combined?: boolean } {
     const rows = batch.safeParse(body);
     if (!rows.success) return { body: text };
     const combined = rows.data.length > 1;
-    const message = rows.data.map((row, index) => {
+    const message = rows.data.map(row => {
       const answer = row.answer?.trim() || row.issue || row.phase;
-      return combined ? "Cloud chat " + (index + 1) + " · " + answer : answer;
+      return combined || row.worker !== 1 ? "Cloud chat " + row.worker + " · " + answer : answer;
     }).join("\n\n");
-    return { body: message, combined };
+    return { body: message, rows: rows.data };
   } catch {
     return { body: text };
   }
 }
 
-// A batch is delivered under the first chat's receipt. Only link its sibling
-// when the saved dispatch records uniquely identify the same launch.
-function secondSource({ host, related, byId }: ReturnType<typeof useChatDirectory>, sender: string) {
-  const first = related.find(session => session.id === sender)?.dispatch;
-  if (!host || !first || first.worker !== 1 || first.source.kind !== host.source.kind ||
-      first.source.id !== host.source.id) return null;
-  const matches = related.filter(({ dispatch }) => dispatch?.worker === 2 &&
-    dispatch.source.kind === first.source.kind && dispatch.source.id === first.source.id &&
-    dispatch.turnId === first.turnId && dispatch.attemptId === first.attemptId &&
-    dispatch.proposalId === first.proposalId &&
-    dispatch.destination.repositoryId === first.destination.repositoryId &&
-    dispatch.destination.branch === first.destination.branch &&
-    dispatch.destination.revision === first.destination.revision &&
-    dispatch.destination.environmentId === first.destination.environmentId &&
-    dispatch.destination.snapshotId === first.destination.snapshotId &&
-    dispatch.destination.authority === first.destination.authority);
-  return matches.length === 1 && matches[0] ? byId(matches[0].id) : null;
-}
-
 export function AgentReport({ sender, text }: { sender: string; text: string }) {
   const directory = useChatDirectory();
   const { byId, origin } = directory;
-  const { body, combined } = useMemo(() => readableReport(text), [text]);
-  const second = combined ? secondSource(directory, sender) : null;
-  const link = combined && !second ? null : byId(sender);
+  const { body, rows } = useMemo(() => readableReport(text), [text]);
+  const confirmed = rows?.filter(row => row.phase !== "Unconfirmed");
+  const verified = confirmed && directory.host ? reportSessions(directory.host, directory.related, sender,
+    confirmed.flatMap(row => row.chat ? [row.chat] : [])) : [];
+  const sources = confirmed ? verified.length === confirmed.length && confirmed.every((row, i) =>
+    row.worker === verified[i]?.dispatch?.worker && (!row.chat || row.chat === verified[i]?.id))
+    ? verified.map(session => session.id) : [] : [sender];
+  const links = sources.flatMap(source => {
+    const chat = byId(source);
+    return chat ? [{ source, chat }] : [];
+  });
   const localParent = sender === origin?.id && origin.dispatch?.source.kind === "local";
-  const attribution = combined ? "Sent by LegionCode from 2 Cloud chats"
+  const attribution = rows ? "Cloud report"
     : localParent ? "Sent by LegionCode from a local chat" : "Sent by LegionCode";
   const [expanded, setExpanded] = useState(false);
   const [overflow, setOverflow] = useState(false);
@@ -97,11 +87,10 @@ export function AgentReport({ sender, text }: { sender: string; text: string }) 
   return <div className="ml-auto flex w-fit min-w-0 max-w-[92%] flex-col items-end gap-1.5 sm:max-w-[70%]">
     <div className="flex max-w-full items-center justify-end gap-1.5 text-[length:var(--lc-text-meta)] text-[var(--lc-color-text-secondary)]">
       <LegionCodeMark className="size-4 shrink-0" />
-      {link ? <>
+      {links.length > 0 && links.length === sources.length ? <>
         <span>Sent by LegionCode from</span>
-        <span className="flex min-w-0 items-center gap-1.5">
-          <ChatLink chat={link} icon={null} />
-          {second && <><span>and</span><ChatLink chat={second} icon={null} /></>}
+        <span className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+          {links.map(({ source, chat }) => <ChatLink key={source} chat={chat} icon={null} />)}
         </span>
       </> : <span>{attribution}</span>}
     </div>

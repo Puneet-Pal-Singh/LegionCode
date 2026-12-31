@@ -1,3 +1,5 @@
+import { DomainError } from "../../domain/errors";
+import { admittedWorker, checkParent } from "../../services/turn-admissions/ReviewedWorker";
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
 import { ReviewedHandoffResponse, SidebarPreferencesSchema } from "@legioncode/app-server/protocol";
 import { withSharedPersistenceClient } from "../../services/sessions/TranscriptPersistenceFactory";
@@ -120,7 +122,9 @@ export function composeHostedSessionMetadata(
         throw new AppServerOperationError(409, "conflict", "Open the existing Cloud worker to continue.");
       }
       if (dispatch) {
-        if (dispatch.owner !== userId || !params.workspaceId || !params.repository ||
+        const slot = dispatch.review?.[dispatch.worker - 1];
+        if ((dispatch.review && (!slot || !("sessionId" in slot) || slot.sessionId !== params.sessionId)) ||
+            dispatch.owner !== userId || !params.workspaceId || !params.repository ||
             dispatch.runId !== params.runId || params.mode !== "build" ||
             JSON.stringify(dispatch.destination) !== JSON.stringify(params.destination)) {
           throw new AppServerOperationError(409, "conflict", "Review the Cloud account and destination again.");
@@ -136,12 +140,15 @@ export function composeHostedSessionMetadata(
         }
         const existing = await lookup(params.sessionId);
         if (existing) {
-          if (existing.workspaceId !== params.workspaceId || existing.repository !== params.repository ||
+          if (existing.archivedAt || existing.workspaceId !== params.workspaceId || existing.repository !== params.repository ||
               JSON.stringify(existing.dispatch) !== JSON.stringify(dispatch)) {
             throw new AppServerOperationError(409, "conflict", "This Cloud request belongs to another task.");
           }
           // Only complete a partial creation. Never reset an admitted or settled child on retry.
           if (existing.activeRunId || existing.latestRunId || existing.status !== "idle") {
+            if (dispatch.review && source.kind === "hosted" && !await admittedWorker(env,
+              { userId, sessionId: params.sessionId, workspaceId: params.workspaceId }, dispatch))
+              await checkParent(env, params.sessionId, params.workspaceId, dispatch);
             return { session: await withReadState(existing) };
           }
         }
@@ -283,6 +290,8 @@ async function unavailableOnFailure<T>(operation: () => Promise<T>): Promise<T> 
   try { return await operation(); }
   catch (error) {
     if (error instanceof AppServerOperationError) throw error;
+    if (error instanceof DomainError && error.code === "CLOUD_REVIEW_CONFLICT")
+      throw new AppServerOperationError(409, "conflict", error.message, error.code);
     throw new AppServerOperationError(503, "server_unavailable", "Session metadata is unavailable");
   }
 }

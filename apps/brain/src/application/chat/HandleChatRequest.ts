@@ -234,6 +234,7 @@ export class HandleChatRequest {
           identity,
           message: lastUserMessage,
           mode,
+          productMode: input.productMode,
           proactiveDelegation: input.proactiveDelegation,
           providerId: input.providerId ?? null,
           modelId: input.modelId ?? null,

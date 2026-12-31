@@ -8,7 +8,7 @@ import { sendCloudMessage } from "./cloudMessage.js";
 type Exchange = NonNullable<UserInputRequest["chatExchange"]>;
 type Target = { id: string; title: string; busy: boolean; hosted?: HostedSession };
 type Text = { role: string; text: string };
-const sensitive = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]|\b(?:gh[pousr]_|github_pat_|sk-[a-zA-Z0-9])[a-zA-Z0-9_-]{14,}/iu;
+const sensitive = /\bbearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]|\b(?:gh[pousr]_|github_pat_|sk-[a-zA-Z0-9])[a-zA-Z0-9_-]{14,}/iu;
 
 export function safeChatText(text: string, length: number) {
   if (sensitive.test(text)) return "[Sensitive message withheld]";

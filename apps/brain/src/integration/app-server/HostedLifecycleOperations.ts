@@ -1,3 +1,5 @@
+import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
+import { withWorkspaceRepository } from "../../services/workspaces/WorkspacePersistenceFactory";
 import {
   AppServerOperationError,
   type AppServerComposition,
@@ -14,6 +16,7 @@ import type {
   SubmitUserInputResponseRequest,
 } from "@repo/platform-protocol";
 import {
+  PrivateReviewResultSchema,
   InterruptSubagentResultSchema,
   type InterruptSubagentParams,
   MessageSubagentResultSchema,
@@ -84,6 +87,31 @@ export function composeHostedLifecycleOperations(
     replayLifecycleEvents: (params) => replay(request, env, userId, params),
     getTurnDiff: (params) => getDiff(request, env, userId, params),
     submitLifecycleApproval: (params) => submitApproval(request, env, userId, params),
+    async cloudReview(params) {
+      try {
+        const runId = runIdFromTurnId(params.turnId);
+        const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
+        if (!run?.workspaceId || run.userId !== userId) throw notFound("Turn not found");
+        const workspaceId = run.workspaceId;
+        const parent = await withTranscriptRepository(env, async store =>
+          (await store.listSessions(userId, run.sessionId)).sessions.find(row => row.id === run.sessionId));
+        if (!parent || parent.userId !== userId || parent.archivedAt || parent.workspaceId !== workspaceId ||
+            parent.threadId !== params.threadId || (parent.dispatch && params.reserve?.target))
+          throw notFound("Parent unavailable");
+        const active = await withWorkspaceRepository(env, async store =>
+          (await store.listWorkspaces(userId, workspaceId)).some(({ workspace }) =>
+            workspace.id === workspaceId && workspace.userId === userId && workspace.status === "active"));
+        if (!active) throw notFound("Workspace unavailable");
+        const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+          method: "POST", path: "/lifecycle-user-input", signal: request.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ privateReview: params, account: userId, workspaceId: run.workspaceId, sessionId: run.sessionId }),
+        });
+        return await readRuntimeResponse(response, PrivateReviewResultSchema);
+      } catch (error) {
+        throw mapLifecycleFailure(error);
+      }
+    },
     submitUserInputResponse: (params) => submitUserInputResponse(request, env, userId, params),
     interruptSubagent: params => childCommand(params, "/interrupt-subagent", InterruptSubagentResultSchema),
     messageSubagent: params => childCommand(params, "/message-subagent", MessageSubagentResultSchema),

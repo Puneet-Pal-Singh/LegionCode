@@ -1,3 +1,5 @@
+import { NativeUserInput } from "@repo/runtime-kernel";
+import type { PrivateReviewRequest } from "@repo/platform-protocol";
 import { deviceChatExecutor, type DeviceChatRunner } from "./device-chat.js";
 import { deviceReportResponse } from "./device-reports.js";
 import { contextAdmissions } from "./local-context-history.js";
@@ -714,6 +716,19 @@ export class LocalTurnService {
     return this.approvals.submitLifecycleApproval(params);
   }
 
+  async cloudReview(params: PrivateReviewRequest) {
+    const { run, runAttemptId } = await this.getTurn(params.turnId);
+    const thread = await this.options.threads.get(run.threadId);
+    if (thread.archivedAt || thread.status !== "active" || thread.userId !== run.userId ||
+        thread.workspaceId !== run.workspaceId || (thread.parentThreadId && params.reserve?.target))
+      throw new AppServerOperationError(403, "forbidden", "Parent unavailable.");
+    const result = NativeUserInput.cloudReview({
+      userId: run.userId, threadId: run.threadId, turnId: params.turnId, runAttemptId,
+    }, params, { kind: "local" });
+    if (!result) throw new AppServerOperationError(409, "conflict", "This proposal is unavailable.");
+    return result;
+  }
+
   async submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent> {
     const { run, runAttemptId } = await this.getTurn(params.turnId);
     if (params.respondedBy !== null && params.respondedBy !== run.userId) {
@@ -724,6 +739,9 @@ export class LocalTurnService {
       { threadId: run.threadId, runAttemptId, producerId: run.workerId },
       this.options.persistence.lifecycleEvents,
       () => this.resources.getExecutor(params.turnId)?.respondUserInput,
+      // Device runtimes have no authenticated Cloud admission store.
+      // Keep remote slots unconfirmed until a trusted host can reconcile them.
+      scope => this.cloudReview(scope),
     );
     if (!result.ok) {
       const code = result.status === 400 ? "invalid_request" : result.status === 409 ? "conflict" : "server_unavailable";
