@@ -126,7 +126,9 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   const chatCommand = /\/chat\s/iu.test(command?.[0] ?? "");
   const destination = intent === "send"
     ? /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(.+)/iu.exec(target)?.[1] : undefined;
-  if (!chatCommand && intent === "send" && (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
+  const outgoing = !!intent && ["send", "ask", "message", "tell", "contact"].includes(intent);
+  const newCloud = /^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b(?!\s+(?:\d|named\b|called\b))/iu;
+  if (!chatCommand && outgoing && (newCloud.test(target) ||
       (destination && /^(?:the\s+|(?:a|one|two|three|four|[1-4])\s+)?(?:new\s+)?cloud\b/iu.test(destination) &&
         !/^(?:the\s+)?cloud\s+(?:worker|agent)\s+\d/iu.test(destination))))
     return access;
@@ -135,8 +137,7 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
 
   // A denied or ambiguous exchange must not become a Cloud proposal.
   access.chatRequested = true;
-  const outbound = ["send", "ask", "message", "tell", "contact"].includes(intent);
-  const targets = requestedTargets(target, outbound, chatCommand);
+  const targets = requestedTargets(target, outgoing, chatCommand);
   if (!targets || targets.some(label => sensitive.test(label))) return access;
   access.targets = targets;
 
@@ -147,7 +148,7 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   const noSend = /\b(?:do not|don['’]t|never)\s+(?:send|ask|message|contact|tell)\b/iu.test(text);
   if (!noRead && intent !== "wait") tools.read_chat = operations.read_chat;
   if (!noRead && !noWait) tools.wait_for_chat = operations.wait_for_chat;
-  if (outbound && allowSend && !noRead && !noSend)
+  if (outgoing && allowSend && !noRead && !noSend)
     tools[chatSendTool] = operations[chatSendTool];
   return access;
 }
