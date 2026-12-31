@@ -36,6 +36,7 @@ export interface CloudChildControls {
   budget: import("./WorkerBudget.js").WorkerBudget;
   editor?: WorkerEditor;
   transferAction?: TransferAction;
+  assertActionLease?: (checkout: ObservedDelegation["delegationId"]) => Promise<void>;
   steps: number;
   canInspect: (count: number) => boolean;
   admit: (ids: string[]) => boolean;
@@ -188,7 +189,12 @@ export async function inspectIndependently(
 async function runInspection(workers: HostedNestedWorkers,
   ...[controls, child, task, base, signal, observe, generate, delegate, admission]: Parameters<typeof inspectIndependently>
 ): Promise<LLMTextResponse> {
-  controls.editor?.reset(child, controls.transferAction);
+  const assertLease = controls.assertActionLease;
+  if (controls.editor && !controls.local && !assertLease)
+    throw new Error("Missing hosted action authority");
+  controls.editor?.reset(child, controls.transferAction, assertLease && {
+    observe, assertLease: () => assertLease(child.delegationId),
+  });
   const messages = controls.history ?? [];
   messages.push({ role: "user", content: JSON.stringify(task) });
   const seen = new Set<string>();

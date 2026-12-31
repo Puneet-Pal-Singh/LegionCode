@@ -787,6 +787,7 @@ export class RuntimeKernel {
                 ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
                 prepared.executionSignal, {
                   signal, checkout: owner.delegationId, childTurnId: owner.childTurnId ?? owner.delegationId,
+                  assertLease: options?.assertLease,
                 });
             } catch (error) {
               if (!prepared.executionSignal.aborted && !prepared.lifecycle.isTerminalDecided) {

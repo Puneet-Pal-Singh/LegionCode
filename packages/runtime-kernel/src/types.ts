@@ -169,6 +169,7 @@ export interface ProviderCallInput {
   readonly executeWorkerAction?: (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation,
     options?: {
       reservedToolCalls?: number;
+      assertLease?: () => Promise<void>;
       onShellOutput?: (output: string) => void;
       observe?: (event: ObservedDelegation) => Promise<void>;
     }) => Promise<boolean>;

@@ -419,6 +419,7 @@ export class NativeAgentSession {
     const signal = batch.signal ?? new AbortController().signal;
     const generation = current.generation;
     const cloud = { ...batch.cloud, reserve, deferred, window,
+      assertActionLease: (checkout: ObservedDelegation["delegationId"]) => assertLease(checkout),
       confirmHandoff: async () => {
         if (!store) throw new Error("Worker handoff unavailable");
         await store.confirmHandoff(id, generation, deferred);

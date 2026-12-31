@@ -32,6 +32,11 @@ export function workerTools(editor: WorkerEditor) {
   };
 }
 
+type ActionAuthority = {
+  observe: (event: ObservedDelegation) => Promise<void>;
+  assertLease: () => Promise<void>;
+};
+
 export type WorkerEditor = {
   verification?: z.infer<typeof verification>;
   fork: (paths: readonly string[], observe?: Pending["observe"]) =>
@@ -40,14 +45,15 @@ export type WorkerEditor = {
   verify: (args: unknown, signal: AbortSignal) => Promise<string>;
   paths: readonly string[];
   read: (path: string) => void;
-  reset: (owner: ObservedDelegation, transfer?: TransferAction) => void;
+  reset: (owner: ObservedDelegation, transfer?: TransferAction, authority?: ActionAuthority) => void;
   submit: (args: unknown, signal: AbortSignal) => Promise<string>;
 };
 
 type Pending = {
   transfer: TransferAction;
   owner: ObservedDelegation;
-  observe?: (event: ObservedDelegation) => Promise<void>;
+  observe?: ActionAuthority["observe"];
+  assertLease?: ActionAuthority["assertLease"];
   claim: () => void;
   action: { toolName: "edit_file"; revision: number; input: z.infer<typeof requestEdit.parameters> }
     | { toolName: "bash"; input: { command: string }; shell?: true };
@@ -170,6 +176,7 @@ export class WorkerEdits {
       let generation = new AbortController();
       const bound = (signal: AbortSignal) => AbortSignal.any([signal, generation.signal, lifetime]);
       let transfer: TransferAction | undefined;
+      let binding: Pick<Pending, "observe" | "assertLease"> = { observe };
       let used = false;
       return {
         paths: Object.freeze(paths), verification: command,
@@ -199,21 +206,22 @@ export class WorkerEdits {
           if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !remainingCommands)
             return "Command unavailable or allowance exhausted. Do not retry.";
           remainingCommands--;
-          return this.enqueue(owner, transfer, { toolName: "bash", input: parsed.data, shell: true }, bound(signal), observe);
+          return this.enqueue(owner, transfer, { toolName: "bash", input: parsed.data, shell: true }, bound(signal), binding);
         } : undefined,
         verify: async (args, signal) => {
           if (!active() || !owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
           used = true;
           reads.clear();
-          return this.enqueue(owner, transfer, { toolName: "bash", input: { command } }, bound(signal));
+          return this.enqueue(owner, transfer, { toolName: "bash", input: { command } }, bound(signal), binding);
         },
-        reset: (assignment, credit) => {
+        reset: (assignment, credit, authority) => {
           if (!active() || this.closed || (owner && owner.delegationId !== assignment.delegationId))
             throw new Error("Worker assignment unavailable");
           generation.abort();
           generation = new AbortController();
           owner = assignment;
           transfer = inherited ?? credit;
+          binding = authority ?? { observe };
           reads.clear();
         },
         read: path => { if (active() && !busy.has(path) && paths.includes(path)) reads.add(path); },
@@ -228,7 +236,7 @@ export class WorkerEdits {
           remainingEdits--;
           busy.add(path);
           try {
-            return await this.enqueue(owner, transfer, { toolName: "edit_file", revision, input: parsed.data }, bound(signal), observe);
+            return await this.enqueue(owner, transfer, { toolName: "edit_file", revision, input: parsed.data }, bound(signal), binding);
           } finally {
             busy.delete(path);
           }
@@ -240,12 +248,13 @@ export class WorkerEdits {
     return editor;
   }
 
-  private enqueue(owner: ObservedDelegation, transfer: TransferAction | undefined, action: Pending["action"], signal: AbortSignal, observe?: Pending["observe"]) {
+  private enqueue(owner: ObservedDelegation, transfer: TransferAction | undefined, action: Pending["action"], signal: AbortSignal,
+      binding: Pick<Pending, "observe" | "assertLease">) {
     if (!transfer) return Promise.resolve(action.toolName === "bash" ? unverified : denied);
     return new Promise<string>(resolve => {
       const abort = () => entry.settle(action.toolName === "bash" ? unverified : denied);
       const entry: Pending = {
-        owner, transfer, signal, action, observe,
+        owner, transfer, signal, action, observe: binding.observe, assertLease: binding.assertLease,
         // Once claimed, the kernel withdraws pending approvals and settles
         // in-flight writes before the worker can publish its final report.
         claim: () => signal.removeEventListener("abort", abort),
@@ -297,7 +306,7 @@ export class WorkerEdits {
             heldEdit = edit;
             applied = await input.executeWorkerAction(call, entry.signal, entry.owner, {
               reservedToolCalls: reserved + this.budget.reservedReviews,
-              observe: entry.observe,
+              observe: entry.observe, assertLease: entry.assertLease,
               onShellOutput: shell ? value => { output = value; } : undefined,
             });
           }

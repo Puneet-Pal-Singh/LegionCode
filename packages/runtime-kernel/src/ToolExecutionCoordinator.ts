@@ -47,6 +47,7 @@ function failedToolResult(
 
 type WorkerDispatch = {
   signal: AbortSignal;
+  assertLease?: () => Promise<void>;
   checkout: ObservedDelegation["delegationId"];
   childTurnId: string;
 };
@@ -514,7 +515,8 @@ export class ToolExecutionCoordinator {
       }
       return await this.worker.executeTool({
         runId: run.id, runAttemptId, turnId: turn.id, workspace, toolCall, approval, signal,
-        workerCheckout: child?.checkout, workerPolicy: child?.policy,
+        workerCheckout: child?.checkout,
+        workerPolicy: child?.policy && { ...child.policy, assertLease: child.assertLease },
         awaitCommandExit: toolCall.toolName === "bash" && this.children.has(toolCall.toolCallId),
         onOutput: this.children.has(toolCall.toolCallId) ? undefined : (delta) => dispatchOpen
           ? liveOutput.onOutput(delta)

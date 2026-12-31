@@ -129,11 +129,18 @@ export function hostedWorkerExecutor(
       const policy = options.workerPolicy;
       const authorized = !mutation || await policy?.reauthorize();
       signal.throwIfAborted();
-      // Keep the physical lease check last, including on a policy refusal.
-      // The action and store revisions must still match after both awaits.
       await assertLease();
       signal.throwIfAborted();
-      if (!permissionsCurrent() || (mutation && (!authorized || !policy?.current())))
+      // Approval may have outlived the session generation. Check the exact
+      // checkout lineage and durable generation after physical validation.
+      if (mutation) {
+        if (!authorized || !policy?.current()) return refused("tool_unavailable_in_backend");
+        if (!policy.assertLease) throw new Error("WORKER_ACTION_AUTHORITY_UNAVAILABLE");
+        await policy.assertLease();
+        signal.throwIfAborted();
+        if (!policy.current()) return refused("tool_unavailable_in_backend");
+      }
+      if (!permissionsCurrent())
         return refused("tool_unavailable_in_backend");
       // Never stream a private source window or verification log to observers.
       const result = await service.execute(plugin, action, plugin === "bash" ? { command: payload.command } : payload,

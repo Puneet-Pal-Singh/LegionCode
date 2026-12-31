@@ -145,6 +145,8 @@ export interface WorkerProtocolPort {
     workerPolicy?: {
       current(): boolean;
       reauthorize(): Promise<boolean>;
+      /** Hosted generation and checkout lineage, bound by the live session. */
+      assertLease?(): Promise<void>;
     };
     /** Data only; runtime binds the active tool/attempt. UTF-8 admission is
      * limited to 16 KiB per delta and 64 KiB per tool; resolves after persistence. */
