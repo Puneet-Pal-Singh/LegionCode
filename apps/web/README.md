@@ -29,6 +29,8 @@ contract.
 
 ## Build
 
+Offline Bash checks see your latest edits, but generated files are discarded after the command; run the build and inspect its output in the same command.
+
 ```bash
 pnpm --filter @legioncode/web build
 ```
