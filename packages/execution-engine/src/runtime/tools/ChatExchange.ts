@@ -128,10 +128,11 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
     ? /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(.+)/iu.exec(target)?.[1] : undefined;
   const outgoing = !!intent && ["send", "ask", "message", "tell", "contact"].includes(intent);
   const newCloud = /^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b(?!\s+(?:\d|named\b|called\b))/iu;
-  if (!chatCommand && outgoing && (newCloud.test(target) ||
-      (destination && /^(?:the\s+|(?:a|one|two|three|four|[1-4])\s+)?(?:new\s+)?cloud\b/iu.test(destination) &&
-        !/^(?:the\s+)?cloud\s+(?:worker|agent)\s+\d/iu.test(destination))))
-    return access;
+  // Both direct requests and “send work to …” use the same destination
+  // rule. A bare Cloud destination is only meaningful for an assignment.
+  const cloudTarget = destination ?? target;
+  if (!chatCommand && outgoing && (newCloud.test(cloudTarget) ||
+      (destination && /^(?:the\s+)?cloud(?:$|[.:,!?]|\s+(?:to|for|and|with)\b)/iu.test(destination)))) return access;
   if (!intent || /^Work only in this Cloud checkout\./mu.test(text) ||
       !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return access;
 
