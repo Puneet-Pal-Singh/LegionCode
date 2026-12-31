@@ -287,6 +287,7 @@ type Feed = {
   scope: WorkerScope;
   control: ReturnType<typeof monitor>;
   last?: Snapshot;
+  terminalKnown: boolean;
 };
 type Run = ReturnType<typeof createRun>;
 const runs = new WeakMap<AppServerClient, Map<string, Run>>();
@@ -331,8 +332,9 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
     const readers = [...subscribers].filter(reader => reader.ready);
     if (!readers.length) return discard();
     // A saved terminal for an earlier message cannot close a live receipt.
-    feed.control.setHistory(readers.every(reader => reader.settled) ||
-      readers.some(reader => reader.settled && (!reader.terminalId || reader.terminalId === feed.scope.turnId)));
+    feed.terminalKnown ||= readers.some(reader => reader.settled && reader.terminalId === feed.scope.turnId);
+    feed.control.setHistory(feed.terminalKnown || readers.every(reader => reader.settled) ||
+      readers.some(reader => reader.settled && !reader.terminalId));
   }
 
   function bind(scope: WorkerScope) {
@@ -344,13 +346,16 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
     if (![...subscribers].some(reader => reader.ready)) return;
     if (!entry.feed) {
       const feed: Feed = {
-        scope,
+        scope, terminalKnown: false,
         control: monitor(client, worker, scope, value => {
           if (entry.feed !== feed) return;
           feed.last = value;
           for (const reader of subscribers) if (reader.ready) reader.listen(value, scope);
         }, () => {
           if (entry.feed !== feed) return;
+          // A lookup started before Stop or Retry cannot verify its outcome.
+          entry.lookup?.abort();
+          entry.lookup = undefined;
           discard();
           for (const reader of subscribers) {
             reader.ready = false;
@@ -403,6 +408,15 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
   return {
     add(reader: Subscriber) {
       subscribers.add(reader);
+      if (reader.expected && entry.feed && !sameConversationScope(reader.expected, entry.feed.scope)) {
+        // Hide the previous tray result and command while resolving a different
+        // receipt. Already pinned waiters can still finish on their own feed.
+        for (const tray of subscribers) {
+          if (tray.expected || !tray.ready) continue;
+          tray.ready = false;
+          tray.listen(status("preparing"), null);
+        }
+      }
       refresh();
     },
     remove(reader: Subscriber) {
@@ -417,7 +431,7 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
   };
 }
 
-// A paired receipt permits waiting only. Never expose a command or an
+// A hosted receipt permits waiting only. Never expose a command or an
 // answer from a replacement attempt, even when the run ID is unchanged.
 export async function waitForCloudWorker(client: AppServerClient, userId: string, expected: ConversationScope,
   signal: AbortSignal): Promise<WorkerResult | undefined> {
