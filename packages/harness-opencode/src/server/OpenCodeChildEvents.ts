@@ -64,11 +64,6 @@ export class OpenCodeChildEvents {
   private positionsWaiting = 0;
   private bytesWaiting = 0;
   private repliesWaiting = 0;
-  private permissionsWaiting = 0;
-
-  get pendingPermissions(): number {
-    return this.permissionsWaiting;
-  }
 
   order(sessionID: string, event: OpenCodeEvent): OpenCodeEvent[] {
     const ordered = requiresOrder(event);
@@ -83,12 +78,11 @@ export class OpenCodeChildEvents {
           if (call?.type !== "session.tool.called" || call.data.id !== source.id ||
               call.data.assistantMessageID !== source.messageID) continue;
           const bytes = Buffer.byteLength(JSON.stringify(event));
-          if (this.permissionsWaiting >= 128 || this.bytesWaiting + bytes > 8_388_608)
+          if (this.bytesWaiting + bytes > 8_388_608)
             throw new OpenCodeTransportError("child permission buffer limit", true);
           (entry.permissions ??= []).push(event);
           entry.bytes += bytes;
           this.bytesWaiting += bytes;
-          this.permissionsWaiting++;
           return [];
         }
       }
@@ -112,14 +106,12 @@ export class OpenCodeChildEvents {
     if (seq !== stream.position + 1) {
       const bytes = ordered ? Buffer.byteLength(JSON.stringify(event)) : 0;
       if (this.positionsWaiting >= 4096 || this.bytesWaiting + bytes > 8_388_608 ||
-          (event.type === "session.text.ended" && this.repliesWaiting >= 256) ||
-          (event.type === "permission.asked" && this.permissionsWaiting >= 128))
+          (event.type === "session.text.ended" && this.repliesWaiting >= 256))
         throw new OpenCodeTransportError("child observation buffer limit", true);
       stream.pending.set(seq, { event: ordered ? event : undefined, bytes });
       this.positionsWaiting++;
       this.bytesWaiting += bytes;
       if (event.type === "session.text.ended") this.repliesWaiting++;
-      if (event.type === "permission.asked") this.permissionsWaiting++;
       return ready;
     }
     stream.position = seq;
@@ -140,20 +132,17 @@ export class OpenCodeChildEvents {
     this.positionsWaiting--;
     this.bytesWaiting -= entry.bytes;
     if (entry.event?.type === "session.text.ended") this.repliesWaiting--;
-    if (entry.event?.type === "permission.asked") this.permissionsWaiting--;
-    this.permissionsWaiting -= entry.permissions?.length ?? 0;
     return entry;
   }
 
   // Only a sealed stream can prove that sparse positions have no more
   // predecessors. Never register or resurrect a request during shutdown.
   *drainAfterQuiescence(): Generator<OpenCodeEvent> {
-    if (this.permissionsWaiting)
-      throw new OpenCodeTransportError("unresolved child permission", true);
     for (const stream of this.streams.values()) {
       for (const seq of [...stream.pending.keys()].sort((a, b) => a - b)) {
         const next = this.take(stream.pending, seq);
-        if (next.event) yield next.event;
+        // The session requires all reservations to have settled before drain.
+        if (next.event && next.event.type !== "permission.asked") yield next.event;
       }
     }
   }

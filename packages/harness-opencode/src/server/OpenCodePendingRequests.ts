@@ -34,7 +34,7 @@ type KnownPermission = Readonly<{
   sessionID: string;
   requestID: string;
   generation: OpenCodeClient;
-  pending: Pending;
+  pending: Pending | undefined;
 }>;
 
 type PermissionClosure = KnownPermission &
@@ -63,6 +63,7 @@ export class OpenCodePendingRequests {
   private readonly dispatched = new Map<string, Dispatched>();
   private readonly confirmed = new Set<string>();
   private readonly knownForms = new Map<string, KnownForm>();
+  private readonly buffered = new WeakSet<OpenCodeEvent>();
   private readonly knownPermissions = new Map<string, KnownPermission>();
   private readonly permissionClosures = new Map<string, PermissionClosure>();
   private readonly stopFormClosures = new Map<string, KnownForm>();
@@ -92,6 +93,17 @@ export class OpenCodePendingRequests {
   get pending(): number {
     // Stop revokes claim handles, not the native work or its uncommitted closure.
     return this.knownPermissions.size + this.knownForms.size;
+  }
+
+  // Reserve the native identity for Stop immediately. Only ordered delivery
+  // can install a claim handle and bind it to a canonical commit.
+  reserveBufferedPermission(event: Extract<OpenCodeEvent, { type: "permission.asked" }>): void {
+    const { id, sessionID } = event.data;
+    this.reserve(`permission:${id}`);
+    this.buffered.add(event);
+    this.knownPermissions.set(id, {
+      sessionID, requestID: id, generation: this.transport, pending: undefined,
+    });
   }
 
   async observe(
@@ -136,9 +148,15 @@ export class OpenCodePendingRequests {
         return this.transport.invalidate(
           "permission settled outside canonical reply",
         );
+      if (nativeClosure && !closure.pending) {
+        // No canonical approval was published, so there is nothing to withdraw.
+        this.knownPermissions.delete(event.data.requestID);
+        this.confirmed.add(confirmation);
+        return;
+      }
       // Stop can consume a native request whose canonical reply was already
       // claimed but never sent. Drain it without appending a second decision.
-      if (nativeClosure && closure.pending.claimed !== "canonical_reply") {
+      if (nativeClosure && closure.pending?.claimed !== "canonical_reply") {
         withdrawal = {
           requestType: "approval",
           sessionID: event.data.sessionID,
@@ -189,9 +207,16 @@ export class OpenCodePendingRequests {
     }
     if (confirmation && this.confirmed.has(confirmation)) return;
     if (event.type === "permission.asked") {
-      this.reserve(`permission:${event.data.id}`);
-      if (this.knownPermissions.size >= 128)
-        return this.transport.invalidate("known pending permission bound");
+      if (this.buffered.has(event)) {
+        if (this.stopping) return;
+        const known = this.knownPermissions.get(event.data.id);
+        if (!known || known.pending || known.sessionID !== event.data.sessionID ||
+            known.generation !== this.transport)
+          return this.transport.invalidate("invalid buffered permission");
+        this.buffered.delete(event);
+      } else {
+        this.reserve(`permission:${event.data.id}`);
+      }
     }
     if (event.type === "form.created") {
       this.reserve(`form:${event.data.form.id}`);

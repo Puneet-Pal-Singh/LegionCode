@@ -126,6 +126,8 @@ export class OpenCodeSession {
           !session.matchesRootModel(event.data.model))
         return transport.invalidate("selected model changed");
       const ready = sessionID === rootID ? [event] : session.children.order(sessionID, event);
+      if (event.type === "permission.asked" && !ready.includes(event))
+        session.requests.reserveBufferedPermission(event);
       for (const next of ready) {
         await session.requests.observe(next, (withdrawal) => commit(next, withdrawal));
       }
@@ -174,11 +176,11 @@ export class OpenCodeSession {
   }
 
   get pendingNativeWork(): number {
-    return this.work.pending + this.requests.pending + this.children.pendingPermissions;
+    return this.work.pending + this.requests.pending;
   }
 
   drainChildrenAfterQuiescence(): Generator<OpenCodeEvent> {
-    if (!this.stopping || !this.transport.observationStreamSealed)
+    if (!this.stopping || !this.transport.observationStreamSealed || this.requests.pending)
       throw new OpenCodeTransportError("child drain before observation barrier", true);
     return this.children.drainAfterQuiescence();
   }
