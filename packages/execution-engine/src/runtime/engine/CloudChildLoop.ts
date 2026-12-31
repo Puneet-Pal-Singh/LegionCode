@@ -433,7 +433,7 @@ async function runInspection(workers: HostedNestedWorkers,
           const launch = workers.launch(controls, child, first.args, currentWindow(),
             (assignment, cloud) => delegate(assignment, id, cloud), mode, observe);
           result = launch;
-          if (mode === "inspection" && "status" in launch) await workers.drain();
+          if (mode === "inspection" && "status" in launch) await workers.joinInspection();
         }
       }
       signal.throwIfAborted();

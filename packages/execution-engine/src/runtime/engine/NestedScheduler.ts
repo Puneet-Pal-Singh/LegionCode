@@ -115,6 +115,14 @@ export class NestedScheduler {
     return this.reports.splice(0);
   }
 
+  // An inspection cannot pause for messaging. Joining its current job
+  // must leave admission open for a later grant from the same owner.
+  async joinInspection() {
+    await Promise.all(this.jobs.keys());
+    if (this.failure) throw this.failure.cause;
+    this.signal.throwIfAborted();
+  }
+
   async drain(cancel = false) {
     this.collecting = true;
     if (cancel) this.stop.abort();
