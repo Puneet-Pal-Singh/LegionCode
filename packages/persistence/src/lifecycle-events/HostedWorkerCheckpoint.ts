@@ -1,14 +1,7 @@
-import { MAX_NESTED_WORKERS } from "@repo/platform-protocol";
+import { WorkerBudgetBalanceSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 import type { SqlClient } from "../sql.js";
 
-export const quota = z.object({
-  steps: z.number().int().min(0).max(32),
-  tools: z.number().int().min(0).max(48),
-  output_tokens: z.number().int().min(0).max(65536),
-  delegations: z.number().int().min(0).max(MAX_NESTED_WORKERS),
-}).strict();
-export type Remaining = z.infer<typeof quota>;
 export const history = z.array(z.object({
   role: z.enum(["user", "assistant"]), content: z.string().min(1).max(65536),
 }).strict()).max(64);
@@ -17,7 +10,7 @@ export const history = z.array(z.object({
 // no continuation rights and terminal cleanup discards it without a report.
 export const pendingCheckpoint = z.object({
   assignment: z.string().min(1).max(65536),
-  remaining: quota,
+  remaining: WorkerBudgetBalanceSchema,
   state: z.enum(["non_resumable", "checkout_required", "ready"]),
 }).strict();
 
