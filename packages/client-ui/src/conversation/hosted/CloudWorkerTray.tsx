@@ -62,14 +62,16 @@ function WorkerCard({ host, session, report }: {
   useLayoutEffect(() => { hostRef.current = host; }, [host]);
   const action = useMemo(() => {
     if (!stop || !activeRunId || activeRunId !== session.dispatch?.runId) return;
-    return { runId: activeRunId, interrupt: async () => {
+    let pending: Promise<void> | undefined;
+    async function interrupt(command: NonNullable<typeof stop>) {
       const owner = hostRef.current;
-      try { await stop(); }
+      try { await command(); }
       finally {
         refresh();
         void owner.refresh(id).catch(() => undefined);
       }
-    } };
+    }
+    return { runId: activeRunId, interrupt: () => pending ??= interrupt(stop) };
   }, [id, activeRunId, session.dispatch?.runId, stop, refresh]);
   useLayoutEffect(() => report(id, { binding, client: host.client, phase: display, result, stop: action }),
     [report, id, binding, host.client, display, result, action]);
