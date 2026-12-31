@@ -291,7 +291,8 @@ export class LocalAppServerSupervisor {
   }
 
   retryDeviceClosures() {
-    this.child?.postMessage({ type: "retry-device-closures" });
+    try { this.child?.postMessage({ type: "retry-device-closures" }); }
+    catch { /* A replacement utility process resumes from its journal. */ }
   }
 
   async request(envelope: AppServerRequest): Promise<unknown> {
@@ -692,11 +693,15 @@ export class LocalAppServerSupervisor {
         ...httpOptions,
         timeoutMs: SAVED_COMMIT_HTTP_TIMEOUT_MS,
       });
+      // Allow the private closure channel to settle before the outer IPC
+      // request times out. Local Stop keeps its independent short deadline.
+      const closureTransport = createAppServerHttpTransport({ ...httpOptions, timeoutMs: 25_000 });
       this.clearStartupTimer();
       this.transport = {
         request: (request) => (request.method === "git/commitTurnArtifact"
           ? savedCommitTransport
-          : transport).request(request),
+          : request.method === "turn/userInput" && "finalizeDeviceReview" in request.params &&
+              request.params.finalizeDeviceReview ? closureTransport : transport).request(request),
       };
       this.update({ ...snapshot, connection: { baseUrl, credential } });
     } catch (error) {
