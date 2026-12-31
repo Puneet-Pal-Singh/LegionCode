@@ -321,7 +321,7 @@ export class KernelAgenticProvider implements ProviderPort {
         hasContinuations?: () => boolean;
         directCapacity?: () => number;
         capacityIssue?: (count: number) => string | undefined;
-        followup?: (target: string, message: string, registeredId: string) => Record<string, unknown> | undefined;
+        followup?: (target: string, message: string, registeredId: string, wake?: WorkerMessageInput) => Record<string, unknown> | undefined;
         finish?: (recoverTransport: boolean) => Promise<void>;
         withdraw?: (id: ToolResult["toolCallId"], waitId: string) => void;
         ready?: (all: boolean) => Promise<void>;
@@ -1170,13 +1170,21 @@ export class KernelAgenticProvider implements ProviderPort {
       // A local continuation needs a fresh admission, binding and verified wait.
       // Resolve the worker before scheduling, never from model-supplied history.
       const follow = schedule && toolCalls.find(call => call.toolName === "followup_task");
+      const single = toolCalls.length === 1 ? toolCalls[0] : undefined;
+      const send = !invalidControl && schedule && offered?.followup_task && single?.toolName === "send_message"
+        ? agentControls.send_message.parameters.parse(single.args) : undefined;
+      const wake = send && send.kind !== "answer" && (send.mode === "wake_idle" || send.mode === "new_turn")
+        ? send : undefined;
+      const continuation = follow || (wake && single);
       let resume: string | undefined;
-      if (follow && !invalidControl && toolCalls.length === 1) {
-        const { target, message } = agentControls.followup_task.parameters.parse(follow.args);
-        const args = this.options.childResultInference?.followup?.(target, message, toProtocolId("toolcall", follow.id));
+      if (continuation && !invalidControl && toolCalls.length === 1) {
+        const { target, message } = wake ? { target: wake.target, message: queuedAssignment }
+          : agentControls.followup_task.parameters.parse(continuation.args);
+        const args = this.options.childResultInference?.followup?.(target, message,
+          toProtocolId("toolcall", continuation.id), wake);
         if (args) {
           resume = target;
-          assignments = [{ ...follow, toolName: "subagent_spawn", args }];
+          assignments = [{ id: continuation.id, toolName: "subagent_spawn", args }];
         }
       }
       const capacityIssue = assignments.length && !resume

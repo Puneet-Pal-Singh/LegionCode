@@ -1,3 +1,6 @@
+import {
+  deliverIdle, idleQuestion, idleQuestions, idleReceipt, prepareIdle, type IdleHeader, type IdleMessage,
+} from "@legioncode/execution-engine/runtime/engine/IdleWorkerMessages";
 import { checkpointDelivery, workerContinuation } from "./local-worker-continuation.js";
 import type { workerSessions, WorkerLease, WorkerCheckpoint } from "./local-worker-sessions.js";
 import { localInbox } from "./local-worker-inbox.js";
@@ -106,7 +109,7 @@ export function createSubagentSupervisor(options: Options) {
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
   const continuations = new Map<ToolCallId, string>();
   const privateTasks = new Map<ToolCallId, {
-    target: string; bindingId: string; message: string; metadata: LocalSubagentAssignment;
+    target: string; bindingId: string; message: string; wake?: WorkerMessageInput; metadata: LocalSubagentAssignment;
   }>();
   // The session ID survives a change of root. Inbox, editor and graph
   // operations always use the delegation registered under this attempt.
@@ -119,6 +122,16 @@ export function createSubagentSupervisor(options: Options) {
         prior.run.workerId === admission.run.workerId && prior.run.permissionProfileId === admission.run.permissionProfileId &&
         prior.run.mode === admission.run.mode && prior.run.providerId === admission.run.providerId &&
         prior.run.modelId === admission.run.modelId) saved.set(record.id, record);
+  }
+  // Cache only routing metadata. The protected profile is authoritative
+  // for admission and is re-read immediately before each successor claim.
+  const waiting = new Map<string, IdleHeader[]>();
+  const unavailable = new Set<string>();
+  const remember = (bindingId: string, entries: IdleMessage[]) =>
+    waiting.set(bindingId, entries.map(({ id, kind }) => ({ id, kind })));
+  for (const prior of saved.values()) {
+    try { remember(prior.bindingId, options.sessions!.idle(prior, prior.bindingId)); }
+    catch { unavailable.add(prior.bindingId); }
   }
   const unconfirmed = new Set<ToolCallId>();
   const acknowledged = new Set<string>();
@@ -168,6 +181,11 @@ export function createSubagentSupervisor(options: Options) {
     } catch {
       return "Unsupported worker reasoning effort. Use the inherited effort.";
     }
+  }
+
+  function eligible(worker: Worker) {
+    return !worker.active && !worker.interrupted && !worker.closed && worker.released &&
+      !!worker.channel.history && worker.channel.budget.available && acknowledged.has(worker.binding.bindingId);
   }
 
   function assertAccepting() {
@@ -279,9 +297,19 @@ export function createSubagentSupervisor(options: Options) {
         resume && (!previous?.channel.history || previous.active || previous.closed || previous.interrupted ||
           !acknowledged.has(previous.binding.bindingId) || previous.name !== title || previous.role !== role))
       throw new Error("The original worker is no longer available.");
+    const wake = update?.wake && await prepareIdle(admission.runAttemptId, callId, update.wake);
     const restored = prior && await workerContinuation(prior, priorRoots.get(prior.root)!, results);
     assertAccepting();
-    if (prior && (!options.policyUnchanged() || saved.get(prior.id) !== prior)) throw new Error("Worker authority changed");
+    childLifetime.throwIfAborted();
+    if (resume && (!options.policyUnchanged() || (prior ? saved.get(prior.id) !== prior :
+        !previous || live.get(resume) !== previous || !eligible(previous)))) throw new Error("Worker authority changed");
+    const source = previous?.lease ?? prior;
+    const deferred = source && update && options.sessions ? options.sessions.idle(source, update.bindingId) : [];
+    if (wake) {
+      if (deferred.length >= 4) throw new Error("Private worker inbox full");
+      deferred.push(wake);
+    }
+    if (deferred.length && !observers.has(callId)) throw new Error("Worker inbox unavailable");
     if (!proposed.has(callId)) throw new Error("Assignment no longer pending.");
     const now = new Date().toISOString();
     const thread = ThreadSchema.parse({
@@ -426,7 +454,7 @@ export function createSubagentSupervisor(options: Options) {
       const settled = () => executor.awaitResourceRelease(child.turn.id);
       const record = observers.get(callId);
       observers.delete(callId);
-      worker.channel.accepting = worker.channel.budget.canContinue;
+      worker.channel.accepting = !deferred.length && worker.channel.budget.canContinue;
       live.set(agentId, worker);
       if (record) {
         const delegationId = DelegationIdSchema.parse(agentId);
@@ -448,6 +476,23 @@ export function createSubagentSupervisor(options: Options) {
           },
         }, messageTarget => record({ delegationId, title, childTurnId: child.turn.id, messageTarget }));
         worker.channel.contact.activate(child.turn.id, childLifetime);
+        if (deferred.length) {
+          try {
+            await deliverIdle(commands.mailbox, delegationId, child.turn.id, deferred,
+              () => !childLifetime.aborted && !stopping && !finishing && !worker.interrupted &&
+                !worker.closed && live.get(agentId) === worker && options.policyUnchanged(),
+              (content, reconcile, messageId) =>
+                inbox.parent(ToolCallIdSchema.parse(messageId), content, async () => {}, reconcile));
+            worker.channel.accepting = worker.channel.budget.canContinue;
+            if (update) waiting.delete(update.bindingId);
+          } catch (error) {
+            worker.channel.contact.disconnect();
+            worker.active = false;
+            worker.interrupted = true;
+            inbox.cancel();
+            throw error;
+          }
+        }
       }
       const job = executor.execute(child).then(settled, () => {
         worker.channel.history = undefined;
@@ -467,7 +512,8 @@ export function createSubagentSupervisor(options: Options) {
         else if (!worker.channel.history || !worker.channel.budget.available) discardReleased(worker);
       });
     }
-    return { name: title, agent_id: live.get(agentId)?.lease?.id ?? agentId, delegationId: receipt.binding.delegationId };
+    return { name: title, agent_id: live.get(agentId)?.lease?.id ?? agentId, delegationId: receipt.binding.delegationId,
+      ...(wake ? { queued: true, message_id: wake.id, ...(wake.kind === "question" ? { question_id: idleQuestion(wake)! } : {}) } : {}) };
   }
 
   function discardReleased(worker: Worker) {
@@ -611,7 +657,7 @@ export function createSubagentSupervisor(options: Options) {
         else if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);
         assertActive();
       },
-      followup(target: string, message: string, registeredId?: string) {
+      followup(target: string, message: string, registeredId?: string, wake?: WorkerMessageInput) {
         assertAccepting();
         const call = ToolCallIdSchema.safeParse(registeredId);
         const text = LocalSubagentAssignmentSchema.shape.task.safeParse(message);
@@ -620,20 +666,18 @@ export function createSubagentSupervisor(options: Options) {
             privateTasks.size + continuations.size >= MAX_DIRECT_WORKERS) return;
         const worker = live.get(id);
         const prior = saved.get(id);
-        if (worker) {
-          if (worker.closed || worker.interrupted || worker.active || !worker.channel.history ||
-              !worker.channel.budget.available || !acknowledged.has(worker.binding.bindingId)) return;
-        } else if (!prior || !options.policyUnchanged() || turnCapacity() <= 0) return;
+        if (!options.policyUnchanged() || childLifetime.aborted || (worker ? !eligible(worker) : !prior || turnCapacity() <= 0)) return;
         const source = worker ?? prior;
         const bindingId = worker?.binding.bindingId ?? prior?.bindingId;
-        if (!source || !bindingId) return;
+        if (!source || !bindingId || unavailable.has(bindingId) ||
+            (wake && (waiting.get(bindingId)?.length ?? 0) >= 4)) return;
         const effort = worker ? worker.reasoningEffort : prior?.effort;
         const metadata = {
           title: source.name, role: source.role, task: "[private]",
           ...(effort !== undefined ? { reasoning_effort: effort } : {}),
         };
         if (assignmentIssue(metadata, true)) return;
-        privateTasks.set(call.data, { target: id, bindingId, message: text.data, metadata });
+        privateTasks.set(call.data, { target: id, bindingId, message: text.data, wake, metadata });
         return { ...metadata };
       },
       async control(name: string, target: string | undefined, message: WorkerMessageInput | undefined,
@@ -641,13 +685,24 @@ export function createSubagentSupervisor(options: Options) {
         assertAccepting();
         const agents = [...live].map(([agent_id, worker]) => ({
           ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
+          queued_messages: waiting.get(worker.binding.bindingId)?.length ?? 0,
+          can_follow_up: !!eligible(worker) && options.policyUnchanged(),
           agent_id: worker.lease?.id ?? agent_id, route_id: agent_id, delegation_id: worker.binding.delegationId, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
         if (name === "list_agents") {
           const resumable = options.policyUnchanged() ? [...saved.values()].map(item => ({
-            agent_id: item.id, name: item.name, remaining: item.remaining, status: "settled",
+            agent_id: item.id, name: item.name, remaining: item.remaining,
+            queued_messages: waiting.get(item.bindingId)?.length ?? 0,
+            status: unavailable.has(item.bindingId) ? "offline" : "settled",
           })) : [];
-          return { message_outcomes: commands.mailbox.messageOutcomes(), outstanding_questions: commands.mailbox.outstandingQuestions(), agents: [...agents, ...resumable, ...commands.listNested()],
+          const pendingQuestions = options.policyUnchanged() ? [
+            ...[...live].flatMap(([id, worker]) => worker.closed || worker.interrupted ? [] :
+              idleQuestions(worker.lease?.id ?? id, waiting.get(worker.binding.bindingId) ?? [])),
+            ...[...saved.values()].flatMap(item => idleQuestions(item.id, waiting.get(item.bindingId) ?? [])),
+          ] : [];
+          return { message_outcomes: commands.mailbox.messageOutcomes(),
+            outstanding_questions: [...commands.mailbox.outstandingQuestions(), ...pendingQuestions],
+            agents: [...agents, ...resumable, ...commands.listNested()],
             new_workers_remaining: directCapacity(), capacity_issue: capacityIssue(1) ?? null };
         }
         const id = target && lookup(target);
@@ -655,8 +710,31 @@ export function createSubagentSupervisor(options: Options) {
         const childControl = commands.controlNested(name, id, message && id
           ? { input: { ...message, target: id }, callId, active } : undefined);
         if (childControl) return childControl;
-        const worker = id && live.get(id);
-        const prior = id && saved.get(id);
+        const worker = id ? live.get(id) : undefined;
+        const prior = id ? saved.get(id) : undefined;
+        if (message && id && !worker?.active) {
+          if (message.kind === "answer") return { expired: true, error: "Expired reply route." };
+          const owner = worker?.lease ?? prior;
+          const bindingId = worker?.binding.bindingId ?? prior?.bindingId;
+          if (!active() || !owner || !bindingId || !options.sessions || unavailable.has(bindingId) ||
+              (worker && !eligible(worker))) return { offline: true, error: "No authorized idle worker." };
+          if ((message.mode ?? "queue_only") !== "queue_only")
+            return waiting.get(bindingId)?.length === 4
+              ? { full: true, error: "Inbox full. Use followup_task to collect queued updates." }
+              : { error: "Continuation unavailable. Send alone with capacity for collection and synthesis." };
+          const entry = await prepareIdle(admission.runAttemptId, callId, message);
+          assertAccepting();
+          if (!active() || (worker ? live.get(id) !== worker || !eligible(worker) : saved.get(id) !== prior))
+            return { offline: true, error: "Worker authority changed." };
+          try {
+            const entries = options.sessions.idle(owner, bindingId, entry);
+            remember(bindingId, entries);
+            return entries.some(item => item.id === entry.id) ? idleReceipt(owner.id, entry)
+              : { full: true, error: "Worker inbox full." };
+          } catch {
+            return { uncertain: true, error: "Idle message admission uncertain." };
+          }
+        }
         if (prior && name === "close_agent" && options.policyUnchanged() && options.sessions) {
           try { options.sessions.close(prior); }
           catch {
