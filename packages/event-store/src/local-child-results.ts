@@ -107,22 +107,16 @@ export class LocalChildResults {
         }
         if (!sibling && message.kind !== "parent") {
           const { root, rootEpoch } = target;
-          const roster = this.readNestedRoster({ root, rootEpoch }, target, Number.MAX_SAFE_INTEGER);
-          const sender = roster.find(entry => entry.delegationId === message.sender);
-          if (!sender || (sender.status !== "working" &&
+          const { entries, launches } = this.readNestedRoster({ root, rootEpoch }, target);
+          const launch = launches.get(message.sender);
+          const sender = entries.find(entry => entry.delegationId === message.sender);
+          if (!launch?.turn || !sender || (sender.status !== "working" &&
               !(message.kind === "report" && sender.status === "completed")))
             throw conflict("Invalid nested inbox sender");
           const indirect = sender.parentDelegationId !== target.worker?.id;
           if (indirect && message.kind !== "report") throw conflict("Invalid nested peer");
-          if (message.kind === "report") {
-            // The report adapter uses the exact launch call. A retry can
-            // arrive after completion, but cannot change the worker or call.
-            const call = message.id + ":1";
-            const matches = (providerId: string) => message.sender === "dlg_" + createHash("sha256")
-              .update(observedDelegationIdentityInput("native", target.child.runAttemptId, providerId)).digest("hex");
-            if (!matches(call) && !matches("nested:" + sender.parentDelegationId + ":" + call))
-              throw conflict("Invalid nested report call");
-          }
+          if (message.kind === "report" && message.id !== launch.call)
+            throw conflict("Invalid nested report call");
           const senderKey = JSON.stringify([target.bindingId, message.sender, message.kind]);
           return this.inbox.enqueue(target, message, senderKey, indirect);
         }
@@ -552,8 +546,9 @@ export class LocalChildResults {
           nested === binding.worker.id || generation !== nested + "_1") return null;
       // Transcript admission checks the canonical tail inside this transaction.
       // Apply the same bounded ancestry and first-terminal rules as the graph.
-      const roster = this.readNestedRoster(input, binding, Number.MAX_SAFE_INTEGER);
-      if (!roster.some(entry => entry.delegationId === nested && entry.status === "completed")) return null;
+      const { entries, launches } = this.readNestedRoster(input, binding);
+      if (launches.get(nested)?.turn !== generation ||
+          !entries.some(entry => entry.delegationId === nested && entry.status === "completed")) return null;
       return this.inbox.readReport(binding, nested);
     })());
   }
@@ -585,11 +580,14 @@ export class LocalChildResults {
   }
 
   // Read on the graph transaction and only through the admitted owner's watermark.
-  // Both local batch reviews and workspace workers issue a single _1 receipt.
-  private readNestedRoster(root: RootInput, binding: LocalChildResultBinding, sequence: number) {
+  // Launch receipts stay private. Only entries cross the graph boundary.
+  private readNestedRoster(root: RootInput, binding: LocalChildResultBinding, sequence?: number) {
+    const launches = new Map<string, {
+      call: ToolCallId; turn: string | undefined; workspace: boolean; canParent: boolean;
+    }>();
     const owner = binding.worker;
     const child = binding.child;
-    if (!owner || !sequence) return [];
+    if (!owner || sequence === 0) return { entries: [], launches };
     const admitted = this.resolveGraphTranscript(root, child, binding.delegationId);
     if (!admitted || admitted.bindingId !== binding.bindingId) throw conflict("Invalid nested worker owner");
 
@@ -607,16 +605,17 @@ export class LocalChildResults {
       sequence: number;
     };
     const roster = new Map<string, Entry>();
-    const workspaces = new Set<string>();
+
     const limit = 512;
     const rows = this.database.prepare(`SELECT sequence, event_id,
       json_remove(json_replace(event_json, '$.payload.cloudTask', 'Private worker assignment'),
         '$.payload.reportedReply', '$.payload.cloudPreview',
         '$.payload.messageTarget', '$.payload.messagesApplied') AS metadata
       FROM events WHERE family='lifecycle' AND stream_type='turn' AND stream_id=? AND thread_id=?
-        AND sequence<=? AND json_extract(event_json,'$.type')='delegation.observed'
+        AND sequence<=COALESCE(?, (SELECT MAX(sequence) FROM events WHERE family='lifecycle'
+          AND stream_type='turn' AND stream_id=?)) AND json_extract(event_json,'$.type')='delegation.observed'
         AND json_extract(event_json,'$.payload.parentDelegationId') IS NOT NULL
-      ORDER BY sequence LIMIT ?`).iterate(child.turnId, child.threadId, sequence, limit + 1) as
+      ORDER BY sequence LIMIT ?`).iterate(child.turnId, child.threadId, sequence ?? null, child.turnId, limit + 1) as
       Iterable<{ sequence: number; event_id: string; metadata: string }>;
     let count = 0;
     for (const row of rows) {
@@ -631,29 +630,36 @@ export class LocalChildResults {
       const identity = observedDelegationIdentityInput("native", child.runAttemptId, data.providerChildId);
       const parent = data.parentDelegationId;
       if (data.provider !== "native" || !parent || id === owner.id || id === binding.delegationId ||
-          id !== "dlg_" + createHash("sha256").update(identity).digest("hex") || data.childTurnId !== id + "_1")
+          id !== "dlg_" + createHash("sha256").update(identity).digest("hex") ||
+          (data.childTurnId !== id + "_1" && (data.childTurnId !== undefined || data.cloudTask || parent !== owner.id)))
         throw conflict("Invalid nested worker identity");
       const previous = roster.get(id);
-      if (previous && previous.parentDelegationId !== parent) throw conflict("Nested worker changed parent");
+      const launch = launches.get(id);
+      if (launch && (previous?.parentDelegationId !== parent || launch.turn !== data.childTurnId ||
+          launch.workspace !== !!data.cloudTask)) throw conflict("Nested worker changed ownership");
+      // Older first-hop reviews have no receipt, and older checkouts used
+      // bare call IDs. Neither can prove a further delegation.
+      const namespace = "nested:" + parent + ":";
+      const scoped = !!data.cloudTask && data.providerChildId.startsWith(namespace);
+      const call = ToolCallIdSchema.parse(data.providerChildId.slice(scoped ? namespace.length : 0, -2));
+      if (!data.providerChildId.endsWith(":1")) throw conflict("Invalid nested worker index");
+      if (!launch) launches.set(id, {
+        call, turn: data.childTurnId, workspace: !!data.cloudTask,
+        canParent: scoped && parent === owner.id && data.childTurnStarted === true,
+      });
       if (parent !== owner.id) {
         const intermediate = roster.get(parent);
         // Only a previously opened workspace in this exact stream can own
         // a second hop. A late receipt may settle after its parent has ended.
-        if (!intermediate || intermediate.parentDelegationId !== owner.id || !workspaces.has(parent) ||
+        if (!intermediate || intermediate.parentDelegationId !== owner.id || !launches.get(parent)?.canParent ||
             (!previous && (intermediate.status !== "working" ||
               (!data.childTurnStarted && data.status !== "interrupted" && data.status !== "failed"))))
           throw conflict("Invalid intermediate worker");
-        const prefix = (data.cloudTask ? "nested:" + parent + ":" : "") + "toolcall_" + parent + "_1_";
-        const suffix = data.cloudTask ? "_spawn:1" : "_review:1";
-        if (!data.providerChildId.startsWith(prefix) || !data.providerChildId.endsWith(suffix) ||
-            !/^(?:0|[1-9][0-9]*)$/u.test(data.providerChildId.slice(prefix.length, -suffix.length)))
+        const prefix = "toolcall_" + parent + "_1_";
+        const suffix = data.cloudTask ? "_spawn" : "_review";
+        if (scoped !== !!data.cloudTask || !call.startsWith(prefix) || !call.endsWith(suffix) ||
+            !/^(?:0|[1-9][0-9]*)$/u.test(call.slice(prefix.length, -suffix.length)))
           throw conflict("Invalid descendant launch");
-      } else if (!previous && data.childTurnStarted && data.cloudTask) {
-        const prefix = "nested:" + owner.id + ":";
-        if (!data.providerChildId.startsWith(prefix) || !data.providerChildId.endsWith(":1") ||
-            !ToolCallIdSchema.safeParse(data.providerChildId.slice(prefix.length, -2)).success)
-          throw conflict("Invalid nested workspace launch");
-        workspaces.add(id);
       }
       // A late disposition can resolve a queue receipt without reopening the worker.
       const receipts = previous?.receipts ?? new Map<string, Receipt["state"]>();
@@ -687,11 +693,12 @@ export class LocalChildResults {
       });
       if (roster.size > MAX_NESTED_WORKERS) throw conflict("Nested worker limit exceeded");
     }
-    return [...roster.values()].map(({ receipts, operations, ...entry }) => {
+    const entries = [...roster.values()].map(({ receipts, operations, ...entry }) => {
       const delivery = { queued: 0, applied: 0, cancelled: 0, uncertain: 0 };
       for (const state of receipts.values()) delivery[state]++;
       return { ...entry, delivery, inspections: [...operations.values()] };
     });
+    return { entries, launches };
   }
 
   /** Bounded private custody view. Pre-projection roots require a separate recovery path. */
@@ -756,7 +763,7 @@ export class LocalChildResults {
             throw conflict("Graph terminal does not match the admitted worker");
           return {
             binding, name: thread.title, startedAt: thread.createdAt, ...display,
-            ...member, result, nested: this.readNestedRoster(exact, binding, member.sequence),
+            ...member, result, nested: this.readNestedRoster(exact, binding, member.sequence).entries,
           };
         }),
         next: graph.next,
