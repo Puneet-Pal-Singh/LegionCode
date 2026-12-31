@@ -571,7 +571,9 @@ export class RuntimeKernel {
     // failure append once, including when its acknowledgement is uncertain.
     return prepared.shutdownFailureSettlement ??= (async () => {
       const { turn, lifecycle, artifacts } = prepared;
-      this.pendingInterrupts.delete(turn.id);
+      // Only an explicit interrupt command supplies Stop evidence. Never
+      // infer it from a provider error or expose the caller's reason.
+      const stopRequested = this.pendingInterrupts.delete(turn.id);
       try {
         if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
           await this.awaitGuardedQuiescence(turn.id);
@@ -582,7 +584,7 @@ export class RuntimeKernel {
           // A missing snapshot disposition must not skip the terminal attempt.
           failure = new AgentShutdownError(new AggregateError([failure, error]));
         }
-        await this.recoverFailedTurn(lifecycle, failure);
+        await this.recoverFailedTurn(lifecycle, failure, stopRequested);
       } catch (error) {
         throw new RuntimeLifecycleSettlementError("failed",
           new AggregateError([failure, error], "Worker shutdown and failure settlement both failed"));
@@ -1462,9 +1464,10 @@ export class RuntimeKernel {
   private async recoverFailedTurn(
     lifecycle: RuntimeLifecycleCoordinator,
     error: unknown,
+    stopRequested = false,
   ): Promise<void> {
     try {
-      await lifecycle.fail(toProtocolError(error));
+      await lifecycle.fail(toProtocolError(error), stopRequested);
     } catch (settlementError) {
       if (settlementError instanceof RuntimeLifecycleSettlementError) {
         throw settlementError;

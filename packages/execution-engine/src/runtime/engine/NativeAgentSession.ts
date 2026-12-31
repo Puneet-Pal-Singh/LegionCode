@@ -512,6 +512,11 @@ export class NativeAgentSession {
       try {
         await batch.observe(event);
         if (store && event.childTurnStarted) tree.acknowledge(event);
+      } catch (cause) {
+        // A terminal append can fail after Stop sealed the subtree. Keep
+        // that failure for stop() even if the job suppresses cancellation.
+        if (terminal) this.failure ??= { cause };
+        throw cause;
       } finally {
         // Even an ambiguous terminal append must fence the generation.
         // Parent Stop and explicit worker controls own their own retirement.

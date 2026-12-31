@@ -102,6 +102,8 @@ const FailedTurnOutcomeSchema = z
   .object({
     status: z.literal("failed"),
     failure: ProtocolErrorSchema,
+    // Explicit Stop still revokes worker authority when shutdown fails.
+    stopRequested: z.literal(true).optional(),
   })
   .strict();
 
