@@ -1,4 +1,5 @@
 import { LocalSubagentGraphResultSchema, type LocalSubagentGraphResult } from "@legioncode/app-server/protocol";
+import { linkedChatKey, type LinkedChat, type LinkedChatState } from "./linked-chats.js";
 import type { WorkflowDelegation } from "./delegations.js";
 
 type Graph = Extract<LocalSubagentGraphResult, { status: "available" }>;
@@ -16,16 +17,40 @@ export function validLocalRoster(graph: Graph) {
 
 type CountedAgent = {
   id?: string;
+  chat?: LinkedChat;
+  stopping?: boolean;
+  activeRequest?: "approval" | "user_input";
   report: { status: Status; parentEnded?: boolean; attemptEnded?: boolean };
 };
 
+export type SubagentState = LinkedChatState | "parent_ended";
+
+export const subagentStates = [
+  "waiting_for_approval", "waiting_for_user_input", "working", "stopping", "queued", "retry_scheduled",
+  "blocked", "completed", "failed", "stopped", "interrupted", "parent_ended", "idle", "unknown",
+] as const satisfies readonly SubagentState[];
+
+export function subagentState({ chat, stopping, activeRequest, report }: CountedAgent): SubagentState {
+  if (chat) return chat.state;
+  if (report.parentEnded) return "parent_ended";
+  if (report.status !== "working" && report.status !== "unknown") return report.status;
+  if (report.attemptEnded) return "unknown";
+  if (stopping) return "stopping";
+  if (activeRequest === "approval") return "waiting_for_approval";
+  if (activeRequest === "user_input") return "waiting_for_user_input";
+  return report.status;
+}
+
 export function subagentCounts(agents: readonly CountedAgent[]) {
-  const unique = new Map(agents.map((agent, index) => [agent.id ?? index, agent.report]));
-  let active = 0;
-  for (const report of unique.values()) {
-    if (report.status === "working" && !report.parentEnded && !report.attemptEnded) active++;
+  const unique = new Map(agents.map((agent, index) => [
+    agent.chat ? linkedChatKey(agent.chat.binding) : agent.id ?? index, agent,
+  ] as const));
+  const byState = new Map<SubagentState, number>();
+  for (const agent of unique.values()) {
+    const state = subagentState(agent);
+    byState.set(state, (byState.get(state) ?? 0) + 1);
   }
-  return { total: unique.size, active };
+  return { total: unique.size, active: byState.get("working") ?? 0, byState };
 }
 
 function directoryId(scope: Member["scope"], id: string) {

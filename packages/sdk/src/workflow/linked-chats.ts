@@ -36,12 +36,10 @@ export function linkedChatKey(binding: LinkedChatBinding) {
 export function linkedChatPresentation(state: LinkedChatState) {
   const activeRequest = state === "waiting_for_approval" ? "approval" as const :
     state === "waiting_for_user_input" ? "user_input" as const : undefined;
-  // The existing delegation panel has only five groups. Keep the actual
-  // source state separate from this coarse grouping.
-  const status: WorkflowDelegation["status"] = state === "completed" || state === "failed" ? state :
-    state === "stopped" || state === "interrupted" ? "interrupted" :
-    state === "working" || state === "stopping" || state === "queued" || state === "retry_scheduled" ||
-      activeRequest ? "working" : "unknown";
+  // Only report overlapping delegation states. Linked consumers use state
+  // directly, including for stops, waits and work that has yet to start.
+  const status: WorkflowDelegation["status"] = state === "completed" || state === "failed" ||
+    state === "working" || state === "interrupted" ? state : "unknown";
   return { phase: labels[state], activeRequest, status } as const;
 }
 
@@ -49,6 +47,7 @@ export interface LinkedChat {
   readonly binding: LinkedChatBinding;
   readonly state: LinkedChatState;
   readonly provider: LinkedChatProvider;
+  readonly updatedAt?: string;
   readonly runId?: string | null;
   readonly turnId?: string;
   readonly runAttemptId?: string;
@@ -65,7 +64,7 @@ export function localLinkedChat(thread: Thread): SourceChat<"Local"> | undefined
   const state: LinkedChatState = activity && "outcome" in activity ? activity.outcome :
     activity && activity.blocking !== "none" ? activity.blocking : activeRunId || activity ? "working" : "idle";
   return { binding, state, provider: thread.activityContext?.harness ?? "unknown",
-    runId: activeRunId, turnId: activity?.turnId };
+    updatedAt: thread.updatedAt, runId: activeRunId, turnId: activity?.turnId };
 }
 
 export function savedCloudState(session: HostedSession): LinkedChatState {
@@ -91,7 +90,7 @@ export function savedCloudState(session: HostedSession): LinkedChatState {
 // Resolve only through the verified roster. The parent attempt identifies
 // the launch. The child attempt identifies live evidence, never authority.
 export function cloudLinkedChat(admitted: ReadonlyMap<string, HostedSession>, sessionId: string,
-  evidence?: { state: LinkedChatState; scope: ConversationScope }): SourceChat<"Cloud"> | undefined {
+  evidence?: { state: LinkedChatState; scope?: ConversationScope }): SourceChat<"Cloud"> | undefined {
   const session = admitted.get(sessionId);
   if (!session || session.id !== sessionId) return;
   const { dispatch, userId: owner, workspaceId, id, threadId } = session;
@@ -110,7 +109,7 @@ export function cloudLinkedChat(admitted: ReadonlyMap<string, HostedSession>, se
   }
   return { binding, state: evidence?.state ?? savedCloudState(session),
     provider: session.activityContext?.harness ?? "unknown",
-    runId: current, turnId: scope?.turnId, runAttemptId: scope?.runAttemptId };
+    updatedAt: session.updatedAt, runId: current, turnId: scope?.turnId, runAttemptId: scope?.runAttemptId };
 }
 
 // Replay and live delivery use the same ordered events. Deltas cannot
@@ -130,8 +129,8 @@ export function advanceLinkedChat(state: LinkedChatState, event: LifecycleEvent)
       return kind === "none" ? "working" : kind;
     }
     case "turn.queued":
-    case "turn.started":
-    case "run_attempt.started": return "queued";
+    case "turn.started": return "queued";
+    case "run_attempt.started": return "working";
     case "assistant_message.delta":
     case "reasoning.summary_delta":
     case "plan.updated":

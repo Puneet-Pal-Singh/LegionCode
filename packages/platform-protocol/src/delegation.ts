@@ -1,13 +1,20 @@
 import { z } from "zod";
-import { DelegationIdSchema, ToolCallIdSchema, TurnIdSchema } from "./ids.js";
+import { DelegationIdSchema, RunAttemptIdSchema, RunIdSchema, ThreadIdSchema, ToolCallIdSchema, TurnIdSchema } from "./ids.js";
 
 /** Provider evidence attached to the admitted parent attempt. */
 export const ObservedDelegationSchema = z
   .object({
     delegationId: DelegationIdSchema,
     parentDelegationId: DelegationIdSchema.optional(),
-    provider: z.enum(["native", "codex", "opencode"]),
+    provider: z.enum(["native", "codex", "opencode", "claude"]),
     providerChildId: z.string().min(1).max(256),
+    // Evidence of a separate admission. This receipt grants no control authority.
+    reviewChild: z.object({
+      threadId: ThreadIdSchema,
+      turnId: TurnIdSchema,
+      runId: RunIdSchema,
+      runAttemptId: RunAttemptIdSchema,
+    }).strict().optional(),
     // A turn belongs to the same worker. Only a start can advance its lifecycle.
     childTurnId: z.string().min(1).max(256).regex(/^\S+$/u).optional(),
     childTurnStarted: z.boolean().optional(),
@@ -58,7 +65,11 @@ export const ObservedDelegationSchema = z
   })
   .strict()
   .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection, messagesApplied,
-    providerChildId, delegationId, parentDelegationId, workerAction, undeliveredMessages, messageTarget, inboxReceipt }) =>
+    providerChildId, delegationId, parentDelegationId, workerAction, undeliveredMessages, messageTarget, inboxReceipt,
+    reviewChild, reportedAgentRole }) =>
+    (!reviewChild || (provider !== "native" && reportedAgentRole === "reviewer" &&
+      !parentDelegationId && !cloudTask && !inspection && childTurnId &&
+      /^[a-f0-9]{64}$/u.test(providerChildId) && /^[a-f0-9]{64}$/u.test(childTurnId))) &&
     (!inboxReceipt || (provider === "native" && childTurnId && cloudTask && status === "working" &&
       !childTurnStarted && !reportedReply && !inspection && !cloudPreview && !workerAction && !messageTarget && !messagesApplied)) &&
     (messageTarget === undefined || (provider === "native" && childTurnId && status === "working" &&

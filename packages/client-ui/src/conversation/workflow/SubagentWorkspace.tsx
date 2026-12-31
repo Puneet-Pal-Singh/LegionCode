@@ -1,6 +1,7 @@
+import { subagentState, subagentStates } from "@legioncode/sdk";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { ParentApprovals, useParentTarget, workerPermissions, type WorkerProjection } from "./ParentApproval.js";
-import { useWorkerSelection, workerScope } from "./workerSelection.js";
+import { ownsLinkedChat, useWorkerSelection, workerScope } from "./workerSelection.js";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
 import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
@@ -154,23 +155,13 @@ export function SubagentWorkspace({ scope, show, children }: {
       for (const agent of group) {
         const thread = agent.localRoot?.threadId ?? agent.threadId;
         if (thread && thread !== binding?.threadId) continue;
-        const chat = agent.chat?.binding;
-        if (chat) {
-          if (!binding) continue;
-          if (chat.location === "Local") {
-            if (chat.parentThreadId !== binding.threadId || chat.workspaceId !== binding.workspaceId) continue;
-          } else {
-            const { source } = chat.dispatch;
-            if (source.kind === "hosted" ? source.id !== binding.source || chat.workspaceId !== binding.workspaceId
-              : source.id !== binding.threadId) continue;
-          }
-        }
+        if (agent.chat && !ownsLinkedChat(binding, agent.chat.binding)) continue;
         unique.set(agent.id, agent);
       }
     }
     return [...unique.values()].sort((a, b) =>
-      Number(b.report.status === "working") - Number(a.report.status === "working") ||
-      (b.report.lastObservedAt ?? "").localeCompare(a.report.lastObservedAt ?? "") || a.id.localeCompare(b.id));
+      subagentStates.indexOf(subagentState(a)) - subagentStates.indexOf(subagentState(b)) ||
+      (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0) || a.id.localeCompare(b.id));
   }, [scope, groups, binding]);
   const { id, request, open } = useWorkerSelection(scope, agents, show);
   const active = owner?.scope === scope && owner.value.scope.workspaceId === binding?.workspaceId &&

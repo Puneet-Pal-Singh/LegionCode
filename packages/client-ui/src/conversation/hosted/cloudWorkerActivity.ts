@@ -135,8 +135,8 @@ export class CloudWorkerActivity {
     switch (event.type) {
       // The kernel appends all three startup events before the first model step.
       case "turn.queued":
-      case "turn.started":
-      case "run_attempt.started": return "Worker queued";
+      case "turn.started": return "Worker queued";
+      case "run_attempt.started": return "Worker started";
       case "turn.diff_updated": {
         const parsed = TurnDiffPayloadSchema.safeParse(event.payload.diff ?? event.payload);
         if (!parsed.success || parsed.data.turnId !== event.turnId) return null;

@@ -1,13 +1,14 @@
+import type { LinkedChatBinding } from "@legioncode/sdk";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
-import { ProtocolTimestampSchema, ThreadIdSchema, WorkspaceIdSchema } from "@repo/platform-protocol";
+import { ProtocolTimestampSchema, ThreadIdSchema, UserIdSchema, WorkspaceIdSchema } from "@repo/platform-protocol";
 import type { Subagent } from "./SubagentWorkspace.js";
 
 const part = z.string().min(1);
 const workspace = z.union([
   z.tuple([part, part, part, part]), // Web
-  z.tuple([z.literal(true), part, part, part, part]), // Desktop
-  z.tuple([z.literal(true), z.null(), WorkspaceIdSchema, ProtocolTimestampSchema, ThreadIdSchema]),
+  z.tuple([z.literal(true), part, part, part, part, part]), // Desktop hosted
+  z.tuple([z.literal(true), part.nullable(), part.nullable(), UserIdSchema, WorkspaceIdSchema, ProtocolTimestampSchema, ThreadIdSchema]),
 ]);
 
 export function workerScope(scope: string) {
@@ -17,8 +18,23 @@ export function workerScope(scope: string) {
     const values = parsed.data;
     const [workspaceId, source, threadId] = values.slice(-3);
     if (typeof workspaceId !== "string" || typeof source !== "string" || typeof threadId !== "string") return;
-    return { workspaceId, source, threadId, key: "lc.worker.v1:" + scope };
+    const localOwner = values.length === 7 ? values[3] : undefined;
+    const cloudOwner = values.length === 4 ? values[0] : values[2];
+    return { workspaceId, source, threadId, localOwner, cloudOwner, key: "lc.worker.v1:" + scope };
   } catch { /* An incomplete workspace has no persistent selection. */ }
+}
+
+export function ownsLinkedChat(scope: ReturnType<typeof workerScope>, chat: LinkedChatBinding) {
+  if (!scope) return false;
+  if (chat.location === "Local") {
+    return chat.owner === scope.localOwner && chat.workspaceId === scope.workspaceId &&
+      chat.parentThreadId === scope.threadId && chat.id !== scope.threadId;
+  }
+  const { source } = chat.dispatch;
+  if (chat.owner !== scope.cloudOwner) return false;
+  // A local parent may dispatch to a different Cloud workspace.
+  return source.kind === "local" ? !!scope.localOwner && source.id === scope.threadId :
+    !scope.localOwner && source.id === scope.source && chat.workspaceId === scope.workspaceId;
 }
 
 function initial(scope: string) {

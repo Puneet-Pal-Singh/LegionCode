@@ -1,3 +1,5 @@
+import { useSubagentWorkspace } from "../conversation/workflow/SubagentWorkspace.js";
+import { activityCounts } from "../conversation/workflow/SubagentActivity.js";
 import { SubagentPanel } from "../conversation/workflow/SubagentPanel.js";
 import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
 import { InspectionContext } from "./CloudInspection.js";
@@ -51,6 +53,9 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
   const panel = panelRef ?? ownPanel;
   const tablist = useRef<HTMLDivElement>(null);
   const baseId = useId();
+  const agents = useSubagentWorkspace()?.agents;
+  const workerSummary = agents?.length && tabs.some(tab => tab.kind === "subagents")
+    ? activityCounts(agents).summary : undefined;
   const activeTabId = baseId + "-tab-" + activeId;
 
   useEffect(() => {
@@ -129,13 +134,14 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
         <div ref={tablist} role="tablist" aria-label="Right sidebar tabs" className="lc-sidebar-tabs">
           {tabs.map((tab, index) => {
             const Icon = tabIcons[tab.kind];
+            const label = tab.kind === "subagents" && workerSummary ? tab.title + " · " + workerSummary : tab.title;
             const active = tab.id === activeId;
             const tabId = baseId + "-tab-" + tab.id;
             return (
               <div key={tab.id} className="lc-sidebar-tab" data-kind={tab.kind} data-active={active}>
                 <button type="button" role="tab" className="lc-sidebar-tab-label"
                   id={tabId} aria-controls={baseId + "-panel-" + tab.id} aria-selected={active}
-                  tabIndex={active ? 0 : -1} title={tab.title} onClick={() => onSelectTab(tab.id)}
+                  tabIndex={active ? 0 : -1} title={label} aria-label={tab.kind === "subagents" ? label : undefined} onClick={() => onSelectTab(tab.id)}
                   onKeyDown={(event) => onTabKey(event, index)}>
                   <Icon size={14} strokeWidth={1.65} aria-hidden="true" />
                   <span>{tab.title}</span>

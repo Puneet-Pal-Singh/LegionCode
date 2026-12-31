@@ -145,7 +145,15 @@ function linkedSessions(host: CloudHost | null) {
 
 export function launchLinks(request: WorkflowRequest, sessions: ReadonlyMap<string, HostedSession>,
   { host, origin, local }: ReturnType<typeof useChatDirectory>, chats: ReturnType<typeof useStartedChats>) {
-  const thread = host?.source.kind === "hosted" ? origin?.threadId : host?.source.id ?? local?.peer.sourceId;
+  // StartedChatDirectory has already checked the owner, workspace and
+  // current parent. Restore navigation only for the exact admitted child.
+  let thread: string | null | undefined = host?.source.kind === "hosted" ? origin?.threadId :
+    host?.source.id ?? local?.peer.sourceId;
+  if (!host && !local && request.form?.chatExchange?.action === "start_child_chats") {
+    const child = startedChats(request).find(link => link.local);
+    const binding = child && chats.find(row => row.location === "Local" && row.id === child.id)?.linked.binding;
+    if (binding?.location === "Local" && binding.id === child?.id) thread = binding.parentThreadId;
+  }
   const receipt = startedChats.links(request, sessions, thread);
   const links: { id: string; local: boolean; linked: LinkedChat }[] = [];
   for (const link of receipt.links) {

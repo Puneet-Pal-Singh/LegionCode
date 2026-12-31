@@ -1,4 +1,4 @@
-import { subagentCounts } from "@legioncode/sdk";
+import { linkedChatPresentation, subagentCounts, subagentState, subagentStates, type SubagentState } from "@legioncode/sdk";
 import { cn } from "../../classnames.js";
 import { WORKFLOW_CADENCE, WORKFLOW_RAIL } from "./workflowPresentation.js";
 import { useId, useState } from "react";
@@ -6,31 +6,35 @@ import { ChevronRight, MessageCircle } from "lucide-react";
 import { SubagentMark } from "./SubagentMark.js";
 import { useOpenWorker, type Subagent } from "./SubagentWorkspace.js";
 
-export function outcome({ report, stopping }: Subagent) {
-  if (stopping) return "Stopping…";
-  if (report.parentEnded) return "Parent ended";
-  return {
-    working: "Working", completed: "Completed", failed: "Failed",
-    interrupted: "Interrupted", unknown: "Status unavailable",
-  }[report.status];
+export function outcome(agent: Subagent) {
+  const state = subagentState(agent);
+  return state === "parent_ended" ? "Parent ended" : linkedChatPresentation(state).phase;
+}
+
+export function groupLabel(state: SubagentState) {
+  switch (state) {
+    case "working": return "Active";
+    case "completed": return "Done";
+    case "parent_ended": return "Parent ended";
+    default: return linkedChatPresentation(state).phase;
+  }
 }
 
 export function rosterSummary(agents: readonly Subagent[]) {
   const { total, active } = subagentCounts(agents);
-  return total + (total === 1 ? " subagent" : " subagents") + " · " + active + " active";
+  const detail = agents.some(agent => agent.chat || agent.activeRequest || agent.stopping)
+    ? activityCounts(agents).summary : active + " active";
+  return total + (total === 1 ? " subagent" : " subagents") + " · " + detail;
 }
 
 export function activityCounts(agents: readonly Subagent[]) {
-  const counts = { working: 0, completed: 0, failed: 0, interrupted: 0, unknown: 0 };
-  for (const agent of agents) counts[agent.report.parentEnded ? "unknown" : agent.report.status]++;
-  const summary = [
-    counts.working && counts.working + " working",
-    counts.completed && counts.completed + " done",
-    counts.failed && counts.failed + " failed",
-    counts.interrupted && counts.interrupted + " interrupted",
-    counts.unknown && counts.unknown + " unavailable",
-  ].filter(Boolean).join(" · ");
-  return { ...counts, summary };
+  const { byState } = subagentCounts(agents);
+  const summary = subagentStates.flatMap(state => {
+    const count = byState.get(state);
+    const label = state === "working" ? "working" : state === "unknown" ? "unavailable" : groupLabel(state).toLowerCase();
+    return count ? [count + " " + label] : [];
+  }).join(" · ");
+  return { byState, summary };
 }
 
 const verbs = {
@@ -42,9 +46,11 @@ function summaryFor(agents: readonly Subagent[]) {
   if (agents.some(agent => agent.localRoot && !agent.parentId)) return rosterSummary(agents);
   if (agents.length > 3) return activityCounts(agents).summary;
   const groups = new Map<string, string[]>();
-  for (const { name, report } of agents) {
+  for (const agent of agents) {
+    const { name, report } = agent;
     const last = report.activity?.at(-1);
-    const verb = report.parentEnded ? "· parent ended" : report.status === "working" && (last?.kind === "followup" || last?.kind === "message")
+    const verb = agent.chat || agent.activeRequest || agent.stopping || report.parentEnded || report.attemptEnded
+      ? "· " + outcome(agent) : report.status === "working" && (last?.kind === "followup" || last?.kind === "message")
       ? "updated" : verbs[report.status];
     const names = groups.get(verb) ?? [];
     names.push(name);
@@ -70,9 +76,9 @@ type ActivityRow = {
 function timeline(agents: readonly Subagent[]) {
   return agents.flatMap<ActivityRow>(agent => {
     const { report, name } = agent;
-    if (!report.activity?.length) return [{
+    if (agent.chat || !report.activity?.length) return [{
       agent, label: name + " · " + outcome(agent), time: report.lastObservedAt,
-      key: agent.id, message: false, failed: report.status === "failed", sequence: undefined,
+      key: agent.id, message: false, failed: subagentState(agent) === "failed", sequence: undefined,
     }];
     return report.activity.map(({ kind, at, sequence, count }, index, events) => ({
       agent, time: at, key: JSON.stringify([agent.id, sequence ?? index]), sequence,
