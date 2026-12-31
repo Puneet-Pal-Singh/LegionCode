@@ -296,6 +296,10 @@ export class NativeAgentSession {
             await this.assertLease(id, generation, checkout);
             request.signal?.throwIfAborted();
             await request.beforeWorkerDispatch?.();
+            // Dispatch persistence can yield to a live permission change.
+            // Keep the original claim fenced if generation must be refused.
+            request.signal?.throwIfAborted();
+            if (!store.permissionsCurrent()) throw new Error("Hosted worker permissions changed");
           },
         });
       },
