@@ -1,6 +1,6 @@
 import { settleUnclaimedStartupFailure } from "../../services/thread-inputs/AdmittedTurnExecutionService";
-import { PersistenceService } from "../../services/PersistenceService";
-import { ValidationError } from "../../domain/errors";
+import { PersistenceService, type PromptPublication } from "../../services/PersistenceService";
+import { DomainError, ValidationError } from "../../domain/errors";
 import type { AgentType } from "@legioncode/execution-engine/runtime";
 import { HandleChatRequest } from "../../application/chat";
 import type { Env } from "../../types/ai";
@@ -80,7 +80,7 @@ export async function submitHostedChat(
   } = chatRequest;
   const admissionService = new RunAdmissionService(env);
   let nativeOwnershipTransferred = false;
-  let workerCommitted = false;
+  let publication: PromptPublication | undefined;
   let admissionGrant:
     | Awaited<ReturnType<RunAdmissionService["enforce"]>>
     | undefined;
@@ -175,7 +175,7 @@ export async function submitHostedChat(
         tools: body.tools,
         identity,
         backgroundTaskOwner,
-        onWorkerCommitted: () => { workerCommitted = true; },
+        onPromptCommitted: (kind) => { publication = kind; },
       },
       req.headers.get("Origin") || undefined,
     );
@@ -238,12 +238,16 @@ export async function submitHostedChat(
 
     return withEngineHeaders(req, env, doResponse, runId, runtimeTarget);
   } catch (error) {
-    if (workerCommitted && admissionGrant && !nativeOwnershipTransferred) {
+    if (publication && admissionGrant && !nativeOwnershipTransferred) {
+      const worker = publication === "worker";
       await settleUnclaimedStartupFailure({
         admissionLease: admissionGrant.lease,
         env, userId, sessionId, workspaceId, identity, run: { id: runId }, correlationId,
-        error: new Error("The admitted Cloud worker could not start."),
+        error: new Error(worker ? "The admitted Cloud worker could not start." : "The admitted chat could not start."),
       });
+      if (!worker) {
+        throw new DomainError("RUN_STARTUP_UNCONFIRMED", "Check the saved status of this attempt.", 503, true, correlationId);
+      }
       throw new ValidationError("Cloud worker startup could not be confirmed.", "CLOUD_STARTUP_UNCONFIRMED", correlationId);
     }
     console.error(
@@ -251,9 +255,7 @@ export async function submitHostedChat(
         correlationId,
         runId,
         sessionId,
-        error,
       }),
-      error,
     );
     throw error;
   } finally {
