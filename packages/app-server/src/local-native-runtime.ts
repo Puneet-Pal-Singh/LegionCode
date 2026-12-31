@@ -1,6 +1,6 @@
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
-import { localWorkerHistory } from "./local-subagent-context.js";
+import { localWorkerHistory, localWorkerTerminal, type LocalWorkerTerminal } from "./local-subagent-context.js";
 import { workerSessions } from "./local-worker-sessions.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
 import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
@@ -181,6 +181,10 @@ export function createLocalNativeRuntime(
       // A Cloud report can only narrow the parent turn's permissions. Its
       // content must never activate a workspace skill or authorize a tool.
       const report = preparedAdmission.clientRequestId.startsWith("agent-report-");
+      if (isWorkerMessage(preparedAdmission.clientRequestId) &&
+          (configuration.shareParentHistory === true || configuration.proactiveDelegation === true)) {
+        throw new Error("Worker messages cannot authorize history or delegation.");
+      }
       if (report && (configuration.mode !== "plan" || configuration.productMode !== PRODUCT_MODES.ASK_ALWAYS)) {
         throw new Error("Cloud reports require a read-only parent turn.");
       }
@@ -339,6 +343,9 @@ export function createLocalNativeRuntime(
             admission.run.workspaceId !== binding.workspace.workspaceId ||
             admission.run.workerId !== workerId ||
             admission.run.permissionProfileId !== selectedProfileId ||
+            admission.clientRequestId !== preparedAdmission.clientRequestId ||
+            admission.run.userId !== preparedAdmission.run.userId ||
+            (admittedConfiguration.shareParentHistory === true) !== (configuration.shareParentHistory === true) ||
             admittedConfiguration.mode !== configuration.mode ||
             admittedConfiguration.productMode !== configuration.productMode ||
             admittedConfiguration.proactiveDelegation !== configuration.proactiveDelegation ||
@@ -434,17 +441,19 @@ export function createLocalNativeRuntime(
               }),
           };
           // The supervisor copies its configuration into child admissions.
-          const { proactiveDelegation, ...childConfiguration } = configuration;
+          const { proactiveDelegation, shareParentHistory, ...childConfiguration } = configuration;
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             const history = conversation.value.history;
             const sessions = bound.workerCheckout && workerSessions(bound, admission,
-              [credentialReference, configuration.productMode, initialPolicy], history[0]!.turn.id, conversation.value.terminalAttempts);
+              [credentialReference, configuration.productMode, initialPolicy,
+                shareParentHistory === true, proactiveDelegation === true],
+              history[0]!.turn.id, conversation.value.terminalAttempts);
             supervisor = createSubagentSupervisor({
               sessions, history,
               policyUnchanged: () => revision === 0,
               admission, configuration: childConfiguration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, modelSnapshot, toolAuthorization, approvals,
-              workerHistory: localWorkerHistory(conversation.value.history, admission),
+              workerHistory: localWorkerHistory(history, admission, conversation.value.approved),
             });
           }
           const provider = createLocalNativeProviderPorts({
@@ -456,6 +465,8 @@ export function createLocalNativeRuntime(
             skillContext: [personal, context].filter(Boolean).join("\n\n") || undefined,
             gateway,
             metadata: {
+              ...(shareParentHistory === true && !isWorkerMessage(preparedAdmission.clientRequestId)
+                ? { shareParentHistory: true } : {}),
               ...(proactiveDelegation === true && !isWorkerMessage(preparedAdmission.clientRequestId)
                 ? { proactiveDelegation: true } : {}),
               ...(report ? { featureFlags: { agenticLoopMaxToolCalls: 0 } } : {}),
@@ -672,8 +683,9 @@ export function createLocalNativeRuntime(
       if (input.workspace.readiness !== "ready")
         throw new Error("Native workspace is unavailable");
       const configuration = LocalTurnConfigurationSchema.parse(input.configuration);
-      if (configuration.proactiveDelegation === true && (input.thread.parentThreadId || isWorkerMessage(input.clientRequestId))) {
-        throw new Error("Worker messages cannot enable proactive delegation.");
+      if ((configuration.proactiveDelegation === true || configuration.shareParentHistory === true) &&
+          (input.thread.parentThreadId || isWorkerMessage(input.clientRequestId))) {
+        throw new Error("Worker messages cannot authorize history or delegation.");
       }
       if (input.folderPlan && configuration.mode !== "plan")
         throw new Error("Filesystem-only workspaces support Native Plan only");
@@ -718,7 +730,7 @@ export function createLocalNativeRuntime(
 }
 
 function isWorkerMessage(clientRequestId: string): boolean {
-  return clientRequestId.startsWith("agent-report-") || clientRequestId.startsWith("local-child-");
+  return /^(?:agent-report-|local-child-|toolcall_)/u.test(clientRequestId.trim());
 }
 
 function readConfiguration(admission: TurnAdmission): LocalTurnConfiguration {
@@ -828,7 +840,10 @@ async function readConversation(
   signal: AbortSignal,
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
 ): Promise<{ messages: NativeMessages; settledCallIds: string[]; history: TurnAdmission[];
+  approved: Map<TurnAdmission, LocalWorkerTerminal>;
   terminalAttempts: Map<TurnId, TurnAdmission["runAttemptId"]> }> {
+  const approved = new Map<TurnAdmission, LocalWorkerTerminal>();
+  const sharing = readConfiguration(current).shareParentHistory === true;
   const terminalAttempts = new Map<TurnId, TurnAdmission["runAttemptId"]>();
   let settledCallIds: string[] = [];
   let messages: NativeMessages = [];
@@ -855,6 +870,10 @@ async function readConversation(
         throw new Error("Native history lifecycle crosses canonical admission scope");
       if (event.type === "item.started" && event.payload.kind === "assistant_message") assistantIds.add(event.itemId);
       if (event.type === "turn.input.applied") hasAppliedInput = true;
+    }
+    if (sharing) {
+      const terminal = localWorkerTerminal(admission, events);
+      if (terminal) approved.set(admission, terminal);
     }
     const tail = events.at(-1);
     if (tail?.type === "turn.completed" || tail?.type === "turn.failed" || tail?.type === "turn.interrupted")
@@ -893,7 +912,7 @@ async function readConversation(
       }
     }
   }
-  return { messages, settledCallIds, history, terminalAttempts };
+  return { messages, settledCallIds, history, approved, terminalAttempts };
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,

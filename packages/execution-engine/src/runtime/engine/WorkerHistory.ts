@@ -1,4 +1,4 @@
-import type { RunAttemptId, RunId, ThreadId, TurnId, UserId, WorkspaceId } from "@repo/platform-protocol";
+import type { LifecycleEvent, RunAttemptId, RunId, ThreadId, TurnId, UserId, WorkspaceId } from "@repo/platform-protocol";
 import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
 
 export const workerHistoryTurnLimit = 4;
@@ -20,6 +20,52 @@ export interface WorkerHistoryTurn extends WorkerHistoryScope {
   readonly user: string;
   readonly finalAnswer?: string;
   readonly completedToolCalls: number;
+}
+
+/** Validate the final item against the kernel's complete, ordered replay.
+ * Workspace settlement can interleave snapshots between the last delta and completion. */
+export function workerHistoryTerminal(
+  scope: Pick<WorkerHistoryScope, "threadId" | "turnId" | "runAttemptId">,
+  producerId: string,
+  events: readonly LifecycleEvent[],
+) {
+  const answer = events.at(-3);
+  const terminal = events.at(-1);
+  if (events.length > 1024 || events[0]?.type !== "turn.queued" || events[1]?.type !== "turn.started" ||
+      events[2]?.type !== "run_attempt.started" || events.at(-2)?.type !== "run_attempt.succeeded" ||
+      terminal?.type !== "turn.completed" || terminal.payload.outcome.status !== "completed" ||
+      answer?.type !== "item.completed" || typeof answer.payload.result.output !== "string") return;
+  const calls = new Map<string, string>();
+  const completed = new Set<string>();
+  let opened = false;
+  const fragments: string[] = [];
+  for (const [index, event] of events.entries()) {
+    if (event.sequence !== index + 1 || event.threadId !== scope.threadId ||
+        event.turnId !== scope.turnId || event.runAttemptId !== scope.runAttemptId ||
+        event.producer.kind !== "runtime_kernel" || event.producer.id !== producerId) return;
+    if (index < events.length - 2 && (event.type === "turn.completed" || event.type === "turn.failed" ||
+        event.type === "turn.interrupted" || event.type === "run_attempt.failed" ||
+        event.type === "run_attempt.interrupted" || event.type === "run_attempt.succeeded")) return;
+    if (event.type === "turn.input.applied") return;
+    if (event.type === "tool_call.started") {
+      if (calls.has(event.toolCallId)) return;
+      calls.set(event.toolCallId, event.itemId);
+    }
+    if (event.type === "tool_call.completed") {
+      if (calls.get(event.toolCallId) !== event.itemId || completed.has(event.toolCallId)) return;
+      completed.add(event.toolCallId);
+    }
+    if (!("itemId" in event) || event.itemId !== answer.itemId) continue;
+    if (event.type === "item.started") {
+      if (opened || event.payload.kind !== "assistant_message") return;
+      opened = true;
+    } else if (event.type === "assistant_message.delta") {
+      if (!opened || event.payload.phase !== "final_answer" || typeof event.payload.delta !== "string") return;
+      fragments.push(event.payload.delta);
+    } else if (event !== answer) return;
+  }
+  if (!opened || !fragments.length || fragments.join("") !== answer.payload.result.output) return;
+  return { completedToolCalls: completed.size, finalAnswer: answer.payload.result.output };
 }
 
 // Screen the whole field before clipping. Omit suspect fields, including
