@@ -48,7 +48,8 @@ export interface HostedWorkerStore {
   confirmHandoff(id: string, generation: number, entries: readonly IdleMessage[]): Promise<void>;
   check(id: string, generation: number): Promise<void>;
   assertLease(id: string, generation: number, checkoutId: string): Promise<void>;
-  finish(id: string, generation: number, remaining: WorkerBudgetBalance, assignment: string, writable: boolean): Promise<boolean>;
+  prepareReport(id: string, generation: number, remaining: WorkerBudgetBalance, assignment: string, writable: boolean): Promise<boolean>;
+  confirmReport(id: string, generation: number): Promise<boolean>;
   retire(id: string, generation: number, state: "closed" | "stopped" | "non_resumable"): Promise<void>;
 }
 
@@ -81,7 +82,7 @@ type Worker = {
   predecessor?: WorkerBudgetBalance;
   permissionsCurrent?: HostedWorkerStore["permissionsCurrent"];
   checkpointUnavailable?: boolean;
-  checkpointing?: boolean;
+  reportPhase?: "preparing" | "publishing" | "confirming";
   claiming?: boolean;
   identity: ObservedDelegation;
   budget: CloudChildControls["budget"];
@@ -433,7 +434,7 @@ export class NativeAgentSession {
       signal.throwIfAborted();
       current.controller.signal.throwIfAborted();
       if (this.workers.get(id) !== current || current.generation !== generation || current.closed || current.result ||
-          current.claiming || current.checkpointing || !store?.permissionsCurrent())
+          current.claiming || current.reportPhase || !store?.permissionsCurrent())
         throw new Error("Inactive hosted worker generation");
     };
     type Id = ObservedDelegation["delegationId"];
@@ -508,14 +509,31 @@ export class NativeAgentSession {
             await interruptOpen();
         }
       }
-      await batch.observe(event);
-      if (store && event.childTurnStarted) tree.acknowledge(event);
-      // Parent Stop fences all remaining leases in the turn terminal transaction.
-      // An explicit worker control owns its retirement after the job drains.
-      if (store && direct && !signal.aborted && !current.closed &&
-          (event.status === "failed" || event.status === "interrupted"))
-        await store.retire(id, generation, event.status === "failed" ? "non_resumable" : "stopped");
+      try {
+        await batch.observe(event);
+        if (store && event.childTurnStarted) tree.acknowledge(event);
+      } finally {
+        // Even an ambiguous terminal append must fence the generation.
+        // Parent Stop and explicit worker controls own their own retirement.
+        if (store && direct && !signal.aborted && !current.closed && !current.checkpointUnavailable &&
+            (event.status === "failed" || event.status === "interrupted"))
+          await store.retire(id, generation, event.status === "failed" ? "non_resumable" : "stopped");
+      }
     };
+    const prepareReport = store && (async () => {
+      if (current.closed || current.controller.signal.aborted || signal.aborted) return;
+      current.reportPhase = "preparing";
+      try {
+        const assignment = JSON.stringify({ ...task, reasoning_effort: current.effort });
+        if (!await store.prepareReport(id, generation, current.budget.balance, assignment, !!current.editor)) {
+          // The host already retired this generation when its grant changed.
+          current.checkpointUnavailable = true;
+          throw new Error("Hosted worker report refused");
+        }
+      } finally {
+        current.reportPhase = undefined;
+      }
+    });
     const job = runChild({
       ...batch, cloud, gateway: gatewayFor(id), observe,
       nestedCheckoutGateway: (owner, checkout) => {
@@ -525,7 +543,13 @@ export class NativeAgentSession {
         }
         return gatewayFor(checkout);
       },
-    }, task, 0, signal, current);
+    }, task, 0, signal, current, prepareReport && {
+      prepare: prepareReport,
+      beginPublication: () => {
+        assertCurrent();
+        current.reportPhase = "publishing";
+      },
+    });
     current.acceptsMessage = () => !deferred.length && !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
     current.job = job.catch(async (cause: unknown): Promise<JsonRecord> => {
       const cancelled = current.controller.signal;
@@ -546,15 +570,17 @@ export class NativeAgentSession {
           // A stop can win while the private report or public completion is
           // being written. Never assert a lease already released by that stop.
           if (signal.aborted || current.closed || current.controller.signal.aborted) return;
-          current.checkpointing = true;
+          current.reportPhase = "confirming";
           try {
-            if (store && !await store.finish(id, generation, current.budget.balance, JSON.stringify({ ...task, reasoning_effort: current.effort }), !!current.editor)) {
+            if (current.checkpointUnavailable || (store && !await store.confirmReport(id, generation))) {
               current.checkpointUnavailable = true;
               return;
             }
             if (!current.closed) current.history = cloud.history;
           } finally {
-            current.checkpointing = false;
+            // Immediate confirmation returns to the publishing job until
+            // it installs the result. Deferred confirmation already has one.
+            current.reportPhase = store && !current.result ? "publishing" : undefined;
           }
         };
         // Leave deferred delivery to the mailbox. Until it succeeds the
@@ -572,6 +598,7 @@ export class NativeAgentSession {
       // parent signal or an explicit subtree cancellation can suppress work.
       if (!signal.aborted && !(this.shutdown.signal.aborted && cancelled.aborted)) this.failure ??= { cause };
     }).finally(() => {
+      if (current.reportPhase === "publishing") current.reportPhase = undefined;
       // An interrupt can win before even the first start append. Release
       // this generation's hold on drain, independently of public evidence.
       try { batch.settleQuota(); }
@@ -690,19 +717,28 @@ export class NativeAgentSession {
     }
     if (call.toolName !== "close_agent" && call.toolName !== "interrupt_agent")
       return { error: "Unknown agent control." };
-    const active = !worker.result || worker.checkpointing;
-    const retire = call.toolName === "close_agent" || (active && this.store);
-    // Block follow-ups and late recovery before reading the job barrier.
-    // During confirmation the work is complete and still owns its lease.
+    // Retirement erases the prepared checkpoint required by an idempotent
+    // retry. Keep that generation fenced until the mailbox has a disposition.
+    if (call.toolName === "close_agent" && this.store &&
+        (worker.reportPhase === "publishing" || worker.confirmReport)) {
+      return { ...describe(worker, this.followups), can_follow_up: false,
+        error: "Report handoff pending. Collect this worker before closing it." };
+    }
+    // An in-flight final may already be durable and visible to the parent.
+    // Interrupt joins that publication. Close may still retire the handle
+    // after delivery, without changing the completed generation's outcome.
+    const interruptible = !worker.result && worker.reportPhase !== "publishing" && worker.reportPhase !== "confirming";
+    const retire = call.toolName === "close_agent" || (interruptible && this.store);
     if (retire) worker.closed = true;
-    if (active && !worker.checkpointing) worker.controller.abort();
+    if (interruptible) worker.controller.abort();
     await worker.job;
-    this.check();
+    // A failed terminal append must not strand a closed generation.
     if (retire) {
       await this.store?.retire(worker.identity.delegationId, worker.generation,
         call.toolName === "close_agent" ? "closed" : "stopped");
       this.releaseHandle(worker);
     }
+    this.check();
     if (worker.result?.status !== "completed") worker.unread = false;
     return { ...worker.result, ...describe(worker, this.followups) };
   }
@@ -730,15 +766,15 @@ export class NativeAgentSession {
     for (const worker of this.workers.values()) {
       // Only a qualified parent transport loss permits draining. Explicit
       // Stop still reaches the entire subtree through the parent signal.
-      if (!drain && !worker.result && !worker.checkpointing) worker.controller.abort();
+      if (!drain && !worker.result && worker.reportPhase !== "confirming") worker.controller.abort();
     }
     this.wake();
     await Promise.all([...this.workers.values()].map(worker => worker.job));
     try {
       if (drain) {
         // No further parent inference will collect these reports. Retry only
-        // private storage and let finish verify the durable generation. Do
-        // not claim a parent acknowledgement or launch a new assignment.
+        // private storage and verify the durable generation without claiming
+        // a parent acknowledgement or launching a new assignment.
         await this.commands.mailbox.retryReports();
         for (const worker of this.workers.values()) {
           if (worker.confirmReport && !worker.closed && !worker.controller.signal.aborted)

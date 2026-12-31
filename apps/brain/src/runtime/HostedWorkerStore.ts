@@ -94,11 +94,24 @@ export async function hostedWorkerStore(
       await run(store => store.check(id, generation));
       if (!permissionsCurrent()) throw new Error("Hosted worker permissions changed");
     },
-    finish: async (...args) => {
+    prepareReport: async (...args) => {
       const [id, generation] = args;
       await leases.assertWorkerLease(id);
       if (!await retain(id, generation)) return false;
-      const confirmed = await run(store => store.finish(...args));
+      await run(store => store.prepareReport(...args));
+      return retain(id, generation);
+    },
+    confirmReport: async (id, generation) => {
+      // The journal may already have committed a ready checkpoint. Revoke
+      // that exact generation if its checkout expired during delivery.
+      try {
+        await leases.assertWorkerLease(id);
+      } catch (error) {
+        await run(store => store.retire(id, generation, "non_resumable"));
+        throw error;
+      }
+      if (!await retain(id, generation)) return false;
+      const confirmed = await run(store => store.confirmReport(id, generation));
       return await retain(id, generation) && confirmed;
     },
     retire: (...args) => run(store => store.retire(...args)),
