@@ -74,9 +74,16 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       ? current : undefined;
   }
 
-  async authorize(
-    input: Parameters<ToolAuthorizationPort["authorize"]>[0],
-  ): Promise<ToolAuthorizationResult> {
+  authorize(input: AuthorizationInput) {
+    return this.evaluate(input, this.grants);
+  }
+
+  authorizeWorker(input: AuthorizationInput) {
+    // Parent grant keys do not identify a private checkout or generation.
+    return this.evaluate(input, undefined);
+  }
+
+  private async evaluate(input: AuthorizationInput, reader: ApprovalGrantReader | undefined): Promise<ToolAuthorizationResult> {
     const resolved = resolveRegisteredToolCall(input.toolCall);
     if (resolved.status === "rejected") {
       return resolved;
@@ -105,7 +112,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     // Cloud search requires a fresh gateway receipt. Local search can recheck
     // an exact approved query against its canonical workspace before dispatch.
     const localSearch = resolved.definition.id === "web_search" &&
-      Boolean(this.grants?.workspaceGrantedAt) && this.grants?.supportsTool?.("web_search") === true;
+      Boolean(reader?.workspaceGrantedAt) && reader?.supportsTool?.("web_search") === true;
     const singleUse = internalApproval && !localSearch;
     if (input.run.mode === "auto_edit" && this.availableToolIds.size > 0 && !this.availableToolIds.has(resolved.definition.id))
       return reject("tool_policy_denied", "Tool unavailable for this turn or not selected.");
@@ -152,10 +159,10 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       resolved.toolCall.input,
     );
     const toolId = resolved.definition.id;
-    const grants = !singleUse && this.grants?.supportsTool?.(toolId) !== false &&
+    const grants = !singleUse && reader?.supportsTool?.(toolId) !== false &&
       input.run.mode === "auto_edit" && input.run.executionCapability === "repository" &&
       hasAuthenticatedGrantIdentity(input.run, this.authenticatedOwnerUserId)
-      ? this.grants : undefined;
+      ? reader : undefined;
     const resource = grants && grantResource(toolId, resolved.toolCall.input, matcherKey);
     if (!resource || !grants) return mapAskDecision(decision, resolved, input, matcherKey);
 

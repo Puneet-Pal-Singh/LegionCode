@@ -189,6 +189,14 @@ export async function assertLocalToolAuthorized(
       throw new Error("Canonical approval evidence cannot authorize automatic execution");
     }
   }
+  if (input.workerCheckout !== undefined) {
+    // The canonical request reader claimed the exact frozen private call.
+    // Recheck that action without consulting the parent workspace's grants.
+    if (!await input.workerPolicy?.reauthorize())
+      throw new LocalToolPolicyDenied("The private worker policy no longer authorizes this action");
+    input.signal?.throwIfAborted();
+    return;
+  }
   const toolCall = ToolCallItemContentSchema.parse({ ...input.toolCall, input: parsed });
   const authorization = await options.toolAuthorization.authorize({
     run: admission.run, itemId: tool.itemId, toolCall,
