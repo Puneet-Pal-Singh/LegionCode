@@ -1,3 +1,4 @@
+import type { CheckoutReservation } from "./local-worker-capacity.js";
 import { checkpointDelivery, workerContinuation } from "./local-worker-continuation.js";
 import type { workerSessions, WorkerLease, WorkerCheckpoint } from "./local-worker-sessions.js";
 import { localInbox } from "./local-worker-inbox.js";
@@ -9,7 +10,7 @@ import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
-  createThreadId, DelegationIdSchema, WorkerShellCommandSchema, MAX_DIRECT_WORKERS, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
+  createThreadId, DelegationIdSchema, WorkerShellCommandSchema, MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
   ThreadSchema, ToolCallIdSchema, type LocalSubagentAssignment, type ToolCallId, type LocalTurnConfiguration,
   type JsonRecord, type ObservedDelegation, type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
@@ -36,6 +37,7 @@ type Worker = {
   binding: Parameters<Results["workerInbox"]>[0];
   inbox: ReturnType<typeof localInbox>;
   checkout?: WorkerCheckout;
+  nestedStorage: CheckoutReservation[];
   permits: ReturnType<typeof createChildPolicy>["permits"];
   reasoningEffort: LocalTurnConfiguration["reasoningEffort"];
   generation: number;
@@ -97,6 +99,12 @@ export function createSubagentSupervisor(options: Options) {
   const reader = childReader.bind(binding, scope.root);
   const childLifetime = AbortSignal.any([signal, binding.signal, reader.signal]);
   const checkouts = new Set<WorkerCheckout>();
+  const capacity = binding.observeNativeExecution ? binding.workerCheckout?.capacity : undefined;
+  const storage = new Map<ToolCallId, CheckoutReservation[]>();
+  function releaseUnused(call: ToolCallId) {
+    for (const ticket of storage.get(call) ?? []) ticket.cancel();
+    storage.delete(call);
+  }
   const children = new Map<TurnId, LocalTurnExecutor>();
   const jobs: Promise<boolean>[] = [];
   const nested = new Map<string, NestedCheckout>();
@@ -179,15 +187,22 @@ export function createSubagentSupervisor(options: Options) {
     return MAX_DIRECT_WORKERS - (calls.size - continuations.size) - restored.size;
   }
 
+  // Discovery has no assignment details yet. Advertise only complete
+  // families that fit even if all permitted nested checkouts are requested.
+  function physicalCapacity() {
+    return Math.floor((capacity?.available(admission.run.mode === "auto_edit") ?? 0) / (1 + MAX_NESTED_WORKERS));
+  }
+
   function directCapacity() {
     let free = options.sessions?.capacity ?? MAX_DIRECT_WORKERS;
     for (const id of proposed.keys()) if (!continuations.has(id)) free--;
-    return Math.max(0, Math.min(turnCapacity(), free));
+    return Math.max(0, Math.min(turnCapacity(), free, physicalCapacity()));
   }
 
   function capacityIssue(count: number) {
     if (count > turnCapacity()) return "Direct worker limit reached for this turn.";
     if (options.sessions?.unavailable) return "Local worker session storage is unavailable.";
+    if (count > physicalCapacity()) return "Insufficient private checkout storage. Existing checkouts can continue.";
     const free = directCapacity();
     if (count > free) return free
       ? "Only " + free + " new local worker sessions available. Reduce the batch."
@@ -239,6 +254,17 @@ export function createSubagentSupervisor(options: Options) {
       }
       return { callId, assignment, editor, waitId: ToolCallIdSchema.parse(`toolcall_${randomUUID()}`) };
     });
+    // A live follow-up inherits its checkout and remaining physical permits.
+    // Reserve every fresh direct and possible nested checkout atomically.
+    if (!agentId || restoring) {
+      if (!capacity) throw new Error("Private checkout storage unavailable");
+      const requests = batch.map(({ assignment, editor }) => {
+        const children = agentId ? saved.get(agentId)!.remaining.delegations : assignment.budget?.max_delegations ?? 0;
+        return Array.from({ length: 1 + children }, () => Boolean(editor?.shell));
+      });
+      const tickets = capacity.reserve(requests.flat());
+      batch.forEach(({ callId }, index) => storage.set(callId, tickets.splice(0, requests[index]!.length)));
+    }
     return batch.map(({ callId, assignment, editor, waitId }) => {
       if (agentId) continuations.set(callId, agentId);
       if (editor) editors.set(callId, editor);
@@ -270,6 +296,8 @@ export function createSubagentSupervisor(options: Options) {
     const resume = continuations.get(callId);
     const previous = resume ? live.get(resume) : undefined;
     const prior = resume ? saved.get(resume) : undefined;
+    const tickets = storage.get(callId);
+    if (!previous?.checkout && !tickets?.length) throw new Error("Missing private checkout reservation");
     const update = privateTasks.get(callId);
     if (resume && (!update || update.target !== resume ||
         update.bindingId !== (previous?.binding.bindingId ?? prior?.bindingId) ||
@@ -334,6 +362,7 @@ export function createSubagentSupervisor(options: Options) {
       const worker: Worker = {
         binding: receipt.binding, inbox, lease,
         permits: policy.permits,
+        nestedStorage: previous?.nestedStorage ?? tickets!.slice(1),
         reasoningEffort, generation, checkout: previous?.checkout,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
         channel: {
@@ -367,6 +396,7 @@ export function createSubagentSupervisor(options: Options) {
           owner: receipt.binding, deliver: results.workerDeliveryForNested,
           ownerActive: () => !stopping && live.get(agentId) === worker && worker.active && !worker.interrupted && !worker.closed,
           tools, editor, child, policy, binding, lifetime: childLifetime, checkouts, active: nested, commands,
+          reservation: worker.nestedStorage.shift(),
         }),
       };
       const checkout = () => {
@@ -378,7 +408,7 @@ export function createSubagentSupervisor(options: Options) {
         lifecycleEvents: results.forBinding(receipt.binding),
         bindWorkspace: async (_, preparation) => {
           const lifetime = AbortSignal.any([childLifetime, preparation]);
-          const held = worker.checkout ??= await openWorkerCheckout(binding, lifetime, policy.permits, Boolean(editor?.shell));
+          const held = worker.checkout ??= await openWorkerCheckout(binding, lifetime, policy.permits, Boolean(editor?.shell), tickets![0]!);
           checkouts.add(held);
           return {
             workspace: { workspaceId: thread.workspaceId }, filesystemRoot: held.filesystemRoot,
@@ -573,6 +603,7 @@ export function createSubagentSupervisor(options: Options) {
     delegate,
     async drain() {
       const released = await drain();
+      for (const id of storage.keys()) releaseUnused(id);
       for (const worker of live.values()) worker.channel.privateContext.length = 0;
       if (!released) return false;
       const results = await Promise.allSettled([...checkouts].map(async checkout => {
@@ -594,6 +625,7 @@ export function createSubagentSupervisor(options: Options) {
       withdraw(id: ToolCallId, wait: string) {
         const waitId = proposed.get(id);
         if (!waitId || waitId !== wait) throw new Error("Cannot withdraw an attached or unknown assignment.");
+        releaseUnused(id);
         proposed.delete(id);
         calls.delete(id);
         observers.delete(id);
@@ -619,7 +651,8 @@ export function createSubagentSupervisor(options: Options) {
         if (worker) {
           if (worker.closed || worker.interrupted || worker.active || !worker.channel.history ||
               !worker.channel.budget.available || !acknowledged.has(worker.binding.bindingId)) return;
-        } else if (!prior || !options.policyUnchanged() || turnCapacity() <= 0) return;
+        } else if (!prior || !options.policyUnchanged() || turnCapacity() <= 0 ||
+            (capacity?.available(false) ?? 0) < 1 + prior.remaining.delegations) return;
         const source = worker ?? prior;
         const bindingId = worker?.binding.bindingId ?? prior?.bindingId;
         if (!source || !bindingId) return;
