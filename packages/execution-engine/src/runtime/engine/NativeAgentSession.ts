@@ -64,7 +64,7 @@ export class NativeAgentSession {
   private readonly shutdown = new AbortController();
   private readonly changed = new Set<() => void>();
 
-  constructor(readonly reserve: CloudChildControls["reserve"], private readonly commands: CloudChildControls["workspace"]) {
+  constructor(private reservation: CloudChildControls["reserve"] | undefined, private readonly commands: CloudChildControls["workspace"]) {
     commands.mailbox.onProgress = () => this.wake();
   }
 
@@ -100,6 +100,15 @@ export class NativeAgentSession {
     }));
   }
 
+  get hasHandles() { return this.workers.size > 0 || this.lost.size > 0; }
+  get reserve() { return this.reservation; }
+
+  setReserve(value: CloudChildControls["reserve"]) {
+    this.check();
+    if (this.reservation || this.launches.size) throw new Error("Worker reservation already bound");
+    this.reservation = value;
+  }
+
   hasName(name: string) { return Boolean(this.lookup(name)); }
   get hasRoom() { return this.workers.size < MAX_DIRECT_WORKERS; }
   get pending() {
@@ -128,11 +137,14 @@ export class NativeAgentSession {
       worker.identity.title.toLowerCase() === target.toLowerCase());
   }
 
-  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox">; steeringPending?: () => boolean }, target?: string, role?: string): Promise<JsonRecord> {
+  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox" | "reserve"> & { reserve?: CloudChildControls["reserve"] }; steeringPending?: () => boolean }, target?: string, role?: string): Promise<JsonRecord> {
     this.check();
     await this.restore(batch.gateway);
     this.check();
     batch.signal?.throwIfAborted();
+    const reserve = this.reservation;
+    if (!reserve || (batch.cloud.reserve && batch.cloud.reserve !== reserve))
+      throw new Error("Worker reservation unavailable");
     if (!batch.cloud.local && (!this.store || !batch.signal)) throw new Error("Hosted worker custody unavailable");
     if (batch.cloud.parentDelegationId || batch.cloud.workspace !== this.commands || batch.tasks.length !== 1)
       throw new Error("Invalid direct worker scope");
@@ -194,7 +206,7 @@ export class NativeAgentSession {
     // The checkout shares this worker's controller across successful follow-ups.
     // Normal session shutdown must drain finished leases without cancelling them.
     const signal = batch.signal ?? new AbortController().signal;
-    const cloud = { ...batch.cloud, budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
+    const cloud = { ...batch.cloud, reserve, budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
     const generation = current.generation;
     const gateway: Batch["gateway"] = store ? {
       generateText: async request => {
@@ -346,14 +358,13 @@ export class NativeAgentSession {
     }
   }
 
-  async stop() {
+  async stop(drain = false) {
     this.commands.mailbox.onProgress = undefined;
     this.shutdown.abort();
     for (const worker of this.workers.values()) {
-      // Parent loop errors also call stop(). Drain admitted jobs while their
-      // claim is live. Explicit Stop still aborts the shared parent signal,
-      // including all nested checkouts and provider requests.
-      if (!this.store && !worker.result) worker.controller.abort();
+      // Only a qualified parent transport loss permits draining. Explicit
+      // Stop still reaches the entire subtree through the parent signal.
+      if (!drain && !worker.result) worker.controller.abort();
     }
     this.wake();
     await Promise.all([...this.workers.values()].map(worker => worker.job));
