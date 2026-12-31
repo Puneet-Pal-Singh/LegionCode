@@ -14,6 +14,23 @@ import type {
 } from "./turn-workflow-projection.js";
 import { updateItem, upsertItem } from "./workflow-item-operations.js";
 
+// Capture the requesting generation at request time. Later assignments of
+// this worker must never inherit a previous permission prompt.
+function requestingWorker(projection: TurnWorkflowProjection, event: LifecycleEvent, parent?: ItemId) {
+  const call = parent && projection.items.find(item => item.itemId === parent &&
+    item.kind === "tool_call" && item.status === "active")?.toolCallId;
+  const origin = "metadata" in event.payload && readRecord(event.payload.metadata)?.externalSessionId;
+  const matches = projection.delegations?.filter(report =>
+    report.runAttemptId === event.runAttemptId && !report.attemptEnded && !report.parentEnded &&
+    (report.provider === "opencode" ? report.providerChildId === origin :
+      report.provider === "native" && call && report.inspections?.some(action =>
+        action.id === call && action.state === "running" && "checkout" in action)));
+  const worker = matches?.length === 1 && matches[0];
+  if (!worker) return;
+  const { delegationId, runAttemptId, childTurnId } = worker;
+  return { delegationId, runAttemptId, childTurnId };
+}
+
 export function requestApproval(
   projection: TurnWorkflowProjection,
   event: LifecycleEvent,
@@ -37,6 +54,7 @@ export function requestApproval(
     completedAt: null,
     request: {
       requestId: approvalId,
+      worker: requestingWorker(projection, event, existing?.parentItemId),
       requestedAt: event.createdAt,
       questions: [{ id: approvalId, question }],
       answers: [],
@@ -82,6 +100,7 @@ export function decideApproval(
     completedAt: event.createdAt,
     request: {
       requestId: approvalId,
+      worker: request?.worker,
       requestedAt: request?.requestedAt,
       settledAt: event.createdAt,
       questions: request?.questions ?? [],
