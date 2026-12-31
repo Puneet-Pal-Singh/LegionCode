@@ -1,3 +1,4 @@
+import type { WorkerCapacity } from "./local-worker-capacity.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
@@ -418,18 +419,19 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
       checkout: entries, scratch: scratchEntries, signal, pending,
     });
     if (result !== "retired") throw invalid();
+    return [basename(root), basename(path), ...(scratch ? [scratch] : [])];
   } finally { await file.close(); }
 }
 
 // Start after listening. The shutdown drain retains LocalPersistence's
 // exclusive writer until the current filesystem operation has returned.
 export function workerStorageRecovery(parent: string, anchor: LocalFilesystemWorkspaceIdentity,
-    retire: RetireWorkerStorage | undefined) {
+    retire: RetireWorkerStorage | undefined, capacity?: WorkerCapacity) {
   const stop = new AbortController();
   let pending: Promise<void> | undefined;
   return {
     start() {
-      if (!stop.signal.aborted) pending ??= recoverWorkerStorage(parent, anchor, stop.signal, retire);
+      if (!stop.signal.aborted) pending ??= recoverWorkerStorage(parent, anchor, stop.signal, retire, capacity);
     },
     async shutdown() {
       stop.abort();
@@ -439,7 +441,7 @@ export function workerStorageRecovery(parent: string, anchor: LocalFilesystemWor
 }
 
 async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorkspaceIdentity, signal: AbortSignal,
-    retire: RetireWorkerStorage | undefined) {
+    retire: RetireWorkerStorage | undefined, capacity?: WorkerCapacity) {
   // Resume the same iterator after each time slice. On process loss the
   // journal survives until the last entry and missing receipts are harmless.
   let deadline = 0;
@@ -450,6 +452,7 @@ async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorks
     deadline = performance.now() + 10;
   }
   try {
+    await capacity?.initialize();
     await checkpoint();
     const original = await inspect(parent, BigInt("0x" + anchor.device));
     if (!original.isDirectory() || identity(original) !== [anchor.device, anchor.inode, anchor.birthtimeNs].join(":"))
@@ -477,8 +480,10 @@ async function recoverWorkerStorage(parent: string, anchor: LocalFilesystemWorks
         descendants++;
         await checkpoint();
       } };
-      try { await recover(join(parent, match[1]!), original, budget, signal, retire, join(parent, entry.name)); }
-      catch {
+      try {
+        const retired = await recover(join(parent, match[1]!), original, budget, signal, retire, join(parent, entry.name));
+        if (retired) capacity?.retired(retired);
+      } catch {
         if (signal.aborted) return;
         console.error("Private worker checkout retained for safety.");
       }

@@ -19,7 +19,7 @@ import { createArtifactGitService } from "@legioncode/app-server/local-artifact-
 import { createLocalArtifactCommitComposition, createLocalReviewedCommitExport } from "@legioncode/app-server/local-artifact-commit-composition";
 import { LocalWorktreeSourceObservation, type LocalAppServerCompositionOptions } from "@legioncode/app-server/local-process";
 import { NativePermissionPolicyResolver } from "@legioncode/execution-engine/runtime/engine/NativePermissionPolicyResolver";
-import { nativeWorkerRetirement } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
+import { nativeWorkerRetirement, workerRetirementProbe } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
 import { probeNativeWriterIntentABI } from "@legioncode/execution-engine/runtime/desktop/NativeWriterFence";
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
@@ -41,6 +41,7 @@ export async function createDesktopNativeComposition(
   const discovery = {
     ...files,
     ...(process.platform === "darwin" && config.nativeFilesystemHelperPath ? {
+      probeWorkerStorage: workerRetirementProbe(config.nativeFilesystemHelperPath, config.storageDirectory),
       retireWorkerStorage: nativeWorkerRetirement(config.nativeFilesystemHelperPath, config.storageDirectory),
     } : {}),
     connectionInventory: {

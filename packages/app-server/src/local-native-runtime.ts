@@ -436,6 +436,9 @@ export function createLocalNativeRuntime(
           // The supervisor copies its configuration into child admissions.
           const { proactiveDelegation, ...childConfiguration } = configuration;
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
+            await bound.workerCheckout?.capacity.initialize();
+            signal.throwIfAborted();
+            bound.assertCurrent();
             const history = conversation.value.history;
             const sessions = bound.workerCheckout && workerSessions(bound, admission,
               [credentialReference, configuration.productMode, initialPolicy], history[0]!.turn.id, conversation.value.terminalAttempts);
