@@ -16,6 +16,7 @@ export type WorkerCatalog =
   | { readonly binding: "hosted"; readonly route: WorkerRoute; readonly capabilities?: BYOKModelCapability };
 
 export function workerProviderCapabilities(parent: WorkerRoute, catalog?: WorkerCatalog) {
+  if (!catalog) return { error: "Worker provider admission is unavailable on this gateway." } as const;
   const { providerId, model, runtimeModelId, providerTransport, providerEndpoint, reasoningEffort } = parent;
   if (!model || !ModelIdSchema.safeParse(model).success || !providerId)
     return { error: "Workers require the parent's explicit provider and selected model." } as const;
@@ -29,18 +30,18 @@ export function workerProviderCapabilities(parent: WorkerRoute, catalog?: Worker
       }).success))
     return { error: "Incomplete or unsupported worker provider route." } as const;
 
-  let transport = providerTransport;
+  let transport: WorkerRoute["providerTransport"] = providerTransport;
   let capabilities: BYOKModelCapability | undefined;
-  if (catalog?.binding === "hosted") {
+  if (catalog.binding === "hosted") {
     // Hosted native admission canonicalizes the runtime ID even for a
     // registry adapter with no explicit transport or endpoint.
     const fixed = resolveProviderRuntimeRoute(providerId, model);
-    if (!workerRouteMatches(catalog.route, { ...parent, reasoningEffort: catalog.route.reasoningEffort }) ||
+    if (!sameProviderBinding(catalog.route, parent) ||
         runtimeModelId !== (fixed?.runtimeModelId ?? normalizeRuntimeModelId(providerId, model)) ||
         (fixed && (providerTransport !== fixed.providerTransport || providerEndpoint !== fixed.providerEndpoint)))
       return { error: "Worker model or route differs from the admitted account binding." } as const;
     capabilities = catalog.capabilities;
-  } else if (catalog) {
+  } else {
     const parsed = BYOKDiscoveredProviderModelSchema.safeParse(catalog.model);
     if (routed || runtimeModelId !== undefined || !parsed.success || parsed.data.availability !== "available" ||
         parsed.data.providerId !== providerId || parsed.data.id !== model || parsed.data.runtimeRoute?.providerId !== providerId)
@@ -54,7 +55,7 @@ export function workerProviderCapabilities(parent: WorkerRoute, catalog?: Worker
     : transport === "openai-responses" || transport === "openai-chat-completions";
   const efforts: readonly ReasoningEffort[] = supportsEffort && capabilities?.supportsReasoning !== false
     ? capabilities?.reasoningEfforts ?? [] : [];
-  if (reasoningEffort !== undefined && (!supportsEffort || !reasoningEffort.trim() || (catalog && !efforts.includes(reasoningEffort))))
+  if (reasoningEffort !== undefined && (!supportsEffort || !reasoningEffort.trim() || !efforts.includes(reasoningEffort)))
     return { error: "The inherited reasoning effort is unavailable for this model and route." } as const;
   return { model, providerId, transport, reasoningEffort, efforts, workspace } as const;
 }
@@ -62,7 +63,11 @@ export function workerProviderCapabilities(parent: WorkerRoute, catalog?: Worker
 // Compare the actual request immediately before generation, including omitted
 // fields on protected routes. Never repair a mismatch by rewriting the request.
 export function workerRouteMatches(expected: WorkerRoute, request: WorkerRoute): boolean {
+  return sameProviderBinding(expected, request) && request.reasoningEffort === expected.reasoningEffort;
+}
+
+function sameProviderBinding(expected: WorkerRoute, request: WorkerRoute) {
   return request.providerId === expected.providerId && request.model === expected.model &&
     request.runtimeModelId === expected.runtimeModelId && request.providerTransport === expected.providerTransport &&
-    request.providerEndpoint === expected.providerEndpoint && request.reasoningEffort === expected.reasoningEffort;
+    request.providerEndpoint === expected.providerEndpoint;
 }

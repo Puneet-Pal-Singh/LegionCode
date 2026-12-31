@@ -344,6 +344,8 @@ export function createLocalNativeRuntime(
           }
           binding.assertCurrent();
           if (
+            admission.run.providerId !== modelSnapshot.providerId ||
+            admission.run.modelId !== modelSnapshot.id ||
             admission.run.workspaceId !== binding.workspace.workspaceId ||
             admission.run.workerId !== workerId ||
             admission.run.permissionProfileId !== selectedProfileId ||

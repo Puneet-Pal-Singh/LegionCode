@@ -39,7 +39,15 @@ export function bindHostedWorkerStore(gateway: Batch["gateway"], store: HostedWo
 
 // Read only the host-serialized opening assignment after the generation
 // claim. Public observation labels are lossy and never authorize execution.
-const openingOptions = workerOptions.pick({ reasoning_effort: true, role: true }).strip();
+const openingOptions = workerOptions.pick({ reasoning_effort: true }).strip();
+
+function checkpointEffort(content: string) {
+  try {
+    return openingOptions.parse(JSON.parse(content)).reasoning_effort;
+  } catch {
+    throw new Error("Invalid private worker assignment");
+  }
+}
 
 type Worker = {
   effort?: string;
@@ -193,7 +201,7 @@ export class NativeAgentSession {
     if (worker.restored) this.workers.delete(worker.identity.delegationId);
   }
 
-  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox" | "reserve"> & { reserve?: CloudChildControls["reserve"] }; steeringPending?: () => boolean }, target?: string, role?: string): Promise<JsonRecord> {
+  async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox" | "reserve"> & { reserve?: CloudChildControls["reserve"] }; steeringPending?: () => boolean }, target?: string): Promise<JsonRecord> {
     this.check();
     await this.restore(batch.gateway);
     this.check();
@@ -230,7 +238,7 @@ export class NativeAgentSession {
       worker = { identity, effort: checked.reasoningEffort, permissionsCurrent: this.store?.permissionsCurrent, budget: batch.cloud.budget, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
         history: [], inbox: [], unread: false, closed: false };
       identity.reportedAgentNickname = task.name;
-      identity.reportedAgentRole = checked.role ?? role;
+      identity.reportedAgentRole = checked.role;
       this.workers.set(identity.delegationId, worker);
     }
     if (!worker.budget.available) return { error: "Worker budget exhausted." };
@@ -272,8 +280,7 @@ export class NativeAgentSession {
           if (current.restored) {
             const first = saved.messages[0];
             if (first?.role !== "user") throw new Error("Missing private worker assignment");
-            const opening = openingOptions.parse(JSON.parse(first.content));
-            current.effort = opening.reasoning_effort;
+            current.effort = checkpointEffort(first.content);
             batch.route = { ...batch.route, reasoningEffort: current.effort };
             const resumed = checkAssignment({ ...batch, cloud: { generation: saved.generation } }, task);
             if ("error" in resumed) {

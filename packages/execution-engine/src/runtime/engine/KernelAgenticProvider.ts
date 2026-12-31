@@ -856,7 +856,7 @@ export class KernelAgenticProvider implements ProviderPort {
               throw new Error("Child step limit reached");
             this.childSteps++;
           },
-        } }, target, typeof call.input.role === "string" ? call.input.role : undefined);
+        } }, target);
         if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
       } else {
         this.childSteps += tasks.length;
@@ -866,6 +866,7 @@ export class KernelAgenticProvider implements ProviderPort {
           gateway: { generateText: request => nested.generate(request,
             async bounded => {
               const reserve = this.nestedWorkers?.running ? this.nestedReserve : undefined;
+              if (!workerRouteMatches(request, bounded)) throw new Error("Nested review provider route changed");
               if (!reserve) return llmGateway.generateText(bounded);
               await reserve.acquire(request, 1, bounded);
               try {
@@ -1625,7 +1626,7 @@ export class KernelAgenticProvider implements ProviderPort {
           const route = this.modelRoute();
           const admission = workerAdmissionFor(this.options.llmGateway, true);
           const selection = workerProviderCapabilities(route, admission?.catalog);
-          if (!admission || "error" in selection || !workerRouteMatches(route, bounded))
+          if ("error" in selection || !workerRouteMatches(route, bounded))
             throw new RuntimeKernelError("tool_policy_denied", "Worker request differs from its admitted provider binding.");
           return context.phase === "synthesis"
             ? generateNativeProviderFinalRecovery(this.options.llmGateway, bounded)
