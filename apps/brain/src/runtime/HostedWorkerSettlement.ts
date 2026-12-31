@@ -10,6 +10,22 @@ export type ReadWorkerResults = () => Promise<readonly {
   childTurnId: string;
 }[]>;
 
+// CloudChildLoop binds both kinds of nested call to the immediate parent's
+// receipt. The stable worker ID alone cannot distinguish a later follow-up.
+async function verifyNestedLaunch(parent: ObservedDelegation, child: ObservedDelegation, attempt: string) {
+  const prefix = (child.cloudTask ? "nested:" + parent.delegationId + ":" : "") +
+    "toolcall_" + parent.childTurnId + "_";
+  const suffix = child.cloudTask ? "_spawn:1" : "_review:1";
+  const call = child.providerChildId;
+  if (!call.startsWith(prefix) || !call.endsWith(suffix) ||
+      !/^(?:0|[1-9][0-9]*)$/u.test(call.slice(prefix.length, -suffix.length)))
+    throw new Error("Invalid nested launch receipt");
+  const identity = observedDelegationIdentityInput("native", attempt, call);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (child.delegationId !== "dlg_" + hex) throw new Error("Invalid nested worker identity");
+}
+
 /** A child turn is a generation, not the lifetime of the worker. Only a
  * fresh start can replace it. Progress cannot reopen a completed generation. */
 async function openWorkers(history: readonly LifecycleEvent[]) {
@@ -34,14 +50,7 @@ async function openWorkers(history: readonly LifecycleEvent[]) {
           child.childTurnId !== child.delegationId + "_1" ||
           (unfinished(child) && !child.childTurnStarted))
         throw new Error("Invalid nested worker ancestry");
-      // Workspace launches encode their immediate owner. Inline reviews
-      // use the original call identity and cannot themselves own workers.
-      if (child.cloudTask && !child.providerChildId.startsWith("nested:" + parent.delegationId + ":"))
-        throw new Error("Invalid nested checkout owner");
-      const identity = observedDelegationIdentityInput("native", event.runAttemptId, child.providerChildId);
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
-      const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-      if (child.delegationId !== "dlg_" + hex) throw new Error("Invalid nested worker identity");
+      await verifyNestedLaunch(parent, child, event.runAttemptId);
       const count = (descendants.get(direct.delegationId) ?? 0) + 1;
       if (count > MAX_NESTED_WORKERS) throw new Error("Nested worker quota exceeded");
       descendants.set(direct.delegationId, count);
