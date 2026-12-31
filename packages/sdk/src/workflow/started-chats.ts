@@ -45,10 +45,13 @@ export function startedChats(request?: WorkflowRequest) {
   const answer = request.answers.find(a => a.questionId === "cloudDispatch")?.value;
   const rows = reviewRows(request);
   if (rows) return rows.flatMap(row => row.status === "admitted" ? [{ id: row.sessionId, local: false }] : []);
-  const ids = /^Admitted workers ([\da-f-]+(?:, [\da-f-]+)*)(?:\. Unconfirmed requests |$)/iu.exec(answer ?? "")?.[1];
-  if (!ids) return [];
-  const parsed = z.array(sessionId).max(2).safeParse(ids.split(", "));
-  return parsed.success && parsed.data.length <= cloudAssignments.length && new Set(parsed.data).size === parsed.data.length ? parsed.data.map(id => ({ id, local: false })) : [];
+  const legacy = /^Admitted workers ([\da-f-]+(?:, [\da-f-]+)*)(?:\. Unconfirmed requests ([\da-f-]+(?:, [\da-f-]+)*)\. Check Recents before retrying\. Do not start additional work\.)?$/iu.exec(answer ?? "");
+  if (!legacy?.[1]) return [];
+  const ids = legacy[1].split(", ");
+  const all = [...ids, ...(legacy[2]?.split(", ") ?? [])];
+  if (all.length > cloudAssignments.length || new Set(all).size !== all.length ||
+      !z.array(sessionId).max(2).safeParse(all).success) return [];
+  return ids.map(id => ({ id, local: false }));
 }
 
 function reviewRows(request: WorkflowRequest) {
@@ -76,14 +79,22 @@ startedChats.roster = (request: WorkflowRequest, parent: Pick<Dispatch, "owner" 
   { workspaceId: string; sessions: readonly HostedSession[] }) => {
   const review = reviewRows(request);
   const paired = request.form?.chatExchange?.action === "start_child_chats";
-  const historical = request.launch && "historicalCount" in request.launch;
+  const historical = request.launch && "historicalCount" in request.launch &&
+    request.launch.historicalCount === request.form?.cloudAssignments?.length;
   const verify: string[] = [];
-  // Paired launches and historical ID lists predate the slot manifest.
-  const rows = review ?? startedChats(request).filter(link => !link.local).map(({ id }, index) => ({
-    assignment: index + 1, sessionId: id, status: "admitted" as const, route: "build" as const,
-  }));
+  // Historical IDs were recorded in completion order, including partial
+  // success. Only the original dispatch can identify their slot and role.
+  const rows = review ?? startedChats(request).flatMap(({ id, local }) => {
+    if (local || (!paired && !historical)) return [];
+    const dispatch = parent.sessions.find(session => session.id === id)?.dispatch;
+    const count = paired ? 1 : request.form?.cloudAssignments?.length ?? 0;
+    if (!dispatch || dispatch.worker > count) return [];
+    const route = isCloudExploreRun(dispatch.runId) ? "explore" as const : "build" as const;
+    return [{ assignment: dispatch.worker, sessionId: id, status: "admitted" as const, route }];
+  });
   const remote = rows.flatMap(row => {
     if (row.status !== "admitted" && row.status !== "unconfirmed") return [];
+    if (rows.some(other => other !== row && other.assignment === row.assignment)) return [];
     const launch = request.launch;
     if (!launch || launch.turnId !== parent.turnId || launch.runAttemptId !== parent.attemptId ||
         (parent.source.kind === "local" && launch.threadId !== parent.source.id)) return [];
@@ -96,12 +107,10 @@ startedChats.roster = (request: WorkflowRequest, parent: Pick<Dispatch, "owner" 
         dispatch.proposalId !== request.requestId || dispatch.worker !== row.assignment) return [];
     const manifest = dispatch.review;
     const role = isCloudExploreRun(dispatch.runId) ? "explore" as const : "build" as const;
-    if (paired) {
-      if (parent.source.kind !== "local" || manifest || isReviewedCloudRun(dispatch.runId)) return [];
-    } else {
-      if (role !== row.route || (!review && !historical)) return [];
-      if (historical ? manifest || isReviewedCloudRun(dispatch.runId) : !manifest || !isReviewedCloudRun(dispatch.runId)) return [];
-    }
+    if (role !== row.route || (paired && parent.source.kind !== "local")) return [];
+    if (paired || historical) {
+      if (manifest || isReviewedCloudRun(dispatch.runId)) return [];
+    } else if (!manifest || !isReviewedCloudRun(dispatch.runId)) return [];
     if (manifest && (manifest.length !== rows.length || manifest.some((slot, i) => {
       const decision = rows[i];
       if (!decision || decision.route !== slot.route) return true;
