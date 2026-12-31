@@ -1,4 +1,7 @@
-import type { LifecycleEvent, ObservedDelegation } from "@repo/platform-protocol";
+import {
+  MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, observedDelegationIdentityInput,
+  type LifecycleEvent, type ObservedDelegation,
+} from "@repo/platform-protocol";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
 import type { RuntimeLifecycleSettlementIdentity } from "./RuntimeLifecycleSettlement";
 
@@ -9,8 +12,10 @@ export type ReadWorkerResults = () => Promise<readonly {
 
 /** A child turn is a generation, not the lifetime of the worker. Only a
  * fresh start can replace it. Progress cannot reopen a completed generation. */
-function openWorkers(history: readonly LifecycleEvent[]) {
+async function openWorkers(history: readonly LifecycleEvent[]) {
   const workers = new Map<string, ObservedDelegation>();
+  const owners = new Map<string, ObservedDelegation>();
+  const descendants = new Map<string, number>();
   const generations = new Set<string>();
   for (const event of history) {
     if (event.producer.kind !== "runtime_kernel") throw new Error("Unexpected Native producer");
@@ -18,12 +23,44 @@ function openWorkers(history: readonly LifecycleEvent[]) {
     const child = event.payload;
     const prior = workers.get(child.delegationId);
     if (child.provider !== "native" || (prior && (prior.providerChildId !== child.providerChildId ||
-        prior.parentDelegationId !== child.parentDelegationId)))
+        prior.parentDelegationId !== child.parentDelegationId || !!prior.cloudTask !== !!child.cloudTask)))
       throw new Error("Worker ownership changed during replay");
+    if (!prior && child.parentDelegationId) {
+      const parent = workers.get(child.parentDelegationId);
+      const direct = owners.get(child.parentDelegationId) ?? parent;
+      if (!parent?.cloudTask || !parent.childTurnStarted || !unfinished(parent) ||
+          !direct || direct.parentDelegationId || workers.get(direct.delegationId) !== direct ||
+          !unfinished(direct) || (parent.parentDelegationId && parent.parentDelegationId !== direct.delegationId) ||
+          child.childTurnId !== child.delegationId + "_1" ||
+          (unfinished(child) && !child.childTurnStarted))
+        throw new Error("Invalid nested worker ancestry");
+      // Workspace launches encode their immediate owner. Inline reviews
+      // use the original call identity and cannot themselves own workers.
+      if (child.cloudTask && !child.providerChildId.startsWith("nested:" + parent.delegationId + ":"))
+        throw new Error("Invalid nested checkout owner");
+      const identity = observedDelegationIdentityInput("native", event.runAttemptId, child.providerChildId);
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+      const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (child.delegationId !== "dlg_" + hex) throw new Error("Invalid nested worker identity");
+      const count = (descendants.get(direct.delegationId) ?? 0) + 1;
+      if (count > MAX_NESTED_WORKERS) throw new Error("Nested worker quota exceeded");
+      descendants.set(direct.delegationId, count);
+      owners.set(child.delegationId, direct);
+    } else if (!prior && child.cloudTask) {
+      if (child.providerChildId.startsWith("nested:") || descendants.size >= MAX_DIRECT_WORKERS)
+        throw new Error("Invalid direct worker admission");
+      descendants.set(child.delegationId, 0);
+    }
+    if (child.cloudTask && (!child.childTurnId?.startsWith(child.delegationId + "_") ||
+        !/^(?:[1-9]|[12][0-9]|3[0-2])$/u.test(child.childTurnId.slice(child.delegationId.length + 1))))
+      throw new Error("Invalid hosted worker generation");
     const key = JSON.stringify([child.delegationId, child.childTurnId]);
     if (prior && child.childTurnId !== prior.childTurnId) {
       if (generations.has(key)) continue;
-      if (!child.childTurnStarted || unfinished(prior)) throw new Error("Ambiguous worker generation");
+      const previous = Number(prior.childTurnId?.slice(child.delegationId.length + 1));
+      if (!child.childTurnStarted || prior.status !== "completed" || child.parentDelegationId ||
+          !Number.isSafeInteger(previous) || child.childTurnId !== child.delegationId + "_" + (previous + 1))
+        throw new Error("Ambiguous worker generation");
     } else if (prior && (!unfinished(prior) || child.childTurnStarted)) continue;
 
     generations.add(key);
@@ -51,7 +88,7 @@ export async function buildHostedWorkerSettlement(
   const interruption = await RuntimeLifecycleCoordinator.buildFencedNativeInterruption(
     options, history, stopReason ?? "owner lost",
   );
-  const workers = openWorkers(history);
+  const workers = await openWorkers(history);
   if (stopReason && !workers.length) return interruption;
   const results = await readResults();
   const events: LifecycleEvent[] = [];
@@ -66,7 +103,8 @@ export async function buildHostedWorkerSettlement(
     const completed = results.some(result => result.workerId === delegationId &&
       result.childTurnId === (childTurnId ?? delegationId));
     await draft.recordObservedDelegation({
-      delegationId, parentDelegationId, provider, providerChildId, childTurnId, title, reportedModel, cloudTask,
+      delegationId, parentDelegationId, provider, providerChildId, childTurnId, title, reportedModel,
+      ...(cloudTask ? { cloudTask: "Private worker assignment" } : {}),
       status: completed ? "completed" : stopReason ? "interrupted" : "failed",
     });
   }
