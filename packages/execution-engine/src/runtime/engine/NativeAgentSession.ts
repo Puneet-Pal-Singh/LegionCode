@@ -5,8 +5,33 @@ import { agentControls } from "../tools/NativeAgentTool.js";
 import { identify, runChild, type Batch } from "./NativeAgentBatch.js";
 import { runWithNativeCancellationPolling } from "./NativeRunCancellation.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
+import { WorkerBudget } from "./WorkerBudget.js";
+
+type Remaining = WorkerBudget["remaining"];
+type SavedWorker = { identity: ObservedDelegation; generation: number; remaining: Remaining };
+
+export interface HostedWorkerStore {
+  list(): Promise<(SavedWorker & { resumable: boolean })[]>;
+  create(identity: ObservedDelegation, remaining: Remaining): Promise<boolean>;
+  resume(id: string, previous: number): Promise<(SavedWorker & {
+    messages: { role: "user" | "assistant"; content: string }[];
+  }) | undefined>;
+  check(id: string, generation: number): Promise<void>;
+  finish(id: string, generation: number, remaining: Remaining, assignment: string, writable: boolean): Promise<void>;
+  retire(id: string, generation: number, state: "closed" | "stopped" | "non_resumable"): Promise<void>;
+}
+
+// The host creates a fresh gateway per admitted attempt. Keep custody out of
+// serializable model requests and never resolve a store from a caller-supplied ID.
+const hosted = new WeakMap<Batch["gateway"], HostedWorkerStore>();
+export function bindHostedWorkerStore(gateway: Batch["gateway"], store: HostedWorkerStore) {
+  if (hosted.has(gateway)) throw new Error("Duplicate hosted worker owner");
+  hosted.set(gateway, store);
+}
 
 type Worker = {
+  restored?: boolean;
+  claiming?: boolean;
   identity: ObservedDelegation;
   budget: CloudChildControls["budget"];
   editor?: CloudChildControls["editor"];
@@ -43,6 +68,38 @@ export class NativeAgentSession {
     commands.mailbox.onProgress = () => this.wake();
   }
 
+  private store?: HostedWorkerStore;
+  private restoring?: Promise<void>;
+  private readonly lost = new Set<string>();
+  private followups = 0;
+
+  /** Call before advertising controls in a new parent turn. Only metadata
+   * crosses this boundary until an explicit follow-up wins the generation. */
+  async restore(gateway: Batch["gateway"]) {
+    const store = hosted.get(gateway);
+    if (this.store && store !== this.store) throw new Error("Hosted worker owner changed");
+    if (!store) return;
+    this.store = store;
+    await (this.restoring ??= store.list().then(saved => {
+      this.check();
+      for (const { identity, generation, remaining, resumable } of saved) {
+        if (!resumable) {
+          this.lost.add(identity.delegationId);
+          continue;
+        }
+        const budget = new WorkerBudget({
+          max_steps: remaining.steps, max_tools: remaining.tools,
+          max_output_tokens: remaining.output_tokens, max_delegations: remaining.delegations,
+        });
+        this.workers.set(identity.delegationId, {
+          identity, budget, generation, restored: true, controller: new AbortController(),
+          history: [], inbox: [], unread: false, closed: false,
+          result: { status: "completed", agent_id: identity.delegationId, name: identity.title },
+        });
+      }
+    }));
+  }
+
   hasName(name: string) { return Boolean(this.lookup(name)); }
   get hasRoom() { return this.workers.size < MAX_DIRECT_WORKERS; }
   get pending() {
@@ -73,10 +130,15 @@ export class NativeAgentSession {
 
   async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox">; steeringPending?: () => boolean }, target?: string, role?: string): Promise<JsonRecord> {
     this.check();
+    await this.restore(batch.gateway);
+    this.check();
+    batch.signal?.throwIfAborted();
+    if (batch.cloud.parentDelegationId || batch.cloud.workspace !== this.commands || batch.tasks.length !== 1)
+      throw new Error("Invalid direct worker scope");
     if (this.launches.has(batch.callId)) return { error: "Assignment already started. Use list_agents." };
     const task = batch.tasks[0]!;
     let worker = target ? this.lookup(target) : undefined;
-    if (target && (!worker || worker.closed || worker.result?.status !== "completed" || worker.unread))
+    if (target && (!worker || worker.claiming || worker.closed || worker.result?.status !== "completed" || worker.unread))
       return { error: "Follow up only after collecting a successful result from an open agent." };
     if (!worker) {
       if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name within the direct worker limit." };
@@ -96,13 +158,67 @@ export class NativeAgentSession {
     if (!worker.budget.available) return { error: "Worker budget exhausted." };
     this.launches.add(batch.callId);
     const current = worker;
+    const store = this.store;
+    const id = current.identity.delegationId;
+    if (store) {
+      current.claiming = true;
+      try {
+        if (!target) {
+          if (!await store.create(current.identity, current.budget.remaining)) {
+            this.workers.delete(id);
+            return { error: "Duplicate assignment or worker limit reached." };
+          }
+        } else {
+          const saved = await store.resume(id, current.generation);
+          if (!saved || saved.generation !== current.generation + 1 || saved.identity.delegationId !== id)
+            return { error: "Worker checkpoint is no longer resumable." };
+          if (current.restored) current.history = saved.messages;
+          current.restored = false;
+        }
+        this.check();
+        batch.signal?.throwIfAborted();
+      } finally {
+        current.claiming = false;
+      }
+    }
+    if (target) this.followups++;
     current.result = undefined;
     current.generation++;
     // The checkout shares this worker's controller across successful follow-ups.
     // Normal session shutdown must drain finished leases without cancelling them.
     const signal = batch.signal ?? new AbortController().signal;
     const cloud = { ...batch.cloud, budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
-    const job = runChild({ ...batch, cloud }, task, 0, signal, current);
+    const generation = current.generation;
+    const gateway: Batch["gateway"] = store ? {
+      generateText: async request => {
+        await store.check(id, generation);
+        request.signal?.throwIfAborted();
+        return batch.gateway.generateText({
+          ...request,
+          beforeWorkerDispatch: async () => {
+            await store.check(id, generation);
+            request.signal?.throwIfAborted();
+            await request.beforeWorkerDispatch?.();
+          },
+        });
+      },
+    } : batch.gateway;
+    const observe: Batch["observe"] = async event => {
+      if (store) {
+        if (event.delegationId === id) {
+          if (event.parentDelegationId || event.childTurnId !== id + "_" + generation)
+            throw new Error("Invalid worker generation");
+          if (event.status === "completed")
+            await store.finish(id, generation, current.budget.remaining, JSON.stringify(task), !!current.editor);
+          else if (event.status === "failed" || event.status === "interrupted")
+            await store.retire(id, generation, event.status === "failed" ? "non_resumable" : "stopped");
+        } else if (event.parentDelegationId !== id) throw new Error("Invalid nested worker parent");
+        if (event.childTurnStarted || event.inspection?.state === "running" || event.workerAction?.state === "running")
+          await store.check(id, generation);
+      }
+      await batch.observe(event);
+    };
+    const job = runChild({ ...batch, cloud, gateway, observe }, task, 0, signal, current);
     current.acceptsMessage = () => !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
     current.job = job.then(result => {
       // A failed assignment must never seed a later request with unconfirmed instructions.
@@ -129,10 +245,11 @@ export class NativeAgentSession {
       const direct = [...this.workers.values()];
       const active = direct.filter(worker => !worker.closed && !worker.result).length;
       return {
-        agents: direct.map(describe).concat(this.commands.listNested()),
+        agents: direct.map(describe).concat(this.commands.listNested(),
+          [...this.lost].map(agent_id => ({ agent_id, status: "non_resumable", can_follow_up: false }))),
         direct_active: active, concurrency_remaining: MAX_DIRECT_WORKERS - active,
         new_workers_remaining: MAX_DIRECT_WORKERS - direct.length,
-        followups_started: this.launches.size - direct.length,
+        followups_started: this.followups,
       };
     }
     if (call.toolName === "wait_agent") {
@@ -170,6 +287,8 @@ export class NativeAgentSession {
     if (nested) return nested;
     const worker = typeof target !== "string" ? undefined
       : messageId && DelegationIdSchema.safeParse(target).success ? this.workers.get(target) : this.lookup(target);
+    if (typeof target === "string" && this.lost.has(target)) return { error: "Worker is non-resumable." };
+    if (worker?.claiming) return { error: "Worker continuation in progress." };
     if (!worker || worker.closed) return { error: "Unknown or closed agent." };
     if (call.toolName === "followup_task")
       return { error: "Follow up after collecting a successful result. Use send_message to queue active steering." };
@@ -186,14 +305,18 @@ export class NativeAgentSession {
     }
     if (call.toolName !== "close_agent" && call.toolName !== "interrupt_agent")
       return { error: "Unknown agent control." };
-    if (!worker.result) worker.controller.abort();
+    const wasActive = !worker.result;
+    if (wasActive) worker.controller.abort();
     await worker.job;
     this.check();
-    if (call.toolName === "close_agent") {
+    if (call.toolName === "close_agent" || (wasActive && this.store)) {
+      await this.store?.retire(worker.identity.delegationId, worker.generation,
+        call.toolName === "close_agent" ? "closed" : "stopped");
       worker.history.length = 0;
       worker.acceptsMessage = undefined;
       worker.job = undefined;
       worker.closed = true;
+      if (worker.restored) this.workers.delete(worker.identity.delegationId);
     }
     if (worker.result?.status !== "completed") worker.unread = false;
     return { ...worker.result, ...describe(worker) };
@@ -220,7 +343,10 @@ export class NativeAgentSession {
     this.commands.mailbox.onProgress = undefined;
     this.shutdown.abort();
     for (const worker of this.workers.values()) {
-      if (!worker.result) worker.controller.abort();
+      // Parent loop errors also call stop(). Drain admitted jobs while their
+      // claim is live. Explicit Stop still aborts the shared parent signal,
+      // including all nested checkouts and provider requests.
+      if (!this.store && !worker.result) worker.controller.abort();
     }
     this.wake();
     await Promise.all([...this.workers.values()].map(worker => worker.job));
