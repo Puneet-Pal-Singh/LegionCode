@@ -8,6 +8,7 @@ export {
 export type WorkerLimits = NonNullable<LocalSubagentAssignment["budget"]>;
 export type WorkerWindow = Readonly<{ steps: number; tools: number; output_tokens: number }>;
 export type BudgetReason =
+  | "checkout_unavailable" | "invalid_owner" | "scope" | "unsupported" | "scheduler_full"
   | "stopped" | "closed" | "busy" | "invalid_window" | "invalid_grant" | "direct_limit"
   | "steps" | "tools" | "output_tokens" | "delegations" | "depth" | "fanout"
   | "followup_required" | "followups" | "attempt_followups" | "incomplete" | "uncollected" | "stale_generation";
@@ -73,4 +74,23 @@ export function decideDirectGrants(window: WorkerWindow, admitted: number, slots
       max_output_tokens: Math.min(grant.max_output_tokens, output) });
   }
   return { ok: true, value: grants };
+}
+
+// Each lease debits the live balance immediately. The difference from the
+// start includes running descendants. Subtract it once from the turn window.
+export function workerWindow(start: WorkerWindow, allocation: WorkerWindow, remaining: WorkerWindow,
+    canInspect: (count: number) => boolean, live?: WorkerWindow): WorkerWindow {
+  if (!validWindow(allocation) || (live && !validWindow(live)))
+    return { steps: 0, tools: 0, output_tokens: 0 };
+  const free = (key: keyof WorkerWindow) => Math.max(0, Math.min(
+    remaining[key], allocation[key] - (start[key] - remaining[key]), live?.[key] ?? remaining[key],
+  ));
+  let tools = free("tools");
+  let lower = 0;
+  while (lower < tools) {
+    const count = Math.ceil((tools + lower) / 2);
+    if (canInspect(count)) lower = count;
+    else tools = count - 1;
+  }
+  return { steps: free("steps"), tools, output_tokens: free("output_tokens") };
 }
