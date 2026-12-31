@@ -120,7 +120,9 @@ export function composeHostedSessionMetadata(
         throw new AppServerOperationError(409, "conflict", "Open the existing Cloud worker to continue.");
       }
       if (dispatch) {
-        if (dispatch.owner !== userId || !params.workspaceId || !params.repository ||
+        const slot = dispatch.review?.[dispatch.worker - 1];
+        if ((dispatch.review && (!slot || !("sessionId" in slot) || slot.sessionId !== params.sessionId)) ||
+            dispatch.owner !== userId || !params.workspaceId || !params.repository ||
             dispatch.runId !== params.runId || params.mode !== "build" ||
             JSON.stringify(dispatch.destination) !== JSON.stringify(params.destination)) {
           throw new AppServerOperationError(409, "conflict", "Review the Cloud account and destination again.");
@@ -136,7 +138,7 @@ export function composeHostedSessionMetadata(
         }
         const existing = await lookup(params.sessionId);
         if (existing) {
-          if (existing.workspaceId !== params.workspaceId || existing.repository !== params.repository ||
+          if (existing.archivedAt || existing.workspaceId !== params.workspaceId || existing.repository !== params.repository ||
               JSON.stringify(existing.dispatch) !== JSON.stringify(dispatch)) {
             throw new AppServerOperationError(409, "conflict", "This Cloud request belongs to another task.");
           }
