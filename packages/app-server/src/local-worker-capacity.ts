@@ -8,6 +8,7 @@ export type RetirementProbe = (anchor: BigIntStats) => Promise<() => boolean>;
 export type WorkerAdmission = Pick<WorkerCapacity, "initialize" | "available" | "reserve">;
 export type CheckoutReservation = {
   claim(owner: WorkerAdmission, shell: boolean): void;
+  creationFailed(error: unknown): void;
   cancel(): void;
   detached(usage: Usage): void;
 };
@@ -20,6 +21,13 @@ const source = { bytes: (512n + 12n) * MiB, entries: 50_004 };
 const shell = { bytes: source.bytes + (768n + 64n) * MiB, entries: 150_001 };
 export class CheckoutCapacityError extends Error {}
 const unavailable = () => new Error("Private worker storage capacity unavailable");
+
+// On the supported local volume these mkdtemp failures precede creation.
+// I/O errors, interruption and unknown outcomes retain the entire charge.
+const noDirectory = new Set([
+  "EACCES", "EPERM", "EROFS", "EDQUOT", "ENOSPC", "EEXIST", "EMLINK",
+  "ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG",
+]);
 
 function priorCharge(name: string): Usage {
   if (/^worker-tmp-[A-Za-z0-9]{6}$/u.test(name)) return { bytes: 64n * MiB, entries: 8192 };
@@ -143,6 +151,14 @@ export class WorkerCapacity {
           if (owner !== this.admission || state !== "pending" || (enabled && charge !== shell) || !this.current?.())
             throw unavailable();
           state = "claimed";
+        },
+        creationFailed: error => {
+          if (state !== "claimed" || !(error instanceof Error) ||
+              !("syscall" in error) || error.syscall !== "mkdtemp" ||
+              !("code" in error) || typeof error.code !== "string" ||
+              !noDirectory.has(error.code) || !this.current?.()) return;
+          state = "done";
+          this.adjust(charge, -1);
         },
         cancel: () => {
           if (state !== "pending") return;

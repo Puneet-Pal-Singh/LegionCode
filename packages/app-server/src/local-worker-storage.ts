@@ -40,7 +40,12 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
   const profile = await checkParent();
   signal.throwIfAborted();
   reservation.claim(host.capacity, shell);
-  const root = await mkdtemp(join(parent, "worker-"));
+  // Keep the failure boundary on creation alone. Once a root exists,
+  // even a failed identity check must leave its reservation charged.
+  const root = await mkdtemp(join(parent, "worker-")).catch((error: unknown) => {
+    reservation.creationFailed(error);
+    throw error;
+  });
   await checkParent();
   const original = await privateDirectory(root);
   const entries = new Map<string, BigIntStats>([[".", original]]);
