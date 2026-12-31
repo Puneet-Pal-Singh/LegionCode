@@ -44,6 +44,7 @@ export class LocalTurnResources {
     private readonly options: {
       interrupt(admission: TurnAdmission): Promise<void>;
       hasUnsettledWorkspaceResources(): boolean;
+      onExecutorReleased?(turnId: TurnId): void;
       onResourcesReleased?(admission: TurnAdmission): Promise<void>;
     },
   ) {}
@@ -144,8 +145,10 @@ export class LocalTurnResources {
           grantedAt: binding.workspace.grantedAt,
           generation: binding.generation,
         }));
-        if (this.executors.get(admission.turn.id) === owned)
+        if (this.executors.get(admission.turn.id) === owned) {
           this.executors.delete(admission.turn.id);
+          this.options.onExecutorReleased?.(admission.turn.id);
+        }
         // This callback is part of the original tracked cleanup operation. The
         // shutdown fence is synchronous and prevents a late callback admitting.
         if (!("folderAnchor" in binding) && recordSettlement && root && !this.stopping && this.options.onResourcesReleased) {

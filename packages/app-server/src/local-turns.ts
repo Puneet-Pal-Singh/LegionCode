@@ -172,11 +172,11 @@ export class LocalTurnService {
     });
     this.resources = new LocalTurnResources({
       hasUnsettledWorkspaceResources: () => options.workspaces.hasUnsettledResources,
-      onResourcesReleased: async admission => {
-        this.reviews.get(admission.turn.id)?.stop();
-        this.reviews.delete(admission.turn.id);
-        await options.onResourcesReleased?.(admission);
+      onExecutorReleased: turnId => {
+        this.reviews.get(turnId)?.stop();
+        this.reviews.delete(turnId);
       },
+      onResourcesReleased: (admission) => options.onResourcesReleased?.(admission) ?? Promise.resolve(),
       interrupt: async (admission) => {
         await this.interruption.interruptTurn({
           workspaceId: admission.run.workspaceId,
