@@ -108,19 +108,19 @@ export class WorkerBudget {
     if (!this.children.delete(child)) return;
     // Fold descendants bottom-up once. Late settlement cannot credit an
     // already released account, even if a transport is still unwinding.
-    for (const descendant of child.children) child.release(descendant);
-    this.steps += child.steps;
-    this.tools += child.tools;
-    this.output += child.output;
-    this.delegations += child.delegations;
-    child.close();
+    const unused = child.close();
+    this.steps += unused.steps;
+    this.tools += unused.tools;
+    this.output += unused.output_tokens;
+    this.delegations += unused.delegations;
   }
 
-  close() {
+  close(): WorkerBudget["remaining"] {
     this.closed = true;
-    for (const child of this.children) child.close();
-    this.children.clear();
+    for (const child of this.children) this.release(child);
+    const unused = this.remaining;
     this.steps = this.tools = this.output = this.delegations = this.followups = 0;
+    return unused;
   }
 
   async generate(request: LLMTextRequest, send: (request: LLMTextRequest) => Promise<LLMTextResponse>,
