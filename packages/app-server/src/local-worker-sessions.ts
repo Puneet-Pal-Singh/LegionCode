@@ -31,7 +31,7 @@ const mail = z.object({
   // Senderless records can be identified for removal but never delivered.
   sender: sender.optional(),
 }).strict();
-const recordLimit = (name: string) => name.endsWith(".mail") ? 16384 : MAX_RECORD_BYTES;
+const recordLimit = (name: string) => name.endsWith(".mail") || name.endsWith(".mail.writing") ? 16384 : MAX_RECORD_BYTES;
 // The exclusive local writer may be releasing a terminal attempt while its
 // successor reads history. Keep those publications protected until settled.
 const publishing = new Set<string>();
@@ -152,7 +152,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     if (stat.dev !== original.dev || stat.ino !== original.ino || stat.birthtimeNs !== original.birthtimeNs)
       throw new Error("Worker session directory changed");
   }
-  function insert(name: string, value: unknown) {
+  function writeExclusive(name: string, value: unknown) {
     check();
     const bytes = Buffer.from(JSON.stringify(value));
     if (bytes.length > recordLimit(name)) throw new Error("Worker session record exceeds limit");
@@ -164,19 +164,51 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     } finally { closeSync(fd); }
     syncDirectory(path);
   }
-  function read<T>(name: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>) {
+  // Only the exclusive writer enters this synchronous section. A scratch
+  // name alone never grants a lease, delivery, or continuation. The final
+  // name is created without replacement, only after the file is synced.
+  function insert(name: string, value: unknown, linked?: () => void) {
+    const scratch = name + ".writing";
+    writeExclusive(scratch, value);
+    check();
+    linkSync(join(path, scratch), join(path, name));
+    linked?.();
+    clearScratch(name, true);
+  }
+
+  function clearScratch(name: string, published: boolean) {
+    check();
+    const scratch = join(path, name + ".writing");
+    const stat = lstatSync(scratch, { bigint: true });
+    if (!stat.isFile() || stat.uid !== BigInt(process.geteuid!()) || (stat.mode & 0o077n) ||
+        stat.size > BigInt(recordLimit(name)) || stat.nlink !== (published ? 2n : 1n))
+      throw new Error("Unsafe worker publication");
+    if (published) {
+      const target = lstatSync(join(path, name), { bigint: true });
+      if (stat.dev !== target.dev || stat.ino !== target.ino) throw new Error("Conflicting worker publication");
+      syncDirectory(path);
+    }
+    unlinkSync(scratch);
+    syncDirectory(path);
+  }
+
+  function readBytes(name: string) {
     check();
     const fd = openSync(join(path, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = fstatSync(fd);
       if (!stat.isFile() || stat.uid !== process.geteuid!() || stat.nlink !== 1 ||
-          (stat.mode & 0o077) || !stat.size || stat.size > recordLimit(name))
+          (stat.mode & 0o077) || stat.size > recordLimit(name))
         throw new Error("Invalid worker session record");
       const bytes = Buffer.alloc(stat.size + 1);
       if (readSync(fd, bytes, 0, bytes.length, 0) !== stat.size)
         throw new Error("Worker session record changed");
-      return schema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, stat.size))));
+      return bytes.subarray(0, stat.size);
     } finally { closeSync(fd); }
+  }
+
+  function read<T>(name: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>) {
+    return schema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readBytes(name))));
   }
 
   function inventory() {
@@ -185,12 +217,21 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     const ready = new Set<string>();
     const entries = new Map<string, string[]>();
     const folder = opendirSync(path);
+    const scratch: string[] = [];
+    let count = 0;
     try {
-      let count = 0;
       for (let item = folder.readSync(); item; item = folder.readSync()) {
-        if (++count > MAX_ENTRIES) throw new Error("Worker session directory limit exceeded");
-        const match = /^([a-f0-9]{64})\.([1-9]\d?)\.(lease|pending|sealing|seal|ready|[a-f0-9]{64}\.(?:[0-3]\.mail|done))$/u.exec(item.name);
+        const writing = item.name.endsWith(".writing");
+        const name = writing ? item.name.slice(0, -".writing".length) : item.name;
+        const match = /^([a-f0-9]{64})\.([1-9]\d?)\.(lease|pending|sealing|seal|ready|[a-f0-9]{64}\.(?:[0-3]\.mail|done))$/u.exec(name);
         if (!match || Number(match[2]) > MAX_GENERATIONS) throw new Error("Unexpected worker session entry");
+        if (writing) {
+          if (scratch.length >= MAX_SESSIONS || match[3] === "ready" || match[3] === "seal" || match[3] === "sealing")
+            throw new Error("Unexpected worker scratch entry");
+          scratch.push(name);
+          continue;
+        }
+        if (++count > MAX_ENTRIES) throw new Error("Worker session directory limit exceeded");
         const hash = match[1]!;
         const names = entries.get(hash) ?? [];
         names.push(item.name);
@@ -199,8 +240,11 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         if (match[3] === "lease") latest.set(hash, Math.max(latest.get(hash) ?? 0, Number(match[2])));
         if (latest.size > MAX_SESSIONS) throw new Error("Worker session count exceeded");
       }
-      return { latest, ready, count, entries };
     } finally { folder.closeSync(); }
+    // Never modify the directory during enumeration or recover authority
+    // from an incomplete scan. A linked final record survives this cleanup.
+    for (const name of scratch) clearScratch(name, entries.get(name.slice(0, 64))?.includes(name) ?? false);
+    return { latest, ready, count, entries };
   }
 
   const key = (owner: WorkerLease) => digest(owner.id) + "." + owner.generation;
@@ -307,8 +351,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         const name = base + slot + ".mail";
         const record = mail.parse({ token: owner.token, bindingId, entry: append, sender: currentSender });
         const fingerprint = digest(record);
-        sent.set(name, { owner, bindingId, fingerprint });
-        insert(name, record);
+        insert(name, record, () => sent.set(name, { owner, bindingId, fingerprint }));
         batch.push({ position: history.length - 1, slot, entry: append, fingerprint });
       }
       if (inventory().latest.get(hash) !== owner.generation) throw new Error("Worker inbox claim changed");
@@ -520,7 +563,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     } else {
       if (!names.includes(seal)) {
         if (names.includes(staging)) verifyUnpublished(staging, saved);
-        else insert(staging, saved);
+        else writeExclusive(staging, saved);
         check();
         // link is atomic and fails if another publisher already owns the name.
         linkSync(join(path, staging), join(path, seal));
@@ -551,6 +594,33 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
     }
   }
 
+  // Direct writes from earlier versions could leave a partial JSON object.
+  // Only abandon an unpublished preparation matching the settled lease prefix.
+  // Leave the lease in place for normal fenced retirement during list().
+  function readPreparation(owner: WorkerLease) {
+    const prefix = key(owner);
+    const name = prefix + ".pending";
+    const bytes = readBytes(name);
+    let value: unknown;
+    try {
+      value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch (error) {
+      const start = Buffer.from(JSON.stringify(owner).slice(0, -1) + ",");
+      const length = Math.min(start.length, bytes.length);
+      if (!bytes.subarray(0, length).equals(start.subarray(0, length))) throw error;
+      const current = inventory();
+      const hash = digest(owner.id);
+      const names = current.entries.get(hash);
+      if (current.latest.get(hash) !== owner.generation || publishing.has(owner.token) ||
+          current.ready.has(prefix + ".ready") || names?.includes(prefix + ".seal") || names?.includes(prefix + ".sealing") ||
+          !isDeepStrictEqual(read(prefix + ".lease", lease), owner) || !readBytes(name).equals(bytes)) throw error;
+      unlinkSync(join(path, name));
+      syncDirectory(path);
+      return;
+    }
+    return pending.parse(value);
+  }
+
   async function reconcile(results: LocalPersistence["childResults"]) {
     if (!existsSync(path)) return;
     const files = inventory();
@@ -565,7 +635,8 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         const terminal = terminalAttempts.get(owner.root);
         const parent = roots.get(owner.root);
         if (!terminal || terminal.attempt !== owner.attempt || !parent || !sameWorkerAuthority(parent, admission)) continue;
-        const draft = read(name, pending);
+        const draft = readPreparation(owner);
+        if (!draft) continue;
         if (key(draft) !== prefix || draft.token !== owner.token || draft.root !== owner.root ||
             draft.attempt !== owner.attempt) throw new Error("Worker preparation mismatch");
         const saved = checkpoint.parse({ ...draft, delivery: { ...draft.delivery, parentTerminal: terminal.terminal } });
@@ -703,8 +774,7 @@ export function workerSessions(binding: LocalWorkspaceExecutionBinding, admissio
         if (receipt.successor === owner.token) finishCleanup(source, owner, receipt);
       }
       const name = key(saved) + ".pending";
-      staged.set(name, owner);
-      insert(name, saved);
+      insert(name, saved, () => staged.set(name, owner));
     },
   };
 }
