@@ -16,7 +16,7 @@ type Admission = Route & {
   input: WorkerMessageInput;
   target: string;
   active: () => boolean;
-  contentLimit?: number;
+  deferredQuestion?: string;
   enqueue: (content: string, reconcile: boolean) => Promise<boolean> | boolean;
   record?: () => Promise<void>;
 };
@@ -38,7 +38,8 @@ export class WorkerQuestions {
   private readonly attempt = crypto.randomUUID();
   private readonly open = new Map<string, Question>();
   private readonly receipts = new Map<string, Route & {
-    fingerprint: string; uncertain: boolean; result: Promise<JsonRecord>;
+    fingerprint: string; uncertain: boolean; applied: boolean; expired: boolean;
+    kind: string; questionId?: string; result: Promise<JsonRecord>;
   }>();
 
   list(viewer: Endpoint) {
@@ -50,7 +51,24 @@ export class WorkerQuestions {
     });
   }
 
+  outcomes(viewer: Endpoint): JsonRecord[] {
+    return [...this.receipts].flatMap(([message_id, item]) => {
+      if (viewer !== item.sender && viewer !== item.recipient) return [];
+      return [{ message_id, kind: item.kind, sender: item.sender.id, recipient: item.recipient.id,
+        sender_turn: item.sender.turn, recipient_turn: item.recipient.turn,
+        state: item.applied ? "applied" : item.uncertain ? "uncertain" : item.expired ? "expired" : "queued",
+        ...(item.questionId ? { question_id: item.questionId, route_expired: item.expired } : {}) }];
+    });
+  }
+
+  applied(recipient: Endpoint, messageId: string) {
+    const item = this.receipts.get(messageId);
+    if (item?.recipient === recipient) item.applied = true;
+  }
+
   disconnect(endpoint: Endpoint) {
+    for (const item of this.receipts.values())
+      if (item.sender === endpoint || item.recipient === endpoint) item.expired = true;
     for (const [id, question] of this.open)
       if (question.sender === endpoint || question.recipient === endpoint) this.open.delete(id);
   }
@@ -58,9 +76,10 @@ export class WorkerQuestions {
   async send(request: Admission): Promise<JsonRecord> {
     const { sender, recipient, input, messageId, target } = request;
     const kind = input.kind ?? "message";
-    const questionId = kind === "question" ? "q_" + await digest([this.attempt, messageId, sender, recipient]) : input.reply_to;
+    const questionId = kind === "question"
+      ? request.deferredQuestion ?? "q_" + await digest([this.attempt, messageId, sender, recipient]) : input.reply_to;
     const fingerprint = await digest([sender, recipient, target, input.target, input.message,
-      kind, input.reply_to, input.mode ?? "queue_only"]);
+      kind, questionId, input.mode ?? "queue_only"]);
     if (!request.active()) return { error: "Worker disconnected." };
     const prior = this.receipts.get(messageId);
     if (prior) {
@@ -73,7 +92,7 @@ export class WorkerQuestions {
     // reconcile it, even when all receipt slots have been consumed.
     const question = input.reply_to ? this.open.get(input.reply_to) : undefined;
     if (kind === "answer" && (!question || question.sender !== recipient || question.recipient !== sender))
-      return { error: "No matching unanswered question." };
+      return { expired: true, error: "No matching live unanswered question." };
     if (question?.answering && question.answering !== messageId)
       return this.receipts.get(question.answering)?.uncertain
         ? { uncertain: true, error: "Previous answer delivery uncertain. Reconcile the original call." }
@@ -89,7 +108,7 @@ export class WorkerQuestions {
           JSON.stringify({ kind, question_id: questionId, agent_id: sender.id, sender_turn: sender.turn,
             ...(kind === "question" ? { reply_target: replyTarget(request) } : {}),
             recipient: recipient.id, recipient_turn: recipient.turn, text: sanitizeChildText(input.message) });
-        if (content.length > (request.contentLimit ?? 16384)) {
+        if (content.length > 16384) {
           if (prior) {
             receipt.uncertain = true;
             return { uncertain: true, error: "Cannot reconcile with a different inbox limit." };
@@ -121,9 +140,10 @@ export class WorkerQuestions {
       if (questionId && kind === "question")
         this.open.set(questionId, { sender, recipient });
       await request.record?.();
-      return { queued: true, target, ...(questionId ? { question_id: questionId } : {}) };
+      return { queued: true, message_id: messageId, target, ...(question ? { answered: true } : {}), ...(questionId ? { question_id: questionId } : {}) };
     });
-    const receipt = { sender, recipient, fingerprint, uncertain: false, result };
+    const receipt = { sender, recipient, fingerprint, kind, questionId, uncertain: false,
+      applied: prior?.applied ?? false, expired: false, result };
     this.receipts.set(messageId, receipt);
     return result;
   }

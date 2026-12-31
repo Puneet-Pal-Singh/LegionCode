@@ -159,7 +159,7 @@ export interface LocalChildChannel {
   inbox: {
     readonly length: number;
     snapshot(): {
-      entries: readonly { kind: "parent" | "peer" | "report"; text: string }[];
+      entries: readonly { id: string; kind: "parent" | "peer" | "report"; text: string }[];
       dispatch(): void;
       accept(): void;
     };
@@ -871,6 +871,7 @@ export class KernelAgenticProvider implements ProviderPort {
       if (!channel || !delivery) return;
       assertSignalNotAborted(input.signal);
       delivery.accept();
+      for (const item of delivery.entries) if (item.kind !== "report") channel.contact?.applied(item.id);
       const count = delivery.entries.filter(entry => entry.kind === "parent").length;
       delivery = undefined;
       channel.privateContext.push(...fresh);

@@ -647,7 +647,7 @@ export function createSubagentSupervisor(options: Options) {
           const resumable = options.policyUnchanged() ? [...saved.values()].map(item => ({
             agent_id: item.id, name: item.name, remaining: item.remaining, status: "settled",
           })) : [];
-          return { outstanding_questions: commands.mailbox.outstandingQuestions(), agents: [...agents, ...resumable, ...commands.listNested()],
+          return { message_outcomes: commands.mailbox.messageOutcomes(), outstanding_questions: commands.mailbox.outstandingQuestions(), agents: [...agents, ...resumable, ...commands.listNested()],
             new_workers_remaining: directCapacity(), capacity_issue: capacityIssue(1) ?? null };
         }
         const id = target && lookup(target);
@@ -674,8 +674,8 @@ export function createSubagentSupervisor(options: Options) {
           const current = () => active() && live.get(id) === worker && worker.active &&
             !worker.closed && !worker.interrupted && worker.channel.accepting;
           return commands.mailbox.sendFromRoot(delegationId, worker.turnId, callId,
-            { ...message, target: id }, current, (content, reconcile) =>
-              worker.inbox.parent(callId, content, messagesApplied => observe({
+            { ...message, target: id }, current, (content, reconcile, messageId) =>
+              worker.inbox.parent(ToolCallIdSchema.parse(messageId), content, messagesApplied => observe({
                 delegationId, providerChildId: delegationId, childTurnId: worker.turnId,
                 provider: "native", title: worker.name, reportedModel: null, status: "working", messagesApplied,
               }), reconcile));

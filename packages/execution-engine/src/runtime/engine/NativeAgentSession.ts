@@ -413,6 +413,7 @@ export class NativeAgentSession {
       const direct = [...this.workers.values()];
       const active = direct.filter(worker => !worker.closed && !worker.result).length;
       return {
+        message_outcomes: this.commands.mailbox.messageOutcomes(),
         outstanding_questions: this.commands.mailbox.outstandingQuestions(),
         agents: direct.map(describe).concat(this.commands.listNested(),
           [...this.lost].map(agent_id => ({ agent_id, status: "non_resumable", can_follow_up: false }))),
