@@ -167,6 +167,7 @@ export interface ProviderCallInput {
   /** Build workers may request scoped edits and parent-selected verification through normal tool policy. */
   readonly executeWorkerAction?: (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation,
     options?: {
+      reservedToolCalls?: number;
       onShellOutput?: (output: string) => void;
       observe?: (event: ObservedDelegation) => Promise<void>;
     }) => Promise<boolean>;

@@ -705,6 +705,7 @@ export class RuntimeKernel {
     const dispatched = new Set<string>();
     const toolResults: ToolResult[] = [];
     let previewNumber = 0;
+    let privateWorkerContext = false;
     // A child may report a dispatched tool in a subsequent iteration.
     // All callbacks must share one counter rather than a per-iteration binding.
     let toolCallCount = 0;
@@ -749,8 +750,12 @@ export class RuntimeKernel {
               call.toolName === "bash" && WorkerShellCommandSchema.safeParse(call.input).success;
             const verification = !options?.onShellOutput && call.toolName === "bash" && Object.keys(call.input).length === 1 &&
               LocalSubagentAssignmentSchema.shape.verification.unwrap().safeParse(call.input.command).success;
+            // Account for collection and unread proposals against the independent
+            // kernel limit too. The current provider step still needs its slot.
+            const reserved = options?.reservedToolCalls ?? 0;
             if (signal.aborted || (call.toolName !== "edit_file" && !verification && !shell) || dispatched.has(call.toolCallId) ||
-                toolCallCount + 1 >= this.maxToolCalls) return false;
+                !Number.isSafeInteger(reserved) || reserved < 0 ||
+                toolCallCount + 1 + reserved >= this.maxToolCalls) return false;
             dispatched.add(call.toolCallId);
             toolCallCount++;
             const record = (state: "running" | "completed" | "interrupted" | "failed") =>
@@ -787,6 +792,9 @@ export class RuntimeKernel {
               "sessionId" in metadata && metadata.status !== "exited";
             const completed = !result.failure && !unfinished;
             await record(completed ? "completed" : result.failure?.code === "command_cancelled" ? "interrupted" : "failed");
+            // Later model steps can receive replacements or command results.
+            // Keep speculative text off the durable stream for this turn.
+            if (completed && (shell || call.toolName === "edit_file")) privateWorkerContext = true;
             if (completed && shell && typeof result.output.content === "string")
               options?.onShellOutput?.(result.output.content.slice(0, 16384));
             return completed;
@@ -803,6 +811,7 @@ export class RuntimeKernel {
           await prepared.lifecycle.updateUsage(usage);
         },
         onVisibleDelta: (delta: string) => {
+          if (privateWorkerContext) return Promise.resolve();
           previewId ??= ItemIdSchema.parse(`itm_${turn.id.slice(4)}_preview_${++previewNumber}`);
           return prepared.lifecycle.appendPreview(previewId, delta, prepared.executionSignal);
         },
@@ -904,7 +913,7 @@ export class RuntimeKernel {
             `Turn ${turn.id} could not reserve terminal settlement`,
           );
         }
-        if (step.reasoning) {
+        if (step.reasoning && !privateWorkerContext) {
           const lifecycle = this.lifecycles.get(turn.id);
           if (!lifecycle) {
             throw new RuntimeKernelError(
@@ -945,8 +954,8 @@ export class RuntimeKernel {
         throw new RuntimeKernelError("invalid_tool_input", "Question tool and form must match");
       }
       dispatched.add(step.content.toolCallId);
-      if (!step.commentary) await prepared.lifecycle.discardPreview();
-      if (step.commentary) {
+      if (!step.commentary || privateWorkerContext) await prepared.lifecycle.discardPreview();
+      if (step.commentary && !privateWorkerContext) {
         const lifecycle = this.lifecycles.get(turn.id);
         if (!lifecycle) {
           throw new RuntimeKernelError(
@@ -961,7 +970,7 @@ export class RuntimeKernel {
           step.commentary,
         );
       }
-      if (step.reasoning) {
+      if (step.reasoning && !privateWorkerContext) {
         const lifecycle = this.lifecycles.get(turn.id);
         if (!lifecycle) {
           throw new RuntimeKernelError(

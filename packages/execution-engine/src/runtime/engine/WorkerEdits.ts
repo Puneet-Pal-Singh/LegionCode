@@ -291,6 +291,7 @@ export class WorkerEdits {
               budget.hasToolCapacity(reserved + 1 + reviews) &&
               budget.admitBatch([call.toolCallId]) === "admitted") {
             applied = await input.executeWorkerAction(call, entry.signal, entry.owner, {
+              reservedToolCalls: reserved + reviews,
               observe: entry.observe,
               onShellOutput: shell ? value => { output = value; } : undefined,
             });
