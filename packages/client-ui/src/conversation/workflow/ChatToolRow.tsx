@@ -81,16 +81,17 @@ export function ChatToolRow({ item, className }: { item: WorkflowItem; className
   const action = chatToolLabel(item);
   if (!action || !item.request) return null;
   if (item.request.form?.chatExchange?.action === "start_child_chats") {
-    const { local, byId } = directory;
+    const { byId } = directory;
     const request = item.request;
-    const links = launchLinks(request, sessions, directory, chats).links.filter(({ id, local: isLocal }) =>
-      !isLocal || local?.rows.some(row => row.parentThreadId === local.peer.sourceId && row.id === id));
+    const { links } = launchLinks(request, sessions, directory, chats);
     return <div className={cn("flex min-w-0 flex-wrap gap-x-3 text-zinc-400", className)}>
       <span>{action}</span>
       {links.map(({ id, linked }) => {
-        const chat = byId(id, linked.binding.location);
+        const key = linkedChatKey(linked.binding);
+        const saved = linked.binding.location === "Local" && chats.find(row => linkedChatKey(row.linked.binding) === key);
+        const chat = saved ? { title: saved.title, detail: "Local chat" } : byId(id, linked.binding.location);
         const open = link(linked.binding);
-        return chat && open && <ChatLink key={linkedChatKey(linked.binding)} chat={{ ...chat, open }} />;
+        return chat && open && <ChatLink key={key} chat={{ ...chat, open }} />;
       })}
     </div>;
   }
