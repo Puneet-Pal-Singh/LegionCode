@@ -82,7 +82,7 @@ type Worker = {
   predecessor?: WorkerBudgetBalance;
   permissionsCurrent?: HostedWorkerStore["permissionsCurrent"];
   checkpointUnavailable?: boolean;
-  checkpointing?: boolean;
+  reportPhase?: "preparing" | "confirming";
   claiming?: boolean;
   identity: ObservedDelegation;
   budget: CloudChildControls["budget"];
@@ -433,7 +433,7 @@ export class NativeAgentSession {
       signal.throwIfAborted();
       current.controller.signal.throwIfAborted();
       if (this.workers.get(id) !== current || current.generation !== generation || current.closed || current.result ||
-          current.claiming || current.checkpointing || !store?.permissionsCurrent())
+          current.claiming || current.reportPhase || !store?.permissionsCurrent())
         throw new Error("Inactive hosted worker generation");
     };
     type Id = ObservedDelegation["delegationId"];
@@ -508,23 +508,26 @@ export class NativeAgentSession {
             await interruptOpen();
         }
       }
-      await batch.observe(event);
-      if (store && event.childTurnStarted) tree.acknowledge(event);
-      // Parent Stop fences all remaining leases in the turn terminal transaction.
-      // An explicit worker control owns its retirement after the job drains.
-      if (store && direct && !signal.aborted && !current.closed &&
-          (event.status === "failed" || event.status === "interrupted"))
-        await store.retire(id, generation, event.status === "failed" ? "non_resumable" : "stopped");
+      try {
+        await batch.observe(event);
+        if (store && event.childTurnStarted) tree.acknowledge(event);
+      } finally {
+        // Even an ambiguous terminal append must fence the generation.
+        // Parent Stop and explicit worker controls own their own retirement.
+        if (store && direct && !signal.aborted && !current.closed &&
+            (event.status === "failed" || event.status === "interrupted"))
+          await store.retire(id, generation, event.status === "failed" ? "non_resumable" : "stopped");
+      }
     };
     const prepareReport = store && (async () => {
       if (current.closed || current.controller.signal.aborted || signal.aborted) return;
-      current.checkpointing = true;
+      current.reportPhase = "preparing";
       try {
         const assignment = JSON.stringify({ ...task, reasoning_effort: current.effort });
         if (!await store.prepareReport(id, generation, current.budget.balance, assignment, !!current.editor))
           current.checkpointUnavailable = true;
       } finally {
-        current.checkpointing = false;
+        current.reportPhase = undefined;
       }
     });
     const job = runChild({
@@ -544,7 +547,7 @@ export class NativeAgentSession {
           // A stop can win while the private report or public completion is
           // being written. Never assert a lease already released by that stop.
           if (signal.aborted || current.closed || current.controller.signal.aborted) return;
-          current.checkpointing = true;
+          current.reportPhase = "confirming";
           try {
             if (current.checkpointUnavailable || (store && !await store.confirmReport(id, generation))) {
               current.checkpointUnavailable = true;
@@ -552,7 +555,7 @@ export class NativeAgentSession {
             }
             if (!current.closed) current.history = cloud.history;
           } finally {
-            current.checkpointing = false;
+            current.reportPhase = undefined;
           }
         };
         // Leave deferred delivery to the mailbox. Until it succeeds the
@@ -685,19 +688,20 @@ export class NativeAgentSession {
     }
     if (call.toolName !== "close_agent" && call.toolName !== "interrupt_agent")
       return { error: "Unknown agent control." };
-    const active = !worker.result || worker.checkpointing;
+    const active = !worker.result || worker.reportPhase === "confirming";
     const retire = call.toolName === "close_agent" || (active && this.store);
     // Block follow-ups and late recovery before reading the job barrier.
     // During confirmation the work is complete and still owns its lease.
     if (retire) worker.closed = true;
-    if (active && !worker.checkpointing) worker.controller.abort();
+    if (active && worker.reportPhase !== "confirming") worker.controller.abort();
     await worker.job;
-    this.check();
+    // A failed terminal append must not strand a closed generation.
     if (retire) {
       await this.store?.retire(worker.identity.delegationId, worker.generation,
         call.toolName === "close_agent" ? "closed" : "stopped");
       this.releaseHandle(worker);
     }
+    this.check();
     if (worker.result?.status !== "completed") worker.unread = false;
     return { ...worker.result, ...describe(worker, this.followups) };
   }
@@ -725,7 +729,7 @@ export class NativeAgentSession {
     for (const worker of this.workers.values()) {
       // Only a qualified parent transport loss permits draining. Explicit
       // Stop still reaches the entire subtree through the parent signal.
-      if (!drain && !worker.result && !worker.checkpointing) worker.controller.abort();
+      if (!drain && !worker.result && worker.reportPhase !== "confirming") worker.controller.abort();
     }
     this.wake();
     await Promise.all([...this.workers.values()].map(worker => worker.job));
