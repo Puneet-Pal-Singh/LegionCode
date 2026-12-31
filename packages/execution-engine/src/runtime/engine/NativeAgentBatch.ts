@@ -31,6 +31,8 @@ export interface Batch {
   cloud?: CloudChildControls;
   // The local assignment owns recovery, but each launch binds a new sender,
   // original call ID and generation through KernelAgenticProvider's adapter.
+  // Set only by the private inspection loop for a local second hop.
+  inlineNestedReport?: true;
   nestedResultMailbox?: (launch: Batch) => Promise<CloudChildControls["workspace"]["mailbox"]>;
   nestedArchive?: CloudChildControls["workspace"]["mailbox"];
   resultMailbox?: CloudChildControls["workspace"]["mailbox"];
@@ -273,6 +275,9 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
             if (!mailbox || mailbox === batch.resultMailbox || mailbox === cloud.workspace.mailbox)
               throw new Error("Invalid local descendant mailbox");
             nestedBatch.resultMailbox = mailbox;
+            // SQLite retains the grandchild for replay without waking the root.
+            // Its immediate owner receives the result in this loop only.
+            nestedBatch.inlineNestedReport = true;
             signal.throwIfAborted();
           }
           if (nestedCloud) return runChild(nestedBatch, assignment, 0, signal);
@@ -329,7 +334,7 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
   await batch.observe({ ...child, status: "completed" });
   batch.cloud?.history?.push({ role: "assistant", content: reply.text });
   return { ...handle, status: "completed", truncated: reply.truncated,
-    ...(!mailbox ? { reply: reply.text } : {}),
+    ...(!mailbox || batch.inlineNestedReport ? { reply: reply.text } : {}),
     ...(!saved ? { reportUnconfirmed: true } : {}) };
 }
 
