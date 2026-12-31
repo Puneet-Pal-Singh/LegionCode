@@ -160,8 +160,7 @@ export function launchLinks(request: WorkflowRequest, sessions: ReadonlyMap<stri
       if (linked?.binding.location === "Local" && linked.binding.id === id && linked.binding.parentThreadId === thread)
         links.push({ ...link, linked });
     } else {
-      const session = sessions.get(id);
-      const linked = session && cloudLinkedChat(session);
+      const linked = cloudLinkedChat(sessions, id);
       if (!host || !linked || linked.binding.owner !== host.owner || linked.binding.workspaceId !== host.workspaceId) continue;
       const { source } = linked.binding.dispatch;
       if (source.kind === host.source.kind && source.id === host.source.id) links.push({ ...link, linked });

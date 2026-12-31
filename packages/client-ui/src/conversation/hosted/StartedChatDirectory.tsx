@@ -59,7 +59,7 @@ export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost 
       if (!allowed || workerBinding(allowed) !== workerBinding(session)) continue;
       const view = views?.get(session.id);
       if (view && (view.client !== host.client || view.binding !== workerBinding(session))) continue;
-      const linked = cloudLinkedChat(session, view?.scope && { scope: view.scope, state: view.state });
+      const linked = cloudLinkedChat(eligible, session.id, view?.scope && { scope: view.scope, state: view.state });
       if (!linked) continue;
       const result = view?.result;
       const answer = session.status === "completed" && linked.state === "completed" && result &&

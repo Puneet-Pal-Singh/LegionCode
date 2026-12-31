@@ -1,4 +1,5 @@
 import { TurnBlockingStateSchema, runIdFromTurnId, type ActivityContext, type HostedSession, type LifecycleEvent, type Thread } from "@repo/platform-protocol";
+import type { WorkflowDelegation } from "./delegations.js";
 import type { ConversationScope } from "../platform/conversation-scope.js";
 
 const labels = {
@@ -37,20 +38,33 @@ export function linkedChatPresentation(state: LinkedChatState) {
     state === "waiting_for_user_input" ? "user_input" as const : undefined;
   // The existing delegation panel has only five groups. Keep the actual
   // source state separate from this coarse grouping.
-  const status = state === "completed" || state === "failed" ? state :
+  const status: WorkflowDelegation["status"] = state === "completed" || state === "failed" ? state :
     state === "stopped" || state === "interrupted" ? "interrupted" :
     state === "working" || state === "stopping" || state === "queued" || state === "retry_scheduled" ||
       activeRequest ? "working" : "unknown";
   return { phase: labels[state], activeRequest, status } as const;
 }
 
-export function localLinkedChat(thread: Thread) {
+export interface LinkedChat {
+  readonly binding: LinkedChatBinding;
+  readonly state: LinkedChatState;
+  readonly provider: LinkedChatProvider;
+  readonly runId?: string | null;
+  readonly turnId?: string;
+  readonly runAttemptId?: string;
+}
+
+type SourceChat<Location extends LinkedChatBinding["location"]> = LinkedChat & {
+  binding: Extract<LinkedChatBinding, { location: Location }>;
+};
+
+export function localLinkedChat(thread: Thread): SourceChat<"Local"> | undefined {
   const { id, workspaceId, userId: owner, parentThreadId, activity, activeRunId } = thread;
   if (!parentThreadId || parentThreadId === id || thread.archivedAt || thread.status !== "active") return;
   const binding: LinkedChatBinding = { location: "Local", id, owner, workspaceId, parentThreadId };
   const state: LinkedChatState = activity && "outcome" in activity ? activity.outcome :
     activity && activity.blocking !== "none" ? activity.blocking : activeRunId || activity ? "working" : "idle";
-  return { binding, state, provider: thread.activityContext?.harness ?? "unknown" as const,
+  return { binding, state, provider: thread.activityContext?.harness ?? "unknown",
     runId: activeRunId, turnId: activity?.turnId };
 }
 
@@ -74,9 +88,12 @@ export function savedCloudState(session: HostedSession): LinkedChatState {
   }
 }
 
-// Only call for a roster admission. A dispatch reservation alone is not proof.
-// The parent attempt identifies the launch. The child attempt identifies live evidence.
-export function cloudLinkedChat(session: HostedSession, evidence?: { state: LinkedChatState; scope: ConversationScope }) {
+// Resolve only through the verified roster. The parent attempt identifies
+// the launch. The child attempt identifies live evidence, never authority.
+export function cloudLinkedChat(admitted: ReadonlyMap<string, HostedSession>, sessionId: string,
+  evidence?: { state: LinkedChatState; scope: ConversationScope }): SourceChat<"Cloud"> | undefined {
+  const session = admitted.get(sessionId);
+  if (!session || session.id !== sessionId) return;
   const { dispatch, userId: owner, workspaceId, id, threadId } = session;
   if (!dispatch || dispatch.owner !== owner || !workspaceId || session.archivedAt) return;
   const { source, turnId, attemptId, proposalId, worker, requestId, runId } = dispatch;
@@ -84,14 +101,17 @@ export function cloudLinkedChat(session: HostedSession, evidence?: { state: Link
     dispatch: { source, turnId, attemptId, proposalId, worker, requestId, runId } };
   const current = session.activeRunId ?? session.latestRunId;
   const scope = evidence?.scope;
-  if (scope && (scope.workspaceId !== workspaceId || scope.sessionId !== id || scope.threadId !== threadId ||
-      scope.runId !== current || !scope.turnId || !scope.runAttemptId)) return;
+  if (scope) {
+    if (scope.workspaceId !== workspaceId || scope.sessionId !== id || scope.threadId !== threadId ||
+        scope.runId !== current || !scope.runAttemptId || (session.latestRunId && session.latestRunId !== current)) return;
+    try {
+      if (runIdFromTurnId(scope.turnId) !== current) return;
+    } catch { return; }
+  }
   return { binding, state: evidence?.state ?? savedCloudState(session),
-    provider: session.activityContext?.harness ?? "unknown" as const,
+    provider: session.activityContext?.harness ?? "unknown",
     runId: current, turnId: scope?.turnId, runAttemptId: scope?.runAttemptId };
 }
-
-export type LinkedChat = NonNullable<ReturnType<typeof localLinkedChat> | ReturnType<typeof cloudLinkedChat>>;
 
 // Replay and live delivery use the same ordered events. Deltas cannot
 // release a blocker, and an interrupted tool does not settle its turn.

@@ -29,7 +29,7 @@ function linkedChat(chat: Chat, session?: HostedSession): Subagent {
       {chat.retry && <button type="button" onClick={chat.retry} className="shrink-0 rounded-lg px-2 py-1 text-xs hover:bg-white/10">
         Retry activity
       </button>}
-      <LinkedWorkerStop key={JSON.stringify([chat.binding, linked.runId, linked.turnId, "runAttemptId" in linked && linked.runAttemptId])} title={chat.title} stop={chat.stop} />
+      <LinkedWorkerStop key={JSON.stringify([chat.binding, linked.runId, linked.turnId, linked.runAttemptId])} title={chat.title} stop={chat.stop} />
       <button type="button" onClick={chat.open} className="shrink-0 rounded-lg px-2 py-1 hover:bg-white/10">
         Open chat
       </button>
@@ -55,7 +55,7 @@ export function usePublishLinkedWorkers({ host, local }: ReturnType<typeof useCh
     }
     const cloud = new Map(chats.filter(chat => chat.location === "Cloud").map(chat => [linkedChatKey(chat.linked.binding), chat]));
     if (host) for (const session of sessions.values()) {
-      const linked = cloudLinkedChat(session);
+      const linked = cloudLinkedChat(sessions, session.id);
       if (!linked || linked.binding.owner !== host.owner || linked.binding.workspaceId !== host.workspaceId ||
           linked.binding.dispatch.source.kind !== host.source.kind || linked.binding.dispatch.source.id !== host.source.id) continue;
       const chat = cloud.get(linkedChatKey(linked.binding));
