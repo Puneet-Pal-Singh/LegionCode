@@ -1,4 +1,5 @@
 import type { ObservedDelegation } from "@repo/platform-protocol";
+import { assertNestedObservation } from "./NestedWorkerLineage.js";
 import type { WorkerMailbox } from "./WorkerMailbox.js";
 
 type Id = ObservedDelegation["delegationId"];
@@ -17,13 +18,16 @@ export class HostedWorkerTree {
     private readonly seen: Set<string>,
   ) {}
 
+  private get turn() { return this.root + "_" + this.generation; }
+
   private active(child: Id, owner: Id) {
     return this.checkouts.get(child) === owner && this.open.get(child)?.parentDelegationId === owner &&
-      this.mailbox.nestedActive(child, child + "_1", owner);
+      this.mailbox.ownsCheckout(this.root, this.turn, child) && this.mailbox.nestedActive(child, child + "_1", owner);
   }
 
   private assertOwner(owner: Id) {
-    if (!this.open.has(this.root) || (owner !== this.root && !this.active(owner, this.root)))
+    if (!this.open.has(this.root) || !this.mailbox.currentOwner(this.root, this.turn) ||
+        (owner !== this.root && !this.active(owner, this.root)))
       throw new Error("Inactive hosted worker parent");
   }
 
@@ -37,7 +41,10 @@ export class HostedWorkerTree {
   // The host checks the direct lease on every call. A second hop must
   // additionally prove both physical leases along this exact branch.
   path(child: Id): Id[] {
-    if (child === this.root && this.open.has(child)) return [child];
+    if (child === this.root) {
+      this.assertOwner(child);
+      return [child];
+    }
     const owner = this.checkouts.get(child);
     if (!owner || !this.active(child, owner)) throw new Error("Inactive hosted checkout");
     this.assertOwner(owner);
@@ -49,30 +56,27 @@ export class HostedWorkerTree {
     const direct = child === this.root;
     if (event.provider !== "native" || event.cloudPreview !== undefined || event.reportedReply ||
         (event.cloudTask !== undefined && event.cloudTask !== "Private worker assignment") ||
-        childTurnId !== child + "_" + (direct ? this.generation : 1) ||
-        (direct ? owner !== undefined : !owner || owner === child))
+        (direct && (owner !== undefined || childTurnId !== this.turn || !event.cloudTask)))
       throw new Error("Invalid hosted worker observation");
 
-    if (childTurnStarted) {
-      if (event.status !== "working" || (direct && this.rootStarted))
-        throw new Error("Invalid worker start");
-      if (direct) this.rootStarted = true;
-      if (owner) {
+    const started = this.open.get(child);
+    // Stop can win before the first start. There is no public turn to settle.
+    if (!started && !childTurnStarted && event.status === "interrupted") return false;
+    if (!direct) {
+      assertNestedObservation(this.open, this.root, this.generation, event);
+      if (childTurnStarted && owner) {
         this.assertOwner(owner);
         const checkoutOwner = this.checkouts.get(child);
         if (this.seen.has(child) || (event.cloudTask ? checkoutOwner !== owner : checkoutOwner !== undefined))
           throw new Error("Invalid descendant registration");
         this.seen.add(child);
       }
-      return true;
-    }
-    const started = this.open.get(child);
-    // Stop can win between workspace registration and the first start.
-    // There is no public turn to settle in that case.
-    if (!started && event.status === "interrupted") return false;
-    if (!started || started.parentDelegationId !== owner || started.providerChildId !== event.providerChildId ||
-        started.cloudTask !== event.cloudTask)
+    } else if (childTurnStarted) {
+      if (event.status !== "working" || this.rootStarted) throw new Error("Invalid worker start");
+      this.rootStarted = true;
+    } else if (!started || started.providerChildId !== event.providerChildId) {
       throw new Error("Unregistered worker observation");
+    }
     return true;
   }
 
@@ -89,8 +93,7 @@ export class HostedWorkerTree {
     this.open.delete(id);
   }
 
-  interrupted(owner?: Id) {
-    return [...this.open.values()].reverse().filter(child =>
-      !owner || owner === this.root || child.parentDelegationId === owner);
+  interrupted() {
+    return [...this.open.values()].reverse();
   }
 }

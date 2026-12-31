@@ -8,7 +8,7 @@ import { runWithNativeCancellationPolling } from "./NativeRunCancellation.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { HostedWorkerTree } from "./HostedWorkerTree.js";
 import { WorkerBudget, type WorkerLimits } from "./WorkerBudget.js";
-import { limitsSchema, normalizeWorkerGrant, WorkerBudgetSnapshotSchema, type WorkerBudgetBalance } from "./WorkerGrants.js";
+import { limitsSchema, normalizeWorkerGrant, workerWindow, WorkerBudgetSnapshotSchema, type WorkerBudgetBalance } from "./WorkerGrants.js";
 
 function sameBalance(a: WorkerBudgetBalance, b: WorkerBudgetBalance) {
   return a.lifetimeGeneration === b.lifetimeGeneration && a.followups === b.followups &&
@@ -100,11 +100,15 @@ type Worker = {
   closed: boolean;
 };
 
-function admission(worker: Worker, startedThisAttempt: number, steps = worker.budget.remaining.steps) {
+function admission(worker: Worker, startedThisAttempt: number, cloud?: Pick<CloudChildControls, "steps" | "window" | "liveWindow" | "canInspect">) {
+  const remaining = worker.budget.remaining;
+  const window = cloud ? workerWindow(remaining, {
+    ...(cloud.window ?? remaining), steps: Math.min(cloud.steps, cloud.window?.steps ?? remaining.steps),
+  }, remaining, cloud.canInspect, cloud.liveWindow?.()) : remaining;
   return {
     completedGeneration: worker.generation, collectedGeneration: worker.acceptedGeneration,
     startedThisAttempt, signal: worker.controller.signal,
-    window: { ...worker.budget.remaining, steps },
+    window,
   };
 }
 
@@ -317,7 +321,7 @@ export class NativeAgentSession {
           if (current.checkpointUnavailable || current.exhaustedGeneration === current.generation)
             return { error: "Worker report unavailable. This generation cannot resume." };
           if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
-          if (!current.budget.canFollowup(admission(current, this.followups, batch.cloud.steps)))
+          if (!current.budget.canFollowup(admission(current, this.followups, batch.cloud)))
             return { error: "Worker continuation unavailable." };
           const previous = current.predecessor ?? current.budget.balance;
           const outcome = await store.resume(id, current.generation, update);
@@ -377,9 +381,10 @@ export class NativeAgentSession {
         current.claiming = false;
       }
     }
+    let window = batch.cloud.window;
     if (target) {
       // Another claim may have consumed the last attempt slot during I/O.
-      const taken = current.budget.tryTakeFollowup(admission(current, this.followups, batch.cloud.steps));
+      const taken = current.budget.tryTakeFollowup(admission(current, this.followups, batch.cloud));
       if (!taken.ok) {
         if (store) {
           this.releaseHandle(current);
@@ -387,6 +392,7 @@ export class NativeAgentSession {
         }
         return { error: "Worker continuation unavailable." };
       }
+      window = taken.value;
       current.predecessor = undefined;
       this.followups++;
     }
@@ -396,7 +402,7 @@ export class NativeAgentSession {
     // Normal session shutdown must drain finished leases without cancelling them.
     const signal = batch.signal ?? new AbortController().signal;
     const generation = current.generation;
-    const cloud = { ...batch.cloud, reserve, deferred,
+    const cloud = { ...batch.cloud, reserve, deferred, window,
       confirmHandoff: async () => {
         if (!store) throw new Error("Worker handoff unavailable");
         await store.confirmHandoff(id, generation, deferred);
@@ -452,8 +458,8 @@ export class NativeAgentSession {
     } : batch.gateway;
     // Stop may interrupt a lease check or inbox close before runChild reaches
     // its terminal callback. Track only acknowledged starts for this subtree.
-    const interruptOpen = async (owner?: Id) => {
-      for (const child of tree.interrupted(owner)) {
+    const interruptOpen = async () => {
+      for (const child of tree.interrupted()) {
         tree.settle(child.delegationId);
         try {
           await batch.observe(child);
@@ -481,8 +487,8 @@ export class NativeAgentSession {
         if (terminal) {
           // Never retry an ambiguous append. Children settle before their owner.
           tree.settle(event.delegationId);
-          if (event.status === "interrupted" || (direct && (signal.aborted || current.controller.signal.aborted)))
-            await interruptOpen(event.delegationId);
+          if (direct && (event.status === "interrupted" || signal.aborted || current.controller.signal.aborted))
+            await interruptOpen();
         }
       }
       await batch.observe(event);
