@@ -1,8 +1,7 @@
 import { SectionHeading, summaryActionClass, summaryRowClass } from "../../workspace/SummaryRows.js";
 import { cn } from "../../classnames.js";
-import { MessageActions } from "../chat-message/MessageActions.js";
 import { useWorkerReplies } from "./useWorkerReplies.js";
-import { WorkerUpdates, SubagentReply } from "./SubagentReply.js";
+import { WorkerUpdates, SubagentReply, WorkerReplyFooter } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight } from "lucide-react";
@@ -131,7 +130,7 @@ function PrivateReply({ text, truncated, unconfirmed }: { text: string; truncate
     {truncated !== false && <p className="text-xs text-zinc-400">
       {truncated ? "Reply truncated" : "Reply may be incomplete"}
     </p>}
-    <MessageActions content={text} isUser={false} />
+    <WorkerReplyFooter text={text} />
   </article>;
 }
 
@@ -173,20 +172,16 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
         const completed = report.completedTasks?.find(item => item.childTurnId === turn);
         const text = turn && saved?.get(turn);
         if (!task && !completed && !text && !replies.length) return null;
-        return <div key={JSON.stringify([turn])} className="mb-5">
-          {completed && <details className="text-zinc-400">
-            <summary className="cursor-pointer">Completed</summary>
-            <WorkspaceActivity inspections={completed.inspections} />
-          </details>}
-          {task && <details className="text-zinc-400">
-            <summary className="cursor-pointer">{task.status === "failed" ? "Failed" : "Interrupted"}</summary>
-            <p className="whitespace-pre-wrap">{task.task}</p>
-            {task.undeliveredMessages && <p>Message application unconfirmed · {task.undeliveredMessages}</p>}
-            <WorkspaceActivity inspections={task.inspections} />
-          </details>}
+        const label = task ? task.status === "failed" ? "Failed" : "Interrupted" :
+          completed ? "Completed" : "Reply";
+        return <details key={JSON.stringify([turn])} className="mb-3">
+          <summary className="cursor-pointer text-sm text-zinc-400">Earlier assignment · {label}</summary>
+          {task && <p className="whitespace-pre-wrap">{task.task}</p>}
+          {task?.undeliveredMessages ? <p>Message application unconfirmed · {task.undeliveredMessages}</p> : null}
+          <WorkspaceActivity inspections={task?.inspections ?? completed?.inspections} />
           <Report report={report} replies={replies} turn={turn} />
           {text && <PrivateReply {...text} />}
-        </div>;
+        </details>;
       })}
       <Report report={report} replies={current} nested={nested} current />
       {answer && <PrivateReply {...answer} />}
@@ -289,8 +284,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
             const preview = agent.chat && group !== "Active" ? agent.chat.phase : group === "Done" && latestPreview(agent);
             return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
               onClick={() => workspace.open(agent.id)}
-              className="flex w-full items-center min-h-[64px] gap-[12px] rounded-lg px-2 py-2 text-left text-base leading-5 hover:bg-white/5 focus-visible:outline-2">
-              <SubagentMark name={agent.id} size={23} />
+              className="flex w-full items-center min-h-[48px] gap-2 rounded-lg px-2 py-2 text-left text-base leading-5 hover:bg-white/5 focus-visible:outline-2">
+              <SubagentMark name={agent.id} size={20} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-center justify-between gap-2">
                   <span className="truncate font-normal">{agent.name}{parent && <span className="text-zinc-500"> · via {parent.name}</span>}</span>
@@ -361,6 +356,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
       </details> : null}
       {current.detail && visible && <div className="min-h-0 flex-1 overflow-auto px-[16px] pb-4 pt-3">{current.detail}</div>}
       {!current.detail && <Replies key={current.id} agent={current} nested={children} />}
+      {!current.chat && !current.localRoot && report.provider !== "native" &&
+        <p className="shrink-0 px-4 pb-2 text-xs text-zinc-500">Read-only · {report.provider === "codex" ? "Codex" : "OpenCode"}</p>}
       <CloudChildComposer agent={current} />
     </section>
   );

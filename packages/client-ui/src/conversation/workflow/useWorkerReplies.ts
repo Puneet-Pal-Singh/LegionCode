@@ -49,6 +49,7 @@ export function useWorkerReplies(agent: Subagent) {
         const page = await target.reader.readWorkerReplies({
           ...scope, childTurnIds: childTurnIds.slice(start, start + 16),
         }, signal);
+        signal.throwIfAborted();
         for (const reply of page.replies) texts.set(reply.childTurnId, {
           text: reply.text, truncated: reply.truncated, unconfirmed: target.attemptEnded === true && reply.unconfirmed,
         });

@@ -3,9 +3,17 @@ import { WORKFLOW_CADENCE, WORKFLOW_RAIL } from "./workflowPresentation.js";
 import { memo } from "react";
 import { ChevronRight, MessageCircle } from "lucide-react";
 import { SubagentMark } from "./SubagentMark.js";
-import { MessageActions } from "../chat-message/MessageActions.js";
 import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
 import { OutputMessage } from "../StoredOutput.js";
+import { MessageActions } from "../chat-message/MessageActions.js";
+
+export function WorkerReplyFooter({ text }: { text: string }) {
+  return <footer className="w-fit">
+    <OutputMessage.Provider value={undefined}>
+      <MessageActions content={text} isUser={false} />
+    </OutputMessage.Provider>
+  </footer>;
+}
 
 // Child evidence supports normal Markdown and copy, but is never a root reply
 // for artifact storage, export or first-response timing.
@@ -17,9 +25,7 @@ export const SubagentReply = memo(function SubagentReply({ text, truncated }: {
     <article className="group mb-4 last:mb-0">
       <MarkdownMessageContent content={text} />
       {truncated && <p className="mt-2 text-xs text-zinc-400">Reply truncated</p>}
-      <OutputMessage.Provider value={undefined}>
-        <MessageActions content={text} isUser={false} />
-      </OutputMessage.Provider>
+      <WorkerReplyFooter text={text} />
     </article>
   );
 });
