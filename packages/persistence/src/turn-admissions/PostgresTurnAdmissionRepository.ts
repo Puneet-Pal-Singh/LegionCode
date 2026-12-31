@@ -22,7 +22,7 @@ import type {
 } from "./types.js";
 import {
   ThreadInputQueueItemSchema, HarnessAdmissionSelectionSchema, AppServerEnvironmentIdSchema,
-  cloudReportSender,
+  cloudReportSender, EnqueueThreadInputCommandSchema,
   userIdFromExternalId,
   workspaceIdFromExternalId,
 } from "@repo/platform-protocol";
@@ -335,6 +335,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         const item = itemResult.rows[0] ? mapQueuedStart(itemResult.rows[0]) : null;
         const promptResult = await tx.query<AdmissionRow>(READ_PROMPT_BY_DEDUPE_SQL, [input.sessionId, dedupeKey]);
         const promptMessageId = promptResult.rows[0]?.prompt_message_id;
+        if (item) assertQueuedUser(item.clientInputId);
         if (!item || typeof promptMessageId !== "string") throw new TurnAdmissionConflictError("Admitted queue projection is missing and needs recovery", "prompt_projection_missing");
         const run = await new PostgresRunRepository(tx).getRun(input.runId, input.userId);
         if (!run) throw new TurnAdmissionConflictError("Admitted run projection is missing", "run_projection_missing");
@@ -380,6 +381,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         const item = queued ? mapQueuedStart(queued) : null;
         return { status: "conflict", admission: null, revision: currentRevision, acceptedInput: null, promptMessageId: null, run: null, item, code };
       }
+      assertQueuedUser(queued.client_input_id);
       const workspaceId = input.workspaceId;
       if (typeof workspaceId !== "string" || !workspaceId) throw new TurnAdmissionConflictError(
         "New queued admission requires an owned workspace", "workspace_conflict");
@@ -483,6 +485,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       if (session.thread_id !== input.threadId) {
         throw new TurnAdmissionConflictError("Conversation thread does not match", "thread_scope_conflict");
       }
+      await assertQueuedRoot(tx, input, input.originalPromptId);
       const continuation = await tx.query<AdmissionRow>(READ_CONTINUATION_TARGET_FOR_COMMAND_SQL, [
         input.sessionId,
         input.continuationOfTurnId,
@@ -518,6 +521,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         existing.continuationOfTurnId !== input.continuationOfTurnId || existing.originalPromptId !== input.originalPromptId ||
         existing.continuationTerminalSequence !== input.continuationTerminalSequence
       ) throw new TurnAdmissionConflictError("Continuation admission identity does not match", "identity_conflict");
+      await assertQueuedRoot(tx, existing, existing.originalPromptId);
       await this.captureHarnessSelection(tx, input, existing);
       if (existing.state === "admitted") {
         if (existing.requestFingerprint !== input.requestFingerprint) throw new TurnAdmissionConflictError("Admitted continuation fingerprint does not match", "fingerprint_conflict");
@@ -615,6 +619,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       ) {
         throw new TurnAdmissionConflictError("Turn admission identity does not match", "identity_conflict");
       }
+      await assertQueuedRoot(tx, existing, existing.originalPromptId);
       await this.captureHarnessSelection(tx, input, existing);
       if (existing.state === "admitted") {
         if (existing.requestFingerprint !== input.requestFingerprint) {
@@ -963,6 +968,33 @@ function assertSameAdmissionReservation(
     record.continuationOfTurnId !== null || record.originalPromptId !== null ||
     record.continuationTerminalSequence !== null
   ) throw new TurnAdmissionConflictError("Queued input is already reserved for a different turn identity", "client_message_conflict");
+}
+
+function assertQueuedUser(id: unknown) {
+  if (!EnqueueThreadInputCommandSchema.shape.clientInputId.safeParse(id).success)
+    throw new TurnAdmissionConflictError("Worker messages cannot start queued turns", "thread_scope_conflict");
+}
+
+// An interrupted queue turn retains only its synthetic prompt ID. Verify the
+// original input and started receipt even on a second or subsequent resume.
+async function assertQueuedRoot(tx: SqlClient,
+  scope: Pick<TurnAdmissionRecord, "sessionId" | "threadId" | "workspaceId" | "userId">,
+  promptId: string | null,
+) {
+  if (!promptId?.startsWith("thread-input:")) return;
+  const itemId = promptId.slice("thread-input:".length);
+  const root = (await tx.query<AdmissionRow>(READ_SESSION_CLIENT_SQL, [scope.sessionId, promptId])).rows[0];
+  const row = (await tx.query<AdmissionRow>(READ_QUEUED_START_SQL, [
+    scope.sessionId, scope.userId, scope.threadId, scope.workspaceId, itemId,
+  ])).rows[0];
+  const item = row && mapQueuedStart(row);
+  const receipt = item?.receipt;
+  if (!root || !item || row?.delivery !== "queue" || row.state !== "consumed" ||
+      receipt?.status !== "started" || receipt.itemId !== itemId || root.admission_state !== "admitted" ||
+      root.thread_id !== scope.threadId || root.workspace_id !== scope.workspaceId ||
+      root.turn_id !== receipt.turnId || root.run_attempt_id !== receipt.runAttemptId || root.run_id !== receipt.runId)
+    throw new TurnAdmissionConflictError("Queued prompt has no matching user admission", "continuation_target_conflict");
+  assertQueuedUser(item.clientInputId);
 }
 
 function mapQueuedStart(row: AdmissionRow): NonNullable<ReserveQueuedStartResult["item"]> {

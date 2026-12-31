@@ -3,7 +3,7 @@ import type Database from "better-sqlite3";
 import type { RuntimeCredentialReference } from "@repo/platform-protocol/private/runtime-credential-reference";
 import { z } from "zod";
 import {
-  APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength,
+  EnqueueThreadInputCommandSchema, APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength,
   ChatImageAttachmentRefSchema, ItemIdSchema, LifecycleEventSchema,
   PlatformEventSchema, ThreadInputQueueItemSchema, ThreadInputQueueSnapshotSchema,
   ThreadInputReceiptSchema, TurnAdmissionSchema, TurnIdSchema,
@@ -440,6 +440,8 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
       const thread = this.authorize(input, true);
       const item = this.get(input, input.itemId); const state = this.state(input);
       if (!item || !state) throw new ThreadInputConflictError("Queue item is missing", "queue_item_changed");
+      if (!EnqueueThreadInputCommandSchema.shape.clientInputId.safeParse(item.clientInputId).success)
+        throw new ThreadInputConflictError("Worker messages cannot start queued turns", "thread_scope_conflict");
       if (item.receipt?.status === "started") {
         const admission = this.admissions.getByTurn(item.receipt.turnId);
         if (!admission || admission.run.id !== item.receipt.runId || admission.runAttemptId !== item.receipt.runAttemptId ||
@@ -467,6 +469,8 @@ export class LocalThreadInputRepository implements ThreadInputRepository {
           candidateConfiguration.data.productMode !== captured.configuration.productMode ||
           (candidateConfiguration.data.proactiveDelegation ?? false) !==
             (!thread.parentThreadId && captured.configuration.proactiveDelegation === true) ||
+          (candidateConfiguration.data.shareParentHistory === true) !==
+            (!thread.parentThreadId && captured.configuration.shareParentHistory === true) ||
           candidateConfiguration.data.reasoningEffort !== captured.configuration.reasoningEffort ||
           candidate.run.mode !== (captured.configuration.mode === "build" ? "auto_edit" : "plan") ||
           (captured.expectedSelection !== undefined &&

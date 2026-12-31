@@ -13,6 +13,7 @@ const schema = z.object({
     effort: z.string().trim().min(1).max(40).optional(),
   }).nullable().catch(null),
   proactiveDelegation: z.boolean().catch(false),
+  shareParentHistory: z.boolean().catch(false),
   newChatPermissions: z.enum(["default", "ask_always", "auto_for_safe"]).catch("default"),
   claudeLocalEnabled: z.boolean().catch(true),
   antigravityLocalEnabled: z.boolean().catch(true),
