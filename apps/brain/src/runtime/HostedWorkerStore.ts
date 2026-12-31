@@ -33,6 +33,7 @@ export async function hostedWorkerStore(
     binding.kind === "byok" ? [binding.credential, binding.accountDefaultOrigin] : binding.materialFingerprint,
     input.providerTransport, input.providerEndpoint, input.runtimeModelId, input.authMode,
     input.mode, input.agentType, admittedMode,
+    input.metadata?.shareParentHistory === true, input.metadata?.proactiveDelegation === true,
     input.metadata?.workflow, Object.keys(payload.tools ?? {}).sort(),
     input.repositoryContext, selection.repositoryId, selection.environmentId, checkoutAuthority,
   ]);

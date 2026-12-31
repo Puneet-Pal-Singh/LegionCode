@@ -28,7 +28,7 @@ import {
   type ProviderModelTransport,
 } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
-import { isCloudExploreRun, type ResumeWorkspaceSnapshotRef, type TurnScopeBootstrap } from "@repo/platform-protocol";
+import { EnqueueThreadInputCommandSchema, isCloudExploreRun, type ResumeWorkspaceSnapshotRef, type TurnScopeBootstrap } from "@repo/platform-protocol";
 import { ValidationError } from "../../domain/errors";
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
 import { PersistenceService } from "../../services/PersistenceService";
@@ -85,6 +85,7 @@ export interface HandleChatRequestInput {
   pricing?: BYOKModelPricing;
   reasoningEffort?: ReasoningEffort;
   proactiveDelegation?: boolean;
+  shareParentHistory?: boolean;
   tools?: Record<string, SerializableToolDefinition>;
   providerRuntimeRoute?: ProviderModelRuntimeRoute;
   modelCapabilities?: BYOKModelCapability;
@@ -130,6 +131,7 @@ export interface HandleChatRequestOutput {
       repositoryContext?: RepositoryContext;
     };
     messages: CoreMessage[];
+    privateWorkerHistory?: string;
     tools?: Record<string, SerializableToolDefinition>;
     identity: TurnScopeBootstrap;
     resumeSnapshotRef?: ResumeWorkspaceSnapshotRef;
@@ -235,6 +237,7 @@ export class HandleChatRequest {
           message: lastUserMessage,
           mode,
           proactiveDelegation: input.proactiveDelegation,
+          shareParentHistory: input.shareParentHistory,
           providerId: input.providerId ?? null,
           modelId: input.modelId ?? null,
           branch: repositoryBranch ?? null,
@@ -252,6 +255,14 @@ export class HandleChatRequest {
         }),
       );
 
+      // Only the typed request can opt in. Never derive intent from transcript content.
+      const promptId = persistedAdmission?.clientMessageId ?? input.preAdmitted?.promptMessageId;
+      const eligibleParent = (input.proactiveDelegation === true || input.shareParentHistory === true) &&
+        agentType === "coding" &&
+        !isCloudExploreRun(runId) && EnqueueThreadInputCommandSchema.shape.clientInputId.safeParse(promptId).success &&
+        (!identity.originalPromptId || EnqueueThreadInputCommandSchema.shape.clientInputId.safeParse(identity.originalPromptId).success) &&
+        await this.persistenceService.isIndependentSession(userId, sessionId, identity.workspaceId, identity.threadId);
+
       // Both reads depend on the committed prompt, and neither consumes the
       // other's result. Join the preview before dispatch, even on context failure.
       const preview = input.preAdmitted ? undefined :
@@ -268,6 +279,7 @@ export class HandleChatRequest {
           // Paid title inference belongs to the actual claimed Native owner.
           // Submission persists only its deterministic first-message preview.
         });
+      let privateWorkerHistory: string | undefined;
       const executionMessages = await new DurableConversationContextAssembler(this.env).assemble({
         sessionId,
         userId,
@@ -276,14 +288,10 @@ export class HandleChatRequest {
         continuationOfTurnId: identity.continuationOfTurnId,
         originalPromptId: identity.originalPromptId,
         imageModelMetadata,
+        workerHistory: eligibleParent && input.shareParentHistory === true
+          ? { identity, runId, shareParentHistory: input.shareParentHistory, accept: history => { privateWorkerHistory = history; } }
+          : undefined,
       }).finally(() => preview);
-
-      // Only the typed request can opt in. Never derive intent from transcript content.
-      const promptId = persistedAdmission?.clientMessageId ?? input.preAdmitted?.promptMessageId;
-      const proactiveDelegation = input.proactiveDelegation === true && agentType === "coding" &&
-        !!promptId && !promptId.startsWith("agent-report-") && !isCloudExploreRun(runId) &&
-        !identity.originalPromptId?.startsWith("agent-report-") &&
-        await this.persistenceService.isIndependentSession(userId, sessionId, identity.workspaceId, identity.threadId);
 
       // Build execution payload with repository context
       const executionPayload = {
@@ -314,7 +322,8 @@ export class HandleChatRequest {
             ...(contextWindowTokens ? { contextWindowTokens } : {}),
             ...(input.pricing ? { pricing: input.pricing } : {}),
             ...(input.modelCapabilities ? { modelCapabilities: input.modelCapabilities } : {}),
-            ...(proactiveDelegation ? { proactiveDelegation: true } : {}),
+            ...(eligibleParent && input.proactiveDelegation === true ? { proactiveDelegation: true } : {}),
+            ...(eligibleParent && input.shareParentHistory === true ? { shareParentHistory: true } : {}),
             ...(input.reasoningEffort
               ? { reasoningEffort: input.reasoningEffort }
               : {}),
@@ -353,6 +362,7 @@ export class HandleChatRequest {
               : undefined,
         },
         messages: executionMessages,
+        ...(privateWorkerHistory ? { privateWorkerHistory } : {}),
         tools: input.tools,
       };
 

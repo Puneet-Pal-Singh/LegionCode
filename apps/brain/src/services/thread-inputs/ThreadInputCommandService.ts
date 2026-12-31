@@ -1,7 +1,7 @@
 import { advanceThreadInputQueue } from "@legioncode/app-server/thread-inputs";
 import { hostedThreadInputRepository } from "./ThreadInputRepositoryPort";
 import {
-  ResumeTurnReceiptSchema,
+  EnqueueThreadInputCommandSchema, ResumeTurnReceiptSchema,
   StartedThreadInputReceiptSchema,
   ThreadInputReceiptSchema,
   TurnScopeBootstrapSchema,
@@ -350,6 +350,7 @@ export class ThreadInputCommandService {
       workspaceId: command.workspaceId,
     });
     if (
+      !EnqueueThreadInputCommandSchema.shape.clientInputId.safeParse(item.clientInputId).success ||
       item.delivery !== "queue" ||
       (input.retry && (item.state !== "pending" || item.receipt || !repositoryContext ||
         input.retry.repositoryFingerprint !== await fingerprint(repositoryContext))) ||
@@ -479,6 +480,7 @@ export class ThreadInputCommandService {
                   text: item.text,
                   metadata: {
                     canonicalIdentity: {
+                      queuedUser: true,
                       threadId: command.threadId,
                       turnId: identities.turnId,
                       runAttemptId: identities.runAttemptId,
@@ -561,7 +563,7 @@ export class ThreadInputCommandService {
           admissionLease: grant.lease,
           prompt: item.text,
           promptMessageId: result.promptMessageId,
-          sourceCommandId: item.clientInputId,
+          sourceCommandId: result.item.clientInputId,
           configuration: item.configuration,
           repository: repositoryContext,
           modelMetadata,

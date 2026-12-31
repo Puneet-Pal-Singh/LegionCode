@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ReasoningEffortSchema } from "./capabilities.js";
-import { ModelIdSchema } from "./ids.js";
+import { DelegationIdSchema, ModelIdSchema } from "./ids.js";
 
 export const MAX_DIRECT_WORKERS = 4;
 export const MAX_NESTED_WORKERS = 2;
@@ -34,7 +34,7 @@ export const WorkerShellCommandSchema = z.object({
   command: z.string().min(1).max(500).regex(/^[^\p{Cc}\p{Cf}]+$/u).refine(value => value.trim().length > 0),
 }).strict();
 
-export const LocalSubagentAssignmentSchema = z.object({
+const assignment = z.object({
   context: z.enum(["fresh", "history"]).optional(),
   model: ModelIdSchema.optional(),
   reasoning_effort: ReasoningEffortSchema.optional(),
@@ -47,5 +47,16 @@ export const LocalSubagentAssignmentSchema = z.object({
   title: z.string().trim().min(1).max(64).regex(/^[^\r\n]+$/u),
   task: z.string().trim().min(1).max(2000),
 }).strict();
+
+// Checkpoint replay and host-issued continuations retain the original title.
+// Only new assignments choose a name in the messaging address space.
+const admissionTitle = assignment.shape.title.refine(value => {
+  const key = value.normalize("NFKC").trim().toLowerCase();
+  return key !== "parent" && !DelegationIdSchema.safeParse(key).success;
+}, "Worker names cannot be parent or a delegation ID.");
+
+export const LocalSubagentAssignmentSchema = Object.assign(assignment, {
+  forAdmission: assignment.extend({ title: admissionTitle }),
+});
 
 export type LocalSubagentAssignment = z.infer<typeof LocalSubagentAssignmentSchema>;

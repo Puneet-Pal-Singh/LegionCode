@@ -19,6 +19,7 @@ export interface SubmissionAttempt {
   readonly clientMessageId: string;
   readonly intentKey: string;
   readonly proactiveDelegation?: boolean;
+  readonly shareParentHistory?: boolean;
   intentFingerprint: string;
   scope: ConversationScope | null;
   wireBody: string | null;
@@ -37,6 +38,7 @@ interface SubmissionRecord {
   readonly key: string;
   readonly intentKey: string;
   readonly proactiveDelegation?: boolean;
+  readonly shareParentHistory?: boolean;
   intentFingerprint: string;
   readonly clientMessageId: string;
   scope: ConversationScope | null;
@@ -74,6 +76,7 @@ export function acquireSubmissionAttempt(input: {
   clientMessageId?: string;
   intentKey: string;
   proactiveDelegation?: boolean;
+  shareParentHistory?: boolean;
   intentFingerprint: string;
 }):
   | { attempt: SubmissionAttempt; reused: boolean; previousOutcome?: never }
@@ -134,6 +137,7 @@ export function acquireSubmissionAttempt(input: {
       intentKey: input.intentKey,
       // Device preferences belong to the first attempt, including retries before dispatch.
       proactiveDelegation: input.proactiveDelegation === true,
+      shareParentHistory: input.shareParentHistory === true,
       intentFingerprint: input.intentFingerprint,
       clientMessageId,
       scope: null,
@@ -156,6 +160,7 @@ export function acquireSubmissionAttempt(input: {
     clientMessageId: record.clientMessageId,
     intentKey: record.intentKey,
     proactiveDelegation: record.proactiveDelegation,
+    shareParentHistory: record.shareParentHistory,
     intentFingerprint: record.intentFingerprint,
     scope: record.scope,
     wireBody: record.wireBody,
