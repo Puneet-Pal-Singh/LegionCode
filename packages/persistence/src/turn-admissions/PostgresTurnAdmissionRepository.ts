@@ -870,6 +870,16 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     });
   }
 
+  async hasRecoveryClaim(input: { turnId: string; runAttemptId: string; claimId: string }): Promise<boolean> {
+    const result = await this.client.query(
+      `SELECT turn_id FROM canonical_turn_admissions
+       WHERE turn_id = $1 AND run_attempt_id = $2 AND execution_claim_id = $3
+         AND admission_state = 'admitted' AND execution_state = 'recovery_required'`,
+      [input.turnId, input.runAttemptId, input.claimId],
+    );
+    return result.rows.length === 1;
+  }
+
   async markRecoveryRequired(input: { turnId: string; claimId: string }): Promise<boolean> {
     const result = await this.client.query<AdmissionRow>(MARK_RECOVERY_REQUIRED_SQL, [input.turnId, input.claimId]);
     return result.rows.length > 0;

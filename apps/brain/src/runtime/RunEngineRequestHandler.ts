@@ -64,6 +64,7 @@ import { parseExecuteRunRequest } from "./parsing/RunEngineRequestParser";
 import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/InitialThreadTitleScheduler";
 import { prepareRuntimeExecutionResources } from "./RuntimeExecutionResources";
+import { runAdmissionLeaseForAttempt } from "./RunAdmissionLimiterClient";
 import { StartupHandoff } from "./StartupHandoff";
 import { RunAdmissionService, settledAdmissionRejection } from "./RunAdmissionService";
 import type { NativeAttemptObserver, NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
@@ -314,6 +315,7 @@ export class RunEngineRequestHandler {
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
   async reconcileRuntimeClaims(replayTurnId?: TurnId): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
+    let cleanupAttempts = 0;
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
       if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
@@ -326,6 +328,19 @@ export class RunEngineRequestHandler {
             this.nativeTurnOwners.has(identity.turnId)) return;
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
         if (!sameRuntimeAdmission(identity, admission) || admission.harnessSelection?.selection != null) return;
+        if (admission.executionState === "settled") {
+          // The terminal append and settled projection commit together. Retire
+          // completed markers in bounded batches without losing a concurrent Stop.
+          if (cleanupAttempts < 32 && this.turnRuntimeIdentities.get(identity.turnId) === identity) {
+            cleanupAttempts++;
+            const cleared = await new StartupHandoff(this.env, this.ctx.storage).forget(identity);
+            if (!cleared || this.turnRuntimeIdentities.get(identity.turnId) !== identity) return;
+            this.turnRuntimeIdentities.set(identity.turnId, {
+              ...identity, plannedExecutionClaimId: undefined, pendingInterruptReason: undefined, preparing: undefined,
+            });
+          }
+          return;
+        }
         if (admission.executionState === "pending") {
           if (!identity.preparing || !admission.workspaceId) return;
           // A wake may complete rollback settlement, never resume execution.
@@ -348,7 +363,13 @@ export class RunEngineRequestHandler {
             repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
           if (!fenced) return;
           await this.recordRuntimeFailure(identity, "reconciliation", "owner_missing");
-        } else if (admission.executionState !== "recovery_required" || identity.preparing) return;
+        } else if (admission.executionState === "recovery_required" && identity.preparing) {
+          // A previous wake may have fenced this claim and stopped before
+          // append. Never infer ownership from the recovery state alone.
+          const exact = await withTurnAdmissionRepository(this.env, repository =>
+            repository.hasRecoveryClaim({ turnId: identity.turnId, runAttemptId: identity.runAttemptId, claimId }));
+          if (!exact) return;
+        }
 
         if (!identity.preparing) {
           // A Stop may itself have woken this DO. Let its handler persist the
@@ -370,20 +391,29 @@ export class RunEngineRequestHandler {
           }
           return;
         }
-        // Preserve a Stop that arrived while the locked readback was in flight.
-        const stopReason = this.turnRuntimeIdentities.get(identity.turnId)?.pendingInterruptReason;
-        await settleEmptyRuntimeLifecycle({
-          store: this.lifecycleStore,
-          identity: settlementIdentity(identity),
-          outcome: stopReason
-            ? { type: "interrupted", reason: stopReason }
-            : { type: "failed", failure: {
-                code: "workspace_prepare_failed", retryable: false, correlationId: null, details: null,
-                message: "Cloud workspace setup stopped before the agent started. Check the environment and start a new task.",
-              } },
-        });
+        // The persisted preparing marker and exact SQL claim survive an
+        // ambiguous append. Keep both until canonical terminal confirmation.
+        const current = this.turnRuntimeIdentities.get(identity.turnId);
+        if (current?.plannedExecutionClaimId !== claimId || !current.preparing) return;
+        try {
+          const result = await settleEmptyRuntimeLifecycle({
+            store: this.lifecycleStore,
+            identity: settlementIdentity(current),
+            outcome: current.pendingInterruptReason
+              ? { type: "interrupted", reason: current.pendingInterruptReason }
+              : { type: "failed", failure: {
+                  code: "workspace_prepare_failed", retryable: false, correlationId: null, details: null,
+                  message: "Cloud workspace setup stopped before the agent started. Check the environment and start a new task.",
+                } },
+          });
+          if (result.status !== "settled" && result.status !== "terminal_exists")
+            console.warn("[run/runtime] Preparation settlement remains unconfirmed");
+        } catch {
+          console.warn("[run/runtime] Preparation settlement will retry on wake");
+        }
       });
     }
+    if (cleanupAttempts) await this.persistTurnToRunMap();
   }
 
   async handleLifecycleEventsRequest(request: Request): Promise<Response> {
@@ -1563,6 +1593,7 @@ export class RunEngineRequestHandler {
     let preparationCleanup: NativePreparationCleanupReceipt | undefined = { kind: "no_exposure" };
     let retainedOwnerClaimed = false;
     let unusedGrantReleased = false;
+    let handoffStarted = false;
     let startupPhase = "provider-binding";
     let startupOwner = false;
     const attemptController = new AbortController();
@@ -1711,6 +1742,7 @@ export class RunEngineRequestHandler {
           await this.persistTurnToRunMap();
         }
         const claimable = sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) && pendingAdmission.executionState === "pending";
+        handoffStarted = claimable;
         const claimResult = claimable ? await new StartupHandoff(this.env, this.ctx.storage).claim({
           turnId, runAttemptId, threadId, claimId, runId: payload.runId,
           sessionId: payload.sessionId, userId: payload.userId, workspaceId: workspaceId.data,
@@ -2035,6 +2067,14 @@ export class RunEngineRequestHandler {
         }
       });
     } catch (error: unknown) {
+      // An early scope read or intent write may fail before the handoff
+      // protects the grant. The limiter also requires a null runtime owner.
+      const lease = payload.admissionLease;
+      if (!handoffStarted && payload.identity && payload.userId && lease?.created === true &&
+          lease.generation && lease.leaseId === runAdmissionLeaseForAttempt(payload.identity.runAttemptId).leaseId &&
+          (startupOwner || !this.interruptRegistry.hasActiveOwner(payload.identity.turnId))) {
+        await new RunAdmissionService(this.env).release({ lease }, payload.correlationId);
+      }
       const domainError = mapRunExecutionErrorToDomain(
         error,
         payload.correlationId,
