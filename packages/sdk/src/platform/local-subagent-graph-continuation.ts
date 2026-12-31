@@ -111,6 +111,7 @@ export function followLocalSubagentGraph(options: {
   let paused = false;
   let failures = 0;
   let requestFailures = 0;
+  let unavailableReads = 0;
   let pending: Action | undefined;
   let generation = 0;
   let revision = 0;
@@ -141,6 +142,7 @@ export function followLocalSubagentGraph(options: {
       paused = false;
       failures = 0;
       requestFailures = 0;
+      unavailableReads = 0;
     }
     if (paused && !refreshPending) return;
     clearTimeout(timer);
@@ -160,7 +162,7 @@ export function followLocalSubagentGraph(options: {
       try {
         if (action.kind !== "requests") {
           const after = action.kind === "graph" ? action.after : graphAfter;
-          const cached = !graphAfter && graph?.status === "available" ? graph : null;
+          const cached: GraphPage | null = !graphAfter && graph?.status === "available" ? graph : null;
           const combined = !legacy && includeRequests();
           const sameMode = (cached?.pendingRequests !== undefined) === combined;
           const validator = !after && !legacy
@@ -209,6 +211,11 @@ export function followLocalSubagentGraph(options: {
           } else {
             graphAfter = null;
           }
+          // An unavailable historic roster may never become readable. Keep
+          // recovery automatic with a maximum interval of 32 seconds. Live
+          // inspectors and stale cursors retain their normal cadence.
+          unavailableReads = next.status === "unavailable" && !includeRequests()
+            ? Math.min(4, unavailableReads + 1) : 0;
           graph = next;
         }
 
@@ -277,7 +284,7 @@ export function followLocalSubagentGraph(options: {
         publishPage(false);
       }
     });
-    schedule(pollMs * 2 ** Math.max(failures, requestFailures < 3 ? requestFailures : 0));
+    schedule(pollMs * 2 ** Math.max(unavailableReads, failures, requestFailures < 3 ? requestFailures : 0));
   }
 
   return {
@@ -294,7 +301,7 @@ export function followLocalSubagentGraph(options: {
       refreshPending = visible();
       if (refreshPending) {
         paused = false;
-        failures = requestFailures = 0;
+        failures = requestFailures = unavailableReads = 0;
       }
       schedule(0);
     },
