@@ -13,6 +13,8 @@ import type {
 } from "@repo/runtime-kernel";
 import { createGrantMatcherKey } from "../contracts/RegistryToolAuthorization.js";
 
+export class LocalToolPolicyDenied extends Error {}
+
 type ExecutionInput = Parameters<WorkerProtocolPort["executeTool"]>[0];
 
 /** Read canonical approval evidence; workers retain their own root/lease authority. */
@@ -188,7 +190,7 @@ export async function assertLocalToolAuthorized(
     authorization.toolCall.toolCallId !== toolCall.toolCallId ||
     authorization.toolCall.toolName !== toolCall.toolName ||
     JSON.stringify(schema.parse(authorization.toolCall.input)) !== JSON.stringify(parsed)) {
-    throw new Error("The canonical policy does not authorize this exact tool request");
+    throw new LocalToolPolicyDenied("The canonical policy does not authorize this exact tool request");
   }
   input.signal?.throwIfAborted();
 }

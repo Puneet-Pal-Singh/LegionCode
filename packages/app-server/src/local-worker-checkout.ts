@@ -8,6 +8,7 @@ import { childSourceByteLimit, createChildWorkspace, safeChildSource, type Child
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { privateWorkerCommands } from "./local-worker-git.js";
 import { openWorkerShell, workerShellSupported } from "./local-worker-shell.js";
+import { WorkerActionRefused } from "./local-worker-refusal.js";
 import { openWorkerStorage } from "./local-worker-storage.js";
 
 type Permits = ReturnType<typeof createChildPolicy>["permits"];
@@ -200,7 +201,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       command(command, signal) {
         const permits = currentPolicy;
         return run(AbortSignal.any([signal, generation.signal]), async active => {
-          if (!shell) throw new Error("Private worker command unavailable");
+          if (!shell) throw new WorkerActionRefused("tool_unavailable_in_backend");
           return shell(command, active, permits);
         });
       },
@@ -229,15 +230,17 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
       },
       async edit(input, signal, permits) {
         const parsed = requestEdit.parameters.safeParse(input);
-        if (!parsed.success) unavailable();
+        if (!parsed.success) throw new WorkerActionRefused("validation_failed");
         const { path, oldText, newText } = parsed.data;
-        if (oldText === newText || Buffer.from(newText).toString() !== newText) unavailable();
+        if (oldText === newText || Buffer.from(newText).toString() !== newText) throw new WorkerActionRefused("validation_failed");
         if (permits !== currentPolicy) unavailable();
         await run(AbortSignal.any([signal, generation.signal]), async active => {
           const { content } = await read(bind(permits), path, active);
-          if (content.indexOf(oldText) < 0 || content.indexOf(oldText) !== content.lastIndexOf(oldText)) unavailable();
+          if (content.indexOf(oldText) < 0 || content.indexOf(oldText) !== content.lastIndexOf(oldText) ||
+              Buffer.byteLength(content) - Buffer.byteLength(oldText) + Buffer.byteLength(newText) > childSourceByteLimit)
+            throw new WorkerActionRefused("validation_failed");
           const next = replaceExactText(content, parsed.data, { maxOutputBytes: childSourceByteLimit });
-          if (!safeChildSource(next.content, path)) unavailable();
+          if (!safeChildSource(next.content, path)) throw new WorkerActionRefused("policy_denied");
           await storage.replace(path, Buffer.from(next.content), active, async () => {
             // Recheck the live grant immediately before private publication.
             // A parent integration still needs a fresh comparison and approval.

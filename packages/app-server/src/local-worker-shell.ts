@@ -65,17 +65,12 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
   });
 
   return async (command: string, active: AbortSignal, permits: Permits) => {
-    try {
-      const request = parseWorkerCommand(command, files);
-      await repository.verify(permits, active);
-      const result = await session(active, run => run(request));
-      await repository.verify(permits, active);
-      await assertCurrent();
-      active.throwIfAborted();
-      return JSON.stringify(result);
-    } catch {
-      active.throwIfAborted();
-      throw unavailable();
-    }
+    const request = parseWorkerCommand(command, files);
+    await repository.verify(permits, active);
+    const result = await session(active, run => run(request));
+    await repository.verify(permits, active);
+    await assertCurrent();
+    active.throwIfAborted();
+    return JSON.stringify(result);
   };
 }

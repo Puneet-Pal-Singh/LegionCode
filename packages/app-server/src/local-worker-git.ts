@@ -1,9 +1,10 @@
+import { WorkerActionRefused } from "./local-worker-refusal.js";
 import { WorkerShellCommandSchema } from "@repo/platform-protocol";
 import type { GitCommandExecutionResult, GitCommandExecutor } from "@repo/git-service/executor";
 import { provisionGitProject } from "@repo/git-service/project-provision";
 
 type RunGit = (args: readonly string[]) => Promise<GitCommandExecutionResult>;
-const denied = () => new Error("Unsupported private worker command");
+const denied = () => new WorkerActionRefused("policy_denied");
 
 export async function initializeWorkerGit(root: string, template: string, paths: readonly string[], run: RunGit) {
   const executor: GitCommandExecutor = {

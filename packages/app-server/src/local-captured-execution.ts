@@ -12,7 +12,8 @@ import {
   TurnWorkspaceSnapshotSchema,
   type TurnAdmission,
 } from "@repo/platform-protocol";
-import { assertLocalToolAuthorized } from "@legioncode/execution-engine/runtime/desktop/LocalToolApproval";
+import { WorkerActionRefused } from "./local-worker-refusal.js";
+import { assertLocalToolAuthorized, LocalToolPolicyDenied } from "@legioncode/execution-engine/runtime/desktop/LocalToolApproval";
 import { BASH_TOOL_INPUT_SCHEMA, EDIT_FILE_TOOL_INPUT_SCHEMA } from "@legioncode/execution-engine/runtime/tools/CodingToolRegistry";
 import { LocalGuardedFileWorker } from "@legioncode/execution-engine/runtime/desktop/LocalGuardedFileWorker";
 import { LocalHostCommandWorker } from "@legioncode/execution-engine/runtime/desktop/LocalHostCommandWorker";
@@ -359,18 +360,23 @@ export function createLocalCapturedExecutionCapability(
             if (tool.workerCheckout !== undefined) {
               const shell = Boolean(hostBroker) && tool.toolCall.toolName === "bash";
               if (!delegation || (!shell && tool.toolCall.toolName !== "edit_file"))
-                throw new Error("Unsupported private worker operation");
+                return Promise.resolve({ kind: "failed" as const, disposition: "recoverable" as const,
+                  failure: toPublicProtocolError({ code: "tool_unavailable_in_backend" }) });
               return assertLocalToolAuthorized({
                 admission, toolAuthorization, input: tool, schema: shell ? BASH_TOOL_INPUT_SCHEMA : EDIT_FILE_TOOL_INPUT_SCHEMA,
                 lifecycleEvents: options.persistence.lifecycleEvents,
               }).then(async () => {
                 await assertMutationReady(attempt);
                 return delegation.execute(tool);
-              }).catch(() => {
+              }).catch((error: unknown) => {
                 if (activeSignal.aborted || tool.signal?.aborted)
                   return { kind: "cancelled" as const, reason: "Private action cancelled" };
-                return { kind: "failed" as const, disposition: "recoverable" as const,
-                  failure: toPublicProtocolError({ code: "policy_denied" }) };
+                if (error instanceof WorkerActionRefused || error instanceof LocalToolPolicyDenied)
+                  return { kind: "failed" as const, disposition: "recoverable" as const,
+                    failure: toPublicProtocolError({ code: error instanceof WorkerActionRefused ? error.code : "policy_denied" }) };
+                // Missing evidence, lease loss and unconfirmed execution are not refusals.
+                return { kind: "failed" as const, disposition: "terminal" as const,
+                  failure: toPublicProtocolError(error) };
               });
             }
             switch (tool.toolCall.toolName) {
