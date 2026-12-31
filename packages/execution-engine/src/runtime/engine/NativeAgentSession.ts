@@ -717,6 +717,13 @@ export class NativeAgentSession {
     }
     if (call.toolName !== "close_agent" && call.toolName !== "interrupt_agent")
       return { error: "Unknown agent control." };
+    // Retirement erases the prepared checkpoint required by an idempotent
+    // retry. Keep that generation fenced until the mailbox has a disposition.
+    if (call.toolName === "close_agent" && this.store &&
+        (worker.reportPhase === "publishing" || worker.confirmReport)) {
+      return { ...describe(worker, this.followups), can_follow_up: false,
+        error: "Report handoff pending. Collect this worker before closing it." };
+    }
     // An in-flight final may already be durable and visible to the parent.
     // Interrupt joins that publication. Close may still retire the handle
     // after delivery, without changing the completed generation's outcome.
