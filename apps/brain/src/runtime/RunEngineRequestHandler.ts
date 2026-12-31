@@ -1680,7 +1680,7 @@ export class RunEngineRequestHandler {
         startupPhase = "workspace-scope";
         const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, claimedAdmission, nativeCredentials,
           receipt => { preparationCleanup = receipt; }, assertCanStartCheckout, attemptController.signal,
-          phase => { startupPhase = phase; });
+          phase => { startupPhase = phase; }, claimId);
         const taskCheckoutLifecycle = resources.checkoutLifecycle;
         const editArtifactCoordinator = resources.artifacts;
         let titleOperation: Promise<unknown> | undefined;
