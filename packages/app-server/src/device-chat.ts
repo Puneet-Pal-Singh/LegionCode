@@ -54,7 +54,10 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
   const lifecycle = new RuntimeLifecycleCoordinator(options(admission, sink));
   const cancel = new AbortController();
   const signal = AbortSignal.any([binding.signal, cancel.signal, AbortSignal.timeout(15 * 60_000)]);
-  const input = new NativeUserInput(lifecycle, signal);
+  const input = new NativeUserInput(lifecycle, signal, {
+    userId: admission.run.userId, workspaceId: admission.run.workspaceId, threadId: admission.run.threadId,
+    turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
+  });
   const pair = launch ? childChatRequest(prompt) : undefined;
   let settled = false;
   async function work() {
@@ -106,7 +109,7 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
     },
     async awaitResourceRelease(id) { return settled && id === admission.turn.id; },
     async resolveApproval() { throw new Error("Device chats cannot approve changes"); },
-    respondUserInput: answer => input.respond(answer.requestId, answer.response, answer.respondedBy),
+    respondUserInput: answer => input.respond(answer.requestId, answer.response, answer.respondedBy, answer.claimToken),
   };
 }
 
