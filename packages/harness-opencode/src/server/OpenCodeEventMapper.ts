@@ -44,20 +44,46 @@ type MappedRequest = Readonly<{
   replyTo: HarnessRequestOrigin;
 }>;
 
+type ChildUpdate =
+  | { status: "working"; childTurnId: string }
+  | { status: "completed" | "failed" | "interrupted" }
+  | { reportedModel: string }
+  | { reportedReply: NonNullable<ObservedDelegation["reportedReply"]> };
+
+type Child = {
+  evidence: ObservedDelegation;
+  position: number;
+  pending: Map<number, ChildUpdate | null>;
+  replies: string[];
+};
+
+function applyChildUpdate(child: Child, update: ChildUpdate): ObservedDelegation | undefined {
+  const prior = child.evidence;
+  if ("reportedReply" in update) {
+    const { id } = update.reportedReply;
+    if (child.replies.includes(id)) return;
+    child.replies = [...child.replies.slice(-255), id];
+    return { ...prior, ...update };
+  }
+  if ("reportedModel" in update) {
+    if (prior.reportedModel === update.reportedModel) return;
+  } else if ("childTurnId" in update) {
+    child.replies = [];
+    child.evidence = { ...prior, ...update };
+    return { ...child.evidence, childTurnStarted: true };
+  } else if (prior.status !== "working" && prior.status !== "unknown") {
+    return;
+  }
+  child.evidence = { ...prior, ...update };
+  return child.evidence;
+}
+
 /** Native translation only. Host journals payloads; runtime validates and appends them. */
 export class OpenCodeEventMapper {
   private readonly tools = new Map<string, { name: string; called: boolean }>();
-  private readonly children = new Map<
-    string,
-    {
-      evidence: ObservedDelegation;
-      position: number;
-      modelPosition: number;
-      pendingTerminal?: { position: number; status: ObservedDelegation["status"] };
-      start: number;
-      replies: string[];
-    }
-  >();
+  private readonly children = new Map<string, Child>();
+  private pendingPositions = 0;
+  private pendingReplies = 0;
   private readonly rootText = new Map<string, string>();
   private readonly usage: OpenCodeUsageReader;
   private pendingTerminal: Terminal | undefined;
@@ -103,7 +129,11 @@ export class OpenCodeEventMapper {
       const translated = withdrawal
         ? [this.withdrawRequest(event, withdrawal)]
         : this.translate(event);
-      const payloads = translated.map((payload) =>
+      // Other durable session events also occupy sequence positions. Only
+      // retain their position, never tool inputs, deltas or request bodies.
+      const advanced = origin && "durable" in event && event.durable?.aggregateID === origin
+        ? this.observeChild(origin, event.durable.seq, null) : [];
+      const payloads = [...translated, ...advanced].map((payload) =>
         HarnessObservationPayloadSchema.parse(
           origin &&
             origin !== this.options.session.externalSessionId &&
@@ -258,7 +288,7 @@ export class OpenCodeEventMapper {
           reportedModel: null,
         };
         const position = event.durable.seq;
-        this.children.set(sessionID, { evidence, position, modelPosition: position, start: position, replies: [] });
+        this.children.set(sessionID, { evidence, position, pending: new Map(), replies: [] });
         return [{ kind: "delegation_observed", delegation: evidence }];
       }
       case "session.permissions":
@@ -347,8 +377,8 @@ export class OpenCodeEventMapper {
           if (!this.children.has(sessionID) || !text.trim() ||
               !validNativeEvent(event) || event.durable.aggregateID !== sessionID) return [];
           const id = createHash("sha256").update(JSON.stringify([assistantMessageID, ordinal])).digest("hex");
-          return this.observeChild(sessionID, event.durable.seq, {}, {
-            id, text: text.slice(0, 16_384), truncated: text.length > 16_384,
+          return this.observeChild(sessionID, event.durable.seq, {
+            reportedReply: { id, text: text.slice(0, 16_384), truncated: text.length > 16_384 },
           });
         }
         if (this.pendingTerminal)
@@ -586,56 +616,47 @@ export class OpenCodeEventMapper {
   private observeChild(
     providerChildId: string,
     position: number,
-    update: Partial<Pick<ObservedDelegation, "status" | "reportedModel" | "childTurnId">> = {},
-    reportedReply?: ObservedDelegation["reportedReply"],
+    update: ChildUpdate | null,
   ): ReadonlyArray<HarnessObservationPayload> {
     const child = this.children.get(providerChildId);
-    // Sequence numbers are local to each durable session aggregate.
-    if (!child || position <= child.start) return [];
-    // A delayed message can enrich a settled turn. It cannot advance the
-    // lifecycle watermark or cross a subsequent execution start.
-    if (reportedReply) {
-      if (child.replies.includes(reportedReply.id)) return [];
-      child.replies = [...child.replies.slice(-255), reportedReply.id];
-      return [{ kind: "delegation_observed", delegation: { ...child.evidence, reportedReply } }];
-    }
-    // Model metadata may arrive ahead of a start or terminal. Order it
-    // independently so it cannot suppress either lifecycle transition.
-    const prior = child.evidence;
-    if (update.reportedModel !== undefined) {
-      if (position <= child.modelPosition) return [];
-      child.modelPosition = position;
-      if (prior.reportedModel === update.reportedModel) return [];
-      child.evidence = { ...prior, reportedModel: update.reportedModel };
-      return [{ kind: "delegation_observed", delegation: child.evidence }];
-    }
-    if (position <= child.position) return [];
-    if (update.status && !update.childTurnId &&
-        prior.status !== "working" && prior.status !== "unknown") {
-      // A later execution may finish before its start is delivered. Never
-      // replace a settled outcome without that intervening durable start.
-      if (!child.pendingTerminal || position > child.pendingTerminal.position)
-        child.pendingTerminal = { position, status: update.status };
-      return [];
-    }
-    const next = { ...prior, ...update };
-    this.children.set(providerChildId, {
-      evidence: next, position, modelPosition: child.modelPosition,
-      start: update.childTurnId ? position : child.start,
-      replies: update.childTurnId ? [] : child.replies,
-    });
-    const observations: HarnessObservationPayload[] = [{
-      kind: "delegation_observed",
-      delegation: {
-        ...next,
-        ...(update.childTurnId ? { childTurnStarted: true } : {}),
-      },
-    }];
-    const terminal = child.pendingTerminal;
-    if (update.childTurnId && terminal && terminal.position > position) {
-      observations.push(...this.observeChild(providerChildId, terminal.position, { status: terminal.status }));
+    if (!child || position <= child.position || child.pending.has(position)) return [];
+    if (!Number.isSafeInteger(position))
+      throw new OpenCodeTransportError("child sequence", true);
+    // A gap can hide any number of execution boundaries. Only a contiguous
+    // prefix is safe to publish before the native stream is sealed.
+    if (position !== child.position + 1 && (this.pendingPositions >= 4096 ||
+        (update && "reportedReply" in update && this.pendingReplies >= 256)))
+      throw new OpenCodeTransportError("child observation buffer limit", true);
+    child.pending.set(position, update);
+    this.pendingPositions++;
+    if (update && "reportedReply" in update) this.pendingReplies++;
+    return this.drainChild(child, false);
+  }
+
+  private drainChild(child: Child, sealed: boolean): HarnessObservationPayload[] {
+    const observations: HarnessObservationPayload[] = [];
+    const positions = sealed ? [...child.pending.keys()].sort((a, b) => a - b) : undefined;
+    for (let index = 0; ; index++) {
+      const position = positions ? positions[index] : child.position + 1;
+      if (position === undefined) break;
+      const update = child.pending.get(position);
+      if (update === undefined) break;
+      child.pending.delete(position);
+      this.pendingPositions--;
+      child.position = position;
+      if (!update) continue;
+      if ("reportedReply" in update) this.pendingReplies--;
+      const delegation = applyChildUpdate(child, update);
+      if (delegation) observations.push({ kind: "delegation_observed", background: true, delegation });
     }
     return observations;
+  }
+
+  // Only the driver's sealed, complete observation barrier can establish
+  // that gaps in a sparse aggregate have no more events in this stream.
+  drainChildrenAfterQuiescence(): HarnessObservationPayload[] {
+    return [...this.children.values()].flatMap(child => this.drainChild(child, true))
+      .map(payload => HarnessObservationPayloadSchema.parse(payload));
   }
 
   private rememberRequest(request: MappedRequest): void {

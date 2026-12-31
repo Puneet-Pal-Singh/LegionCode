@@ -456,6 +456,9 @@ export class OpenCodeV2Driver implements HarnessDriver {
           host.fence();
           capturedNative.fence();
           try {
+            for (const payload of capturedMapper.drainChildrenAfterQuiescence()) {
+              await deliver({ session, externalTurnId: capturedNative.externalTurnId, payload });
+            }
             if (capturedMapper.foregroundEnded) {
               await deliver({
                 session,
