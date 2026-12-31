@@ -1,5 +1,4 @@
-import { MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS } from "@repo/platform-protocol";
-import type { LocalSubagentGraphResult } from "@legioncode/app-server/protocol";
+import { LocalSubagentGraphResultSchema, type LocalSubagentGraphResult } from "@legioncode/app-server/protocol";
 import type { WorkflowDelegation } from "./delegations.js";
 
 type Graph = Extract<LocalSubagentGraphResult, { status: "available" }>;
@@ -12,43 +11,31 @@ function running(member: Graph["root"] | Member) {
 }
 
 export function validLocalRoster(graph: Graph) {
-  const ids = new Set<string>();
-  const generations = new Map<string, Set<number>>();
-  for (const member of graph.children) {
-    const id = member.worker?.id ?? member.delegationId;
-    const generation = member.worker?.generation ?? 1;
-    const seen = generations.get(id) ?? new Set<number>();
-    if (seen.has(generation) || (generation === 1) !== (id === member.delegationId)) return false;
-    seen.add(generation);
-    generations.set(id, seen);
-    ids.add(member.delegationId);
-    ids.add(id);
-  }
-  if (generations.size > MAX_DIRECT_WORKERS || graph.children.length - generations.size > MAX_DIRECT_WORKERS)
-    return false;
-  const counts = new Map<string, number>();
-  for (const entry of graph.nested) {
-    const owner = graph.children.find(member => member.scope.turnId === entry.ownerTurnId);
-    if (!owner || owner.worker?.id !== entry.parentDelegationId || entry.sequence > owner.sequence ||
-        ids.has(entry.delegationId)) return false;
-    ids.add(entry.delegationId);
-    const count = (counts.get(entry.parentDelegationId) ?? 0) + 1;
-    if (count > MAX_NESTED_WORKERS) return false;
-    counts.set(entry.parentDelegationId, count);
-  }
-  return true;
+  return graph.status === "available" && LocalSubagentGraphResultSchema.safeParse(graph).success;
 }
 
-export function subagentCounts(agents: readonly { report: { status: Status; parentEnded?: boolean } }[]) {
-  return {
-    total: agents.length,
-    active: agents.filter(({ report }) => report.status === "working" && !report.parentEnded).length,
-  };
+type CountedAgent = {
+  id?: string;
+  report: { status: Status; parentEnded?: boolean; attemptEnded?: boolean };
+};
+
+export function subagentCounts(agents: readonly CountedAgent[]) {
+  const unique = new Map(agents.map((agent, index) => [agent.id ?? index, agent.report]));
+  let active = 0;
+  for (const report of unique.values()) {
+    if (report.status === "working" && !report.parentEnded && !report.attemptEnded) active++;
+  }
+  return { total: unique.size, active };
+}
+
+function directoryId(scope: Member["scope"], id: string) {
+  return JSON.stringify([scope.turnId, scope.runAttemptId, id]);
 }
 
 /** One direct worker per stable ID. A nested worker belongs to one exact assignment. */
 export function projectLocalSubagentRoster(graph: Graph | null, parentEnded = false,
   settled: ReadonlyMap<string, Settlement> = new Map()) {
+  if (graph && !validLocalRoster(graph)) graph = null;
   const live = !!graph && !parentEnded && graph.root.seal !== "stopped" && running(graph.root);
   const members = graph?.children.map((member): Member => {
     const terminal = settled.get(member.scope.turnId);
@@ -69,9 +56,18 @@ export function projectLocalSubagentRoster(graph: Graph | null, parentEnded = fa
     const active = live && running(member);
     const status: Status = active ? "working" : evidence === "evicted" ? "interrupted" :
       evidence === "completed" || evidence === "failed" || evidence === "interrupted" ? evidence : "unknown";
-    const children = (graph?.nested ?? []).filter(entry => entry.parentDelegationId === id).map(entry => {
-      const owner = group.find(task => task.scope.turnId === entry.ownerTurnId)!;
-      const ended = !active || owner !== member;
+    const scope = graph!.root.scope;
+    const assignments = new Map(group.map(task => [task.scope.turnId, task]));
+    const entries = graph!.nested.filter(entry => assignments.has(entry.ownerTurnId));
+    // Keep the flat list for transcript consumers, with parents before their
+    // children even when the graph page arrived in a different order.
+    const children = entries.filter(entry => entry.parentDelegationId === id).flatMap(parent => [
+      parent, ...entries.filter(entry => entry.parentDelegationId === parent.delegationId),
+    ]).map(entry => {
+      const owner = assignments.get(entry.ownerTurnId)!;
+      const parent = entries.find(candidate => candidate.delegationId === entry.parentDelegationId);
+      const ended = !active || owner !== member ||
+        (parent !== undefined && parent.status !== "working" && parent.status !== "unknown");
       const parentEnded = ended && (entry.status === "working" || entry.status === "unknown");
       const status: Status = parentEnded ? "unknown" : entry.status;
       const settled = ended || (status !== "working" && status !== "unknown");
@@ -82,11 +78,15 @@ export function projectLocalSubagentRoster(graph: Graph | null, parentEnded = fa
       }
       const inspections = entry.inspections.map(item => settled && item.state === "running"
         ? { ...item, state: "interrupted" as const } : item);
-      return { owner, entry, status, parentEnded, attemptEnded: ended, delivery, inspections };
+      return {
+        id: directoryId(owner.scope, entry.delegationId),
+        parentId: directoryId(parent ? owner.scope : scope, entry.parentDelegationId),
+        owner, entry, status, parentEnded, attemptEnded: ended, delivery, inspections,
+      };
     });
     return { id, member, previous: group.slice(0, -1), active, status, children, start: group[0]?.startedAt };
   }).sort((a, b) => (a.start ?? "").localeCompare(b.start ?? "") || a.id.localeCompare(b.id));
   const nested = roots.flatMap(root => root.children);
-  const counts = subagentCounts([...roots, ...nested].map(report => ({ report })));
+  const counts = subagentCounts([...roots, ...nested].map(report => ({ id: report.id, report })));
   return { live, members, roots, ...counts, direct: roots.length, nested: nested.length };
 }

@@ -53,7 +53,7 @@ export class LocalWorkerInbox {
     this.cancel();
   }
 
-  enqueue(target: Target, value: Message, source: string) {
+  enqueue(target: Target, value: Message, source: string, retainOnly = false) {
     const message = Message.parse(value);
     const { kind, id, text } = message;
     if (message.kind === "report") {
@@ -85,6 +85,9 @@ export class LocalWorkerInbox {
     if (kind === "report") {
       if (!prior) this.db.prepare(`INSERT INTO local_worker_inbox(root,child,binding,sender,id,kind,digest,text,state)
         VALUES (?,?,?,?,?,?,?,?,'retained')`).run(root, child, target.bindingId, source, id, kind, digest, text);
+      // A grandchild's private report belongs to its immediate parent.
+      // Keep it for authorized replay without waking the direct worker.
+      if (retainOnly) return "retained";
       // Returning rejection commits retention. A matching retry may promote it
       // while the owner is live. Replay and reopen never schedule a dispatch.
       if (counts.outstanding >= 2) return "rejected";
