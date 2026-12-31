@@ -53,6 +53,14 @@ export class RuntimeKernelError extends Error {
   }
 }
 
+/** Trusted abort reason for a revoked workspace binding or writer lease. */
+export class WorkerAuthorityLost extends RuntimeKernelError {
+  constructor() {
+    super("worker_failed", "Worker authority is no longer available",
+      toPublicProtocolError({ code: "worker_unavailable" }));
+  }
+}
+
 export class RuntimeLifecycleSettlementError extends Error {
   readonly code = "lifecycle_settlement_failed" as const;
 

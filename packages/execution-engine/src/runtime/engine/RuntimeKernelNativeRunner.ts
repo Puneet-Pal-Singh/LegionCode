@@ -175,7 +175,7 @@ export interface RuntimeKernelNativeRunnerInput {
 export class RuntimeKernelNativeRunner {
   private activeTurn: {
     children?: CloudChildWorkspace;
-    permissions?: { mode: ProductMode; revision: number };
+    permissions?: { mode: ProductMode; revision: number; workers: AbortController };
     readonly turnId: Turn["id"];
     readonly abortController: AbortController;
     interruptReason: string | null;
@@ -379,7 +379,7 @@ export class RuntimeKernelNativeRunner {
       !input.workspace ? "answer" : repositoryPlan ? "inspect" : "build",
     );
     const admittedMode = requirePersistedPermissionContext(run).state.productMode;
-    const permissions = { mode: admittedMode, revision: 0 };
+    const permissions = { mode: admittedMode, revision: 0, workers: new AbortController() };
     if (!planMode && input.workspace && this.activeTurn?.turnId === protocol.turn.id) {
       this.activeTurn.permissions = permissions;
     }
@@ -387,6 +387,9 @@ export class RuntimeKernelNativeRunner {
       {
         resolve: () => new NativePermissionPolicyResolver(permissions.mode).resolve(),
         revision: () => permissions.revision,
+        // Hosted checkouts retain their original admission, even after a mode round trip.
+        workerPermissions: () => permissions.revision === 0 && permissions.mode === admittedMode
+          ? { revision: permissions.revision, invalidated: permissions.workers.signal } : undefined,
       },
       this.dependencies.approvalGrants,
       this.options.userId
@@ -603,8 +606,9 @@ export class RuntimeKernelNativeRunner {
       if (change.expectedRevision !== active.permissions.revision) return null;
       active.permissions.mode = change.mode;
       active.permissions.revision++;
+      active.permissions.workers.abort();
     }
-    return { ...active.permissions };
+    return { mode: active.permissions.mode, revision: active.permissions.revision };
   }
 
   async compact(turnId: Turn["id"]): Promise<void> {
@@ -624,6 +628,12 @@ export class RuntimeKernelNativeRunner {
       throw new RuntimeKernelError("turn_not_active", "No active runner owns this question");
     }
     await active.kernel.respondUserInput(input);
+  }
+
+  readWorkerApproval(scope: import("@repo/platform-protocol").WorkerApprovalScope) {
+    const active = this.activeTurn;
+    if (!active || active.turnId !== scope.turnId || active.abortController.signal.aborted) return;
+    return active.kernel?.readWorkerApproval(scope);
   }
 
   async resolveApproval(
@@ -1105,6 +1115,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     toolCall: ToolCallItemContent;
     approval: WorkerToolApproval | null;
     workerCheckout?: string;
+    workerPolicy?: Parameters<WorkerProtocolPort["executeTool"]>[0]["workerPolicy"];
     signal?: AbortSignal;
   }): Promise<WorkerToolResult> {
     const toolName = input.toolCall.toolName;
@@ -1117,7 +1128,12 @@ class KernelToolWorker implements WorkerProtocolPort {
         "recoverable",
       );
     }
-    this.options.tracker.recordToolStarted(input.toolCall);
+    // The kernel owns private settlement and quotas. Parent mutation tracking
+    // and the legacy run recorder must never see private calls or their output.
+    const privateCheckout = input.workerCheckout !== undefined;
+    const tracker = privateCheckout ? undefined : this.options.tracker;
+    const recorder = privateCheckout ? undefined : this.options.runEventRecorder;
+    tracker?.recordToolStarted(input.toolCall);
     console.log(
       formatRuntimeDiagnosticLogLine("runtime-kernel/native", "tool-started", {
         runId: input.runId,
@@ -1125,7 +1141,7 @@ class KernelToolWorker implements WorkerProtocolPort {
         toolName,
       }),
     );
-    await this.options.runEventRecorder.recordToolStarted({
+    await recorder?.recordToolStarted({
       id: input.toolCall.toolCallId,
       type: toolName,
     });
@@ -1133,6 +1149,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     try {
       const operation = this.options.toolGateway.execute({
           workerCheckout: input.workerCheckout,
+          workerPolicy: input.workerPolicy,
           taskId: input.toolCall.toolCallId,
           toolName,
           approval: input.approval,
@@ -1140,9 +1157,9 @@ class KernelToolWorker implements WorkerProtocolPort {
             description: `Execute ${toolName}`,
             ...input.toolCall.input,
           },
-          onOutput: async (chunk) => {
+          onOutput: privateCheckout ? undefined : async (chunk) => {
             assertSignalNotAborted(input.signal);
-            await this.options.runEventRecorder.recordToolOutputAppended(
+            await recorder?.recordToolOutputAppended(
               { id: input.toolCall.toolCallId, type: toolName },
               {
                 stdoutDelta:
@@ -1168,12 +1185,12 @@ class KernelToolWorker implements WorkerProtocolPort {
         const rejected = classifyToolFailure(gatewayResult);
         const { disposition } = rejected;
         const message = toPublicProtocolError(rejected.failure).message;
-        this.options.tracker.recordToolFailed(
+        tracker?.recordToolFailed(
           input.toolCall,
           message,
           disposition === "terminal",
         );
-        await this.options.runEventRecorder.recordToolFailed(
+        await recorder?.recordToolFailed(
           { id: input.toolCall.toolCallId, type: toolName },
           message,
           0,
@@ -1183,14 +1200,13 @@ class KernelToolWorker implements WorkerProtocolPort {
       result = gatewayResult.result;
     } catch (error) {
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
-      const message =
-        error instanceof Error ? error.message : "Tool execution failed";
-      this.options.tracker.recordToolFailed(
+      const message = !privateCheckout && error instanceof Error ? error.message : "Tool execution failed";
+      tracker?.recordToolFailed(
         input.toolCall,
         message,
         true,
       );
-      await this.options.runEventRecorder.recordToolFailed(
+      await recorder?.recordToolFailed(
         { id: input.toolCall.toolCallId, type: toolName },
         message,
         0,
@@ -1207,8 +1223,8 @@ class KernelToolWorker implements WorkerProtocolPort {
     }
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (result.status === "DONE") {
-      this.options.tracker.recordToolCompleted(input.toolCall, result);
-      await this.options.runEventRecorder.recordToolCompleted(
+      tracker?.recordToolCompleted(input.toolCall, result);
+      await recorder?.recordToolCompleted(
         { id: input.toolCall.toolCallId, type: toolName },
         result.output ?? null,
         0,
@@ -1235,13 +1251,13 @@ class KernelToolWorker implements WorkerProtocolPort {
         }),
       };
     }
-    const message = result.error?.message ?? "Tool execution failed";
-    this.options.tracker.recordToolFailed(
+    const message = privateCheckout ? "Private operation failed" : result.error?.message ?? "Tool execution failed";
+    tracker?.recordToolFailed(
       input.toolCall,
       message,
       true,
     );
-    await this.options.runEventRecorder.recordToolFailed(
+    await recorder?.recordToolFailed(
       { id: input.toolCall.toolCallId, type: toolName },
       message,
       0,

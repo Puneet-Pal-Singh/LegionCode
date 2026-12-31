@@ -56,6 +56,7 @@ import type {
   ReplayLifecycleEventsResponse,
   ReadLifecycleEventChunkRequest,
   ReadLifecycleEventChunkResponse,
+  WorkerApprovalScope, WorkerApprovalReview,
   SubmitLifecycleApprovalRequest,
   SubmitUserInputResponseRequest,
   ThreadInputCommand,
@@ -129,6 +130,7 @@ export type AppServerComposition = {
     readHistory(params: LocalThreadHistoryParams): Promise<LocalThreadHistoryResult>;
     turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
     interruptTurn(params: LocalTurnInterruptParams): Promise<InterruptTurnResponse>;
+    readWorkerApproval?(scope: WorkerApprovalScope): Promise<WorkerApprovalReview>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   };
@@ -201,6 +203,7 @@ export type AppServerComposition = {
     readWorkerReplies(params: WorkerRepliesRequest): Promise<WorkerRepliesResponse>;
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
+    readWorkerApproval?(scope: WorkerApprovalScope): Promise<WorkerApprovalReview>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
     turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
@@ -365,7 +368,7 @@ export async function handleAppServerHttpRequest(
         request.method === "thread/history" ? "History page exceeds the supported response size" : "Lifecycle response exceeds the supported response size",
         request.method === "thread/history" ? "history_page_too_large" : "lifecycle_response_too_large", false);
     }
-    const headers = request.method === "turn/localWorkerReplies" || request.method === "thread/subagentGraph"
+    const headers = request.method === "turn/workerApproval" || request.method === "turn/localWorkerReplies" || request.method === "thread/subagentGraph"
       ? { ...JSON_HEADERS, "cache-control": "private, no-store" } : JSON_HEADERS;
     return { statusCode, headers, payload: response };
   } catch (error) {
@@ -610,6 +613,12 @@ async function dispatch(
       }
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
       return composition.hostedLifecycleOperationsService.getTurnDiff(request.params);
+    }
+    case "turn/workerApproval": {
+      const service = composition.environment === "local"
+        ? composition.localTurnService : composition.hostedLifecycleOperationsService;
+      if (!service?.readWorkerApproval) throw new Error("unsupported");
+      return service.readWorkerApproval(request.params);
     }
     case "turn/approval": {
       if (composition.environment === "local") {

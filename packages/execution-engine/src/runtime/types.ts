@@ -456,6 +456,7 @@ export interface RuntimeExecutionService {
     action: string,
     payload: Record<string, unknown>,
     options?: {
+      workerPolicy?: Parameters<import("@repo/runtime-kernel").WorkerProtocolPort["executeTool"]>[0]["workerPolicy"];
       onOutput?: (chunk: ExecutionOutputChunk) => Promise<void> | void;
       signal?: AbortSignal;
       scope?: {

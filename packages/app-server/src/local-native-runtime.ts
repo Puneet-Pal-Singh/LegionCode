@@ -210,7 +210,7 @@ export function createLocalNativeRuntime(
             ? async (admission, bound) => !("folderAnchor" in bound) &&
               await repositoryCapability.proveUnusedReservation!(admission, bound)
             : undefined,
-          createExecutionPorts(admission, bound, signal, authorization) {
+          createExecutionPorts(admission, bound, signal, authorization, _delegation, watchAuthority) {
             if ("folderAnchor" in bound) throw new Error("Captured execution requires a repository binding");
             return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization, childReader ? {
               prepare: childReader.prepare,
@@ -218,12 +218,13 @@ export function createLocalNativeRuntime(
                 if (!supervisor) throw new Error("No delegated task was scheduled for this attempt.");
                 return supervisor.delegate(input);
               },
-            } : undefined);
+            } : undefined, watchAuthority);
           },
         } : repositoryCapability;
       let permissionPolicy: Promise<PermissionPolicy> | undefined;
       let liveMode = configuration.productMode;
       let revision = 0;
+      let workerPermissions = new AbortController();
       let running = false;
       const readPolicy = (mode: ProductMode) => Promise.resolve()
         .then(() => options.resolvePermissionPolicy(mode))
@@ -232,6 +233,7 @@ export function createLocalNativeRuntime(
       const availableToolIds = new Set<string>();
       const toolAuthorization = new RegistryToolAuthorization({
         revision: () => revision,
+        workerPermissions: () => ({ revision, invalidated: workerPermissions.signal }),
         async resolve(profileId) {
           if (profileId !== selectedProfileId) throw new Error("Unknown native permission profile");
           return resolvePolicy();
@@ -579,6 +581,9 @@ export function createLocalNativeRuntime(
             permissionPolicy = Promise.resolve(policy);
             liveMode = change.mode;
             revision++;
+            const previous = workerPermissions;
+            workerPermissions = new AbortController();
+            previous.abort();
           }
           return { mode: liveMode, revision };
         },
@@ -590,6 +595,7 @@ export function createLocalNativeRuntime(
         },
         acceptThreadInputAttempt: executor.acceptThreadInputAttempt.bind(executor),
         supportsImageInput: resolveImageInputSupport(modelSnapshot) === true,
+        readWorkerApproval: executor.readWorkerApproval,
         resolveApproval: executor.resolveApproval,
         respondUserInput: executor.respondUserInput,
         async awaitResourceRelease(turnId) {

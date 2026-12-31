@@ -115,6 +115,7 @@ export const FollowLifecycleRequestSchema = ReplayLifecycleEventsRequestSchema.o
 export type FollowLifecycleRequest = z.infer<typeof FollowLifecycleRequestSchema>;
 
 export const SubmitLifecycleApprovalRequestSchema = z.object({
+  workerReviewId: z.string().uuid().optional(),
   turnId: TurnIdSchema,
   approvalId: ApprovalIdSchema,
   decision: ApprovalDecisionSchema,

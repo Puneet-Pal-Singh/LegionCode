@@ -1,19 +1,21 @@
+import { z } from "zod";
 import type { RuntimeExecutionService } from "@legioncode/execution-engine/runtime";
 import { MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, DelegationIdSchema, RunAttemptIdSchema, type TaskCheckout } from "@repo/platform-protocol";
 import { ExecutionService } from "../../services/ExecutionService";
-import { resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
+import { canonicalTaskCheckoutRoot, resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
 import type { ExecuteRunPayload } from "../parsing/ExecuteRunPayloadSchema";
 import type { NativePreparationCleanupReceipt } from "../RetainedNativeAttempt";
 import { WorkspaceBootstrapService } from "../services/WorkspaceBootstrapService";
 import type { CloudCheckoutPin } from "./CloudCheckout";
-import { hostedWorkerExecutor } from "./HostedWorkerExecutor";
+import { hostedWorkerCapabilities, hostedWorkerExecutor } from "./HostedWorkerExecutor";
 import { nativeCheckoutBootstrapIntent } from "./NativeCheckoutBootstrap";
 import type { TaskCheckoutExecutionOrchestrator } from "./TaskCheckoutExecutionOrchestrator";
 import type { IssuedTaskCheckout, TaskCheckoutIssuer } from "./TaskCheckoutIssuer";
 
 export interface HostedWorkerLease {
   readonly executor: RuntimeExecutionService;
+  readonly capabilities: ReturnType<typeof hostedWorkerCapabilities>;
   assertLease(): Promise<void>;
   close(): Promise<void>;
 }
@@ -49,6 +51,8 @@ export class HostedWorkerLeases {
   // completed and failed opens in the attempt limit through final drain.
   private static readonly maxCheckouts = MAX_DIRECT_WORKERS * (1 + MAX_NESTED_WORKERS);
   private readonly opening = new Map<string, Promise<HostedWorkerLease | undefined>>();
+  // Retain physical identities through drain, even after a sibling closes.
+  private readonly reserved = new Set<string>();
   private readonly shutdown = new AbortController();
   private draining?: Promise<void>;
 
@@ -61,7 +65,12 @@ export class HostedWorkerLeases {
     private readonly attemptSignal: AbortSignal,
     private readonly selection: CloudCheckoutPin,
     private readonly authority: "signed" | "workspace",
+    private readonly permissionsCurrent: () => boolean,
   ) {}
+
+  get capabilities() {
+    return hostedWorkerCapabilities(this.payload.input.mode === "build" && this.payload.input.agentType === "coding");
+  }
 
   readonly openWorker = async (id: string, signal: AbortSignal): Promise<HostedWorkerLease> => {
     const delegation = DelegationIdSchema.parse(id);
@@ -129,6 +138,7 @@ export class HostedWorkerLeases {
         original.lease.sandboxId !== source.sandboxId || original.lease.generation !== source.generation ||
         typeof leaseExpiry !== "number" || !Number.isFinite(leaseExpiry) || !Number.isFinite(original.expiresAt) ||
         leaseExpiry <= Date.now() || original.expiresAt <= Date.now()) throw new Error("WORKER_PARENT_UNAVAILABLE");
+    check();
     const parentObject = original.nativeSandboxBinding?.sandboxObjectId;
     let intent: ReturnType<typeof nativeCheckoutBootstrapIntent> | undefined;
     ownership.uncertain = true;
@@ -206,7 +216,11 @@ export class HostedWorkerLeases {
       if (!matches(claimed, checkout)) throw new Error("WORKER_CLAIM_MISMATCH");
       active = true;
       check();
-      if (issued.authorizedCommitId !== parent.authorizedCommitId || checkout.snapshotId !== source.snapshotId ||
+      if (!issued.fresh || issued.restoreWorkspaceProgress || checkout.checkoutId === source.checkoutId ||
+          checkout.filesystemRoot !== canonicalTaskCheckoutRoot(checkout.checkoutId) ||
+          checkout.gitDir !== checkout.filesystemRoot + "/.git" || checkout.indexFile !== checkout.gitDir + "/index" ||
+          checkout.workingBranch !== "task/" + checkout.checkoutId ||
+          issued.authorizedCommitId !== parent.authorizedCommitId || checkout.snapshotId !== source.snapshotId ||
           checkout.startTreeId !== source.startTreeId || checkout.runAttemptId !== runAttemptId ||
           workspaceScope.root !== checkout.filesystemRoot || workspaceScope.runAttemptId !== runAttemptId ||
           checkout.workspaceId !== source.workspaceId || checkout.threadId !== source.threadId || checkout.turnId !== source.turnId ||
@@ -226,6 +240,14 @@ export class HostedWorkerLeases {
           handle.lease.generation !== checkout.generation || handle.expiresAt <= Date.now() || leaseExpiry <= Date.now() ||
           !matches(await orchestrator.resolveActiveCheckout(parent.workspaceScope, correlationId), source))
         throw new Error("WORKER_ORIGINAL_MISMATCH");
+      check();
+      const identities = [
+        "checkout:" + checkout.checkoutId, "session:" + handle.sessionId,
+        "lease:" + handle.lease.leaseId, "sandbox:" + handle.lease.sandboxId,
+        ...(handle.nativeSandboxBinding ? ["object:" + handle.nativeSandboxBinding.sandboxObjectId] : []),
+      ];
+      if (identities.some(key => this.reserved.has(key))) throw new Error("WORKER_CHECKOUT_REUSED");
+      for (const key of identities) this.reserved.add(key);
       // Bound even an uncollected worker to the earliest original grant.
       // Timers can run late, so check both durable bindings at dispatch too.
       const deadline = Math.min(original.expiresAt, leaseExpiry, handle.expiresAt, handle.lease.expiresAt);
@@ -260,15 +282,28 @@ export class HostedWorkerLeases {
         const result = await bootstrapper.bootstrap({ runId, repositoryContext, mode: "read_only" });
         if (result.status !== "ready" || !result.clonedDuringBootstrap)
           throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
+        // A clone receipt alone does not establish which commit is checked out.
+        await assertLease();
+        const status = await service.execute("git", "git_status", {}, { scope: workspaceScope, signal: lifetime });
+        if (!status.success || !status.output) throw new Error("WORKER_BASE_UNCONFIRMED");
+        let state: unknown;
+        try { state = JSON.parse(status.output); }
+        catch { throw new Error("WORKER_BASE_UNCONFIRMED"); }
+        if (!z.object({
+          gitAvailable: z.literal(true), branch: z.literal(checkout.workingBranch),
+          headSha: z.literal(parent.authorizedCommitId), files: z.array(z.unknown()).length(0),
+          hasStaged: z.literal(false), hasUnstaged: z.literal(false),
+        }).safeParse(state).success) throw new Error("WORKER_BASE_MISMATCH");
       }
       await assertLease();
+      const capabilities = this.capabilities;
       const executor = hostedWorkerExecutor(service, parent.workspaceScope, workspaceScope,
-        AbortSignal.any([lifetime, stop.signal]), payload.input.mode === "build" && payload.input.agentType === "coding",
-        assertLease);
+        AbortSignal.any([lifetime, stop.signal]), capabilities.edit,
+        assertLease, this.permissionsCurrent);
       check();
       ready = true;
       lifetime.addEventListener("abort", onAbort, { once: true });
-      return Object.freeze({ executor, close, assertLease });
+      return Object.freeze({ executor, capabilities, close, assertLease });
     } catch (error) {
       await close();
       ownership.uncertain = false;

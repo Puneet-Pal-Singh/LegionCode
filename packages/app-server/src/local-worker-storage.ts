@@ -1,3 +1,4 @@
+import { assertWorkerPermission } from "./local-worker-refusal.js";
 import { randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
@@ -139,6 +140,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
       await check(dirname(path), true);
       await check(path, false);
       active.throwIfAborted();
+      assertWorkerPermission();
       await rename(name, join(root, path));
       published = true;
       const installed = await lstat(join(root, path), { bigint: true });

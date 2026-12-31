@@ -102,11 +102,11 @@ export function localNestedWorkspace(input: {
       // The host's live checkout, not a claimed parent ID or a replayed
       // observation, proves the intermediate belongs to this exact assignment.
       const intermediate = nested.parent === parent ? undefined : active.get(nested.parent);
+      if (editor?.shell || editor?.verification) throw new Error("Nested commands are unavailable");
       if (nested.parent !== parent && (!intermediate || intermediate.parent !== parent ||
           intermediate.bindingId !== owner.bindingId || intermediate.signal.aborted ||
           Object.keys(tools).some(name => !Object.hasOwn(intermediate.tools, name)) ||
-          (editor && (!intermediate.editor || editor === intermediate.editor || editor.verification ||
-            (editor.shell && !intermediate.editor.shell) ||
+          (editor && (!intermediate.editor || editor === intermediate.editor ||
             editor.paths.some(path => !intermediate.editor?.paths.includes(path))))))
         throw new Error("Invalid intermediate checkout");
       const unregister = input.commands.register(id, turn, controller, enqueue, nested);
@@ -125,7 +125,7 @@ export function localNestedWorkspace(input: {
       if (!registration || !current(id) || lease) throw new Error("Unknown nested worker");
       const immediate = registration.parent;
       const bound = AbortSignal.any([signal, lifetime, registration.controller.signal, released.signal]);
-      const checkout = await openWorkerCheckout(binding, bound, policy.permits, Boolean(editor?.shell));
+      const checkout = await openWorkerCheckout(binding, bound, policy.permits, false);
       checkouts.add(checkout);
       lease = { checkout, editor, permits: policy.permits, bindingId: owner.bindingId,
         parent: immediate, signal: bound, tools };

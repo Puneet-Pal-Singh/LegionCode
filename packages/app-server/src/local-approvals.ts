@@ -1,5 +1,6 @@
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
+  type WorkerApprovalScope, type WorkerApprovalReview,
   SubmitLifecycleApprovalRequestSchema,
   type ApprovalId,
   type ApprovalGrantScope,
@@ -22,6 +23,7 @@ export type LocalApprovalServiceOptions = {
       decidedBy: SubmitLifecycleApprovalRequest["decidedBy"];
       reason: SubmitLifecycleApprovalRequest["reason"];
       grantScope?: ApprovalGrantScope;
+      workerReviewId?: string;
     },
   ) => Promise<void>;
 };
@@ -33,6 +35,16 @@ export class LocalApprovalService {
   private readonly commands = new Map<TurnId, Promise<unknown>>();
 
   constructor(private readonly options: LocalApprovalServiceOptions) {}
+
+  async readWorkerApproval(scope: WorkerApprovalScope,
+    read: () => Promise<WorkerApprovalReview | undefined>) {
+    const thread = await this.options.threads.get(scope.threadId);
+    if (thread.userId !== scope.userId || thread.workspaceId !== scope.workspaceId)
+      throw conflict("Worker review owner changed");
+    const review = await read();
+    if (!review) throw conflict("Worker review is no longer active");
+    return review;
+  }
 
   async submitLifecycleApproval(input: unknown): Promise<LifecycleEvent> {
     const request = SubmitLifecycleApprovalRequestSchema.parse(input);
@@ -149,6 +161,7 @@ export class LocalApprovalService {
     try {
       await this.options.resolveApproval(request.turnId, request.approvalId, {
         decision: request.decision,
+        workerReviewId: request.workerReviewId,
         decidedBy: request.decidedBy,
         reason: request.reason,
         ...(request.grantScope && request.grantScope !== "once"

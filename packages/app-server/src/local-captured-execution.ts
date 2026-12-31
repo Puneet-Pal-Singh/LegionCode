@@ -2,7 +2,7 @@ import { LocalMcpWorker, loadLocalMcpCatalog, type LocalMcpPort } from "@legionc
 import { pullRequestCapabilities, pullRequestTools, type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import { LocalIntegrationWorker } from "@legioncode/execution-engine/runtime/desktop/LocalIntegrationWorker";
 import type { WebSearchPort } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
-import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
+import { WorkerAuthorityLost, type ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
@@ -12,7 +12,8 @@ import {
   TurnWorkspaceSnapshotSchema,
   type TurnAdmission,
 } from "@repo/platform-protocol";
-import { assertLocalToolAuthorized } from "@legioncode/execution-engine/runtime/desktop/LocalToolApproval";
+import { WorkerActionRefused, withWorkerPermission } from "./local-worker-refusal.js";
+import { assertLocalToolAuthorized, LocalToolPolicyDenied } from "@legioncode/execution-engine/runtime/desktop/LocalToolApproval";
 import { BASH_TOOL_INPUT_SCHEMA, EDIT_FILE_TOOL_INPUT_SCHEMA } from "@legioncode/execution-engine/runtime/tools/CodingToolRegistry";
 import { LocalGuardedFileWorker } from "@legioncode/execution-engine/runtime/desktop/LocalGuardedFileWorker";
 import { LocalHostCommandWorker } from "@legioncode/execution-engine/runtime/desktop/LocalHostCommandWorker";
@@ -119,6 +120,7 @@ export function createLocalCapturedExecutionCapability(
       signal: AbortSignal,
       toolAuthorization: ToolAuthorizationPort,
       delegation?: LocalCapturedDelegation,
+      watchAuthority?: (source: AbortSignal) => void,
     ) {
       if (!toolAuthorization?.authorize) {
         throw new Error("Captured file execution requires the canonical tool authorizer");
@@ -177,6 +179,7 @@ export function createLocalCapturedExecutionCapability(
           }
           throw error;
         });
+      watchAuthority?.(lease.signal);
       // Read metadata before exposing the lease to any physical worker so
       // cancellation during catalog IPC can prove this preparation unused.
       const activeSignal = AbortSignal.any([signal, binding.signal, lease.signal]);
@@ -359,18 +362,30 @@ export function createLocalCapturedExecutionCapability(
             if (tool.workerCheckout !== undefined) {
               const shell = Boolean(hostBroker) && tool.toolCall.toolName === "bash";
               if (!delegation || (!shell && tool.toolCall.toolName !== "edit_file"))
-                throw new Error("Unsupported private worker operation");
+                return Promise.resolve({ kind: "failed" as const, disposition: "recoverable" as const,
+                  failure: toPublicProtocolError({ code: "tool_unavailable_in_backend" }) });
               return assertLocalToolAuthorized({
                 admission, toolAuthorization, input: tool, schema: shell ? BASH_TOOL_INPUT_SCHEMA : EDIT_FILE_TOOL_INPUT_SCHEMA,
                 lifecycleEvents: options.persistence.lifecycleEvents,
               }).then(async () => {
                 await assertMutationReady(attempt);
-                return delegation.execute(tool);
-              }).catch(() => {
-                if (activeSignal.aborted || tool.signal?.aborted)
+                const policy = tool.workerPolicy;
+                if (!policy?.current()) throw new WorkerActionRefused("policy_denied");
+                return withWorkerPermission(policy.current, () => delegation.execute(tool));
+              }).catch((error: unknown) => {
+                // The turn owner tags revocation before composing tool signals.
+                if (signal.reason instanceof WorkerAuthorityLost || tool.signal?.reason instanceof WorkerAuthorityLost ||
+                    (!signal.aborted && (binding.signal.aborted || lease.signal.aborted)))
+                  return { kind: "failed" as const, disposition: "terminal" as const,
+                    failure: toPublicProtocolError({ code: "worker_unavailable" }) };
+                if (signal.aborted || tool.signal?.aborted)
                   return { kind: "cancelled" as const, reason: "Private action cancelled" };
-                return { kind: "failed" as const, disposition: "recoverable" as const,
-                  failure: toPublicProtocolError({ code: "policy_denied" }) };
+                if (error instanceof WorkerActionRefused || error instanceof LocalToolPolicyDenied)
+                  return { kind: "failed" as const, disposition: "recoverable" as const,
+                    failure: toPublicProtocolError({ code: error instanceof WorkerActionRefused ? error.code : "policy_denied" }) };
+                // Missing evidence, lease loss and unconfirmed execution are not refusals.
+                return { kind: "failed" as const, disposition: "terminal" as const,
+                  failure: toPublicProtocolError(error) };
               });
             }
             switch (tool.toolCall.toolName) {

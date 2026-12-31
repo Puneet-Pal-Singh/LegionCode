@@ -7,6 +7,7 @@ import type {
 } from "@repo/platform-protocol";
 
 export interface ActiveTurnApprovalResolution {
+  readonly workerReviewId?: string;
   readonly decision: ApprovalDecision;
   readonly grantScope?: ApprovalGrantScope;
   readonly decidedBy: UserId | null;
@@ -57,7 +58,8 @@ export class InMemoryRunApprovalResolutionRegistry
     if (!resolver) {
       return false;
     }
-    const key = `${turnId}:${approvalId}:${resolution.decision}:${resolution.grantScope ?? "once"}`;
+    const key = JSON.stringify([turnId, approvalId, resolution.decision, resolution.grantScope,
+      resolution.decidedBy, resolution.workerReviewId]);
     const existing = this.inFlight.get(key);
     if (existing) {
       await existing;
