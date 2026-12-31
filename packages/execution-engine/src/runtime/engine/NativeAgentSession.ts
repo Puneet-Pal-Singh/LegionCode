@@ -1,3 +1,4 @@
+import type { IdleMessage, IdleHeader } from "./IdleWorkerMessages.js";
 import { DelegationIdSchema, MAX_DIRECT_WORKERS, type JsonRecord, type ObservedDelegation, type ToolCallItemContent } from "@repo/platform-protocol";
 import type { CoreMessage } from "ai";
 import { agentControls } from "../tools/NativeAgentTool.js";
@@ -13,12 +14,14 @@ type ResumeOutcome =
   | { kind: "rejected" }
   | { kind: "retired"; generation: number }
   | { kind: "resumed"; saved: SavedWorker & {
+    idle: IdleMessage[];
     messages: { role: "user" | "assistant"; content: string }[];
   } };
 
 export interface HostedWorkerStore {
   permissionsCurrent(): boolean;
-  list(): Promise<(SavedWorker & { resumable: boolean })[]>;
+  list(): Promise<(SavedWorker & { resumable: boolean; idle: IdleHeader[] })[]>;
+  queue(id: string, generation: number, entry: IdleMessage): Promise<"queued" | "full" | "conflict" | "offline">;
   create(identity: ObservedDelegation, remaining: Remaining): Promise<boolean>;
   resume(id: string, previous: number): Promise<ResumeOutcome>;
   check(id: string, generation: number): Promise<void>;

@@ -64,6 +64,12 @@ export async function hostedWorkerStore(
       if (!permissionsCurrent() || !await run(store => store.create(identity, remaining))) return false;
       return retain(identity.delegationId, 1);
     },
+    queue: async (id, generation, entry) => {
+      if (!permissionsCurrent()) return "offline";
+      const result = await run(store => store.queue(id, generation, entry));
+      if (!permissionsCurrent()) throw new Error("Worker permission changed during admission");
+      return result;
+    },
     resume: async (id, previous) => {
       if (!permissionsCurrent()) return { kind: "rejected" };
       const saved = await run(store => store.resume(id, previous));
