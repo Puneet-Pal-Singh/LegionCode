@@ -10,13 +10,18 @@ import { WorkerBudget } from "./WorkerBudget.js";
 type Remaining = WorkerBudget["remaining"];
 type SavedWorker = { identity: ObservedDelegation; generation: number; remaining: Remaining };
 
+type ResumeOutcome =
+  | { kind: "rejected" }
+  | { kind: "retired"; generation: number }
+  | { kind: "resumed"; saved: SavedWorker & {
+    messages: { role: "user" | "assistant"; content: string }[];
+  } };
+
 export interface HostedWorkerStore {
   permissionsCurrent(): boolean;
   list(): Promise<(SavedWorker & { resumable: boolean })[]>;
   create(identity: ObservedDelegation, remaining: Remaining): Promise<boolean>;
-  resume(id: string, previous: number): Promise<(SavedWorker & {
-    messages: { role: "user" | "assistant"; content: string }[];
-  }) | undefined>;
+  resume(id: string, previous: number): Promise<ResumeOutcome>;
   check(id: string, generation: number): Promise<void>;
   assertLease(id: string, generation: number, checkoutId: string): Promise<void>;
   finish(id: string, generation: number, remaining: Remaining, assignment: string, writable: boolean): Promise<boolean>;
@@ -170,6 +175,18 @@ export class NativeAgentSession {
       worker.identity.title.toLowerCase() === target.toLowerCase());
   }
 
+  private releaseHandle(worker: Worker) {
+    worker.closed = true;
+    worker.confirmReport = undefined;
+    worker.history.length = 0;
+    worker.inbox.length = 0;
+    worker.acceptsMessage = undefined;
+    worker.job = undefined;
+    worker.unread = false;
+    // A worker launched in this attempt still consumes its quota.
+    if (worker.restored) this.workers.delete(worker.identity.delegationId);
+  }
+
   async start(batch: Omit<Batch, "cloud"> & { cloud: Omit<CloudChildControls, "inbox" | "reserve"> & { reserve?: CloudChildControls["reserve"] }; steeringPending?: () => boolean }, target?: string, role?: string): Promise<JsonRecord> {
     this.check();
     await this.restore(batch.gateway);
@@ -222,9 +239,17 @@ export class NativeAgentSession {
           batch.signal?.throwIfAborted();
           if (current.checkpointUnavailable || current.exhaustedGeneration === current.generation)
             return { error: "Worker report unavailable. This generation cannot resume." };
-          const saved = await store.resume(id, current.generation);
-          if (!saved || saved.generation !== current.generation + 1 || saved.identity.delegationId !== id)
+          const outcome = await store.resume(id, current.generation);
+          if (outcome.kind !== "resumed") {
+            // Neither a lost claim nor an already retired generation gives
+            // this handle authority to issue a later close against its old ID.
+            this.releaseHandle(current);
+            if (outcome.kind === "retired") current.generation = outcome.generation;
             return { error: "Worker checkpoint is no longer resumable." };
+          }
+          const { saved } = outcome;
+          if (saved.generation !== current.generation + 1 || saved.identity.delegationId !== id)
+            throw new Error("Invalid worker continuation receipt");
           const remaining = current.budget.remaining;
           if (saved.identity.providerChildId !== current.identity.providerChildId ||
               saved.identity.title !== current.identity.title || saved.remaining.steps !== remaining.steps ||
@@ -236,6 +261,19 @@ export class NativeAgentSession {
         }
         this.check();
         batch.signal?.throwIfAborted();
+        // Permission changes can also race the return from the host. The
+        // newly claimed generation is the only one we can retire here.
+        if (!store.permissionsCurrent()) {
+          current.generation++;
+          this.releaseHandle(current);
+          await store.retire(id, current.generation, "non_resumable");
+          return { error: "Worker permissions changed. Start a new turn to delegate." };
+        }
+      } catch (cause) {
+        // A failed receipt may follow a committed claim. Fence the local
+        // handle and leave uncertain ownership to terminal settlement.
+        this.releaseHandle(current);
+        throw cause;
       } finally {
         current.claiming = false;
       }
@@ -433,12 +471,7 @@ export class NativeAgentSession {
     if (retire) {
       await this.store?.retire(worker.identity.delegationId, worker.generation,
         call.toolName === "close_agent" ? "closed" : "stopped");
-      worker.confirmReport = undefined;
-      worker.history.length = 0;
-      worker.acceptsMessage = undefined;
-      worker.job = undefined;
-      worker.unread = false;
-      if (worker.restored) this.workers.delete(worker.identity.delegationId);
+      this.releaseHandle(worker);
     }
     if (worker.result?.status !== "completed") worker.unread = false;
     return { ...worker.result, ...describe(worker) };

@@ -65,9 +65,12 @@ export async function hostedWorkerStore(
       return retain(identity.delegationId, 1);
     },
     resume: async (id, previous) => {
-      if (!permissionsCurrent()) return;
+      if (!permissionsCurrent()) return { kind: "rejected" };
       const saved = await run(store => store.resume(id, previous));
-      if (saved && await retain(id, saved.generation)) return saved;
+      if (!saved) return { kind: "rejected" };
+      if (!await retain(id, saved.generation))
+        return { kind: "retired", generation: saved.generation };
+      return { kind: "resumed", saved };
     },
     check: (id, generation) => run(store => store.check(id, generation)),
     assertLease: async (id, generation, checkoutId) => {
