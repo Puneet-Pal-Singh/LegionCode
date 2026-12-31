@@ -1,9 +1,10 @@
 import {
   cloudReviewHeader as reviewHeader, retainedReviewHeader as localHeader, uncertainReview as uncertain,
-  isCloudExploreRun, turnIdFromRunId, ThreadIdSchema, type HostedSession,
+  isCloudExploreRun, isReviewedCloudRun, turnIdFromRunId, ThreadIdSchema, TurnScopeBootstrapSchema, type HostedSession,
 } from "@repo/platform-protocol";
 export { reviewedAnswer as cloudReviewReceipt } from "@repo/platform-protocol";
 import { z } from "zod";
+import type { AppServerClient } from "../platform/app-server-client.js";
 import type { WorkflowRequest } from "./turn-workflow-projection.js";
 
 const sessionId = z.string().uuid();
@@ -29,7 +30,7 @@ const decisions = z.array(z.union([
 // Only persisted answers to launch requests can contribute links. Keep the
 // original receipt format readable when replaying older conversations.
 export function startedChats(request?: WorkflowRequest) {
-  if (!request?.form || request.state !== "answered") return [];
+  if (!request?.form || request.state !== "answered" || request.answers.length !== 1) return [];
   const { chatExchange, cloudAssignments } = request.form;
   if (chatExchange?.action === "start_child_chats") {
     const answer = request.answers.find(a => a.questionId === "chatExchange")?.value;
@@ -73,33 +74,77 @@ startedChats.reviewReceipt = (value: string, count: number) => {
 type Dispatch = NonNullable<HostedSession["dispatch"]>;
 startedChats.roster = (request: WorkflowRequest, parent: Pick<Dispatch, "owner" | "source" | "turnId" | "attemptId"> &
   { workspaceId: string; sessions: readonly HostedSession[] }) => {
-  const rows = reviewRows(request) ?? [];
+  const review = reviewRows(request);
+  const paired = request.form?.chatExchange?.action === "start_child_chats";
+  const historical = request.launch && "historicalCount" in request.launch;
+  const verify: string[] = [];
+  // Paired launches and historical ID lists predate the slot manifest.
+  const rows = review ?? startedChats(request).filter(link => !link.local).map(({ id }, index) => ({
+    assignment: index + 1, sessionId: id, status: "admitted" as const, route: "build" as const,
+  }));
   const remote = rows.flatMap(row => {
     if (row.status !== "admitted" && row.status !== "unconfirmed") return [];
-    const session = parent.sessions.find(item => item.id === row.sessionId);
+    const launch = request.launch;
+    if (!launch || launch.turnId !== parent.turnId || launch.runAttemptId !== parent.attemptId ||
+        (parent.source.kind === "local" && launch.threadId !== parent.source.id)) return [];
+    const matches = parent.sessions.filter(item => item.id === row.sessionId);
+    const session = matches.length === 1 ? matches[0] : undefined;
     const dispatch = session?.dispatch;
     if (!session || session.archivedAt || session.userId !== parent.owner || session.workspaceId !== parent.workspaceId ||
         !dispatch || dispatch.owner !== parent.owner || dispatch.source.kind !== parent.source.kind ||
         dispatch.source.id !== parent.source.id || dispatch.turnId !== parent.turnId || dispatch.attemptId !== parent.attemptId ||
-        dispatch.proposalId !== request.requestId || dispatch.worker !== row.assignment ||
-        isCloudExploreRun(dispatch.runId) !== (row.route === "explore")) return [];
-    // A device answer cannot attest a hosted launch. Reconcile only when
-    // the authenticated session proves the exact original worker finished.
-    if (row.status === "unconfirmed" && (!dispatch.review || !session.threadId ||
-        session.lastTerminalTurnId !== turnIdFromRunId(dispatch.runId, dispatch.requestId))) return [];
+        dispatch.proposalId !== request.requestId || dispatch.worker !== row.assignment) return [];
     const manifest = dispatch.review;
+    const role = isCloudExploreRun(dispatch.runId) ? "explore" as const : "build" as const;
+    if (paired) {
+      if (parent.source.kind !== "local" || manifest || isReviewedCloudRun(dispatch.runId)) return [];
+    } else {
+      if (role !== row.route || (!review && !historical)) return [];
+      if (historical ? manifest || isReviewedCloudRun(dispatch.runId) : !manifest || !isReviewedCloudRun(dispatch.runId)) return [];
+    }
     if (manifest && (manifest.length !== rows.length || manifest.some((slot, i) => {
       const decision = rows[i];
       if (!decision || decision.route !== slot.route) return true;
       return "sessionId" in slot && (!("sessionId" in decision) || slot.sessionId !== decision.sessionId);
     }))) return [];
-    return [{ id: session.id, assignment: row.assignment, role: row.route, runId: dispatch.runId }];
+    if (row.status === "unconfirmed" && !manifest) return [];
+    if (parent.source.kind === "local") {
+      // A device answer cannot attest admission in Cloud. Only these
+      // receipt-bound candidates may request an authenticated original scope.
+      if (session.threadId) verify.push(session.id);
+      return [];
+    }
+    if (row.status === "unconfirmed" && (!session.threadId || !originalTerminal(session, dispatch))) return [];
+    return [{ id: session.id, assignment: row.assignment, role, runId: dispatch.runId }];
   });
   return {
-    remote, admitted: remote.length,
+    remote, verify, admitted: remote.length,
     unconfirmed: rows.filter(row => row.status === "unconfirmed" &&
       !remote.some(worker => worker.assignment === row.assignment)).length,
     skipped: rows.filter(row => row.status === "skipped").length,
     retained: parent.source.kind === "local" ? rows.filter(row => row.status === "retained").length : 0,
   };
+};
+
+function originalTerminal(session: HostedSession, dispatch: Dispatch) {
+  try {
+    return session.lastTerminalTurnId === turnIdFromRunId(dispatch.runId, dispatch.requestId);
+  } catch { return false; }
+}
+
+// turn/scope returns only durable admissions for the signed-in session
+// and run. Follow-ups change latestRunId, never the dispatch identity.
+startedChats.verifyOriginal = async (client: Pick<AppServerClient, "getTurnScope">, session: HostedSession,
+  signal: AbortSignal) => {
+  const d = session.dispatch;
+  if (!d || d.owner !== session.userId || session.archivedAt || !session.workspaceId || !session.threadId ||
+      (!d.proposalId && (d.review || isReviewedCloudRun(d.runId)))) return false;
+  try {
+    const turn = turnIdFromRunId(d.runId, d.requestId);
+    const result = await client.getTurnScope({ sessionId: session.id, runId: d.runId }, signal);
+    const scope = TurnScopeBootstrapSchema.safeParse(result);
+    return !signal.aborted && scope.success && scope.data.workspaceId === session.workspaceId &&
+      scope.data.threadId === session.threadId && scope.data.turnId === turn &&
+      !scope.data.revisionOfTurnId && !scope.data.continuationOfTurnId && !scope.data.originalPromptId;
+  } catch { return false; }
 };
