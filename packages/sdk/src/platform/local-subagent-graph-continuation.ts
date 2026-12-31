@@ -32,6 +32,12 @@ function canRetry(error: unknown): boolean {
     (cause.code === "timeout" || (cause.code === "transport" && cause.statusCode === undefined));
 }
 
+function settled(graph: GraphPage) {
+  const terminal = (member: Pick<GraphPage["root"], "executionEvidence">) =>
+    ["completed", "failed", "interrupted", "evicted"].includes(member.executionEvidence);
+  return terminal(graph.root) && graph.children.every(terminal);
+}
+
 function validGraph(page: GraphPage, scope: Scope, after: GraphParams["after"]): boolean {
   const root = page.root.scope;
   const { children, next, revision } = page;
@@ -62,7 +68,13 @@ function validRequests(page: RequestPage, graph: GraphPage, after: RequestParams
 /** Keep this owner across inspector reopenings so an uncancellable HTTP read can drain. */
 export function createLocalSubagentGraphReadOwner() {
   let busy = false;
+  const waiting = new Set<() => void>();
   return {
+    deferIfBusy(resume: () => void) {
+      if (!busy) return;
+      waiting.add(resume);
+      return () => { waiting.delete(resume); };
+    },
     async run(operation: () => Promise<void>) {
       if (busy) return false;
       busy = true;
@@ -71,6 +83,8 @@ export function createLocalSubagentGraphReadOwner() {
         return true;
       } finally {
         busy = false;
+        for (const resume of waiting) resume();
+        waiting.clear();
       }
     },
   };
@@ -87,7 +101,8 @@ export function followLocalSubagentGraph(options: {
   const { client, scope, owner, visible, includeRequests, publish } = options;
   let graph: Exclude<Graph, { status: "unchanged" }> | null = null;
   let graphAfter: GraphParams["after"] = null;
-  let first: GraphPage | null = null;
+  let refreshPending = false;
+  let cancelWait: (() => void) | undefined;
   let requests: RequestPage | null = null;
   let manualRequests = false;
   let requestAfter: RequestParams["after"] = null;
@@ -101,17 +116,22 @@ export function followLocalSubagentGraph(options: {
   let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  let loadingPage = false;
   function publishPage(loading: boolean) {
+    loadingPage = loading;
     publish(graph, requests, loading, graph?.status === "available" && !graphAfter && !graph.next);
   }
 
   function schedule(delay: number) {
     clearTimeout(timer);
-    if (!stopped && (!paused || pending) && visible()) timer = setTimeout(() => {
+    cancelWait?.();
+    cancelWait = undefined;
+    if (stopped || !visible() || (paused && !pending && !refreshPending)) return;
+    timer = setTimeout(() => {
       const action = pending ?? { kind: "follow" };
       pending = undefined;
       void read(action);
-    }, delay);
+    }, pending || refreshPending ? 0 : delay);
   }
 
   async function read(action: Action) {
@@ -122,9 +142,17 @@ export function followLocalSubagentGraph(options: {
       failures = 0;
       requestFailures = 0;
     }
-    if (paused) return;
+    if (paused && !refreshPending) return;
     clearTimeout(timer);
-    const ran = await owner.run(async () => {
+    cancelWait?.();
+    cancelWait = owner.deferIfBusy(() => schedule(0));
+    if (cancelWait) {
+      if (action.kind !== "follow") pending = action;
+      return;
+    }
+    if (action.kind !== "requests") refreshPending = false;
+    paused = false;
+    await owner.run(async () => {
       const current = generation;
       const live = () => !stopped && current === generation && visible();
       if (!live()) return;
@@ -132,7 +160,7 @@ export function followLocalSubagentGraph(options: {
       try {
         if (action.kind !== "requests") {
           const after = action.kind === "graph" ? action.after : graphAfter;
-          const cached = first;
+          const cached = !graphAfter && graph?.status === "available" ? graph : null;
           const combined = !legacy && includeRequests();
           const sameMode = (cached?.pendingRequests !== undefined) === combined;
           const validator = !after && !legacy
@@ -150,7 +178,7 @@ export function followLocalSubagentGraph(options: {
           } catch (error) {
             if (!live()) return;
             if ((!combined && validator === undefined) || !rejectsGraphOptions(error)) throw error;
-            first = graph = requests = null;
+            graph = requests = null;
             graphAfter = requestAfter = null;
             publishPage(true);
             retried = true;
@@ -160,24 +188,25 @@ export function followLocalSubagentGraph(options: {
           if (next.status === "unchanged") {
             if (!cached || retried || !validator || next.validator !== validator || next.revision !== cached.revision)
               throw new Error("Unexpected unchanged subagent graph");
+            // The server reauthorized this exact page and request mode.
+            if (combined === includeRequests() && !requestFailures && !loadingPage &&
+                (!combined || requests || cached.pendingRequests?.status !== "available" || settled(cached))) {
+              failures = 0;
+              paused = settled(cached);
+              return;
+            }
             next = cached;
           }
           if (next.status === "available") {
-            if (next.revision < revision) {
-              publishPage(false);
-              return;
-            }
-            if (!validGraph(next, scope, after))
+            if (next.revision < revision || !validGraph(next, scope, after))
               throw new Error("Invalid subagent graph page");
             if ((next.pendingRequests !== undefined) !== (combined && !retried) ||
                 (next.pendingRequests?.status === "available" && !validRequests(next.pendingRequests, next, null)))
               throw new Error("Invalid embedded subagent request page");
             revision = next.revision;
             if (retried) legacy = true;
-            if (!after) first = next;
             graphAfter = after;
           } else {
-            first = null;
             graphAfter = null;
           }
           graph = next;
@@ -190,7 +219,7 @@ export function followLocalSubagentGraph(options: {
         }
         const actionable = graph?.status === "available" && graph.root.seal !== "stopped" &&
           ["bound", "started"].includes(graph.root.executionEvidence);
-        if (!actionable) {
+        if (!actionable || !includeRequests()) {
           requests = null;
           requestAfter = null;
           manualRequests = false;
@@ -232,33 +261,38 @@ export function followLocalSubagentGraph(options: {
         failures = 0;
         // Historic turns mount their roster inline. A fully settled page can
         // be replayed on demand without polling once per turn forever.
-        const terminal = (member: Pick<GraphPage["root"], "executionEvidence">) =>
-          ["completed", "failed", "interrupted", "evicted"].includes(member.executionEvidence);
-        paused = graph?.status === "available" && terminal(graph.root) && graph.children.every(terminal);
+        paused = graph?.status === "available" && settled(graph);
         publishPage(false);
       } catch (error) {
         if (!live()) return;
-        first = requests = null;
+        requests = null;
         graphAfter = requestAfter = null;
         graph = { status: "unavailable" };
         failures++;
         paused = !canRetry(error) || failures >= 3;
-        if (paused) pending = undefined;
+        if (paused) {
+          pending = undefined;
+          refreshPending = false;
+        }
         publishPage(false);
       }
     });
-    if (!ran && action.kind !== "follow" && !pending) pending = action;
-    schedule(ran && pending ? 0 : pollMs * 2 ** Math.max(failures, requestFailures < 3 ? requestFailures : 0));
+    schedule(pollMs * 2 ** Math.max(failures, requestFailures < 3 ? requestFailures : 0));
   }
 
   return {
     graph: (after: GraphParams["after"]) => read({ kind: "graph", after }),
     requests: (after: RequestParams["after"]) => read({ kind: "requests", after }),
-    refresh: () => schedule(0),
+    refresh() {
+      if (stopped) return;
+      refreshPending = true;
+      schedule(0);
+    },
     visibilityChanged() {
       generation++;
       pending = undefined;
-      if (visible()) {
+      refreshPending = visible();
+      if (refreshPending) {
         paused = false;
         failures = requestFailures = 0;
       }
@@ -266,6 +300,9 @@ export function followLocalSubagentGraph(options: {
     },
     close() {
       stopped = true;
+      cancelWait?.();
+      pending = undefined;
+      graph = requests = null;
       clearTimeout(timer);
     },
   };
