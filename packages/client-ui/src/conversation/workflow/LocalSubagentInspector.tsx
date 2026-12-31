@@ -23,6 +23,39 @@ export type Member = Extract<Graph, { status: "available" }>["children"][number]
 type Scope = Omit<GraphParams, "after" | "limit" | "validator" | "includeRequests">;
 type TranscriptDrain = { current: Promise<void> | null };
 
+// Share browser notifications only. Graphs, grants and replay stay with their owners.
+const observers = new Set<(online: boolean) => void>();
+let pageHidden = false;
+const visible = () => !pageHidden && document.visibilityState !== "hidden";
+
+function notifyInspectors(event: Event) {
+  if (event.type === "pagehide") pageHidden = true;
+  if (event.type === "pageshow") {
+    if (!pageHidden) return;
+    pageHidden = false;
+  }
+  for (const observe of observers) observe(event.type === "online");
+}
+
+function observeInspector(observe: (online: boolean) => void) {
+  if (!observers.size) {
+    document.addEventListener("visibilitychange", notifyInspectors);
+    window.addEventListener("online", notifyInspectors);
+    window.addEventListener("pagehide", notifyInspectors);
+    window.addEventListener("pageshow", notifyInspectors);
+  }
+  observers.add(observe);
+  return () => {
+    observers.delete(observe);
+    if (observers.size) return;
+    document.removeEventListener("visibilitychange", notifyInspectors);
+    window.removeEventListener("online", notifyInspectors);
+    window.removeEventListener("pagehide", notifyInspectors);
+    window.removeEventListener("pageshow", notifyInspectors);
+    pageHidden = false;
+  };
+}
+
 function directoryId(scope: Scope, worker: string) {
   return JSON.stringify([scope.turnId, scope.runAttemptId, worker]);
 }
@@ -118,11 +151,20 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
   const [stopErrors, setStopErrors] = useState<ReadonlySet<string>>(new Set());
   const following = useRef<ReturnType<typeof followLocalSubagentGraph> | null>(null);
   const [laterPage, setLaterPage] = useState(false);
+  const ended = useRef(parentEnded);
   useLayoutEffect(() => {
+    ended.current = parentEnded;
+    following.current?.refresh();
+  }, [parentEnded]);
+  useLayoutEffect(() => {
+    setPage(null);
+    setRequests(null);
+    setLoading(true);
+    setLaterPage(false);
     const continuation = followLocalSubagentGraph({
       client, scope, owner,
-      visible: () => document.visibilityState !== "hidden",
-      includeRequests: () => true,
+      visible,
+      includeRequests: () => !ended.current,
       publish(graph, pending, busy) {
         setPage(graph);
         setRequests(pending);
@@ -130,15 +172,12 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       },
     });
     following.current = continuation;
-    const visibilityChanged = () => continuation.visibilityChanged();
-    document.addEventListener("visibilitychange", visibilityChanged);
-    window.addEventListener("online", visibilityChanged);
+    const unsubscribe = observeInspector(continuation.visibilityChanged);
     continuation.refresh();
     return () => {
-      window.removeEventListener("online", visibilityChanged);
+      unsubscribe();
       continuation.close();
       following.current = null;
-      document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [client, scope, owner]);
 
@@ -386,7 +425,7 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
   const active = useRef<AbortController | null>(null);
 
   const load = useCallback((hint: number | undefined) => {
-    if (active.current) return;
+    if (active.current || !visible()) return;
     const request = new AbortController();
     active.current = request;
     if (hint !== undefined && hint >= attempted.current.hint) {
@@ -452,12 +491,15 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
     };
   }, []);
 
-  useLayoutEffect(() => {
-    if (state !== "unavailable") return;
-    const retry = () => load(sequenceHint);
-    window.addEventListener("online", retry);
-    return () => window.removeEventListener("online", retry);
-  }, [state, load, sequenceHint]);
+  useLayoutEffect(() => observeInspector(online => {
+    if (!visible()) {
+      active.current?.abort();
+      active.current = null;
+    } else if (state === "idle" || state === "loading" || (online && state === "unavailable") ||
+        (state === "ready" && sequenceHint !== undefined && sequenceHint > accepted.current.lastSequence)) {
+      load(sequenceHint);
+    }
+  }), [state, load, sequenceHint]);
 
   useLayoutEffect(() => {
     if (state === "idle" || (state === "unavailable" && sequenceHint !== undefined && sequenceHint > attempted.current.hint)) {
