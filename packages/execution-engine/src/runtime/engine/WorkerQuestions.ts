@@ -39,7 +39,7 @@ export class WorkerQuestions {
   private readonly open = new Map<string, Question>();
   private readonly receipts = new Map<string, Route & {
     fingerprint: string; uncertain: boolean; applied: boolean; expired: boolean;
-    kind: string; questionId?: string; result: Promise<JsonRecord>;
+    recipientExpired: boolean; pending: boolean; answered: boolean; kind: string; questionId?: string; result: Promise<JsonRecord>;
   }>();
 
   list(viewer: Endpoint) {
@@ -56,7 +56,9 @@ export class WorkerQuestions {
       if (viewer !== item.sender && viewer !== item.recipient) return [];
       return [{ message_id, kind: item.kind, sender: item.sender.id, recipient: item.recipient.id,
         sender_turn: item.sender.turn, recipient_turn: item.recipient.turn,
-        state: item.applied ? "applied" : item.uncertain ? "uncertain" : item.expired ? "expired" : "queued",
+        state: item.applied ? "applied" : item.uncertain ? "uncertain" : item.pending ? "pending" :
+          item.recipientExpired ? "expired" : "queued",
+        ...(item.kind === "question" ? { answered: item.answered } : {}),
         ...(item.questionId ? { question_id: item.questionId, route_expired: item.expired } : {}) }];
     });
   }
@@ -67,8 +69,10 @@ export class WorkerQuestions {
   }
 
   disconnect(endpoint: Endpoint) {
-    for (const item of this.receipts.values())
+    for (const item of this.receipts.values()) {
       if (item.sender === endpoint || item.recipient === endpoint) item.expired = true;
+      if (item.recipient === endpoint) item.recipientExpired = true;
+    }
     for (const [id, question] of this.open)
       if (question.sender === endpoint || question.recipient === endpoint) this.open.delete(id);
   }
@@ -86,7 +90,7 @@ export class WorkerQuestions {
       if (prior.sender !== sender || prior.recipient !== recipient || prior.fingerprint !== fingerprint)
         return { error: "Conflicting message identity." };
       if (!prior.uncertain) return prior.result;
-    } else if (this.receipts.size >= 128) return { error: "Worker message capacity reached." };
+    } else if (this.receipts.size >= 128) return { full: true, error: "Worker message capacity reached." };
 
     // An ambiguous write still owns its slot. Only an exact retry may
     // reconcile it, even when all receipt slots have been consumed.
@@ -110,6 +114,7 @@ export class WorkerQuestions {
             recipient: recipient.id, recipient_turn: recipient.turn, text: sanitizeChildText(input.message) });
         if (content.length > 16384) {
           if (prior) {
+            receipt.pending = false;
             receipt.uncertain = true;
             return { uncertain: true, error: "Cannot reconcile with a different inbox limit." };
           }
@@ -124,6 +129,7 @@ export class WorkerQuestions {
         if (error instanceof WorkerQueueFull) full = true;
         else uncertain = true;
       }
+      receipt.pending = false;
       if (!queued && uncertain) {
         receipt.uncertain = true;
         return { uncertain: true, error: "Delivery uncertain. Retry only the original call." };
@@ -131,19 +137,26 @@ export class WorkerQuestions {
       if (!queued) {
         this.receipts.delete(messageId);
         if (question) delete question.answering;
-        return full ? { full: true, error: "Worker queue full." } : { error: "Recipient unavailable or queue full." };
+        return full ? { full: true, error: "Worker queue full." } : { offline: true, error: "Recipient unavailable." };
       }
-      if (questionId && question && this.open.get(questionId) === question) this.open.delete(questionId);
+      if (questionId && question) {
+        if (this.open.get(questionId) === question) this.open.delete(questionId);
+        for (const item of this.receipts.values())
+          if (item.kind === "question" && item.questionId === questionId) item.answered = true;
+      }
       // Admission can race Stop or disconnect. Leave settlement of an
       // already written body to the journal, without reviving a stale route.
-      if (!request.active()) return { error: "Disconnected during admission. Delivery uncertain." };
+      if (!request.active()) {
+        receipt.uncertain = true;
+        return { uncertain: true, error: "Disconnected during admission. Delivery uncertain." };
+      }
       if (questionId && kind === "question")
         this.open.set(questionId, { sender, recipient });
       await request.record?.();
       return { queued: true, message_id: messageId, target, ...(question ? { answered: true } : {}), ...(questionId ? { question_id: questionId } : {}) };
     });
     const receipt = { sender, recipient, fingerprint, kind, questionId, uncertain: false,
-      applied: prior?.applied ?? false, expired: false, result };
+      pending: true, answered: false, recipientExpired: false, applied: prior?.applied ?? false, expired: false, result };
     this.receipts.set(messageId, receipt);
     return result;
   }

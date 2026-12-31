@@ -1,3 +1,4 @@
+import { WorkerQueueFull } from "@legioncode/execution-engine/runtime/engine/WorkerQuestions";
 import type { LocalChildChannel } from "@legioncode/execution-engine/runtime/engine/KernelAgenticProvider";
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { ObservedDelegation, ToolCallId } from "@repo/platform-protocol";
@@ -25,6 +26,7 @@ export function localInbox(store: Store, current: () => void) {
       result = store.enqueue({ ...entry, existingOnly: true }, sibling);
       if (result !== "duplicate") throw error;
     }
+    if (result === "full") throw new WorkerQueueFull();
     // The original writer can commit and lose its response before pending
     // increments. Read the authorized snapshot without dispatching again.
     if (result === "duplicate") pending = dispatched + store.snapshot().entries.length;

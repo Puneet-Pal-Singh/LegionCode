@@ -81,7 +81,7 @@ export class LocalWorkerInbox {
     const counts = this.db.prepare(`SELECT count(*) AS total,
       count(*) FILTER (WHERE state IN ('pending','dispatched') AND (kind='report')=?) AS outstanding
       FROM local_worker_inbox WHERE child=?`).get(Number(kind === "report"), child) as { total: number; outstanding: number };
-    if (!prior && counts.total >= (kind === "report" ? 128 : 126)) return "rejected";
+    if (!prior && counts.total >= (kind === "report" ? 128 : 126)) return kind === "report" ? "rejected" : "full";
     if (kind === "report") {
       if (!prior) this.db.prepare(`INSERT INTO local_worker_inbox(root,child,binding,sender,id,kind,digest,text,state)
         VALUES (?,?,?,?,?,?,?,?,'retained')`).run(root, child, target.bindingId, source, id, kind, digest, text);
@@ -100,7 +100,7 @@ export class LocalWorkerInbox {
         return "rejected";
       }
     }
-    if (counts.outstanding >= 4) return "rejected";
+    if (counts.outstanding >= 4) return "full";
     this.db.prepare(`INSERT INTO local_worker_inbox(root,child,binding,sender,id,kind,digest,text,state)
       VALUES (?,?,?,?,?,?,?,?,'pending')`).run(root, child, target.bindingId, source, id, kind, digest, text);
     return "queued";
