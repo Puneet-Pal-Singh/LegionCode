@@ -308,7 +308,6 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
       setStopping(false);
     });
   });
-  const onReceipt = useRef<(() => void) | undefined>(undefined);
   const answer = async (value: string) => {
     if (sending.current || stopping || !allowed.current()) return;
     sending.current = true;
@@ -324,8 +323,6 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
         UserInputResponseSchema.parse(event.payload.response).answers.cloudDispatch?.answers[0] !== value ||
         (attempt && (attempt.threadId !== event.threadId || attempt.runAttemptId !== event.runAttemptId)))
         throw new Error("Dispatch receipt mismatch");
-      onReceipt.current?.();
-      onReceipt.current = undefined;
     } catch {
       sending.current = false;
       setError(true);
@@ -375,9 +372,7 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
         // Its scoped Cloud client can still supervise independently verified workers.
         const confirmed = currentHost?.source.kind === "local" ? new Set(admitted.current) : verified;
         if (currentHost && winner.target?.report)
-          settleReviewBatch(currentHost, winner, confirmed, false);
-        onReceipt.current = currentHost?.source.kind === "hosted" && winner.target?.report
-          ? () => settleReviewBatch(currentHost, winner, confirmed) : undefined;
+          settleReviewBatch(currentHost, winner, confirmed);
         await answer(cloudReviewReceipt(result.assignments, winner, verified));
       } else setNotice("Some launches are unconfirmed. Retry the original requests or return their current status.");
     } catch {
