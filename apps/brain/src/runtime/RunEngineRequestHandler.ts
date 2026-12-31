@@ -1,6 +1,7 @@
+import { publishReviewedPrompt, VerifyWorker } from "./ReviewedPromptAdmission";
 import { withAdmissionEvidence } from "../services/turn-admissions/ReviewedWorker";
 import { NativeUserInput } from "@repo/runtime-kernel";
-import { CloudDispatchSchema, PrivateReviewRequestSchema } from "@repo/platform-protocol";
+import { PrivateReviewRequestSchema } from "@repo/platform-protocol";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
 import { UserInputResponses } from "@legioncode/app-server/server";
@@ -987,17 +988,30 @@ export class RunEngineRequestHandler {
     try {
       const body = await parseRequestBody(request, "lifecycle-user-input");
       if (body && typeof body === "object" && "verifyDispatch" in body) {
-        const { verifyDispatch: dispatch, sessionId, workspaceId } = z.object({
-          verifyDispatch: CloudDispatchSchema, sessionId: z.string().uuid(), workspaceId: BrainWorkspaceIdSchema,
-        }).strict().parse(body);
+        const worker = VerifyWorker.parse(body);
+        const { verifyDispatch: dispatch, sessionId, workspaceId } = worker;
         await this.ensureTurnToRunMapLoaded();
-        const identity = this.turnRuntimeIdentities.get(dispatch.turnId);
-        const valid = identity && identity.ownerUserId === dispatch.owner && dispatch.source.kind === "hosted" &&
-          identity.sessionId === dispatch.source.id && identity.runAttemptId === dispatch.attemptId &&
-          workspaceIdFromExternalId(identity.workspaceId) === workspaceIdFromExternalId(workspaceId) &&
-          NativeUserInput.matchesCloudReview({ ...identity, userId: userIdFromExternalId(dispatch.owner) },
-            sessionId, workspaceId, dispatch);
-        return runEngineJsonResponse(request, this.env, !!valid, valid ? 200 : 409);
+        const verify = async () => {
+          const identity = this.turnRuntimeIdentities.get(dispatch.turnId);
+          if (!identity || !dispatch.review || !dispatch.proposalId || dispatch.source.kind !== "hosted" ||
+              identity.ownerUserId !== dispatch.owner || identity.sessionId !== dispatch.source.id ||
+              identity.runId !== runIdFromTurnId(dispatch.turnId) || identity.runAttemptId !== dispatch.attemptId ||
+              workspaceIdFromExternalId(identity.workspaceId) !== workspaceIdFromExternalId(workspaceId)) return false;
+          const owner = { ...identity, userId: userIdFromExternalId(dispatch.owner) };
+          const scope = await this.userInputResponses.activeProposal(this.lifecycleStore, identity, dispatch.turnId, dispatch.proposalId);
+          if (!scope || this.turnRuntimeIdentities.get(dispatch.turnId)?.pendingInterruptReason ||
+              !NativeUserInput.matchesCloudReview(owner, sessionId, workspaceId, dispatch)) return false;
+          if (!worker.admission) return true;
+          const saved = NativeUserInput.cloudReview(owner, scope,
+            { kind: "hosted", account: dispatch.owner, sessionId: identity.sessionId, workspaceId });
+          return saved ? publishReviewedPrompt(this.env, worker, saved) : false;
+        };
+        // Order publication with Stop and parent responses. Catch inside the
+        // gate so a rejected publication cannot reset the parent object.
+        const result = worker.admission
+          ? await this.ctx.blockConcurrencyWhile(() => verify().catch(() => false))
+          : await verify();
+        return runEngineJsonResponse(request, this.env, result, result ? 200 : 409);
       }
       if (body && typeof body === "object" && "privateReview" in body) {
         const { privateReview, account, workspaceId, sessionId } = z.object({
