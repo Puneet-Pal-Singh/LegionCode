@@ -1,5 +1,6 @@
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
+import { workerAdmissionFor } from "./NativeWorkerPreflight.js";
 import { nestedCoordination } from "./AgenticLoopSystemPrompt.js";
 import { NestedWorkspaceScheduler } from "./HostedNestedWorker.js";
 import { childReservations } from "./CloudChildLoop.js";
@@ -704,7 +705,8 @@ export class KernelAgenticProvider implements ProviderPort {
     const allowed = async (usage: LLMTextResponse["usage"]) =>
       (await budget?.checkBudget?.(runId, usage))?.allowed !== false &&
       (await budget?.checkSessionBudget?.(conversationId, usage))?.allowed !== false;
-    const estimate = estimateAgentBatch(tasks, parent, localTask ? this.options.tools : workspace?.tools);
+    const workerAdmission = workerAdmissionFor(llmGateway, Boolean(channel));
+    const estimate = estimateAgentBatch(tasks, parent, localTask ? this.options.tools : workspace?.tools, workerAdmission);
     if (!await allowed(estimate.usage)) {
       return { error: "Insufficient budget for this batch. Synthesize without delegation." };
     }
@@ -718,7 +720,7 @@ export class KernelAgenticProvider implements ProviderPort {
         tasks,
         attempt: input.runAttemptId,
         callId: call.toolCallId,
-        gateway: llmGateway,
+        gateway: llmGateway, workerAdmission,
         route: {
           ...this.modelRoute(),
           context,

@@ -1,3 +1,4 @@
+import { bindWorkerAdmission } from "@legioncode/execution-engine/runtime/engine/NativeWorkerPreflight";
 import { bindHostedWorkerStore } from "@legioncode/execution-engine/runtime/engine/NativeAgentSession";
 import { hostedWorkerStore, type HostedWorkerClaim } from "./HostedWorkerStore";
 import { personalSkills } from "../services/workspaces/PersonalSkills";
@@ -292,8 +293,20 @@ async function prepareOwnedRuntimeResources(
       pullRequestRepository: session.repository,
       nativeProviderCredentials: nativeCredentials,
     });
+    const gateway = dependencies.runEngineDeps.llmGateway;
+    if (gateway) {
+      const { runtimeModelId, providerTransport, providerEndpoint, metadata } = payload.input;
+      bindWorkerAdmission(gateway, {
+        catalog: {
+          binding: "hosted",
+          route: { providerId: binding.providerId, model: binding.modelId, runtimeModelId, providerTransport, providerEndpoint },
+          capabilities: metadata?.modelCapabilities,
+        },
+        shareParentHistory: metadata?.shareParentHistory === true,
+        workerHistory: payload.privateWorkerHistory,
+      });
+    }
     if (workers) {
-      const gateway = dependencies.runEngineDeps.llmGateway;
       if (!gateway || !workerClaim || !attemptSignal) throw new Error("Hosted worker owner unavailable");
       bindHostedWorkerStore(gateway, await hostedWorkerStore(env, binding, workerClaim, payload,
         selection, authority, attemptSignal, workers));

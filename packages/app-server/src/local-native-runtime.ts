@@ -1,6 +1,7 @@
 import { personalInstructions } from "@repo/platform-protocol/skills";
 import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 import { workerHistoryTurnLimit } from "@legioncode/execution-engine/runtime/engine/WorkerHistory";
+import { bindWorkerAdmission } from "@legioncode/execution-engine/runtime/engine/NativeWorkerPreflight";
 import { localWorkerHistory, localWorkerTerminal, type LocalWorkerTerminal } from "./local-subagent-context.js";
 import { workerSessions } from "./local-worker-sessions.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
@@ -445,6 +446,12 @@ export function createLocalNativeRuntime(
           const { proactiveDelegation, shareParentHistory, ...childConfiguration } = configuration;
           if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             const history = conversation.value.history;
+            const workerHistory = shareParentHistory === true && !isWorkerMessage(preparedAdmission.clientRequestId)
+              ? localWorkerHistory(history, admission, conversation.value.approved) : undefined;
+            bindWorkerAdmission(gateway, {
+              catalog: { binding: "protected", model: modelSnapshot },
+              shareParentHistory, workerHistory,
+            });
             const sessions = bound.workerCheckout && workerSessions(bound, admission,
               [credentialReference, configuration.productMode, initialPolicy,
                 shareParentHistory === true, proactiveDelegation === true],
@@ -454,7 +461,7 @@ export function createLocalNativeRuntime(
               policyUnchanged: () => revision === 0,
               admission, configuration: childConfiguration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, modelSnapshot, toolAuthorization, approvals,
-              workerHistory: localWorkerHistory(history, admission, conversation.value.approved),
+              workerHistory,
             });
           }
           const provider = createLocalNativeProviderPorts({
