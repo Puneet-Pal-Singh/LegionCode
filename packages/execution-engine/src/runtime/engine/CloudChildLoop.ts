@@ -8,6 +8,7 @@ import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import { agentControls, nestedReviewTool, type NativeAssignment } from "../tools/NativeAgentTool.js";
 import { estimateInputUsage, estimateRequest } from "../llm/RequestAccounting.js";
 import { buildAssistantMessage, buildToolResultMessage, type AgenticLoopToolResult } from "./AgenticLoop.js";
+import { nestedCallId, nestedAncestry } from "./NestedWorkerLineage.js";
 import { WorkerBudgetError } from "./WorkerBudget.js";
 import { workerWindow, type WorkerWindow } from "./WorkerGrants.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
@@ -22,6 +23,7 @@ export interface CloudChildControls {
   // Only host-supplied controls cross the checkout boundary. Each local
   // descendant needs a distinct lease bound to its immediate parent.
   ancestors?: readonly ObservedDelegation["delegationId"][];
+  parentTurn?: string;
   localWorkspace?: (owner: ObservedDelegation, editor: WorkerEditor | undefined, signal: AbortSignal) =>
     CloudChildWorkspace & { localInbox: CloudChildWorkspace["mailbox"]["inbox"] };
   window?: WorkerWindow;
@@ -144,6 +146,12 @@ export async function inspectIndependently(
   generate: (request: LLMTextRequest) => Promise<LLMTextResponse>,
   delegate: (task: NativeAssignment, id: string, nested?: CloudChildControls) => Promise<unknown>,
 ): Promise<LLMTextResponse> {
+  if (controls.parentDelegationId) {
+    const ancestry = nestedAncestry(controls.ancestors ?? [controls.parentDelegationId], child);
+    if (ancestry.parentDelegationId !== controls.parentDelegationId || child.parentDelegationId !== controls.parentDelegationId)
+      throw new Error("Worker owner mismatch");
+    child = { ...child, ...ancestry };
+  }
   controls.contact?.activate(child.childTurnId ?? child.delegationId, signal, controls.directed,
     controls.messagingCurrent, () => !controls.inspectionOnly && !controls.deferred?.length && !controls.sealed);
   if (controls.deferred?.length) {
@@ -365,7 +373,7 @@ async function runInspection(workers: HostedNestedWorkers,
     if (calls.length === 1 && (first.toolName === "spawn_agents" || first.toolName === "spawn_agent")) {
       const review = first.toolName === "spawn_agents";
       const scope = review ? "evidence" : "workspace";
-      const id = `toolcall_${child.delegationId}_${controls.generation ?? 0}_${step}_${review ? "review" : "spawn"}`;
+      const id = nestedCallId(child, controls.generation, step, review ? "review" : "spawn");
       seen.add(first.id);
       await acknowledge();
       signal.throwIfAborted();
@@ -378,7 +386,13 @@ async function runInspection(workers: HostedNestedWorkers,
         const assignment = parsed.success ? parsed.data.tasks[0] : undefined;
         if (!assignment) result = nestedDenial(scope, "invalid_grant");
         else {
-          const decision = await controls.budget.review(currentWindow(), () => delegate(assignment, id));
+          const decision = await controls.budget.review(currentWindow(), async () => {
+            try {
+              return await delegate(assignment, id);
+            } finally {
+              await controls.reserve.join(assignment);
+            }
+          });
           result = decision.ok ? decision.value : nestedDenial(scope, decision.reason);
         }
       } else {

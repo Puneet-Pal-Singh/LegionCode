@@ -515,6 +515,11 @@ export class WorkerMailbox {
       child.parent.endpoint.id === owner && (!inbox || child.directed === inbox);
   }
 
+  currentOwner(id: Id, turn: string) {
+    const owner = this.active.get(id);
+    return !!owner && owner.endpoint.turn === turn && available(owner);
+  }
+
   // Host lease checks follow live object identities, never display names.
   // The direct generation remains the fence for both nested checkouts.
   ownsCheckout(direct: Id, turn: string, checkout: string) {

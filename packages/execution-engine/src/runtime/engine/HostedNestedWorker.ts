@@ -62,7 +62,8 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
       // Only the host can bind a checkout ID. Cancellation covers open()
       // and any outstanding operation, including a paused sender.
       register: (id, turn, controller, enqueue, nested) => {
-        if (!nested || nested.parent !== cloud.parentDelegationId || this.active.has(id))
+        if (!nested || !cloud.parentDelegationId || nested.parent !== cloud.parentDelegationId || this.active.has(id) ||
+            (cloud.parentTurn && !workspace.mailbox.currentOwner(cloud.parentDelegationId, cloud.parentTurn)))
           throw new Error("Invalid nested owner or duplicate registration");
         const unregister = workspace.register(id, turn, controller, enqueue, nested);
         const abort = () => controller.abort();
@@ -163,7 +164,7 @@ export class HostedNestedWorkers extends NestedWorkspaceScheduler {
       try {
         return await run({ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" },
           this.bind(name, {
-            parentDelegationId: owner.delegationId, ancestors: [...lineage, owner.delegationId],
+            parentDelegationId: owner.delegationId, parentTurn: owner.childTurnId, ancestors: [...lineage, owner.delegationId],
             local: parent.local, generation: 1, editor: lease.editor, inbox: [], inspectionOnly: mode === "inspection",
             budget: childBudget, reserve: parent.reserve, steps: childBudget.remaining.steps, workspace,
             canInspect: parent.canInspect, admit: parent.admit, countStep: parent.countStep,
