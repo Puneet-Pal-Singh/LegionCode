@@ -167,7 +167,8 @@ export function chatForm(access: ReturnType<typeof chatAccess>, name: string, ar
   if (!to || to.length < 3) return;
   // Consume authorization before handing off, even if the receipt never arrives.
   if (action === chatSendTool) {
-    if (access.dispatched || !("message" in value.data) || sensitive.test(value.data.message)) return;
+    if (access.dispatched || !("message" in value.data) || typeof value.data.message !== "string" ||
+        sensitive.test(value.data.message)) return;
     access.dispatched = true;
   }
   const label = { read_chat: "Read chat", wait_for_chat: "Wait for chat", [chatSendTool]: "Send message to chat" }[action];
