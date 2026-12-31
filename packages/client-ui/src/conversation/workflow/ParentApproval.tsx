@@ -23,7 +23,8 @@ export function ParentApprovals({ scope, children }: { scope: string; children: 
   </RegisterParent.Provider>;
 }
 
-function identity(projection: WorkerProjection) {
+export function approvalIdentity(projection?: WorkerProjection | null) {
+  if (!projection) return;
   const { pendingApproval: pending, runtimeAttempt: attempt } = projection;
   if (!pending || !attempt || pending.decidedAt || pending.decision || projection.terminal || projection.recovery) return;
   return JSON.stringify([attempt.threadId, projection.turnId, attempt.runAttemptId, pending.itemId, pending.approvalId]);
@@ -33,7 +34,7 @@ export function useParentControls(projection: LifecycleProjection | null | undef
   const register = useContext(RegisterParent);
   const container = useRef<HTMLDivElement>(null);
   const current = useRef<{ target: Target; release: () => void } | null>(null);
-  const hosted = projection && identity(projection);
+  const hosted = approvalIdentity(projection);
   // Local controls don't pass a projection. Check the mounted dock after
   // commit, but publish only changes of element or typed approval identity.
   useLayoutEffect(() => {
@@ -55,12 +56,11 @@ export function useParentControls(projection: LifecycleProjection | null | undef
 }
 
 // Steers move the roster's visual anchor, never the active parent attempt.
-export const ApprovalParent = createContext<LifecycleProjection | null>(null);
+export const ApprovalParent = createContext<string | undefined>(undefined);
 export function useParentTarget(projection: WorkerProjection) {
   const target = useContext(Parent);
-  const parent = useContext(ApprovalParent);
-  const key = parent && identity(parent);
-  if (key && key === identity(projection) && (!target?.hosted || target.hosted === key)) return target;
+  const key = useContext(ApprovalParent);
+  if (key && key === approvalIdentity(projection) && (!target?.hosted || target.hosted === key)) return target;
 }
 
 export function workerPermissions(projection: WorkerProjection, report: WorkflowDelegation, target?: Target) {
