@@ -41,20 +41,36 @@ export function offeredLaunches(tools: Readonly<Record<string, CoreTool>>) {
 // when a number is malformed or is only a prefix of a longer identifier.
 const workerLabel = /^(?:cloud )?(?:worker|agent) [1-4](?=:|[,.!?]?(?:\s|$))/iu;
 
-function addressee(request: string, outbound: boolean) {
+function requestedTargets(request: string, outbound: boolean) {
   const destination = outbound ? request : request.replace(
-    /^(?:the\s+)?(?:latest\s+|recent\s+)?(?:messages?|replies|updates?|status)\s+(?:of|from|in|for)\s+/iu, "");
+    /^(?:for\s+)?(?:(?:the|a|an)\s+)?(?:(?:latest|recent)\s+)?(?:messages?|repl(?:y|ies)|updates?|status|responses?)\s+(?:of|from|in|for)\s+/iu, "");
   const recipient = destination
     .replace(/^(?:(?:a|the)\s+)?(?:message|work|tasks?|assignments?|checks?|build|tests?)\s+to\s+/iu, "")
     .replace(/^(?:(?:to|for|on|from)\s+)?(?:the\s+)?/iu, "")
     .replace(/^(?:chat|thread)\s+(?:(?:named|called)\s+)?/iu, "");
+  const first = workerLabel.exec(recipient)?.[0];
+  if (first) {
+    const labels = [first];
+    // Only an observation may address a list. Never scan the body of a send.
+    let rest = recipient.slice(first.length);
+    while (!outbound) {
+      const separator = /^(?:,\s*(?:and\s+)?|\s+and\s+)/iu.exec(rest);
+      if (!separator) break;
+      rest = rest.slice(separator[0].length);
+      const next = workerLabel.exec(rest)?.[0];
+      if (!next) break;
+      labels.push(next);
+      rest = rest.slice(next.length);
+    }
+    return labels;
+  }
   const quoted = /^(?:"([^"]+)"|“([^”]+)”|'([^']+)'|\x60([^\x60]+)\x60)(?=:|[,.!?]?(?:\s|$))/u.exec(recipient);
-  const name = quoted?.slice(1).find(Boolean) ?? workerLabel.exec(recipient)?.[0] ??
+  const name = quoted?.slice(1).find(Boolean) ??
     recipient.split(/[:\n]|[,.!?](?=\s|$)|\s+(?:to|for|about|if|whether|what|when|where|why|how|that|saying|please)\b/iu, 1)[0];
   const label = name?.trim();
   if (!label || (/^(?:cloud\s+)?(?:worker|agent)\s+\d/iu.test(label) &&
       workerLabel.exec(label)?.[0] !== label)) return;
-  return label;
+  return [label];
 }
 
 // Only the current human request can name another chat. Earlier messages,
@@ -65,7 +81,7 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
     last?.content.flatMap(part => part.type === "text" ? [part.text] : []).join(" ") ?? "";
   const text = raw.trim();
   const tools: Record<string, CoreTool> = {};
-  const access: { tools: typeof tools; text: string; recipient?: string; dispatched: boolean } = { tools, text, dispatched: false };
+  const access: { tools: typeof tools; text: string; targets?: string[]; dispatched: boolean } = { tools, text, dispatched: false };
   const launch = allowSend && localChildren && childChatRequest(text);
   if (launch) {
     tools[chatLaunchTool] = operations[chatLaunchTool];
@@ -83,9 +99,9 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   const destination = intent === "send"
     ? /^(?:the\s+)?(?:work|tasks?|assignments?|checks?|build|tests?)\s+to\s+(.+)/iu.exec(target)?.[1] : undefined;
   const outbound = !!intent && ["send", "ask", "message", "tell", "contact"].includes(intent);
-  const recipient = addressee(target, outbound);
-  if (!recipient || sensitive.test(recipient)) return access;
-  access.recipient = recipient;
+  const targets = requestedTargets(target, outbound);
+  if (!targets || targets.some(label => sensitive.test(label))) return access;
+  access.targets = targets;
   if (/^(?:(?:to|for)\s+)?(?:(?:a|one|two|three|four|[1-4])\s+(?:new\s+)?|new\s+)cloud\s+(?:chats?|workers?|agents?)\b/iu.test(target) ||
       (destination && /^(?:the\s+|(?:a|one|two|three|four|[1-4])\s+)?(?:new\s+)?cloud\b/iu.test(destination) &&
         !workerLabel.test(destination.replace(/^the\s+/iu, ""))))
@@ -118,8 +134,9 @@ export function chatForm(access: ReturnType<typeof chatAccess>, name: string, ar
   }
   const value = operations[action].parameters.safeParse(args);
   if (!value.success) return;
-  const to = access.recipient;
-  if (!to || to.length < 3 || to.toLowerCase() !== value.data.target.toLowerCase()) return;
+  const requested = value.data.target.toLowerCase();
+  const to = access.targets?.find(label => label.toLowerCase() === requested);
+  if (!to || to.length < 3) return;
   // Consume authorization before handing off, even if the receipt never arrives.
   if (action === chatSendTool) {
     if (access.dispatched || !("message" in value.data) || sensitive.test(value.data.message)) return;
