@@ -5,9 +5,12 @@ import { workerProviderCapabilities, workerRouteMatches } from "./WorkerProvider
 import { workerAdmissionFor, workerOffer, type WorkerAccess } from "./NativeWorkerPreflight.js";
 import { describeWorkerOffer, nestedCoordination } from "./AgenticLoopSystemPrompt.js";
 import { NestedWorkspaceScheduler } from "./HostedNestedWorker.js";
-import { childReservations } from "./CloudChildLoop.js";
+import { childReservations, type CloudChildControls } from "./CloudChildLoop.js";
 import { WorkerMailbox, WorkerReportRecovery, workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
-import { WorkerBudget } from "./WorkerBudget.js";
+import { HostedKernelQuota } from "./HostedKernelQuota.js";
+import { KernelWorkerQuota, rejectedWorkers, workerCeiling } from "./KernelWorkerQuota.js";
+import { limitsSchema, replyTokens, type WorkerLimits, type WorkerWindow } from "./WorkerGrants.js";
+import { WorkerBudget, WorkerBudgetError } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
 import { type WorkerMessageInput, agentControls, evidenceParameters, workspaceAssignment, workspaceParameters, workerIssue, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
@@ -62,7 +65,6 @@ import {
 import { invalidChildFinish, shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
 import { buildNativeProviderMessages } from "./NativeProviderFinalRecoveryMessages.js";
 import {
-  ExecutionBudgetTracker,
   reachedModelOutputLimit,
   resolveNativeOutputBudget,
 } from "./NativeProviderStepBudget.js";
@@ -153,7 +155,7 @@ export interface LocalChildChannel {
   reportRecovery?: WorkerReportRecovery;
   nested?: {
     parentDelegationId: ObservedDelegation["delegationId"];
-    workspace: (tools: CloudChildWorkspace["tools"], editor?: WorkerEditor) => CloudChildWorkspace;
+    workspace: (tools: CloudChildWorkspace["tools"], editor?: WorkerEditor) => ReturnType<NonNullable<CloudChildControls["localWorkspace"]>>;
   };
   budget: WorkerBudget;
   editor?: WorkerEditor;
@@ -168,6 +170,7 @@ export interface LocalChildChannel {
     };
     report(call: ToolResult["toolCallId"], sender: ObservedDelegation["delegationId"], text: string): void;
     applied(count: number): Promise<void>;
+    seal(): void;
     cancel(): void;
   };
   privateContext: { before: number; content: string }[];
@@ -226,6 +229,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private stepsExecuted = 0;
   private delegated = false;
   private agents?: NativeAgentSession;
+  private readonly hostedQuota?: HostedKernelQuota;
   private readonly edits = new WorkerEdits();
   private wakeLocalWait?: () => void;
   private readonly scheduled = new Map<string, {
@@ -244,10 +248,41 @@ export class KernelAgenticProvider implements ProviderPort {
   private childSteps = 0;
   private collectingLastReports = false;
   private skippedForCollection = 0;
+  private skippedWorkers = "";
+  private refusedBatch?: Pick<LLMTextResponse, "finishReason" | "usage"> & { counts: string };
   private nestedWorkers?: NestedWorkspaceScheduler;
   private nestedReserve?: ReturnType<typeof childReservations>;
   private resumeNested?: () => void;
-  private get spent() { return this.stepsExecuted + this.childSteps + (this.nestedWorkers?.heldSteps ?? 0); }
+  private get spent() {
+    return this.stepsExecuted + this.childSteps + (this.nestedWorkers?.heldSteps ?? 0) + this.execution.charged.steps;
+  }
+
+  private workerCeiling() {
+    return workerCeiling(this.options.maxToolCalls > 0 && !("error" in this.workerCapabilities()));
+  }
+
+  private parentWindow(reservedCalls = 0) {
+    return this.execution.parentWindow(this.stepsExecuted, this.outputBudget.maxOutputTokens, reservedCalls);
+  }
+
+  private childWindow(budget: WorkerBudget): WorkerWindow {
+    const room = this.parentWindow();
+    const remaining = budget.remaining;
+    return {
+      steps: Math.min(remaining.steps, Math.max(0, this.options.maxSteps - this.spent)),
+      tools: Math.min(remaining.tools, room.tools),
+      output_tokens: Math.min(remaining.output_tokens, room.output_tokens),
+    };
+  }
+
+  private dispatchCap() {
+    const cap = this.outputBudget.maxOutputTokens;
+    if (!this.execution.usage) return cap;
+    const reserve = this.localWaits.length || this.agents?.pending ? replyTokens : 0;
+    const available = this.parentWindow().output_tokens - this.execution.charged.output_tokens - reserve;
+    if (available <= 0) this.stopAtLimit("model_output_limit_exceeded");
+    return Math.min(cap, available);
+  }
 
   async stopAgents(exit: Parameters<NonNullable<ProviderPort["stopAgents"]>>[0]) {
     this.edits.close();
@@ -260,9 +295,11 @@ export class KernelAgenticProvider implements ProviderPort {
         if (!this.agents) await this.parentMailbox?.retryReports();
       }
     } finally {
-      // A failed owner's inbox must remain writable until its final child
-      // report has been journaled. Cancelling it retains unconfirmed reports.
-      this.options.childChannel?.inbox.cancel();
+      // Finalization precedes terminal append. Failed and interrupted events
+      // cancel durable deliveries; success must still validate the original rows.
+      const inbox = this.options.childChannel?.inbox;
+      if (exit.kind === "provider_failed") inbox?.cancel();
+      else inbox?.seal();
       try {
         await this.agents?.stop(drain);
       } finally {
@@ -273,7 +310,7 @@ export class KernelAgenticProvider implements ProviderPort {
   }
   // A smaller-context retry re-enters generateNext for the same model step.
   private recoveryAttempt = 0;
-  private readonly execution: ExecutionBudgetTracker;
+  private readonly execution: KernelWorkerQuota;
   private limit?: RuntimeKernelError;
   private toolExecutionCount = 0;
   private failedToolCount = 0;
@@ -316,6 +353,10 @@ export class KernelAgenticProvider implements ProviderPort {
       attachedSourcesOnly?: boolean;
       childChannel?: LocalChildChannel;
       childResultInference?: {
+        bindWorkerQuota?: (host: {
+          ceiling: WorkerLimits;
+          available(launches: number): WorkerWindow;
+        }) => () => WorkerWindow & { delegations: number };
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
         control?: (name: string, target: string | undefined, message: WorkerMessageInput | undefined,
@@ -365,8 +406,19 @@ export class KernelAgenticProvider implements ProviderPort {
         }
       }
     }
-    this.execution = new ExecutionBudgetTracker(options, settled);
+    this.execution = new KernelWorkerQuota(options, settled);
     this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
+    this.execution.usage = options.childResultInference?.bindWorkerQuota?.({
+      ceiling: this.workerCeiling(),
+      // Before schedule, each proposed launch needs a call and a wait.
+      // At prepare(0) the calls are admitted and scheduled holds their waits.
+      available: launches => this.parentWindow(this.localWaits.length + this.scheduled.size + launches * 2),
+    });
+    if (options.cloudChildren) {
+      if (options.childResultInference) throw new Error("Conflicting worker hosts");
+      this.hostedQuota = new HostedKernelQuota(this.workerCeiling(), this.execution);
+      this.execution.usage = this.hostedQuota.usage;
+    }
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
     this.chat = chatAccess(taskContext.activeTask, options.input.mode === "build", options.localChildren);
@@ -493,8 +545,12 @@ export class KernelAgenticProvider implements ProviderPort {
       if (issue) return issue;
       const offer = this.workerCapabilities(access);
       if ("error" in offer) return offer.error;
-      if (!workspaceParameters(offer, name === "subagent_spawn", nested).safeParse(args).success)
-        return "Use only the offered worker fields, roles and budget limits.";
+      const parsed = workspaceParameters(offer, name === "subagent_spawn", nested).safeParse(args);
+      if (!parsed.success) return "Use only the offered worker fields, roles and budget limits.";
+      const limits = parsed.data.budget;
+      if (limits?.max_delegations && (limits.max_depth === 0 || limits.max_fanout === 0 ||
+          (limits.max_depth ?? 1) > limits.max_delegations))
+        return "A positive nested grant requires fanout and enough delegation slots for the requested depth.";
     }
   }
 
@@ -523,8 +579,9 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.options.attachedSourcesOnly) {
       const child = this.options.childChannel;
       if (!child) return this.options.tools;
-      if (!child.budget.canContinue || !this.execution.canRequestModel(this.spent + 1) ||
-          !this.execution.hasToolCapacity(1)) return {};
+      const window = this.childWindow(child.budget);
+      if (!child.budget.canContinue || window.steps < 2 || !window.tools || window.output_tokens < 2 * replyTokens)
+        return {};
       return this.scopeLaunchTools({
         ...this.options.tools,
         ...(child.editor ? workerTools(child.editor) : {}),
@@ -539,11 +596,9 @@ export class KernelAgenticProvider implements ProviderPort {
             description: "Call alone to interrupt one of your active nested workers by ID.",
           },
         } : {}),
-        ...(child.budget.canDelegate && this.execution.canRequestModel(this.spent + 2) &&
-          this.execution.hasToolCapacity(1) ? {
+        ...(child.budget.canOfferReview(window) ? {
             spawn_agents: nestedReviewTool,
-            ...(child.nested && this.nestedWorkers?.hasRoom !== false && child.budget.canDelegateWorkspace &&
-              this.execution.canRequestModel(this.spent + 3) && this.execution.hasToolCapacity(2)
+            ...(child.nested && this.nestedWorkers?.hasRoom !== false && child.budget.canOfferWorkspace(window)
               ? { spawn_agent: nestedWorkspaceTool } : {}),
           } : {}),
       });
@@ -568,18 +623,21 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.options.cloudChildren) {
       if (this.agents?.hasHandles) Object.assign(tools, agentControls);
       if (!this.edits.hasProposals) delete tools.review_worker_edit;
-      if (this.agents?.hasRoom !== false && this.execution.canRequestModel(this.spent + 4) &&
-          this.execution.hasToolCapacity(3)) tools.spawn_agent = agentControls.spawn_agent;
+      if (this.agents && this.execution.canRequestModel(this.spent + 4) &&
+          this.hostedQuota?.plan(this.parentWindow(1), this.agents.availableSlots)) tools.spawn_agent = agentControls.spawn_agent;
       else delete tools.spawn_agent;
+      if (!this.hostedQuota?.plan(this.parentWindow(1), 1) || "error" in this.workerCapabilities())
+        delete tools.followup_task;
     } else if (this.batchMailbox && !this.delegated &&
         this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(1)) {
       tools.spawn_agents = nativeAgentTool;
     }
-    if (this.options.childResultInference?.control &&
+    if (this.execution.usage && this.options.childResultInference?.control &&
         (this.localAssignments.length || this.options.childResultInference.hasContinuations?.())) {
       tools.list_agents = agentControls.list_agents;
       tools.send_message = agentControls.send_message;
-      if (this.options.childResultInference.followup && this.localFollowups < MAX_DIRECT_WORKERS &&
+      if (this.options.childResultInference.followup && !("error" in this.workerCapabilities()) &&
+          this.localFollowups < MAX_DIRECT_WORKERS &&
           this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(this.localWaits.length + 2)) {
         tools.followup_task = {
           ...agentControls.followup_task,
@@ -593,7 +651,7 @@ export class KernelAgenticProvider implements ProviderPort {
       description: "Collect the next local result in arrival order. Continue independent work before waiting.",
       parameters: agentControls.list_agents.parameters,
     };
-    if (this.localAssignments.length >= MAX_DIRECT_WORKERS || this.options.childResultInference?.directCapacity?.() === 0 ||
+    if (!this.options.childResultInference?.bindWorkerQuota || this.localAssignments.length >= MAX_DIRECT_WORKERS || this.options.childResultInference?.directCapacity?.() === 0 ||
         !this.execution.canRequestModel(this.spent + 2) ||
         !this.execution.hasToolCapacity(this.localWaits.length + 2)) delete tools.subagent_spawn;
     this.scopeLaunchTools(tools);
@@ -682,6 +740,17 @@ export class KernelAgenticProvider implements ProviderPort {
     call: ToolCallItemContent,
     observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
   ): Promise<ToolResult["output"]> {
+    const result = await this.dispatchAgentCall(input, call, observe);
+    if (!result.error && !result.cancelled) return result;
+    const counts = rejectedWorkers([{ toolName: call.toolName, args: call.input }]);
+    return counts ? { ...result, shortfall: counts.trim() } : result;
+  }
+
+  private async dispatchAgentCall(
+    input: ProviderCallInput,
+    call: ToolCallItemContent,
+    observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
+  ): Promise<ToolResult["output"]> {
     if (call.toolName === "review_worker_edit" && this.edits.hasProposals) {
       const { edit } = agentControls.review_worker_edit.parameters.parse(call.input);
       return this.edits.review(edit);
@@ -715,7 +784,6 @@ export class KernelAgenticProvider implements ProviderPort {
     let workerArgs: Record<string, unknown> | undefined;
     let tasks;
     if (localTask) {
-      if (localTask.budget?.max_delegations) return { error: "Nested workers cannot delegate." };
       const { role, owned_paths } = localTask;
       if (role === "worker") {
         if (!channel?.editor || !owned_paths) return { error: "Choose files within your assignment." };
@@ -727,7 +795,7 @@ export class KernelAgenticProvider implements ProviderPort {
         const { name } = args;
         if (!this.edits.accepts([args], Boolean(input.executeWorkerAction && this.options.tools.edit_file), Boolean(this.options.tools.bash)))
           return { error: "Only Build workers can own distinct, explicit source files." };
-        if (this.agents?.hasName(name)) return { error: "Choose a unique worker name." };
+        if (!this.agents?.acceptsNames([name])) return { error: "Choose a unique worker name." };
         workerArgs = args;
         tasks = [workspaceAssignment(args)];
       } else {
@@ -765,8 +833,7 @@ export class KernelAgenticProvider implements ProviderPort {
         }
       }
     } else tasks = parseAgentTasks(call.input);
-    const steps = Math.floor((this.options.maxSteps - this.spent - (workspace ? 2 : 1)) / tasks.length);
-    if (steps < (workspace ? 2 : 1) || (workspace && !this.execution.hasToolCapacity(2))) {
+    if (!workspace && !this.execution.canRequestModel(this.spent + tasks.length)) {
       return { error: "Insufficient capacity. Finish the remaining work directly." };
     }
     const { runId, conversationId, agentType, isRunCancelled, llmGateway } = this.options;
@@ -822,21 +889,24 @@ export class KernelAgenticProvider implements ProviderPort {
         const workers = this.nestedWorkers ??= new NestedWorkspaceScheduler(parent);
         const owner = channel.nested;
         const task = tasks[0]!;
-        // steps already excludes synthesis. The reservation partitions the
-        // whole free balance, including that one protected parent step.
-        const allocation = this.execution.hasToolCapacity(1)
-          ? workers.reserve(channel, steps + 1, localTask, observe)
-          : { error: "Insufficient nested capacity. No worker started." };
+        const allocation = workers.reserve(channel, this.childWindow(nested), localTask, observe);
         if ("error" in allocation) {
           output = { error: allocation.error };
         } else {
-          workers.start(allocation, async budget => {
+          workers.start(allocation, async (budget, signal) => {
             const nestedEditor = allocation.editor;
             const reserve = this.nestedReserve ??= childReservations(estimate.synthesis, new Map(), allowed);
             const lease = owner.workspace(this.options.tools, nestedEditor);
             try {
               const cloud = workers.bind(task.name, {
                 local: true, parentDelegationId: owner.parentDelegationId, inbox: [],
+                localWorkspace: (immediate, editor, cancellation) => {
+                  cancellation.throwIfAborted();
+                  if (immediate.parentDelegationId !== owner.parentDelegationId ||
+                      immediate.childTurnId !== immediate.delegationId + "_1")
+                    throw new Error("Invalid local worker lineage");
+                  return owner.workspace(lease.tools, editor);
+                },
                 workspace: lease, budget, steps: budget.remaining.steps, editor: nestedEditor, generation: 1,
                 reserve, canInspect: count => this.execution.hasToolCapacity(count),
                 admit: ids => this.execution.admitBatch(ids) === "admitted",
@@ -844,7 +914,9 @@ export class KernelAgenticProvider implements ProviderPort {
                 countStep: () => { this.childSteps++; },
               });
               const resultMailbox = await nestedResultMailbox(channel, { ...batch, cloud });
-              return await runChild({ ...batch, cloud, resultMailbox }, task, 0, parent);
+              return await runChild({
+                ...batch, cloud, resultMailbox, nestedResultMailbox: launch => nestedResultMailbox(channel, launch),
+              }, task, 0, signal);
             } finally {
               await lease.close();
             }
@@ -856,43 +928,67 @@ export class KernelAgenticProvider implements ProviderPort {
           output = { name: task.name, status: "scheduled" };
         }
       } else if (workspace) {
-        if (!this.agents) throw new Error("Missing hosted worker session");
-        if (!this.agents.reserve) this.agents.setReserve(childReservations(estimate.synthesis, new Map(), allowed));
-        const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
-        output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
-          workspace, steps, editor, budget: new WorkerBudget(agentControls.spawn_agent.parameters.shape.budget.parse(workerArgs?.budget)),
-          reserve: this.agents.reserve,
-          canInspect: count => this.execution.hasToolCapacity(count + 1),
-          admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
-          countStep: () => {
-            // The last wait is already charged. Only parent synthesis remains.
-            if (!this.execution.canRequestModel(this.spent + (this.collectingLastReports ? 1 : 2)))
-              throw new Error("Child step limit reached");
-            this.childSteps++;
-          },
-        } }, target, wake);
-        if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
+        if (!this.agents || !this.hostedQuota || !input.signal) throw new Error("Missing hosted worker session");
+        const capability = this.workerCapabilities();
+        const request = limitsSchema.parse(workerArgs?.budget);
+        const plan = this.hostedQuota.plan(this.parentWindow(), target ? 1 : this.agents.availableSlots, request);
+        const continuation = target && plan ? this.agents.continuation(target, plan.window) : undefined;
+        if ("error" in capability || !plan || (target && !continuation)) {
+          output = { error: "error" in capability ? capability.error : "Insufficient hosted worker capacity." };
+        } else {
+          if (!this.agents.reserve) this.agents.setReserve(childReservations(estimate.synthesis, new Map(), allowed));
+          const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
+          const hold = this.hostedQuota.hold(continuation?.window ?? plan.window, input.signal);
+          output = await this.agents.start({
+            ...batch, steeringPending: input.steeringPending,
+            observe: async event => {
+              await observe(event);
+              hold.observe(event);
+            },
+            account: async usage => {
+              hold.account(usage.completionTokens);
+              await batch.account(usage);
+            },
+            cloud: {
+              workspace, editor, reserve: this.agents.reserve, ...hold.controls, generation: continuation?.generation,
+              budget: continuation?.budget ?? new WorkerBudget(plan.grant, this.hostedQuota.ceiling),
+            },
+          }, continuation?.id, wake);
+          if (output.cancelled || output.error) {
+            hold.settle();
+            if (editor) this.edits.releaseUnstarted(editor);
+          } else {
+            if (typeof output.agent_id !== "string") throw new Error("Missing hosted worker receipt");
+          }
+        }
       } else {
-        this.childSteps += tasks.length;
-        output = { reports: await runNativeAgentBatch(nested ? {
-          ...batch, resultMailbox: await nestedResultMailbox(channel, batch),
-          observe: event => observe({ ...event, parentDelegationId: channel.nested?.parentDelegationId }),
-          gateway: { generateText: request => nested.generate(request,
-            async bounded => {
-              const reserve = this.nestedWorkers?.running ? this.nestedReserve : undefined;
-              if (!workerRouteMatches(request, bounded)) throw new Error("Nested review provider route changed");
-              if (!reserve) return llmGateway.generateText(bounded);
-              await reserve.acquire(request, 1, bounded);
-              try {
-                bounded.signal?.throwIfAborted();
-                return await llmGateway.generateText({
-                  ...bounded, onTransport: transport => reserve.track(request, transport),
-                });
-              } finally {
-                reserve.release(request);
-              }
-            }, true, response => batch.account(response.usage)) },
-        } : { ...batch, resultMailbox: this.batchMailbox }) };
+        const review = async () => {
+          this.childSteps += batch.tasks.length;
+          return runNativeAgentBatch(nested ? {
+            ...batch, resultMailbox: await nestedResultMailbox(channel, batch),
+            observe: event => observe({ ...event, parentDelegationId: channel.nested?.parentDelegationId }),
+            gateway: { generateText: request => nested.generate(request,
+              async bounded => {
+                const reserve = this.nestedWorkers?.running ? this.nestedReserve : undefined;
+                if (!workerRouteMatches(request, bounded)) throw new Error("Nested review provider route changed");
+                if (!reserve) return llmGateway.generateText(bounded);
+                await reserve.acquire(request, 1, bounded);
+                try {
+                  bounded.signal?.throwIfAborted();
+                  return await llmGateway.generateText({
+                    ...bounded, onTransport: transport => reserve.track(request, transport),
+                  });
+                } finally {
+                  reserve.release(request);
+                }
+              }, true, response => batch.account(response.usage)) },
+          } : { ...batch, resultMailbox: this.batchMailbox });
+        };
+        if (nested) {
+          const decision = await nested.review(this.childWindow(nested), review);
+          output = decision.ok ? { reports: decision.value } :
+            { error: "Evidence reviews requested 1, started 0, shortfall 1 (" + decision.reason + ")." };
+        } else output = { reports: await review() };
       }
       if (!output.error && !output.cancelled) this.delegated = true;
       this.recordToolCompleted(call, {
@@ -921,10 +1017,10 @@ export class KernelAgenticProvider implements ProviderPort {
     assertSignalNotAborted(input.signal);
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (this.limit) throw this.limit;
-    if (!this.agents && this.options.cloudChildren) {
+    if (!this.agents && this.options.cloudChildren && this.hostedQuota) {
       // Only read authorized metadata here. Reply history requires a successful
       // continuation claim. Bind the budget reservation at first real dispatch.
-      this.agents = new NativeAgentSession(undefined, this.options.cloudChildren);
+      this.agents = new NativeAgentSession(undefined, this.options.cloudChildren, this.hostedQuota.ceiling);
       await this.agents.restore(this.options.llmGateway);
       assertSignalNotAborted(input.signal);
     }
@@ -1058,10 +1154,11 @@ export class KernelAgenticProvider implements ProviderPort {
       const skills = this.options.skillContext;
       if (skills) messages.unshift({ role: "user", content: skills });
 
+      const dispatchCap = this.dispatchCap();
       if (finalRecovery) {
         const response = await this.requestGeneratedText(input, context, {
           context, beforeWorkerDispatch,
-          maxOutputTokens: this.outputBudget.maxOutputTokens,
+          maxOutputTokens: dispatchCap,
           onVisibleDelta,
           messages,
           skillPrefix: skills ? true : undefined,
@@ -1086,7 +1183,7 @@ export class KernelAgenticProvider implements ProviderPort {
           context, beforeWorkerDispatch,
           maxOutputTokens: workers?.running && channel && !delivery && channel.budget.remaining.output_tokens >= 768
             ? Math.min(this.outputBudget.maxOutputTokens, channel.budget.remaining.output_tokens - 512)
-            : this.outputBudget.maxOutputTokens,
+            : dispatchCap,
           onVisibleDelta,
           messages,
           skillPrefix: skills ? true : undefined,
@@ -1101,7 +1198,27 @@ export class KernelAgenticProvider implements ProviderPort {
           ...this.modelRoute(),
           temperature: 0.2,
           signal: input.signal,
+        }).catch(async (error: unknown) => {
+          // WorkerBudget has already charged the response and rejected every
+          // call. Give the owner a private correction only if it can synthesize.
+          const refused = this.refusedBatch;
+          this.refusedBatch = undefined;
+          if (!channel || !refused || !(error instanceof WorkerBudgetError) || error.reason !== "tools" ||
+              !error.refusals.length || !channel.budget.available || delegationCorrection ||
+              !this.execution.canRequestModel(this.spent + 1)) throw error;
+          assertSignalNotAborted(input.signal);
+          await this.acknowledgeStagedThreadInputs(input);
+          this.stepsExecuted++;
+          this.execution.recordOutput(refused.usage.completionTokens, dispatchCap);
+          await this.recordModelStepCompleted(input, refused.finishReason, refused.usage);
+          await acknowledgeUpdates();
+          await input.discardPreview?.();
+          delegationCorrection = "\nTool capacity exceeded. All " + error.refusals.length +
+            " calls were rejected. Nothing started." + refused.counts +
+            " Explain the shortfall and finish within the remaining budget.";
+          await this.checkCost();
         });
+        if (!response) continue;
         finishReason = response.finishReason;
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
@@ -1119,6 +1236,7 @@ export class KernelAgenticProvider implements ProviderPort {
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
       assertSignalNotAborted(input.signal);
       this.stepsExecuted += 1;
+      this.execution.recordOutput(responseUsage.completionTokens, dispatchCap);
       await this.recordModelStepCompleted(input, finishReason, responseUsage);
       if (reachedModelOutputLimit(finishReason)) {
         this.addUsage(responseUsage);
@@ -1131,7 +1249,8 @@ export class KernelAgenticProvider implements ProviderPort {
           "The model requested tools during tool-free final recovery.",
         );
       }
-      if (channel && toolCalls.some(call => !offered || !Object.hasOwn(offered, call.toolName))) {
+      if (channel && toolCalls.some(call => call.toolName !== "spawn_agent" && call.toolName !== "spawn_agents" &&
+          (!offered || !Object.hasOwn(offered, call.toolName)))) {
         await input.discardPreview?.();
         await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
         throw new RuntimeKernelError("tool_policy_denied", "Tool unavailable for local child inspection");
@@ -1214,12 +1333,13 @@ export class KernelAgenticProvider implements ProviderPort {
         // mistake the model's replaced batch for work that actually ran.
         if (toolCalls.length && !(toolCalls.length === 1 && toolCalls[0]?.toolName === "wait_agent")) {
           this.skippedForCollection += toolCalls.length;
+          this.skippedWorkers += rejectedWorkers(toolCalls);
         }
         toolCalls = [];
       }
       let assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
       const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
-      const schedule = this.options.childResultInference?.schedule;
+      const schedule = this.execution.usage && this.options.childResultInference?.schedule;
       this.agents?.check();
       const invalidControl = toolCalls.some(call => {
         if (channel && call.toolName === "spawn_agent")
@@ -1253,7 +1373,33 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       const capacityIssue = assignments.length && !resume
         ? this.options.childResultInference?.capacityIssue?.(assignments.length) : undefined;
-      const issue = capacityIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
+      const hosted = this.hostedQuota && toolCalls.filter(call => call.toolName === "spawn_agent");
+      const slots = hosted?.length ? this.hostedQuota?.plan(this.parentWindow(toolCalls.length), this.agents?.availableSlots ?? 0)?.slots ?? 0 : 0;
+      // A continuation draws from a verified predecessor balance. Its hold
+      // cannot be shared with sibling launches in the same proposal.
+      const mixedContinuation = this.hostedQuota && !single && toolCalls.some(call =>
+        call.toolName === "followup_task" || (call.toolName === "send_message" && call.args.kind !== "answer" &&
+          (call.args.mode === "wake_idle" || call.args.mode === "new_turn")));
+      let hostedIssue: string | undefined;
+      if (mixedContinuation) {
+        hostedIssue = "Submit a follow-up or idle wake alone so its remaining budget can be reserved.";
+      } else if (hosted?.length && !invalidControl) {
+        const requests = hosted.map(call => agentControls.spawn_agent.parameters.parse(call.args));
+        if (requests.length > slots)
+          hostedIssue = "Hosted workspace capacity " + slots + ". Submit only a fully authorized batch that fits.";
+        else if (!this.agents?.acceptsNames(requests.map(request => request.name)))
+          hostedIssue = "Choose distinct worker names that are not already in use.";
+        else if (!this.edits.accepts(requests, Boolean(input.executeWorkerAction && this.options.tools.edit_file),
+            Boolean(this.options.tools.bash)))
+          hostedIssue = "Choose distinct authorized worker paths and verification requests.";
+      }
+      const grants = resume ? [] : assignments.map(call => limitsSchema.safeParse(call.args.budget));
+      const requested = grants.reduce((sum, grant) => sum + (grant.success ? grant.data?.max_delegations ?? 0 : 0), 0);
+      const free = assignments.length * (this.workerCeiling().max_delegations ?? 0);
+      const grantIssue = requested > free
+        ? "Nested delegations requested " + requested + ", available " + free + ", shortfall " + (requested - free) + "."
+        : undefined;
+      const issue = capacityIssue ?? hostedIssue ?? grantIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
         assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
       const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
@@ -1264,16 +1410,19 @@ export class KernelAgenticProvider implements ProviderPort {
           !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
         (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
       if (invalidDelegation) {
+        await acknowledgeUpdates();
         // Discard the entire proposal before allocating a single child or wait.
         // Charge the actual model response even when the retry cannot run.
         await input.discardPreview?.();
         const usage = this.recordUsage(input, responseUsage);
         await input.onIntermediateUsage?.(usage);
+        const shortfall = rejectedWorkers(toolCalls);
         if (delegationCorrection || !this.execution.canRequestModel(this.spent)) {
-          throw new RuntimeKernelError("invalid_tool_input", issue ?? "Invalid or unavailable subagent batch.");
+          throw new RuntimeKernelError("invalid_tool_input", (issue ?? "Invalid or unavailable subagent batch.") + shortfall);
         }
         await this.checkCost();
-        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, within the offered limits, with distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly." + (issue ? " " + issue : "");
+        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started." + shortfall +
+          (issue ? " " + issue : "") + " Use only available tools and distinct names. Explain any shortfall. Do not silently reduce the count or substitute another kind of worker.";
         continue;
       }
       if (schedule && assignments.length) {
@@ -1579,7 +1728,7 @@ export class KernelAgenticProvider implements ProviderPort {
       ? "\nThe runtime skipped " + this.skippedForCollection + " proposed tool calls to reserve worker collection and final synthesis. Those calls did not run. Disclose this limit and any unfinished work."
       : "";
     const localLimit = this.options.childResultInference?.capacityIssue?.(1);
-    return this.collectionGuidance() + this.edits.reviewGuidance() + skipped + (localLimit ? "\n" + localLimit : "");
+    return this.collectionGuidance() + this.edits.reviewGuidance() + skipped + this.skippedWorkers + (localLimit ? "\n" + localLimit : "");
   }
 
   private collectionGuidance() {
@@ -1655,15 +1804,22 @@ export class KernelAgenticProvider implements ProviderPort {
             ? generateNativeProviderFinalRecovery(this.options.llmGateway, bounded)
             : this.options.llmGateway.generateText(bounded);
         }, false, async response => {
-            await input.onIntermediateUsage?.(this.recordUsage(input, response.usage));
-          });
+          this.refusedBatch = {
+            finishReason: response.finishReason, usage: response.usage, counts: rejectedWorkers(response.toolCalls ?? []),
+          };
+          await input.onIntermediateUsage?.(this.recordUsage(input, response.usage));
+        }, {
+          window: this.childWindow(budget),
+          protectReply: this.nestedWorkers?.running && !request.beforeWorkerDispatch &&
+            budget.remaining.steps > 2 && budget.remaining.output_tokens >= 3 * replyTokens,
+        });
         return await (context.phase === "synthesis"
           ? generateNativeProviderFinalRecovery(this.options.llmGateway, attempt)
           : this.options.llmGateway.generateText(attempt));
       } finally {
         reserve?.release(attempt);
       }
-    }, Boolean(this.options.childChannel && request.beforeWorkerDispatch));
+    }, Boolean(request.beforeWorkerDispatch));
   }
 
   private async requestWithProviderRecovery<T>(

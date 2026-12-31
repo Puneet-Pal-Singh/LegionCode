@@ -97,8 +97,8 @@ export function cloudChildWorkspace(
 
 export type CloudChildWorkspace = NonNullable<ReturnType<typeof cloudChildWorkspace>>;
 
-// Scoped to one parent attempt. Nested assignments run synchronously inside
-// their owner, so their result stays with that owner even when steered by ID.
+// Scoped to one parent attempt. Each asynchronous checkout remains bound
+// to its immediate owner until its own inbox and terminal work finish.
 export function createChildCommands() {
   type Enqueue = (messageId: string, text: string) => boolean | Promise<boolean>;
   const active = new Map<string, {
@@ -123,9 +123,15 @@ export function createChildCommands() {
     register(id: string, childTurnId: string, controller: AbortController, enqueue: Enqueue,
       nested?: { name: string; parent: string }) {
       if (active.has(id)) throw new Error("Duplicate worker registration");
+      if (nested && (nested.parent === id || childTurnId !== id + "_1"))
+        throw new Error("Invalid nested worker registration");
+      const unlink = nested && mailbox.linkChild(nested.parent, controller);
       const registration = { childTurnId, controller, enqueue, nested };
       active.set(id, registration);
-      return () => active.get(id) === registration && active.delete(id);
+      return () => {
+        unlink?.();
+        return active.get(id) === registration && active.delete(id);
+      };
     },
     message(id: string, childTurnId: string, messageId: string, text: string) {
       const child = active.get(id);

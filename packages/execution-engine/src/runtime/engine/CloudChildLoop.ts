@@ -6,11 +6,14 @@ import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { projectVisibleTranscriptText, type ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
-import { nestedReviewTool, workerIssue, workspaceParameters, type NativeAssignment } from "../tools/NativeAgentTool.js";
+import { agentControls, nestedReviewTool, workerIssue, workspaceParameters, type NativeAssignment } from "../tools/NativeAgentTool.js";
 import { estimateInputUsage, estimateRequest } from "../llm/RequestAccounting.js";
 import { buildAssistantMessage, buildToolResultMessage, type AgenticLoopToolResult } from "./AgenticLoop.js";
+import { nestedCallId, nestedAncestry } from "./NestedWorkerLineage.js";
+import { WorkerBudgetError } from "./WorkerBudget.js";
+import { workerWindow, type TransferAction, type WorkerWindow } from "./WorkerGrants.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
-import { HostedNestedWorkers, hostedSpawn } from "./HostedNestedWorker.js";
+import { HostedNestedWorkers, hostedSpawn, nestedDenial } from "./HostedNestedWorker.js";
 import { workerTools, type WorkerEditor } from "./WorkerEdits.js";
 
 type Usage = LLMTextResponse["usage"];
@@ -18,11 +21,21 @@ type Usage = LLMTextResponse["usage"];
 export interface CloudChildControls {
   workspace: CloudChildWorkspace & { localInbox?: CloudChildWorkspace["mailbox"]["inbox"] };
   parentDelegationId?: ObservedDelegation["delegationId"];
+  // Only host-supplied controls cross the checkout boundary. Each local
+  // descendant needs a distinct lease bound to its immediate parent.
+  ancestors?: readonly ObservedDelegation["delegationId"][];
+  parentTurn?: string;
+  localWorkspace?: (owner: ObservedDelegation, editor: WorkerEditor | undefined, signal: AbortSignal) =>
+    CloudChildWorkspace & { localInbox: CloudChildWorkspace["mailbox"]["inbox"] };
+  window?: WorkerWindow;
+  liveWindow?: () => WorkerWindow;
+  inspectionOnly?: boolean;
   local?: boolean;
   lostTransport?: boolean;
   progress?: (signal: AbortSignal) => Promise<void> | undefined;
   budget: import("./WorkerBudget.js").WorkerBudget;
   editor?: WorkerEditor;
+  transferAction?: TransferAction;
   steps: number;
   canInspect: (count: number) => boolean;
   admit: (ids: string[]) => boolean;
@@ -46,7 +59,7 @@ type Estimate = { input: number; output: number };
 export function childReservations(parent: Usage, initial: Map<object, Estimate>,
   allowed: (usage: Usage) => Promise<boolean>) {
   const holds = new Map(initial);
-  const settling = new Set<object>();
+  const settling = new Map<object, Promise<void>>();
   let queue = Promise.resolve();
   let notifyRelease: (() => void) | undefined;
   return {
@@ -97,12 +110,16 @@ export function childReservations(parent: Usage, initial: Map<object, Estimate>,
       return admission;
     },
     track(task: object, transport: Promise<unknown>) {
-      settling.add(task);
-      const done = () => {
+      const prior = settling.get(task);
+      const done: Promise<void> = Promise.allSettled([prior, transport]).then(() => {
+        if (settling.get(task) !== done) return;
         settling.delete(task);
         if (holds.delete(task)) notifyRelease?.();
-      };
-      void transport.then(done, done);
+      });
+      settling.set(task, done);
+    },
+    async join(task: object) {
+      while (settling.has(task)) await settling.get(task);
     },
     release(task: object) {
       if (settling.has(task)) return;
@@ -132,8 +149,14 @@ export async function inspectIndependently(
   delegate: (task: NativeAssignment, id: string, nested?: CloudChildControls) => Promise<unknown>,
   admission?: WorkerAdmission,
 ): Promise<LLMTextResponse> {
+  if (controls.parentDelegationId) {
+    const ancestry = nestedAncestry(controls.ancestors ?? [controls.parentDelegationId], child);
+    if (ancestry.parentDelegationId !== controls.parentDelegationId || child.parentDelegationId !== controls.parentDelegationId)
+      throw new Error("Worker owner mismatch");
+    child = { ...child, ...ancestry };
+  }
   controls.contact?.activate(child.childTurnId ?? child.delegationId, signal, controls.directed,
-    controls.messagingCurrent, () => !controls.deferred?.length && !controls.sealed);
+    controls.messagingCurrent, () => !controls.inspectionOnly && !controls.deferred?.length && !controls.sealed);
   if (controls.deferred?.length) {
     const current = () => !signal.aborted && controls.messagingCurrent?.() === true;
     if (!controls.confirmHandoff) throw new Error("Worker handoff unavailable");
@@ -154,25 +177,34 @@ export async function inspectIndependently(
   } finally {
     // runInspection releases its provider reservation before we join the jobs.
     // Their linked signal still interrupts the whole subtree on explicit Stop.
-    await workers.drain(!controls.lostTransport || signal.aborted);
+    try {
+      await workers.drain(!controls.lostTransport || signal.aborted);
+    } finally {
+      await controls.reserve.join(task);
+    }
   }
 }
 
 async function runInspection(workers: HostedNestedWorkers,
   ...[controls, child, task, base, signal, observe, generate, delegate, admission]: Parameters<typeof inspectIndependently>
 ): Promise<LLMTextResponse> {
-  controls.editor?.reset(child);
+  controls.editor?.reset(child, controls.transferAction);
   const messages = controls.history ?? [];
   messages.push({ role: "user", content: JSON.stringify(task) });
   const seen = new Set<string>();
   const tools: NonNullable<LLMTextRequest["tools"]> = {
     ...controls.workspace.tools,
-    ...workerMessageTools,
+    ...(controls.contact && !controls.inspectionOnly ? workerMessageTools : {}),
     ...(controls.editor ? workerTools(controls.editor) : {}),
   };
   // Only the loop may grant delegation or a parent-mediated shell request.
   delete tools.spawn_agent;
   delete tools.spawn_agents;
+  delete tools.interrupt_agent;
+  if (controls.inspectionOnly || !controls.contact) {
+    delete tools.send_message;
+    delete tools.list_agents;
+  }
   const shell = controls.local && controls.editor?.shell;
   if (!shell) delete tools.request_shell;
   const assignmentInstructions = controls.editor
@@ -182,10 +214,10 @@ async function runInspection(workers: HostedNestedWorkers,
       (shell ? " Use request_shell alone for a parent-authorized shell request." : " Do not run commands.") +
       (controls.editor.verification ? " Use request_verification alone once to ask the parent to run the assigned script. Report only confirmed results." : "")
     : readOnlyPrompt(Boolean(controls.local));
-  const terminal = controls.parentDelegationId !== undefined;
+  const nested = controls.parentDelegationId !== undefined;
   const access: WorkerAccess = {
     kind: "workspace", nested: true, source: Boolean(tools.read_file),
-    privateCheckout: !controls.local, reviewedEdits: Boolean(controls.editor), commands: "none",
+    privateCheckout: !controls.local || !!controls.localWorkspace, reviewedEdits: Boolean(controls.editor), commands: "none",
   };
   const offer = workerOffer(base, access, admission);
   const spawn = "error" in offer ? undefined : {
@@ -193,17 +225,18 @@ async function runInspection(workers: HostedNestedWorkers,
     parameters: workspaceParameters(offer, false, true),
   };
   const start = controls.budget.remaining;
+  const allocation = controls.window ?? { ...start, steps: controls.steps };
+  const currentWindow = () => workerWindow(start, { ...allocation, steps: Math.min(controls.steps, allocation.steps) },
+    controls.budget.remaining, controls.canInspect, controls.liveWindow?.());
   let resume: (() => void) | undefined;
   let waiting = false;
   for (let step = 0; step < controls.steps; step++) {
     resume?.();
     signal.throwIfAborted();
-    const remaining = controls.budget.remaining;
-    const steps = Math.min(remaining.steps, controls.steps - (start.steps - remaining.steps));
-    const toolsLeft = remaining.tools;
-    const outputLeft = remaining.output_tokens;
+    const before = currentWindow();
+    const { steps, tools: toolsLeft, output_tokens: outputLeft } = before;
     if (steps <= 0 || outputLeft <= 0) throw new Error("Worker budget exhausted");
-    const final = steps === 1 || toolsLeft <= 0 || !controls.canInspect(1) || outputLeft < 512;
+    let final = steps === 1 || toolsLeft <= 0 || outputLeft < 512;
     controls.sealed = final;
     if (workers.running && final) {
       // No more coordination turns. Release senders before joining them.
@@ -212,10 +245,16 @@ async function runInspection(workers: HostedNestedWorkers,
       if (controls.directed) {
         // A directed arrival is progress too. The scheduler releases the
         // wake-up at the same model boundary as paused nested senders.
-        await controls.directed.waitWhileEmpty(() => workers.wait(), () => { void workers.progress(signal); });
+        await controls.directed.waitWhileEmpty(() => workers.wait(), () => workers.notify());
       } else {
         await workers.wait();
       }
+    }
+    const ready = currentWindow();
+    if (!final && (ready.steps <= 1 || !ready.tools || ready.output_tokens < 512)) {
+      final = true;
+      controls.sealed = true;
+      if (workers.running) await workers.drain();
     }
     waiting = false;
     const reports = workers.take();
@@ -230,36 +269,68 @@ async function runInspection(workers: HostedNestedWorkers,
     for (const message of delivery?.batch ?? []) {
       messages.push({ role: "user", content: message.content });
     }
-    const canDelegate = !final && steps >= 3 && !terminal && controls.budget.canDelegate;
-    const canSpawn = spawn && canDelegate && workers.hasRoom && !controls.local && steps >= 4 && toolsLeft >= 2 &&
-      controls.canInspect(2) && controls.budget.canDelegateWorkspace;
+    // Waiting, inbox claims and a sibling settlement can all change capacity.
+    // Discovery and the eventual reservation use the same budget decisions.
+    const window = currentWindow();
+    const offers = workers.offers(controls, window);
+    const canDelegate = !final && offers.review.ok;
+    const canSpawn = !final && !!spawn && offers.workspace.ok;
+    const mode = offers.mode;
     // An independent parent step must leave room for a reply and synthesis.
-    const reserve = final ? 0 : workers.running && !delivery && !updates.length && steps > 2 && outputLeft >= 768 ? 512 : 256;
+    const protectReply = workers.running && !delivery && !updates.length && window.steps > 2 && window.output_tokens >= 768;
+    const reserve = final ? 0 : protectReply ? 512 : 256;
+    if (!window.steps) throw new WorkerBudgetError("steps");
+    if (window.output_tokens <= reserve) throw new WorkerBudgetError("output_tokens");
+    const finalReason = !ready.tools ? "tools" : ready.steps <= 1 ? "steps" : "output_tokens";
     const instructions = assignmentInstructions + (workers.running ? nestedCoordination : "");
     const request: LLMTextRequest = {
       ...base, signal, messages, beforeWorkerDispatch: delivery?.beforeWorkerDispatch,
       refuseWorkerDispatch: delivery?.refuseWorkerDispatch,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
-      maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, outputLeft - reserve),
-      tools: final ? undefined : canDelegate ? {
-        ...tools, spawn_agents: nestedReviewTool, ...(canSpawn && spawn ? { spawn_agent: spawn } : {}),
-      } : tools,
-      system: instructions + " " + accountForWorkers +
-        (canDelegate ? " " + workerAssignmentGuidance : "") + (final ? "" : workerMessageGuidance) + (final ? " Finish now with the evidence available. No tools remain."
+      maxOutputTokens: Math.min(base.maxOutputTokens ?? 2048, window.output_tokens - reserve),
+      tools: final ? undefined : {
+        ...tools, ...(canDelegate ? { spawn_agents: nestedReviewTool } : {}),
+        ...(canSpawn && spawn ? { spawn_agent: spawn } : {}),
+        ...(workers.running ? { interrupt_agent: agentControls.interrupt_agent } : {}),
+      },
+      system: instructions + " " + accountForWorkers + (final ? "" : offers.guidance) +
+        (canDelegate ? " " + workerAssignmentGuidance : "") +
+        (final || controls.inspectionOnly || !controls.contact ? "" : workerMessageGuidance) +
+        (final ? " Finish now with available evidence. Tools unavailable due to " + finalReason + "."
         : canSpawn ? " Only for an explicitly authorized nested assignment, use spawn_agent alone for independent file access. Pass on scope, rules and acceptance criteria. spawn_agents can only review supplied evidence."
         : ""),
     };
-    await controls.reserve.acquire(task, controls.generation || terminal ? step + 1 : step, request);
+    await controls.reserve.acquire(task, controls.generation || nested ? step + 1 : step, request);
     let response: LLMTextResponse;
+    let refused: LLMTextResponse | undefined;
     try {
       signal.throwIfAborted();
-      if (step || controls.generation || terminal) controls.countStep();
-      response = await controls.budget.generate({
-        ...request,
-        onTransport: original => controls.reserve.track(task, original),
-      }, generate);
+      // Cost admission can wait for other transports. Keep the offer ceiling
+      // and intersect it with the actual capacity just before dispatch.
+      const live = currentWindow();
+      const dispatch = {
+        steps: Math.min(window.steps, live.steps),
+        tools: Math.min(window.tools, live.tools),
+        output_tokens: Math.min(window.output_tokens, live.output_tokens),
+      };
+      if (!dispatch.steps) throw new WorkerBudgetError("steps");
+      if (dispatch.output_tokens <= reserve) throw new WorkerBudgetError("output_tokens");
+      if (!final && !dispatch.tools) throw new WorkerBudgetError("tools");
+      if (step || controls.generation || nested) controls.countStep();
+      try {
+        response = await controls.budget.generate({
+          ...request, maxOutputTokens: Math.min(request.maxOutputTokens!, dispatch.output_tokens - reserve),
+          onTransport: original => controls.reserve.track(task, original),
+        }, generate, false, async rejected => { refused = rejected; }, { window: dispatch, mode, protectReply });
+      } catch (error) {
+        // The gateway already accounted for this response. When synthesis
+        // remains, give every refused call its own private result.
+        if (final || !refused || !(error instanceof WorkerBudgetError) || error.reason !== "tools") throw error;
+        response = refused;
+      }
     } finally {
       controls.reserve.release(task);
+      await controls.reserve.join(task);
     }
     signal.throwIfAborted();
     const calls = response.toolCalls;
@@ -285,24 +356,44 @@ async function runInspection(workers: HostedNestedWorkers,
       controls.sealed = true;
       return response;
     }
-    if (final || calls.length > toolsLeft || calls.length > 3)
-      throw new Error("Invalid cloud inspection batch");
+    if (final || calls.length > 48) throw new WorkerBudgetError("tools", calls);
     const first = calls[0]!;
-    if (calls.length === 1 && controls.contact && Object.hasOwn(workerMessageTools, first.toolName)) {
+    const refuse = (reason: "tools" | "call_alone" | "batch_limit" | "invalid_owner" | "unsupported") => {
+      messages.push(buildAssistantMessage("", calls.map(call => ({ ...call, args: {} }))),
+        buildToolResultMessage(calls.map(call => ({
+          toolId: call.id, toolName: call.toolName, result: JSON.stringify({
+            error: "Worker call denied. No action taken.", scope: call.toolName, reason,
+          }),
+        }))));
+    };
+    const singleOnly = calls.some(call => !Object.hasOwn(controls.workspace.tools, call.toolName));
+    if (calls.some(call => !call.id || seen.has(call.id)) || new Set(calls.map(call => call.id)).size !== calls.length)
+      throw new Error("Invalid or repeated worker call identity");
+    if (refused || calls.length > 3 || (calls.length > 1 && singleOnly)) {
+      for (const call of calls) seen.add(call.id);
+      await acknowledge();
+      refuse(refused ? "tools" : singleOnly ? "call_alone" : "batch_limit");
+      continue;
+    }
+    if (calls.length === 1 && !controls.inspectionOnly && controls.contact &&
+        (Object.hasOwn(workerMessageTools, first.toolName) || first.toolName === "interrupt_agent")) {
       const id = `toolcall_${child.delegationId}_${controls.generation ?? 0}_${step}_message`;
-      if (!first.id || seen.has(first.id) || !controls.admit([id])) throw new Error("Invalid worker message");
       seen.add(first.id);
       await acknowledge();
+      if (!request.tools?.[first.toolName] || !controls.admit([id])) {
+        refuse(first.toolName === "interrupt_agent" && !workers.running ? "invalid_owner" : "tools");
+        continue;
+      }
       signal.throwIfAborted();
       const reply = first.toolName === "send_message" ? await workers.reply(first.args, child.delegationId,
         messageTarget => observe({ ...child, messageTarget }),
         { childTurnId: child.childTurnId ?? child.delegationId, callId: id }) : undefined;
-      const result = reply ?? await controls.contact.handle(
+      const result = first.toolName === "interrupt_agent" ? workers.interrupt(first.args) : reply ?? await controls.contact.handle(
         first.toolName, first.args, child.childTurnId ?? child.delegationId, id,
       );
       signal.throwIfAborted();
-      if (first.toolName === "list_agents" && Array.isArray(result.agents)) result.agents.push(...workers.list());
-      if (result.queued && result.target === "parent" && !controls.inbox.length && !controls.directed?.hasPending)
+      if (first.toolName === "list_agents" && "agents" in result && Array.isArray(result.agents)) result.agents.push(...workers.list());
+      if ("queued" in result && result.queued && result.target === "parent" && !controls.inbox.length && !controls.directed?.hasPending)
         await controls.progress?.(signal);
       const history = first.toolName === "send_message" ? [{ ...first, args: { message: "[private]" } }] : calls;
       messages.push(buildAssistantMessage("", history), buildToolResultMessage([
@@ -310,28 +401,44 @@ async function runInspection(workers: HostedNestedWorkers,
       ]));
       continue;
     }
-    if (calls.length === 1 && ((canDelegate && first.toolName === "spawn_agents") ||
-        (canSpawn && first.toolName === "spawn_agent"))) {
+    if (calls.length === 1 && (first.toolName === "spawn_agents" || first.toolName === "spawn_agent")) {
       const review = first.toolName === "spawn_agents";
-      const id = `toolcall_${child.delegationId}_${controls.generation ?? 0}_${step}_${review ? "review" : "spawn"}`;
-      if (!first.id || seen.has(first.id) || !controls.admit([id])) throw new Error("Invalid nested delegation");
+      const scope = review ? "evidence" : "workspace";
+      const id = nestedCallId(child, controls.generation, step, review ? "review" : "spawn");
       seen.add(first.id);
       await acknowledge();
       signal.throwIfAborted();
+      const offer = review ? offers.review : offers.workspace;
       let result: unknown;
-      if (review) {
-        const [assignment] = nestedReviewTool.parameters.parse(first.args).tasks;
-        if (!assignment) throw new Error("Invalid nested review");
-        result = await delegate(assignment, id);
+      if (!offer.ok) result = nestedDenial(scope, offer.reason);
+      else if (!controls.admit([id])) result = nestedDenial(scope, "tools");
+      else if (review) {
+        const parsed = nestedReviewTool.parameters.strict().safeParse(first.args);
+        const assignment = parsed.success ? parsed.data.tasks[0] : undefined;
+        if (!assignment) result = nestedDenial(scope, "invalid_grant");
+        else {
+          const decision = await controls.budget.review(currentWindow(), async () => {
+            try {
+              return await delegate(assignment, id);
+            } finally {
+              await controls.reserve.join(assignment);
+            }
+          });
+          result = decision.ok ? decision.value : nestedDenial(scope, decision.reason);
+        }
       } else {
         const issue = workerIssue(base, access, first.args, admission);
-        result = issue || !spawn?.parameters.safeParse(first.args).success
-          ? { error: issue ?? "Use only the offered nested worker options." }
-          : workers.launch(controls, child, first.args, steps - 1,
-          (assignment, cloud) => delegate(assignment, id, cloud));
+        if (issue || !spawn?.parameters.safeParse(first.args).success)
+          result = { error: issue ?? "Use only the offered nested worker options." };
+        else {
+          const launch = workers.launch(controls, child, first.args, currentWindow(),
+            (assignment, cloud) => delegate(assignment, id, cloud), mode, observe);
+          result = launch;
+          if (mode === "inspection" && "status" in launch) await workers.joinInspection();
+        }
       }
       signal.throwIfAborted();
-      messages.push(buildAssistantMessage("", calls), buildToolResultMessage([
+      messages.push(buildAssistantMessage("", [{ ...first, args: {} }]), buildToolResultMessage([
         { toolId: first.id, toolName: first.toolName, result: JSON.stringify(result) },
       ]));
       continue;
@@ -353,16 +460,18 @@ async function runInspection(workers: HostedNestedWorkers,
       ]));
       continue;
     }
-    for (const call of calls) {
-      if (!call.id || seen.has(call.id) || !Object.hasOwn(tools, call.toolName) ||
-          !Object.hasOwn(controls.workspace.tools, call.toolName))
-        throw new Error("Repeated or unavailable cloud inspection");
-      seen.add(call.id);
+    for (const call of calls) seen.add(call.id);
+    if (calls.some(call => !Object.hasOwn(tools, call.toolName) || !Object.hasOwn(controls.workspace.tools, call.toolName))) {
+      await acknowledge();
+      refuse("unsupported");
+      continue;
     }
     const ids = calls.map((_, i) => `toolcall_${child.delegationId}_${controls.generation ?? 0}_${step}_${i}`);
-    if (!controls.admit(ids)) throw new Error("Inspection limit reached");
-
     await acknowledge();
+    if (!controls.admit(ids)) {
+      refuse("tools");
+      continue;
+    }
     const results: AgenticLoopToolResult[] = [];
     for (const [index, call] of calls.entries()) {
       const result = await controls.workspace.inspect(child, ids[index]!, call.toolName, call.args, signal, observe, controls.editor?.read);

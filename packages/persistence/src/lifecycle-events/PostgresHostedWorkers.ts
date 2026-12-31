@@ -1,20 +1,21 @@
 import { transitionWorkerDelivery } from "@repo/event-store";
 import {
-  DelegationIdSchema, MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, ObservedDelegationSchema,
+  DelegationIdSchema, MAX_DIRECT_WORKERS, ObservedDelegationSchema,
+  WorkerBudgetBalanceSchema, type WorkerBudgetBalance,
   observedDelegationIdentityInput, type ObservedDelegation,
 } from "@repo/platform-protocol";
 import { z } from "zod";
 import type { SqlClient, SqlRow } from "../sql.js";
 import type { NativeProviderBindingScope } from "../turn-admissions/native-provider-binding.js";
+import { claimedBalance, completedBalance, openingBalance, resumableBalance } from "./HostedWorkerQuota.js";
 import { lockCanonicalLifecycleTurn } from "./PostgresLifecycleEventStore.js";
 
-const quota = z.object({
-  steps: z.number().int().min(0).max(32),
-  tools: z.number().int().min(0).max(48),
-  output_tokens: z.number().int().min(0).max(65536),
-  delegations: z.number().int().min(0).max(MAX_NESTED_WORKERS),
-}).strict();
-type Remaining = z.infer<typeof quota>;
+// Inventory can include legacy generations with no recoverable lifetime
+// ledger. This display-only tombstone is never written back or restorable.
+const unavailableBalance = () => WorkerBudgetBalanceSchema.parse({
+  steps: 0, tools: 0, output_tokens: 0, delegations: 0, depth: 0, fanout: 0,
+  followups: 0, lifetimeGeneration: 1, admitted: { workspace: 0, evidence: 0 },
+});
 const history = z.array(z.object({
   role: z.enum(["user", "assistant"]), content: z.string().min(1).max(65536),
 }).strict()).max(64);
@@ -41,7 +42,7 @@ function header(row: SqlRow) {
   const { delegationId, providerChildId, title, reportedModel, reportedAgentRole } = identity;
   const direct = ObservedDelegationSchema.parse({ delegationId, providerChildId, title, reportedModel,
     reportedAgentRole, reportedAgentNickname: title, provider: "native", status: "working" });
-  return { identity: direct, generation: generation.parse(row.generation), remaining: quota.parse(row.remaining) };
+  return { identity: direct, generation: generation.parse(row.generation) };
 }
 
 // The turn lock serializes against terminal replay and the session lock serializes
@@ -72,24 +73,42 @@ export class PostgresHostedWorkers {
     });
   }
 
+  private async retireSpent(tx: SqlClient, scope: string[]) {
+    // Check the authorized open set before pagination and capacity decisions.
+    // Never infer a fresh grant from legacy four-field JSON or cast raw JSON in SQL.
+    const owner = scope.slice(0, 5);
+    const { rows } = await tx.query(`SELECT worker_id, generation, remaining, state FROM hosted_workers
+      WHERE ${authorized} AND state IN ('ready','checkout_required') AND ${settled} FOR UPDATE`, owner);
+    for (const row of rows) {
+      const current = generation.parse(row.generation);
+      if (row.state === "ready" && resumableBalance(row.remaining, current)) continue;
+      await tx.query(`UPDATE hosted_workers SET state='non_resumable', checkpoint='[]', idle_messages='[]'
+        WHERE ${authorized} AND worker_id=$6 AND generation=$7 AND state IN ('ready','checkout_required')
+          AND ${settled}`, [...owner, DelegationIdSchema.parse(row.worker_id), current]);
+    }
+  }
+
   list() {
     return this.run(async (tx, scope) => {
-      // Retire spent handles before selecting the bounded page so they
-      // cannot hide usable workers or reserve names in the next attempt.
-      await tx.query(`UPDATE hosted_workers SET state='non_resumable', checkpoint='[]', idle_messages='[]'
-        WHERE ${authorized} AND state='ready' AND ${settled}
-          AND (generation>=32 OR (remaining->>'steps')::int<=0 OR (remaining->>'output_tokens')::int<=0)`,
-        scope.slice(0, 5));
+      await this.retireSpent(tx, scope);
       const { rows } = await tx.query(`SELECT worker_id, identity_json, generation, remaining, state, idle_messages
         FROM hosted_workers WHERE ${authorized} AND state IN ('ready','non_resumable','stopped')
           AND attempt_id<>$6 AND ${settled}
         ORDER BY (state='ready') DESC, updated_at DESC, worker_id LIMIT $7`, [...scope.slice(0, 5), this.owner.runAttemptId, MAX_DIRECT_WORKERS]);
-      return rows.map(row => ({ ...header(row), resumable: row.state === "ready",
-        idle: row.state === "ready" ? idleQueue.parse(row.idle_messages).map(({ id, kind }) => ({ id, kind })) : [] }));
+      return rows.map(row => {
+        const saved = header(row);
+        const snapshot = row.state === "ready" && resumableBalance(row.remaining, saved.generation);
+        if (snapshot) return { ...saved, resumable: true, remaining: snapshot,
+          idle: idleQueue.parse(row.idle_messages).map(({ id, kind }) => ({ id, kind })) };
+        const balance = WorkerBudgetBalanceSchema.safeParse(row.remaining);
+        return { ...saved, resumable: false, idle: [], balanceUnavailable: !balance.success,
+          remaining: balance.success ? balance.data : unavailableBalance() };
+      });
     });
   }
 
-  async create(identity: ObservedDelegation, remaining: Remaining) {
+  async create(identity: ObservedDelegation, remaining: WorkerBudgetBalance) {
+    const balance = openingBalance(remaining);
     const { delegationId, providerChildId, title, reportedModel, reportedAgentRole } = identity;
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
       observedDelegationIdentityInput("native", this.owner.runAttemptId, providerChildId)));
@@ -99,6 +118,7 @@ export class PostgresHostedWorkers {
     const direct = ObservedDelegationSchema.parse({ delegationId, providerChildId, title, reportedModel,
       reportedAgentRole, reportedAgentNickname: title, provider: "native", status: "working" });
     return this.run(async (tx, scope) => {
+      await this.retireSpent(tx, scope);
       const { rows } = await tx.query(`SELECT 1 FROM hosted_workers WHERE session_id=$1
         AND (attempt_id=$2 OR state='running' OR (state IN ('ready','checkout_required') AND authority=$3))
         LIMIT $4`,
@@ -109,7 +129,7 @@ export class PostgresHostedWorkers {
          name_key,identity_json,remaining,generation,state,checkpoint)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,1,'running','[]')
         ON CONFLICT DO NOTHING`, [...scope, delegationId, title.normalize("NFKC").toLowerCase(),
-        JSON.stringify(direct), JSON.stringify(quota.parse(remaining))]);
+        JSON.stringify(direct), JSON.stringify(balance)]);
       return result.rowCount === 1;
     });
   }
@@ -118,19 +138,16 @@ export class PostgresHostedWorkers {
     const entry = idleEntry.parse(value);
     return this.run(async (tx, scope) => {
       const params = [...scope, DelegationIdSchema.parse(id), generation.parse(current)];
-      const { rows } = await tx.query(`SELECT idle_messages FROM hosted_workers
-        WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
-          AND (remaining->>'steps')::int>0 AND (remaining->>'output_tokens')::int>0
-          AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))
-        FOR UPDATE`, params);
-      if (!rows.length) return "offline" as const;
-      const entries = idleQueue.parse(rows[0]!.idle_messages);
+      const { rows } = await tx.query(lockCheckpoint, params);
+      const row = rows[0];
+      if (!row || !resumableBalance(row.remaining, current)) return "offline" as const;
+      const entries = idleQueue.parse(row.idle_messages);
       const prior = entries.find(item => item.id === entry.id);
       if (prior) return prior.kind === entry.kind && prior.message === entry.message
         ? "queued" as const : "conflict" as const;
       if (entries.length === 4) return "full" as const;
-      const result = await tx.query(`UPDATE hosted_workers SET idle_messages=$3::jsonb
-        WHERE worker_id=$1 AND generation=$2`, [id, current, JSON.stringify([...entries, entry])]);
+      const result = await tx.query(`UPDATE hosted_workers SET idle_messages=$11::jsonb
+        WHERE ${eligible}`, [...params, JSON.stringify([...entries, entry])]);
       if (result.rowCount !== 1) throw new Error("Worker queue fenced");
       return "queued" as const;
     });
@@ -141,31 +158,31 @@ export class PostgresHostedWorkers {
     return this.run(async (tx, scope) => {
       // A lost queue receipt can leave the caller's header count stale.
       // Reserve the wake slot under the same lock as the generation claim.
+      const params = [...scope, DelegationIdSchema.parse(id), generation.parse(previous)];
+      const pending = await tx.query(lockCheckpoint, params);
+      const checkpoint = pending.rows[0];
+      if (!checkpoint) return;
+      const remaining = resumableBalance(checkpoint.remaining, previous);
+      if (!remaining) return;
       if (wake) {
-        const pending = await tx.query(`SELECT idle_messages FROM hosted_workers
-          WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
-            AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))
-          FOR UPDATE`, [...scope, DelegationIdSchema.parse(id), generation.parse(previous)]);
-        if (!pending.rows.length) return;
-        const entries = idleQueue.parse(pending.rows[0]!.idle_messages);
+        const entries = idleQueue.parse(checkpoint.idle_messages);
         if (entries.some(entry => entry.id === wake.id)) return "conflict" as const;
         if (entries.length >= 4) return "full" as const;
       }
       const { rows } = await tx.query(`UPDATE hosted_workers SET turn_id=$6, attempt_id=$7, claim_id=$8,
         generation=generation+1, state='running', idle_messages=idle_messages || $11::jsonb, updated_at=now()
-        WHERE ${authorized} AND worker_id=$9 AND generation=$10 AND generation<32
-        AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))
-        RETURNING worker_id, identity_json, generation, remaining, checkpoint, idle_messages`,
-        [...scope, DelegationIdSchema.parse(id), generation.parse(previous), JSON.stringify(wake ? [wake] : [])]);
+        WHERE ${eligible}
+        RETURNING worker_id, identity_json, generation, checkpoint, idle_messages`,
+        [...params, JSON.stringify(wake ? [wake] : [])]);
       const row = rows[0];
       if (!row) return;
       const saved = header(row);
       const messages = history.parse(row.checkpoint);
       if (messages.length !== previous * 2 || messages.some((m, i) => m.role !== (i % 2 ? "assistant" : "user")) ||
-          !saved.remaining.steps || !saved.remaining.output_tokens) throw new Error("Invalid worker checkpoint");
+          saved.generation !== previous + 1) throw new Error("Invalid worker checkpoint");
       // The running generation owns the entire batch, including its wake.
       // A lost claim receipt must never make the predecessor resumable.
-      return { ...saved, messages, idle: idleQueue.parse(row.idle_messages) };
+      return { ...saved, remaining, messages, idle: idleQueue.parse(row.idle_messages) };
     });
   }
 
@@ -173,6 +190,7 @@ export class PostgresHostedWorkers {
     const expected = idleQueue.parse(batch);
     if (!expected.length) throw new Error("Empty worker inbox handoff");
     return this.run(async (tx, scope) => {
+      await this.lockClaim(tx, scope, id, current);
       // Enqueue already checks exact content on duplicate identities. Verify
       // every ordered receipt in the durable journal before provider claim.
       // A lost clear receipt is retryable only against that same journal.
@@ -192,29 +210,31 @@ export class PostgresHostedWorkers {
     });
   }
 
+  private async lockClaim(tx: SqlClient, scope: string[], id: string, current: number) {
+    const { rows } = await tx.query(`SELECT remaining FROM hosted_workers WHERE ${authorized} AND ${leased}
+      AND worker_id=$9 AND generation=$10 AND state='running' FOR UPDATE`,
+      [...scope, DelegationIdSchema.parse(id), generation.parse(current)]);
+    if (!rows[0]) throw new Error("Hosted worker lease lost");
+    return claimedBalance(rows[0].remaining, current);
+  }
+
   check(id: string, current: number) {
     return this.run(async (tx, scope) => {
-      const result = await tx.query(`SELECT 1 FROM hosted_workers WHERE ${authorized} AND ${leased}
-        AND worker_id=$9 AND generation=$10 AND state='running'`, [...scope, id, current]);
-      if (!result.rowCount) throw new Error("Hosted worker lease lost");
+      await this.lockClaim(tx, scope, id, current);
     });
   }
 
-  finish(id: string, current: number, remaining: Remaining, assignment: string, writable: boolean) {
+  finish(id: string, current: number, remaining: WorkerBudgetBalance, assignment: string, writable: boolean) {
     return this.run(async (tx, scope) => {
-      const { rows } = await tx.query(`SELECT w.remaining, d.entries FROM hosted_workers w
-        LEFT JOIN private_worker_deliveries d ON d.turn_id=w.turn_id AND d.run_attempt_id=w.attempt_id
-        WHERE w.worker_id=$1 AND w.turn_id=$2 AND w.attempt_id=$3 AND w.generation=$4 FOR UPDATE OF w`,
-        [id, this.owner.turnId, this.owner.runAttemptId, current]);
-      const before = quota.parse(rows[0]?.remaining);
-      const after = quota.parse(remaining);
-      if (after.steps >= before.steps || after.tools > before.tools || after.output_tokens > before.output_tokens ||
-          after.delegations > before.delegations) throw new Error("Invalid worker allowance");
+      const before = await this.lockClaim(tx, scope, id, current);
+      const after = completedBalance(before, current, remaining);
+      const { rows } = await tx.query(`SELECT entries FROM private_worker_deliveries
+        WHERE turn_id=$1 AND run_attempt_id=$2`, [this.owner.turnId, this.owner.runAttemptId]);
       const report = transitionWorkerDelivery(rows[0]?.entries ?? [], null).entries.find(e =>
         e.workerId === id && e.childTurnId === id + "_" + current && e.kind === "result" && e.messageId === "final");
       // A completed observation proves the work finished, not that its report
       // is durable. Never construct a reply from in-memory provider output.
-      const available = after.steps > 0 && after.output_tokens > 0 && current < 32;
+      const available = resumableBalance(after, current);
       const pair = report && available && history.parse([
         { role: "user", content: assignment }, { role: "assistant", content: report.content },
       ]);
@@ -232,10 +252,12 @@ export class PostgresHostedWorkers {
 
   retire(id: string, current: number, state: "closed" | "stopped" | "non_resumable") {
     return this.run(async (tx, scope) => {
+      // Stop and cleanup must work even if the stored balance is unreadable.
+      const terminal = z.enum(["closed", "stopped", "non_resumable"]).parse(state);
       const result = await tx.query(`UPDATE hosted_workers SET state=$11, checkpoint='[]', idle_messages='[]', updated_at=now()
         WHERE ${authorized} AND worker_id=$9 AND generation=$10
         AND (${leased} OR (state='ready' AND ${settled} AND $11 IN ('closed','stopped')))`,
-        [...scope, id, current, state]);
+        [...scope, DelegationIdSchema.parse(id), generation.parse(current), terminal]);
       if (!result.rowCount) throw new Error("Hosted worker retirement fenced");
     });
   }
@@ -249,3 +271,7 @@ const settled = `EXISTS (SELECT 1 FROM canonical_turn_admissions prior
     AND prior.execution_claim_id=hosted_workers.claim_id AND prior.session_id=hosted_workers.session_id
     AND prior.thread_id=hosted_workers.thread_id AND prior.workspace_id=hosted_workers.workspace_id
     AND prior.execution_state='settled')`;
+
+const eligible = `${authorized} AND worker_id=$9 AND generation=$10
+  AND ((state IN ('ready','checkout_required') AND ${leased}) OR (state='ready' AND ${settled}))`;
+const lockCheckpoint = `SELECT remaining, idle_messages FROM hosted_workers WHERE ${eligible} FOR UPDATE`;

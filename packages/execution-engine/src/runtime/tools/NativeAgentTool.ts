@@ -48,11 +48,11 @@ export const agentControls = {
     }).strict(),
   },
   send_message: {
-    description: "Steer an agent. Default mode queue_only. Only a launch owner can request wake_idle or new_turn. " +
+    description: "Steer an agent. Default mode queue_only. Only a launch owner can request wake_idle or new_turn. Submit either mode alone. " +
       "Use kind question to track a question, or kind answer with reply_to set to its question_id from list_agents.",
     parameters: workerMessage,
   },
-  followup_task: { description: "Give an existing agent further work, preserving its context.", parameters: message },
+  followup_task: { description: "Give an existing agent further work, preserving its context. Submit this call alone.", parameters: message },
   interrupt_agent: { description: "Stop the current task of one agent.", parameters: target },
   close_agent: { description: "Stop an agent and release its private context.", parameters: target },
 };
@@ -83,7 +83,11 @@ export function workspaceParameters(offer: Offer, local: boolean, nested: boolea
     ...(local ? { title: fields.title, task: fields.task }
       : { ...assignment.shape, evidence: assignment.shape.evidence.optional() }),
     role: local ? roles : roles.optional(),
-    budget: nested ? fields.budget.unwrap().omit({ max_delegations: true }).optional() : fields.budget,
+    budget: nested ? fields.budget.unwrap().omit({ max_followups: true }).extend({
+      max_delegations: z.number().int().min(0).max(1).optional(),
+      max_depth: z.number().int().min(0).max(1).optional(),
+      max_fanout: z.number().int().min(0).max(1).optional(),
+    }).optional() : fields.budget,
     context: offer.history ? fields.context : z.literal("fresh").optional(),
     ...(offer.edits ? { owned_paths: fields.owned_paths } : {}),
     ...(offer.commands === "verification" ? { verification: fields.verification } : {}),
