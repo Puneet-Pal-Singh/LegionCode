@@ -34,6 +34,7 @@ export function localInbox(store: Store, current: () => void) {
     snapshot() {
       current();
       const batch = store.snapshot();
+      let acknowledged = false;
       if (stopped || !pending || batch.entries.length !== pending) throw new Error("Worker inbox changed");
       return {
         entries: batch.entries,
@@ -42,8 +43,18 @@ export function localInbox(store: Store, current: () => void) {
           batch.dispatch();
         },
         accept() {
+          if (acknowledged) return;
+          // The snapshot owns the dispatch claim. Retry only its acknowledgement
+          // if SQLite committed but the caller did not receive confirmation.
+          if (stopped) throw new Error("Worker inbox stopped");
           current();
-          batch.accept();
+          try { batch.accept(); }
+          catch {
+            if (stopped) throw new Error("Worker inbox stopped");
+            current();
+            batch.accept();
+          }
+          acknowledged = true;
           pending -= batch.entries.length;
         },
       };
