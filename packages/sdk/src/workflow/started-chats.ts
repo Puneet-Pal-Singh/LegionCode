@@ -4,6 +4,7 @@ import {
 } from "@repo/platform-protocol";
 export { reviewedAnswer as cloudReviewReceipt } from "@repo/platform-protocol";
 import { z } from "zod";
+import { ConversationScopeHttpError } from "../platform/conversation-scope-error.js";
 import type { AppServerClient } from "../platform/app-server-client.js";
 import type { WorkflowRequest } from "./turn-workflow-projection.js";
 
@@ -143,17 +144,24 @@ function originalTerminal(session: HostedSession, dispatch: Dispatch) {
 
 // turn/scope returns only durable admissions for the signed-in session
 // and run. Follow-ups change latestRunId, never the dispatch identity.
+// null means evidence is unavailable. A mismatched identity is final.
 startedChats.verifyOriginal = async (client: Pick<AppServerClient, "getTurnScope">, session: HostedSession,
-  signal: AbortSignal) => {
+  signal: AbortSignal): Promise<boolean | null> => {
   const d = session.dispatch;
   if (!d || d.owner !== session.userId || session.archivedAt || !session.workspaceId || !session.threadId ||
       (!d.proposalId && (d.review || isReviewedCloudRun(d.runId)))) return false;
+  let turn;
+  try { turn = turnIdFromRunId(d.runId, d.requestId); }
+  catch { return false; }
   try {
-    const turn = turnIdFromRunId(d.runId, d.requestId);
     const result = await client.getTurnScope({ sessionId: session.id, runId: d.runId }, signal);
+    if (result === null || signal.aborted) return null;
     const scope = TurnScopeBootstrapSchema.safeParse(result);
-    return !signal.aborted && scope.success && scope.data.workspaceId === session.workspaceId &&
+    return scope.success && scope.data.workspaceId === session.workspaceId &&
       scope.data.threadId === session.threadId && scope.data.turnId === turn &&
       !scope.data.revisionOfTurnId && !scope.data.continuationOfTurnId && !scope.data.originalPromptId;
-  } catch { return false; }
+  } catch (error) {
+    if (error instanceof ConversationScopeHttpError && !error.retryable) return false;
+    return null;
+  }
 };

@@ -5,6 +5,8 @@ import type { ChatInterfaceEntry } from "../chat-interface/chatEntries.js";
 import { cloudChildren, type CloudHost } from "../hosted/cloudDispatch.js";
 
 const empty: ReadonlyMap<string, HostedSession> = new Map();
+const Retry = createContext<(() => void) | undefined>(undefined);
+export const useRetryCloudRoster = () => useContext(Retry);
 const Sessions = createContext(empty);
 export const useCloudSessions = () => useContext(Sessions);
 export const CloudRoster = { Provider: RosterProvider };
@@ -19,8 +21,14 @@ const noWorkers: Roster = { client: undefined, admitted: empty, checks: empty };
 
 // One queue per mounted account. Transcript updates can replace every
 // session object without starting another read for the same dispatch.
-function proofQueue(client: Roster["client"], publish: (ids: Set<string>) => void) {
-  const checked = new Map<string, { controller: AbortController; revision: string }>();
+type Proof = { ids: Set<string>; unavailable: Set<string> };
+type Check = { controller: AbortController; revision: string; attempts: number; ready: boolean };
+const delays = [1000, 4000, 10000];
+
+function proofQueue(client: Roster["client"], publish: (proof: Proof) => void) {
+  const checked = new Map<string, Check>();
+  const unavailable = new Set<string>();
+  const notify = () => publish({ ids: new Set(verified), unavailable: new Set(unavailable) });
   // A newly admitted run can replace an earlier negative lookup. A positive
   // result belongs to the immutable dispatch, independent of later turns.
   const revision = (session: HostedSession) =>
@@ -33,16 +41,37 @@ function proofQueue(client: Roster["client"], publish: (ids: Set<string>) => voi
     if (!client) return;
     for (const [key, session] of candidates) {
       if (running >= 4) break;
-      if (checked.has(key)) continue;
-      const controller = new AbortController();
-      checked.set(key, { controller, revision: revision(session) });
+      const check = checked.get(key) ?? {
+        controller: new AbortController(), revision: revision(session), attempts: 0, ready: true,
+      };
+      if (!check.ready) continue;
+      checked.set(key, check);
+      check.ready = false;
       running++;
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+      const owner = check.controller.signal;
+      const signal = AbortSignal.any([owner, AbortSignal.timeout(10_000)]);
       void startedChats.verifyOriginal(client, session, signal).then(valid => {
-        if (valid && !signal.aborted && checked.get(key)?.controller === controller) {
+        if (owner.aborted) return;
+        if (valid === true && !signal.aborted) {
           verified.add(key);
-          publish(new Set(verified));
+          notify();
+          return;
         }
+        if (valid === false && !signal.aborted) return;
+        const delay = delays[check.attempts++];
+        if (delay === undefined) {
+          unavailable.add(key);
+          notify();
+          return;
+        }
+        // Backoff releases the read slot. Re-enter through the same limit.
+        const timer = setTimeout(() => {
+          owner.removeEventListener("abort", cancel);
+          check.ready = true;
+          drain();
+        }, delay);
+        function cancel() { clearTimeout(timer); }
+        owner.addEventListener("abort", cancel, { once: true });
       }).finally(() => { running--; drain(); });
     }
   }
@@ -56,9 +85,16 @@ function proofQueue(client: Roster["client"], publish: (ids: Set<string>) => voi
         if (session && (verified.has(key) || previous === revision(session))) continue;
         controller.abort();
         checked.delete(key);
-        if (verified.delete(key)) removed = true;
+        if (verified.delete(key) || unavailable.delete(key)) removed = true;
       }
-      if (removed) publish(new Set(verified));
+      if (removed) notify();
+      drain();
+    },
+    retry() {
+      if (!unavailable.size) return;
+      for (const key of unavailable) checked.delete(key);
+      unavailable.clear();
+      notify();
       drain();
     },
     dispose() {
@@ -66,16 +102,17 @@ function proofQueue(client: Roster["client"], publish: (ids: Set<string>) => voi
       for (const { controller } of checked.values()) controller.abort();
       checked.clear();
       verified.clear();
+      unavailable.clear();
     },
   };
 }
 
 function RosterProvider({ value, children }: { value: Roster; children: ReactNode }) {
   const { client, admitted, checks } = value;
-  const [proof, setProof] = useState<{ generation: symbol; ids: Set<string> }>();
+  const [proof, setProof] = useState<Proof & { generation: symbol }>();
   const queue = useMemo(() => {
     const generation = Symbol();
-    return { generation, ...proofQueue(client, ids => setProof({ generation, ids })) };
+    return { generation, ...proofQueue(client, snapshot => setProof({ generation, ...snapshot })) };
   }, [client]);
   useEffect(() => () => queue.dispose(), [queue]);
   useEffect(() => queue.update(checks), [queue, checks]);
@@ -85,7 +122,9 @@ function RosterProvider({ value, children }: { value: Roster; children: ReactNod
     for (const [key, session] of checks) if (proof.ids.has(key)) rows.set(session.id, session);
     return rows;
   }, [checks, admitted, queue, proof]);
-  return createElement(Sessions.Provider, { value: sessions }, children);
+  const retry = proof?.generation === queue.generation && [...proof.unavailable].some(key => checks.has(key))
+    ? queue.retry : undefined;
+  return createElement(Retry.Provider, { value: retry }, createElement(Sessions.Provider, { value: sessions }, children));
 }
 
 // A related repository is insufficient. The saved dispatch must name this

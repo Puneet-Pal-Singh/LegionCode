@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { chatAnswerPreview } from "../hosted/chatExchange.js";
 import { savedWorkerPhase } from "../hosted/useCloudWorkerEvidence.js";
 import type { LocalPeer } from "../hosted/cloudDispatch.js";
-import { useCloudSessions, matchesLaunch } from "../workflow/cloudRoster.js";
+import { useCloudSessions, useRetryCloudRoster, matchesLaunch } from "../workflow/cloudRoster.js";
 import { usePublishLinkedWorkers, useWorkerLinks } from "../workflow/linkedWorkers.js";
 import { useChatDirectory } from "./ChatLink.js";
 import { StartedChatLabel, type StartedChatInfo } from "./StartedChatLabel.js";
@@ -100,7 +100,11 @@ export function ConversationChats({ entries }: { entries: readonly ChatInterface
   const directory = useChatDirectory();
   const allowed = useCloudSessions();
   usePublishLinkedWorkers(directory);
-  if (!chats.length) return null;
+  const retry = useRetryCloudRoster();
+  const recovery = retry && <button type="button" onClick={retry} className="text-xs text-[#71baff] hover:underline">
+    Retry Cloud verification
+  </button>;
+  if (!chats.length) return recovery ?? null;
   const rows = new Map<string, Row>();
   const { local } = directory;
   for (const chat of chats) {
@@ -117,9 +121,9 @@ export function ConversationChats({ entries }: { entries: readonly ChatInterface
         !entry.projection.items.some(item => item.request?.form?.cloudAssignments ||
           item.request?.form?.chatExchange?.action === "start_child_chats")) continue;
     for (const id of launchRows(entry.projection, directory, chats, allowed).keys()) rows.delete(id);
-    if (!rows.size) return null;
+    if (!rows.size) break;
   }
-  return <ChatCards rows={rows} label="Chats started in this conversation" />;
+  return <>{recovery}<ChatCards rows={rows} label="Chats started in this conversation" /></>;
 }
 
 function ChatCards({ rows, label }: { rows: Map<string, Row>; label: string }) {
