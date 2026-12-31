@@ -82,6 +82,8 @@ export interface ProviderPort {
 }
 
 export interface ToolAuthorizationPort {
+  /** Live owner of this private checkout's permission generation. */
+  workerPermissions?(): { revision: number; invalidated: AbortSignal } | undefined;
   authorize(input: {
     run: Run;
     itemId: ItemId;

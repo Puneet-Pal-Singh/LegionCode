@@ -175,7 +175,7 @@ export interface RuntimeKernelNativeRunnerInput {
 export class RuntimeKernelNativeRunner {
   private activeTurn: {
     children?: CloudChildWorkspace;
-    permissions?: { mode: ProductMode; revision: number };
+    permissions?: { mode: ProductMode; revision: number; workers: AbortController };
     readonly turnId: Turn["id"];
     readonly abortController: AbortController;
     interruptReason: string | null;
@@ -379,7 +379,7 @@ export class RuntimeKernelNativeRunner {
       !input.workspace ? "answer" : repositoryPlan ? "inspect" : "build",
     );
     const admittedMode = requirePersistedPermissionContext(run).state.productMode;
-    const permissions = { mode: admittedMode, revision: 0 };
+    const permissions = { mode: admittedMode, revision: 0, workers: new AbortController() };
     if (!planMode && input.workspace && this.activeTurn?.turnId === protocol.turn.id) {
       this.activeTurn.permissions = permissions;
     }
@@ -387,6 +387,9 @@ export class RuntimeKernelNativeRunner {
       {
         resolve: () => new NativePermissionPolicyResolver(permissions.mode).resolve(),
         revision: () => permissions.revision,
+        // Hosted checkouts retain their original admission, even after a mode round trip.
+        workerPermissions: () => permissions.revision === 0 && permissions.mode === admittedMode
+          ? { revision: permissions.revision, invalidated: permissions.workers.signal } : undefined,
       },
       this.dependencies.approvalGrants,
       this.options.userId
@@ -603,8 +606,9 @@ export class RuntimeKernelNativeRunner {
       if (change.expectedRevision !== active.permissions.revision) return null;
       active.permissions.mode = change.mode;
       active.permissions.revision++;
+      active.permissions.workers.abort();
     }
-    return { ...active.permissions };
+    return { mode: active.permissions.mode, revision: active.permissions.revision };
   }
 
   async compact(turnId: Turn["id"]): Promise<void> {
