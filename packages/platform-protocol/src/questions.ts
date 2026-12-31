@@ -39,6 +39,9 @@ export const UserInputRequestSchema = z.object({
     action: z.enum(["read_chat", "send_message_to_chat", "wait_for_chat", "start_child_chats"]),
     target: z.string().trim().min(1).max(160),
     launchedPair: z.literal(true).optional(),
+    // Only the live provider form carries a body. NativeUserInput replaces
+    // it with a fresh reference before requesting a lifecycle question.
+    privateRef: z.string().uuid().optional(),
     message: z.string().trim().min(1).max(2000).optional(),
   }).strict().optional(),
   cloudAssignments: AssignmentReferences.optional(),
@@ -48,7 +51,11 @@ export const UserInputRequestSchema = z.object({
   if (request.chatExchange && (request.cloudAssignments || request.questions.length !== 1 ||
       request.questions[0]?.id !== "chatExchange" ||
       (request.chatExchange.launchedPair && request.chatExchange.action !== "wait_for_chat") ||
-      (request.chatExchange.action === "send_message_to_chat") !== !!request.chatExchange.message))
+      (request.chatExchange.message !== undefined && request.chatExchange.privateRef !== undefined) ||
+      (request.chatExchange.action === "send_message_to_chat"
+        ? !(request.chatExchange.message || request.chatExchange.privateRef)
+        : request.chatExchange.message !== undefined ||
+          (request.chatExchange.privateRef !== undefined && request.chatExchange.action !== "start_child_chats"))))
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid chat exchange" });
   const review = request.questions[0];
   if (request.cloudAssignments && (request.prompt !== null || request.questions.length !== 1 ||
@@ -106,6 +113,7 @@ export const SubmitUserInputResponseRequestSchema = z.object({
   turnId: TurnIdSchema,
   requestId: z.string().min(1).max(160),
   respondedBy: UserIdSchema.nullable(),
+  claimToken: z.string().uuid().optional(),
   response: UserInputResponseSchema,
 }).strict();
 export type SubmitUserInputResponseRequest = z.infer<typeof SubmitUserInputResponseRequestSchema>;
