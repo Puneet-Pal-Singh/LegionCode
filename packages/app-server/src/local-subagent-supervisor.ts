@@ -3,7 +3,7 @@ import type { workerSessions, WorkerLease, WorkerCheckpoint } from "./local-work
 import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
-import { workerMessageId } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
+import type { WorkerMessageInput } from "@legioncode/execution-engine/runtime/tools/NativeAgentTool";
 import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
 import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
 import { isDeepStrictEqual } from "node:util";
@@ -131,9 +131,10 @@ export function createSubagentSupervisor(options: Options) {
     }
   }
   const nameKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-  const lookup = (target: string) => {
+  const lookup = (value: string) => {
+    const target = value.trim();
     const nested = commands.listNested();
-    const alias = [...live].find(([, worker]) => worker.lease?.id === target);
+    const alias = [...live].find(([, worker]) => worker.lease?.id === target || worker.binding.delegationId === target);
     if (alias) return alias[0];
     if (live.has(target) || saved.has(target) || nested.some(item => item.agent_id === target)) return target;
     if (DelegationIdSchema.safeParse(target).success) return;
@@ -426,26 +427,28 @@ export function createSubagentSupervisor(options: Options) {
       const record = observers.get(callId);
       observers.delete(callId);
       worker.channel.accepting = worker.channel.budget.canContinue;
+      live.set(agentId, worker);
       if (record) {
         const delegationId = DelegationIdSchema.parse(agentId);
         worker.channel.contact = commands.mailbox.connect(delegationId, {
           name: title,
           receive(text, messageId, from) {
-            if (!worker.active || worker.closed || !worker.channel.accepting || childLifetime.aborted || stopping)
+            if (!worker.active || worker.closed || worker.interrupted || !worker.channel.accepting || childLifetime.aborted ||
+                stopping || !options.policyUnchanged() || live.get(agentId) !== worker)
               return false;
             if (from.owner) {
               if (from.owner !== delegationId || from.turn !== from.id + "_1" ||
                   !commands.listNested().some(item => item.agent_id === from.id && item.parent === delegationId))
                 return false;
-              return inbox.receive(from.id, messageId, text);
+              return inbox.receive(from.id, messageId, text, undefined, from.reconcile);
             }
             const sibling = live.get(from.id);
-            if (!sibling?.active || sibling.closed || sibling.turnId !== from.turn || sibling === worker) return false;
-            return inbox.receive(from.id, messageId, text, sibling.binding);
+            if (!sibling?.active || sibling.closed || sibling.interrupted || sibling.turnId !== from.turn || sibling === worker) return false;
+            return inbox.receive(from.id, messageId, text, sibling.binding, from.reconcile);
           },
         }, messageTarget => record({ delegationId, title, childTurnId: child.turn.id, messageTarget }));
+        worker.channel.contact.activate(child.turn.id, childLifetime);
       }
-      live.set(agentId, worker);
       const job = executor.execute(child).then(settled, () => {
         worker.channel.history = undefined;
         return settled();
@@ -477,6 +480,7 @@ export function createSubagentSupervisor(options: Options) {
     return [...live.values()].filter(worker => worker.active)
       .map(worker => {
         worker.interrupted = true;
+        worker.channel.contact?.disconnect();
         worker.channel.accepting = false;
         return children.get(worker.turnId)!.interrupt(worker.turnId, reason);
       });
@@ -632,24 +636,24 @@ export function createSubagentSupervisor(options: Options) {
         privateTasks.set(call.data, { target: id, bindingId, message: text.data, metadata });
         return { ...metadata };
       },
-      async control(name: string, target: string | undefined, message: string | undefined,
+      async control(name: string, target: string | undefined, message: WorkerMessageInput | undefined,
         observe: (event: ObservedDelegation) => Promise<void>, callId: ToolCallId): Promise<JsonRecord> {
         assertAccepting();
         const agents = [...live].map(([agent_id, worker]) => ({
           ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
-          agent_id: worker.lease?.id ?? agent_id, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
+          agent_id: worker.lease?.id ?? agent_id, route_id: agent_id, delegation_id: worker.binding.delegationId, name: worker.name, remaining: worker.channel.budget.remaining, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
         if (name === "list_agents") {
           const resumable = options.policyUnchanged() ? [...saved.values()].map(item => ({
             agent_id: item.id, name: item.name, remaining: item.remaining, status: "settled",
           })) : [];
-          return { agents: [...agents, ...resumable, ...commands.listNested()],
+          return { outstanding_questions: commands.mailbox.outstandingQuestions(), agents: [...agents, ...resumable, ...commands.listNested()],
             new_workers_remaining: directCapacity(), capacity_issue: capacityIssue(1) ?? null };
         }
-        const messageId = name === "send_message" ? await workerMessageId("root", "root", callId) : undefined;
-        assertAccepting();
         const id = target && lookup(target);
-        const childControl = commands.controlNested(name, id, message, messageId);
+        const active = () => !stopping && !finishing && !childLifetime.aborted && options.policyUnchanged();
+        const childControl = commands.controlNested(name, id, message && id
+          ? { input: { ...message, target: id }, callId, active } : undefined);
         if (childControl) return childControl;
         const worker = id && live.get(id);
         const prior = id && saved.get(id);
@@ -664,19 +668,22 @@ export function createSubagentSupervisor(options: Options) {
         }
         if (!worker || worker.closed) return { error: "Unknown or closed agent." };
         if (name === "send_message") {
-          if (!worker.active || !worker.channel.accepting) return { error: "Collect reports before sending a follow-up." };
-          if (!message?.trim() || message.length > 2048) return { error: "Invalid message." };
+          if (!message || !id || !worker.active || !worker.channel.accepting || !active())
+            return { offline: true, error: "Worker is offline or no longer accepting messages." };
           const delegationId = DelegationIdSchema.parse(id);
-          const queued = worker.inbox.parent(callId, message, messagesApplied => observe({
-            delegationId, providerChildId: delegationId, childTurnId: worker.turnId,
-            provider: "native", title: worker.name, reportedModel: null, status: "working", messagesApplied,
-          }));
-          if (!queued) return { error: "Worker queue full or message identity unavailable." };
-          return { name: worker.name, queued: true };
+          const current = () => active() && live.get(id) === worker && worker.active &&
+            !worker.closed && !worker.interrupted && worker.channel.accepting;
+          return commands.mailbox.sendFromRoot(delegationId, worker.turnId, callId,
+            { ...message, target: id }, current, (content, reconcile) =>
+              worker.inbox.parent(callId, content, messagesApplied => observe({
+                delegationId, providerChildId: delegationId, childTurnId: worker.turnId,
+                provider: "native", title: worker.name, reportedModel: null, status: "working", messagesApplied,
+              }), reconcile));
         }
         if (name !== "interrupt_agent" && name !== "close_agent") return { error: "Unknown control." };
         worker.channel.accepting = false;
         worker.interrupted = true;
+        worker.channel.contact?.disconnect();
         worker.closed = name === "close_agent";
         worker.inbox.cancel();
         if (worker.active) await children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent");

@@ -1,4 +1,3 @@
-import { workerMessageId } from "./WorkerMailbox.js";
 import { DelegationIdSchema, MAX_DIRECT_WORKERS, type JsonRecord, type ObservedDelegation, type ToolCallItemContent } from "@repo/platform-protocol";
 import type { CoreMessage } from "ai";
 import { agentControls } from "../tools/NativeAgentTool.js";
@@ -170,9 +169,19 @@ export class NativeAgentSession {
     for (const notify of this.changed) notify();
   }
 
+  private resolve(value: string) {
+    const target = value.trim();
+    if (DelegationIdSchema.safeParse(target).success) return target;
+    const key = (name: string) => name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+    const matches = [...this.workers.values()].map(({ identity }) =>
+      ({ agent_id: identity.delegationId, name: identity.title })).concat(this.commands.listNested())
+      .filter(item => key(item.name) === key(target));
+    return matches.length === 1 ? matches[0]?.agent_id : undefined;
+  }
+
   private lookup(target: string) {
-    return this.workers.get(target) ?? [...this.workers.values()].find(worker =>
-      worker.identity.title.toLowerCase() === target.toLowerCase());
+    const id = this.resolve(target);
+    return id ? this.workers.get(id) : undefined;
   }
 
   private releaseHandle(worker: Worker) {
@@ -404,6 +413,7 @@ export class NativeAgentSession {
       const direct = [...this.workers.values()];
       const active = direct.filter(worker => !worker.closed && !worker.result).length;
       return {
+        outstanding_questions: this.commands.mailbox.outstandingQuestions(),
         agents: direct.map(describe).concat(this.commands.listNested(),
           [...this.lost].map(agent_id => ({ agent_id, status: "non_resumable", can_follow_up: false }))),
         direct_active: active, concurrency_remaining: MAX_DIRECT_WORKERS - active,
@@ -436,31 +446,28 @@ export class NativeAgentSession {
       for (const worker of ready) if (worker.result?.status !== "completed") worker.unread = false;
       return { results: ready.map(worker => worker.result!), agents: valid.map(describe), timed_out: timedOut };
     }
-    const target = call.input.target;
-    const messageId = call.toolName === "send_message"
-      ? await workerMessageId("root", "root", call.toolCallId) : undefined;
-    this.check();
+    const target = typeof call.input.target === "string" ? this.resolve(call.input.target) : undefined;
     signal?.throwIfAborted();
-    const nested = this.commands.controlNested(call.toolName, typeof target === "string" ? target : undefined,
-      typeof call.input.message === "string" ? call.input.message : undefined, messageId);
+    const input = call.toolName === "send_message" ? agentControls.send_message.parameters.parse(call.input) : undefined;
+    const current = () => !signal?.aborted && !this.shutdown.signal.aborted && this.store?.permissionsCurrent() !== false;
+    const nested = this.commands.controlNested(call.toolName, target, input && target
+      ? { input: { ...input, target }, callId: call.toolCallId, active: current } : undefined);
     if (nested) return nested;
-    const worker = typeof target !== "string" ? undefined
-      : messageId && DelegationIdSchema.safeParse(target).success ? this.workers.get(target) : this.lookup(target);
+    const worker = target ? this.workers.get(target) : undefined;
     if (typeof target === "string" && this.lost.has(target)) return { error: "Worker is non-resumable." };
     if (worker?.claiming) return { error: "Worker continuation in progress." };
     if (!worker || worker.closed) return { error: "Unknown or closed agent." };
     if (call.toolName === "followup_task")
       return { error: "Follow up after collecting a successful result. Use send_message to queue active steering." };
-    if (call.toolName === "send_message") {
-      if (worker.result && !worker.unread && worker.result.status !== "completed")
-        return { error: "This worker did not complete successfully. Start a new worker if capacity permits." };
-      if (worker.result || !worker.acceptsMessage?.())
-        return { error: "Read the result with wait_agent, then use followup_task." };
+    if (input) {
+      if (worker.result || !worker.acceptsMessage?.() || !current())
+        return { offline: true, error: "Worker is offline or no longer accepting messages." };
       const id = worker.identity.delegationId;
-      const { message } = agentControls.send_message.parameters.parse(call.input);
-      if (!messageId || !await this.commands.message(id, id + "_" + worker.generation, messageId, message))
-        return { error: "Worker queue full or unavailable." };
-      return { queued: true, ...describe(worker) };
+      const generation = worker.generation;
+      return this.commands.sendActive(id, id + "_" + generation, {
+        input: { ...input, target: id }, callId: call.toolCallId,
+        active: () => current() && !worker.closed && worker.generation === generation && !!worker.acceptsMessage?.(),
+      });
     }
     if (call.toolName !== "close_agent" && call.toolName !== "interrupt_agent")
       return { error: "Unknown agent control." };

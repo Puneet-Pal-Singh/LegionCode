@@ -7,7 +7,7 @@ import { WorkerMailbox, WorkerReportRecovery, workerMessageGuidance, workerMessa
 import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
-import { agentControls, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
+import { type WorkerMessageInput, agentControls, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, identify, runChild, runNativeAgentBatch, type Batch } from "./NativeAgentBatch.js";
 import { chatAccess, chatForm } from "../tools/ChatExchange.js";
 import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
@@ -315,7 +315,7 @@ export class KernelAgenticProvider implements ProviderPort {
       childResultInference?: {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
-        control?: (name: string, target: string | undefined, message: string | undefined,
+        control?: (name: string, target: string | undefined, message: WorkerMessageInput | undefined,
           observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2], id: ToolResult["toolCallId"]) => Promise<ToolResult["output"]>;
         hasContinuations?: () => boolean;
         directCapacity?: () => number;
@@ -515,7 +515,7 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.options.childResultInference?.control &&
         (this.localAssignments.length || this.options.childResultInference.hasContinuations?.())) {
       tools.list_agents = agentControls.list_agents;
-      if (this.localWaits.length) tools.send_message = agentControls.send_message;
+      tools.send_message = agentControls.send_message;
       if (this.options.childResultInference.followup && this.localFollowups < MAX_DIRECT_WORKERS &&
           this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(this.localWaits.length + 2)) {
         tools.followup_task = {
@@ -626,8 +626,9 @@ export class KernelAgenticProvider implements ProviderPort {
         local.custody.turnId === input.turn.id &&
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
       const name = call.toolName as "list_agents" | "send_message" | "interrupt_agent" | "close_agent";
-      const control: { target?: string; message?: string } = agentControls[name].parameters.parse(call.input);
-      return local.control(call.toolName, control.target, control.message, observe, call.toolCallId);
+      const message = name === "send_message" ? agentControls.send_message.parameters.parse(call.input) : undefined;
+      const control: { target?: string } = message ?? agentControls[name].parameters.parse(call.input);
+      return local.control(name, control.target, message, observe, call.toolCallId);
     }
     const workspace = this.options.cloudChildren;
     const channel = this.options.childChannel;
@@ -1507,7 +1508,7 @@ export class KernelAgenticProvider implements ProviderPort {
 
   private redactLocalMessages(calls: AgenticLoopToolCall[]) {
     return calls.map(call => call.toolName === "send_message" || call.toolName === "followup_task"
-      ? { ...call, args: { target: call.args.target, message: "[private]" } } : call);
+      ? { id: call.id, toolName: call.toolName, args: {} } : call);
   }
 
   private async requestGeneratedText(
