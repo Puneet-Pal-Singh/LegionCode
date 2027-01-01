@@ -55,15 +55,15 @@ function admittedHistory(access: WorkerAccess, admission?: WorkerAdmission) {
 
 // A replacement requires a successful read, a separate edit and synthesis.
 // Verification is another mediated action, never a free part of an edit.
-export function privateGrantIssue(grant: WorkerLimits | undefined, verify: boolean) {
-  const actions = verify ? 3 : 2;
-  const work = verify ? "Read, edit and verification" : "Read and edit";
-  if (!grant || (grant.max_tools ?? 0) < actions)
-    return work + " require at least " + actions + " worker tool calls.";
+export function workerGrantIssue(grant: WorkerLimits | undefined, work: "inspection" | "edit" | "verification") {
+  if (!grant) return "No worker grant is available for this assignment.";
+  const actions = work === "verification" ? 3 : work === "edit" ? 2 : 1;
+  if ((grant.max_tools ?? 0) < actions)
+    return "Insufficient worker tools for " + work + ". Required " + actions + ", available " + (grant.max_tools ?? 0) + ".";
   if ((grant.max_steps ?? 0) < actions + 1)
-    return work + " require at least " + (actions + 1) + " worker steps including synthesis.";
+    return "Worker " + work + " requires at least " + (actions + 1) + " steps including synthesis.";
   if ((grant.max_output_tokens ?? 0) < (actions + 1) * replyTokens)
-    return work + " require more worker output capacity including synthesis.";
+    return "Worker " + work + " requires more output capacity including synthesis.";
 }
 
 /** Safe for tool descriptions. Never include endpoint, credentials or history. */
