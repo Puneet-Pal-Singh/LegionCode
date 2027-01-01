@@ -27,7 +27,7 @@ export function assertTrustedDesktopFrame(facts: TrustedFrameFacts): void {
   }
 }
 
-export class WorkspaceSelectionTokens<Selection = string> {
+export class WorkspaceSelectionTokens<Selection = import("@repo/platform-protocol").GrantLocalWorkspaceRequest> {
   private readonly selections = new Map<
     string,
     { value: Selection; senderId: number; expiresAt: number; timer?: ReturnType<typeof setTimeout> }
@@ -92,11 +92,11 @@ export function resolveDesktopAppServerRequest(
     throw new Error("Desktop workspace grants require a picker selection");
   }
 
-  const path = selections.consume(request.params.selectionToken, senderId);
-  if (!path) throw new Error("Workspace selection is expired or unavailable");
+  const selection = selections.consume(request.params.selectionToken, senderId);
+  if (!selection) throw new Error("Workspace selection is expired or unavailable");
 
   return AppServerRequestSchema.parse({
     ...request,
-    params: { path },
+    params: selection,
   });
 }

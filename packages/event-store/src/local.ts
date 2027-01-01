@@ -24,7 +24,7 @@ import Database from "better-sqlite3";
 import { LocalProviderPreferencesRecords } from "./local-provider-preferences.js";
 import { LOCAL_FOLDER_PROFILE_MARKER, LOCAL_FOLDER_PROFILE_VERSION, LocalTurnAdmissions, type LocalFolderAnchor } from "./local-turn-admissions.js";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import {
@@ -67,6 +67,28 @@ import type {
 } from "./lifecycle-types.js";
 
 const DATABASE_NAME = "local-events.sqlite";
+
+/** Read-only suggestions for the native folder chooser. Never open a second
+ * event writer or initialize/migrate a different profile on this path. */
+export function savedGitCheckouts(directory: string, repository: string) {
+  const file = join(directory, DATABASE_NAME);
+  if (!existsSync(file)) return [];
+  const info = lstatSync(file);
+  if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() ||
+      (info.mode & 0o077) || realpathSync(file) !== file) throw new Error("Invalid saved project store");
+  const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+  try {
+    db.pragma("trusted_schema = OFF");
+    db.pragma("query_only = ON");
+    return new LocalWorkspaceGrantRecords(db).list().flatMap(record =>
+      record.version === 2 && record.grant.readiness === "ready" &&
+      record.grant.githubRepository?.toLowerCase() === repository.toLowerCase()
+        ? [{ path: record.path, identity: record.gitMetadataIdentity }] : []);
+  } finally {
+    db.close();
+  }
+}
+
 const SCHEMA_VERSION = 2;
 export type { LocalFolderAnchor } from "./local-turn-admissions.js";
 function supportedSchemaVersion(value: string | undefined): boolean {

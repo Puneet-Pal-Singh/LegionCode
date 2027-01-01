@@ -6,6 +6,14 @@ import { DesktopOpenWorkspacePathSchema } from "../shared/desktop-api";
 import type { LocalAppServerProcessControl } from "@legioncode/app-server/local-process";
 import { isReservedNativeWorkspacePath } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 
+export const SavedFoldersRequestSchema = z.object({
+  type: z.literal("saved-folders"),
+  directory: z.string().max(4096).refine(isAbsolute),
+  repository: z.string().min(1).max(140),
+}).strict();
+export type SavedFoldersRequest = z.infer<typeof SavedFoldersRequestSchema>;
+export const SavedFoldersResponseSchema = z.array(z.string().max(4096).refine(isAbsolute));
+
 export const ResolveWorkspaceFileSchema = DesktopOpenWorkspacePathSchema.extend({
   type: z.literal("resolve-workspace-file"),
 });

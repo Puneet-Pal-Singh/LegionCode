@@ -281,7 +281,7 @@ export class LocalWorkspaceService {
     let stage: LocalWorkspaceGrantStage = "validation";
     try {
       this.assertProbingAvailable();
-      const { path } = GrantLocalWorkspaceRequestSchema.parse(input);
+      const { path, expectedRepository } = GrantLocalWorkspaceRequestSchema.parse(input);
       const startedAt = this.mutationSequence;
       const generation = this.invalidateAcquisition();
       const signal = generation.controller.signal;
@@ -332,6 +332,10 @@ export class LocalWorkspaceService {
           const workspaceId = previous?.grant.workspaceId ?? knownWorkspaceId ?? remounted?.grant.workspaceId ??
             WorkspaceIdSchema.parse(workspaceIdFromExternalId(`local-${randomUUID()}`));
           stored = { version: 2, path: repoRoot, grant: buildGrant(repoRoot, probe, workspaceId), gitMetadataIdentity };
+        }
+        if (expectedRepository && stored.grant.githubRepository?.toLowerCase() !== expectedRepository.toLowerCase()) {
+          stage = "identity";
+          throw new Error("Workspace selection must match the requested GitHub repository");
         }
         if (this.profileAnchor && onProfileVolume(stored, this.profileAnchor.device))
           stored = { ...stored, profileAnchor: this.profileAnchor };

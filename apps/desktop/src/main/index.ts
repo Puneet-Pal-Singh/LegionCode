@@ -76,6 +76,7 @@ import { createWindowOptions } from "./window-options";
 import { installDesktopApplicationMenu } from "./application-menu";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import type { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
+import { pickSavedProject } from "./mac-project-picker";
 import { openProviderStore } from "./mac-provider-store";
 import { listInstalledHarnesses } from "./installed-harnesses";
 import { prepareLocalCodexRuntime, resolvePreparedCodexExecutable } from "./local-codex-runtime";
@@ -569,6 +570,13 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {
     assertCurrent();
     if (result.canceled || !result.filePaths[0]) return null;
     path = result.filePaths[0];
+  } else if (request.mode === "open-repository") {
+    const profile = activeProfile;
+    if (!profile) throw new Error("Sign in to open a saved project");
+    const selected = await pickSavedProject(parent, profile, request.repository, localAppServer, assertCurrent);
+    assertCurrent();
+    if (!selected || activeProfile !== profile) return null;
+    path = selected;
   } else if (request.mode === "managed-worktree") {
     const profile = activeProfile;
     if (!profile) throw new Error("Sign in to create a worktree");
@@ -606,7 +614,7 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {
   const selectionToken = randomBytes(32).toString("base64url");
   pendingWorkspaceSelections.issue(
     selectionToken,
-    path,
+    { path, expectedRepository: request !== "open-folder" && request.mode === "open-repository" ? request.repository : undefined },
     event.sender.id,
     Date.now() + 5 * 60 * 1_000,
   );

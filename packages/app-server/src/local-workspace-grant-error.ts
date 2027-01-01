@@ -22,6 +22,7 @@ export type LocalWorkspaceGrantStage = keyof typeof STAGES;
 
 // Exact known source strings select finite labels. Never return the source text.
 const REASONS = new Map<string, string>([
+  ["Workspace selection must match the requested GitHub repository", "repository_origin_mismatch"],
   ["Git metadata layout is unavailable or unsupported", "metadata_layout_unsupported"],
   ["Git metadata paths require native Darwin directory inspection", "native_directory_inspection_unavailable"],
   ["Invalid native Git metadata identity", "invalid_metadata_receipt"],

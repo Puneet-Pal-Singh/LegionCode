@@ -44,6 +44,7 @@ export const LocalWorkspaceGrantPathSchema = z
 export const GrantLocalWorkspaceRequestSchema = z
   .object({
     path: LocalWorkspaceGrantPathSchema,
+    expectedRepository: LocalWorkspaceGrantSchema.shape.githubRepository.unwrap().unwrap().optional(),
   })
   .strict();
 export type GrantLocalWorkspaceRequest = z.infer<
