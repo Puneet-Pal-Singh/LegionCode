@@ -39,11 +39,28 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
   }
   const profile = await checkParent();
   signal.throwIfAborted();
-  reservation.claim(host.capacity, shell);
-  // The journal reserves the name first. Keep the full charge on any
-  // uncertain allocation, including an intent without a verified root.
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
   const root = join(parent, "worker-" + Array.from({ length: 6 }, () => letters[randomInt(letters.length)]).join(""));
+  async function reserveJournal(path: string) {
+    await checkParent();
+    signal.throwIfAborted();
+    reservation.claim(host.capacity, shell);
+    try {
+      return await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+    } catch (error) {
+      // Only a definite refusal of the first exclusive create has zero
+      // retained usage. I/O ambiguity and all later failures stay charged.
+      const failure = error as NodeJS.ErrnoException;
+      if (failure.syscall === "open" && failure.path === path &&
+          ["EACCES", "EPERM", "EROFS", "EDQUOT", "ENOSPC", "EEXIST", "EMLINK",
+            "ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG"].includes(failure.code ?? "")) {
+        await checkParent();
+        reservation.detached({ bytes: 0n, entries: 0 });
+      }
+      throw error;
+    }
+  }
+
   const entries = new Map<string, BigIntStats>();
   async function check(path: string, directory: boolean) {
     const expected = entries.get(path);
@@ -206,7 +223,7 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
 
   let pin: LocalWorkspaceRootPin | undefined;
   try {
-    journal = await startWorkerJournal(root, profile, signal, checkRoot);
+    journal = await startWorkerJournal(root, profile, reserveJournal, checkRoot);
     entries.set(".", journal.checkout);
     pin = new LocalWorkspaceRootPin(root, journal.handle, signal, journal.checkout, () => signal.throwIfAborted(),
       retained => quarantined.add(retained));

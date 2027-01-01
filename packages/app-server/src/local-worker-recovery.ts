@@ -55,15 +55,14 @@ type ScratchPin = Readonly<{ path: string; original: BigIntStats }>;
 
 // The profile writer is exclusive. Keep evidence outside both the captured
 // tree and the command sandbox. Never persist source names or command text.
-export async function startWorkerJournal(root: string, parent: BigIntStats, signal: AbortSignal,
-    checkRoot: () => Promise<void>) {
+export async function startWorkerJournal(root: string, parent: BigIntStats,
+    reserveJournal: (path: string) => Promise<FileHandle>, checkRoot: () => Promise<void>) {
   const path = root + suffix;
   const profile = dirname(root);
   if (recordName.exec(basename(path))?.[1] !== basename(root) ||
       identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
-  signal.throwIfAborted();
   let rootHandle: FileHandle | undefined;
-  const file = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  const file = await reserveJournal(path);
   try {
     const original = await file.stat({ bigint: true });
     let size = 0;
@@ -83,9 +82,9 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, sign
     await file.sync();
     await syncDirectory(profile, parent);
     await checkAllocation();
-    signal.throwIfAborted();
 
-    // Once mkdir succeeds, finish recording custody even if Stop arrives.
+    // Once the journal is reserved, finish the allocation and its receipt
+    // together. The root pin checks Stop before admitting any checkout use.
     // Never open an existing name after a failed exclusive creation.
     await mkdir(root, { mode: 0o700 });
     const created = await lstat(root, { bigint: true });
