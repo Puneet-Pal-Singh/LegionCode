@@ -2,7 +2,7 @@ import { agentControls, workspaceAssignment, type NativeAssignment } from "../to
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { NestedScheduler } from "./NestedScheduler.js";
 import type { WorkspaceMode } from "./WorkerBudget.js";
-import { denied, type BudgetReason, type WorkerWindow } from "./WorkerGrants.js";
+import { coordination, denied, replyTokens, type BudgetReason, type WorkerWindow } from "./WorkerGrants.js";
 import type { WorkerEditor } from "./WorkerEdits.js";
 import { DelegationIdSchema, type JsonRecord, type LocalSubagentAssignment, type ObservedDelegation } from "@repo/platform-protocol";
 
@@ -134,12 +134,24 @@ export class HostedNestedWorkers extends NestedWorkspaceScheduler {
     }
     if (!this.hasRoom) workspace = denied(this.signal.aborted ? "stopped" : "scheduler_full");
     if (parent.local && !parent.localWorkspace) workspace = denied("checkout_unavailable");
+    const { delegations, depth } = parent.budget.partition;
+    const lastHop = workspace.ok && mode === "interactive" && delegations === 1 && depth === 1;
+    // A read, a separate message to this owner and synthesis need the same
+    // window as read/edit/synthesis. Protect it from the launch response.
+    // Actual reservation still intersects live capacity and requested limits.
+    const reserveForMail = lastHop && parent.budget.canOfferImplementation(window)
+      ? coordination.output_tokens + 3 * replyTokens : 0;
     const guidance = (workspace.ok ? mode === "inspection"
       ? " Only a blocking read-only inspection fits. No edits, messaging or onward grants."
-      : " Workspace assignments run asynchronously."
+      : lastHop
+        ? " One delegation remains. A checkout and an evidence review spend the same slot. Omit onward grants." +
+          (reserveForMail
+            ? " For a read and parent message allow at least 3 steps, 2 tools and 768 output tokens. Send separately."
+            : " Capacity for both a read and a separate parent message is unavailable.")
+        : " Workspace assignments run asynchronously."
       : " spawn_agent unavailable: " + workspace.reason + ".") +
       (review.ok ? "" : " spawn_agents unavailable: " + review.reason + ".");
-    return { review, workspace, mode, guidance };
+    return { review, workspace, mode, guidance, reserveForMail };
   }
 
   launch(parent: CloudChildControls, owner: ObservedDelegation, input: unknown, window: WorkerWindow,

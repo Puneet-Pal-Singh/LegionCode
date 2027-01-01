@@ -247,17 +247,15 @@ export function DesktopHostedComposer({
           } : undefined}
         />
       )}
-      providerNotice={reasoningChanged ? <div className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-zinc-400">
+      providerNotice={!hidden && !locked && reasoningChanged && reasoning ? <div className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-zinc-400">
         <p role="status">
-          {configurationLocked ? `Retry the unchanged message to keep its ${draft.reasoningEffort} reasoning.`
-            : !reasoning ? "Confirming the selected model reasoning options…"
-              : "Choose a reasoning setting for the selected model."}
+          Choose a reasoning setting for the selected model.
         </p>
-        {reasoning && !locked && !hidden ? <button type="button"
+        <button type="button"
           className="rounded text-zinc-200 underline focus-visible:outline focus-visible:outline-1"
           onClick={() => onDraftChange({ reasoningEffort: undefined, reasoningBinding: reasoning.key })}>
-          Use Default
-        </button> : null}
+          Use model default
+        </button>
       </div> : !hidden && !locked ? <CloudProviderNotice controls={controls} onConnect={onConnectProvider} /> : undefined}
       isLoading={busy}
       canStop={!hidden && canStop && !stopPending && Boolean(onStop)}

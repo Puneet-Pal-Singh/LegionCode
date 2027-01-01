@@ -36,9 +36,11 @@ export function WorkspaceToast({ message, action, onDismiss }: WorkspaceToastPro
   );
 }
 
-export function CloudDestinationToast({ message, onDismiss, onReload }: Omit<WorkspaceToastProps, "action"> & {
+export function CloudDestinationToast({ message, onDismiss, onReload, onOpenGit }: Omit<WorkspaceToastProps, "action"> & {
   onReload: () => void;
+  onOpenGit?: () => void;
 }) {
   return <WorkspaceToast message={message + " Your draft is unchanged."} onDismiss={onDismiss}
-    action={{ label: "Reload destination", run: () => { onDismiss(); onReload(); } }} />;
+    action={{ label: onOpenGit ? "Git & worktrees" : "Reload destination",
+      run: () => { onDismiss(); (onOpenGit ?? onReload)(); } }} />;
 }

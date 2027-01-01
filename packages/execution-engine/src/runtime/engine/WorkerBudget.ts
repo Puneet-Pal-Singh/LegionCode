@@ -367,9 +367,22 @@ export class WorkerBudget {
       reserve = this.reviewWindow.reserve;
     } else if (review || tools?.spawn_agent || tools?.spawn_agents) {
       const kind = tools?.spawn_agent ? dispatch?.mode ?? "interactive" : "evidence";
-      const plan = this.plan(room, kind, !review);
+      // A last-hop reader needs the same room for read, message and final
+      // as an editor needs for read, edit and final. Protect the launch only
+      // when it fits. Actual admission still honors smaller requested grants.
+      const lastHop = this.delegations === 1 && this.depth >= 1;
+      const protectThreeSteps = !review && kind === "interactive" &&
+        (lastHop || !!tools?.request_edit) && this.canOfferImplementation(room);
+      const plan = this.plan(room, kind, !review, undefined, protectThreeSteps);
       if (!plan.ok) throw new WorkerBudgetError(plan.reason);
       reserve = plan.reserve;
+    }
+    // Prior calls may have launched a child or read a different file. Keep
+    // an edit and synthesis affordable whenever another read can precede them.
+    if (tools?.read_file && tools.request_edit &&
+        room.steps >= implementation.steps && room.tools >= implementation.tools &&
+        room.output_tokens >= implementation.output_tokens) {
+      reserve = Math.max(reserve, 2 * reply);
     }
     const cap = Math.min(request.maxOutputTokens ?? 2048, room.output_tokens - reserve);
     if (!Number.isSafeInteger(cap) || cap <= 0) throw new WorkerBudgetError("output_tokens");
