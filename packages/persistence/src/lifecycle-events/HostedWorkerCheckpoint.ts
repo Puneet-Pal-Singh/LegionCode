@@ -1,5 +1,6 @@
-import { WorkerBudgetBalanceSchema } from "@repo/platform-protocol";
+import { WorkerBudgetBalanceSchema, type DelegationId } from "@repo/platform-protocol";
 import { z } from "zod";
+import { claimedBalance } from "./HostedWorkerQuota.js";
 import { completedNestedReports } from "./HostedNestedReports.js";
 import type { SqlClient } from "../sql.js";
 
@@ -15,22 +16,25 @@ export const pendingCheckpoint = z.object({
   state: z.enum(["non_resumable", "checkout_required", "ready"]),
 }).strict();
 
-// Called inside the journal transaction, including on deferred delivery.
-// A duplicate receipt or a nested result cannot advance a generation twice.
-export async function commitWorkerReport(tx: SqlClient, turn: string, attempt: string,
-  message: { workerId: string; childTurnId: string; content: string }) {
-  const { workerId, childTurnId, content } = message;
-  const args = [turn, attempt, workerId, childTurnId];
-  const { rows } = await tx.query(`SELECT w.checkpoint, w.generation, w.remaining,
-      w.thread_id, w.identity_json->>'providerChildId' AS provider_child_id FROM hosted_workers w
+// Both the original publication and a deferred nested retain must still
+// belong to this exact admitted execution and worker generation.
+export const reportOwnerScope = `FROM hosted_workers w
     JOIN canonical_turn_admissions a ON a.turn_id=w.turn_id AND a.run_attempt_id=w.attempt_id
       AND a.execution_claim_id=w.claim_id AND a.session_id=w.session_id
       AND a.thread_id=w.thread_id AND a.workspace_id=w.workspace_id
     JOIN sessions s ON s.id=a.session_id AND s.user_id::text=w.user_id AND s.thread_id=w.thread_id
       AND s.workspace_id::text=w.workspace_id AND s.current_turn_id=a.turn_id AND s.active_run_id=a.run_id
     WHERE w.turn_id=$1 AND w.attempt_id=$2 AND w.worker_id=$3
-      AND w.worker_id || '_' || w.generation=$4 AND w.state='running'
-      AND a.execution_state='running' AND a.admission_state='admitted' FOR UPDATE OF w`, args);
+      AND w.worker_id || '_' || w.generation=$4 AND a.execution_state='running' AND a.admission_state='admitted'`;
+
+// Called inside the journal transaction, including on deferred delivery.
+// A duplicate receipt or a nested result cannot advance a generation twice.
+export async function commitWorkerReport(tx: SqlClient, turn: string, attempt: string,
+  message: { workerId: string; childTurnId: string; content: string }): Promise<DelegationId[]> {
+  const { workerId, childTurnId, content } = message;
+  const args = [turn, attempt, workerId, childTurnId];
+  const { rows } = await tx.query(`SELECT w.checkpoint, w.generation, w.remaining,
+      w.thread_id, w.identity_json->>'providerChildId' AS provider_child_id ${reportOwnerScope} AND w.state='running' FOR UPDATE OF w`, args);
   if (!rows.length) {
     // Evidence-only batches have no hosted checkpoint. Require their exact
     // recorded start so a stale or missing hosted lease cannot use this path.
@@ -52,10 +56,11 @@ export async function commitWorkerReport(tx: SqlClient, turn: string, attempt: s
   if (pending.remaining.lifetimeGeneration !== rows[0]!.generation ||
       checkpoint.length !== 2 * (pending.remaining.lifetimeGeneration - 1))
     throw new Error("Invalid prepared worker generation");
-  const before = WorkerBudgetBalanceSchema.parse(rows[0]!.remaining);
+  const before = claimedBalance(rows[0]!.remaining, pending.remaining.lifetimeGeneration);
+  const grants = pending.remaining.admitted.workspace - before.admitted.workspace;
   const nested = await completedNestedReports(tx, turn, attempt, workerId, childTurnId,
     z.string().parse(rows[0]!.thread_id), z.string().parse(rows[0]!.provider_child_id),
-    pending.remaining.admitted.workspace - before.admitted.workspace);
+    grants <= before.delegations ? grants : 0);
   const messages = pending.state === "non_resumable" ? [] : history.parse([
     ...checkpoint, { role: "user", content: pending.assignment }, { role: "assistant", content },
   ]);

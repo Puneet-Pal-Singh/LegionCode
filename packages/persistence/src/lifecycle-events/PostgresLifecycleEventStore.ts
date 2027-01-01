@@ -1,4 +1,4 @@
-import { commitWorkerReport } from "./HostedWorkerCheckpoint.js";
+import { commitWorkerReport, reportOwnerScope } from "./HostedWorkerCheckpoint.js";
 import {
   EventStoreError,
   WorkerParentSchema, transitionWorkerDelivery, type WorkerDeliveryStore,
@@ -544,15 +544,8 @@ function retainedFinal(entry: DeliveryEntry) {
 // A deferred nested write may arrive after its owner published. A later
 // follow-up, Stop or replaced execution claim cannot inherit the old route.
 async function currentReportOwner(tx: SqlClient, turn: string, attempt: string, owner: DeliveryEntry) {
-  const result = await tx.query(`SELECT 1 FROM hosted_workers w
-    JOIN canonical_turn_admissions a ON a.turn_id=w.turn_id AND a.run_attempt_id=w.attempt_id
-      AND a.execution_claim_id=w.claim_id AND a.session_id=w.session_id
-      AND a.thread_id=w.thread_id AND a.workspace_id=w.workspace_id
-    JOIN sessions s ON s.id=a.session_id AND s.user_id::text=w.user_id AND s.thread_id=w.thread_id
-      AND s.workspace_id::text=w.workspace_id AND s.current_turn_id=a.turn_id AND s.active_run_id=a.run_id
-    WHERE w.turn_id=$1 AND w.attempt_id=$2 AND w.worker_id=$3 AND w.worker_id || '_' || w.generation=$4
+  const result = await tx.query(`SELECT 1 ${reportOwnerScope}
       AND w.state IN ('ready','checkout_required','non_resumable')
-      AND a.execution_state='running' AND a.admission_state='admitted'
       AND NOT EXISTS (SELECT 1 FROM canonical_lifecycle_events e
         WHERE e.turn_id=$1 AND e.run_attempt_id=$2 AND e.thread_id=w.thread_id
           AND e.event_type='delegation.observed' AND e.event_json->'payload'->>'delegationId'=$3
