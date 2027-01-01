@@ -7,6 +7,7 @@ import {
   credentialStoreUnavailable,
   newCredentialReference,
   openCredential,
+  openPreviousMacCredential,
   sealCredential,
   parseCredentialProvider,
   parseCredentialReference,
@@ -41,14 +42,14 @@ function preparePrivateDatabase(directory: string, databasePath: string): void {
   }
 }
 
-function readRecord(database: DatabaseSync, providerId: ProviderId) {
+function readRecord(root: string, database: DatabaseSync, providerId: ProviderId) {
   const row = database.prepare(`
     SELECT ${REFERENCE_COLUMNS}, value FROM credential WHERE provider_id = ?
   `).get(providerId);
   if (!row) return null;
   const { value, ...identity } = row;
   const reference = parseCredentialReference({ providerId, ...identity });
-  return { reference, credential: openCredential(reference, value) };
+  return { reference, credential: openCredential(root, reference, value) };
 }
 
 function readReference(database: DatabaseSync, providerId: ProviderId) {
@@ -58,7 +59,7 @@ function readReference(database: DatabaseSync, providerId: ProviderId) {
 
 // Run inside the schema transaction, once per profile. Verify every encrypted
 // value before committing so unavailable storage cannot strand a partial upgrade.
-function upgradeCredentials(database: DatabaseSync) {
+function upgradeCredentials(root: string, database: DatabaseSync) {
   const version = database.prepare("PRAGMA user_version").get()?.user_version;
   if (version === 1) return;
   if (version !== 0) throw credentialStoreUnavailable();
@@ -68,18 +69,18 @@ function upgradeCredentials(database: DatabaseSync) {
     if (typeof value !== "string") throw credentialStoreUnavailable();
     const reference = parseCredentialReference(identity);
     const credential = parseCredentialValue(reference.providerId, JSON.parse(value));
-    const encrypted = sealCredential(reference, credential);
-    if (JSON.stringify(openCredential(reference, encrypted)) !== JSON.stringify(credential)) throw credentialStoreUnavailable();
+    const encrypted = sealCredential(root, reference, credential);
+    if (JSON.stringify(openCredential(root, reference, encrypted)) !== JSON.stringify(credential)) throw credentialStoreUnavailable();
     update.run(encrypted, reference.providerId);
   }
   database.exec("PRAGMA user_version = 1");
 }
 
-function insertCredential(database: DatabaseSync, reference: RuntimeCredentialReference, value: RuntimeProviderCredential): void {
+function insertCredential(root: string, database: DatabaseSync, reference: RuntimeCredentialReference, value: RuntimeProviderCredential): void {
   database.prepare(`
     INSERT INTO credential (provider_id, connection_id, owner_generation, token_material_version, value)
     VALUES (?, ?, ?, ?, ?)
-  `).run(reference.providerId, reference.connectionId, reference.ownerGeneration, reference.tokenMaterialVersion, sealCredential(reference, value));
+  `).run(reference.providerId, reference.connectionId, reference.ownerGeneration, reference.tokenMaterialVersion, sealCredential(root, reference, value));
 }
 
 function inTransaction<T>(database: DatabaseSync, operation: () => T): T {
@@ -102,8 +103,56 @@ export class DesktopProviderCredentialStore implements CredentialVault {
   // The primary Electron instance owns mutations. Each admitted mutation fences older leases.
   private mutationRevision = 0;
 
-  constructor(userData: string) {
-    this.directory = getDesktopProtectedProfilePath(userData);
+  constructor(private readonly root: string) {
+    this.directory = getDesktopProtectedProfilePath(root);
+  }
+
+  // Offer the earlier store only once. Keep it read-only and never revive a
+  // removed provider after a decision. No plaintext crosses the main process.
+  async restorePreviousMacKeys(confirm: () => Promise<"restore" | "skip" | "later">): Promise<void> {
+    if (!fileStorage) return;
+    const path = join(this.directory, "credentials.sqlite");
+    const file = lstatSync(path, { throwIfNoEntry: false });
+    if (!file) return;
+    if (!file.isFile() || file.nlink !== 1 || file.uid !== process.getuid?.() || (file.mode & 0o077))
+      throw credentialStoreUnavailable();
+
+    const decided = (db: DatabaseSync) =>
+      !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'mac_restore_complete'").get();
+    if (this.withDatabase(decided)) return;
+    const previous = new DatabaseSync(path, { readOnly: true });
+    try {
+      previous.exec("PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;");
+      if (previous.prepare("PRAGMA user_version").get()?.user_version !== 1) throw credentialStoreUnavailable();
+      const providers = previous.prepare("SELECT provider_id FROM credential").all()
+        .map(row => parseCredentialProvider(row.provider_id));
+      if (!providers.length) return;
+      const missing = this.withDatabase(db => providers.filter(id => !readReference(db, id)));
+      const choice = missing.length ? await confirm() : "skip";
+      if (choice === "later") return;
+      // Keychain authorization can take time. Hold no database locks while it is pending.
+      const restored = new Map<ProviderId, RuntimeProviderCredential>();
+      if (choice === "restore") {
+        for (const id of missing) {
+          const row = previous.prepare(`SELECT ${REFERENCE_COLUMNS}, value FROM credential WHERE provider_id = ?`).get(id);
+          if (!row) throw credentialStoreUnavailable();
+          const { value, ...identity } = row;
+          restored.set(id, openPreviousMacCredential(parseCredentialReference({ providerId: id, ...identity }), value));
+        }
+      }
+      this.mutate(db => {
+        if (decided(db)) return;
+        for (const [id, value] of restored) {
+          if (readReference(db, id)) continue;
+          insertCredential(this.root, db, newCredentialReference(id), value);
+          const saved = readRecord(this.root, db, id);
+          if (JSON.stringify(saved?.credential) !== JSON.stringify(value)) throw credentialStoreUnavailable();
+        }
+        db.exec("CREATE TABLE mac_restore_complete (id INTEGER PRIMARY KEY) STRICT");
+      });
+    } finally {
+      previous.close();
+    }
   }
 
   async status(providerId: ProviderId): Promise<"present" | "missing" | "unavailable"> {
@@ -126,13 +175,13 @@ export class DesktopProviderCredentialStore implements CredentialVault {
     this.mutate((database) => {
       const reference = readReference(database, providerId);
       if (!reference) {
-        insertCredential(database, newCredentialReference(providerId), value);
+        insertCredential(this.root, database, newCredentialReference(providerId), value);
         return;
       }
       const version = reference.tokenMaterialVersion + 1;
       if (!Number.isSafeInteger(version)) throw credentialStoreUnavailable();
       database.prepare("UPDATE credential SET token_material_version = ?, value = ? WHERE provider_id = ?")
-        .run(version, sealCredential({ ...reference, tokenMaterialVersion: version }, value), providerId);
+        .run(version, sealCredential(this.root, { ...reference, tokenMaterialVersion: version }, value), providerId);
     });
   }
 
@@ -169,14 +218,22 @@ export class DesktopProviderCredentialStore implements CredentialVault {
     const providerId = reference?.providerId ?? parseCredentialProvider(expected);
     const revision = this.mutationRevision;
     this.assertCanDeliver(signal);
+    // Another Desktop build may rotate or revoke this provider between admission and delivery.
+    const version = this.withDatabase(db => db.prepare("PRAGMA data_version").get()?.data_version);
     const record = this.getRecord(providerId);
     if (reference && (!record || !sameRuntimeCredentialReference(record.reference, reference))) {
       throw credentialStoreUnavailable();
     }
     const database = this.database;
-    const canDeliver = () =>
-      !signal?.aborted && this.database === database && revision === this.mutationRevision &&
-      revision < Number.MAX_SAFE_INTEGER;
+    const canDeliver = () => {
+      if (signal?.aborted || !database || this.database !== database || revision !== this.mutationRevision ||
+          revision >= Number.MAX_SAFE_INTEGER) return false;
+      try {
+        return version !== undefined && database.prepare("PRAGMA data_version").get()?.data_version === version;
+      } catch {
+        return false;
+      }
+    };
     if (!canDeliver()) throw credentialStoreUnavailable();
     if (record?.credential.connectionConfig) Object.freeze(record.credential.connectionConfig);
     return Object.freeze({
@@ -192,7 +249,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
 
   private getRecord(providerId: ProviderId) {
     parseCredentialProvider(providerId);
-    return this.withDatabase((database) => readRecord(database, providerId));
+    return this.withDatabase((database) => readRecord(this.root, database, providerId));
   }
 
   private mutate(operation: (database: DatabaseSync) => void): void {
@@ -246,7 +303,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
             value TEXT NOT NULL CHECK (json_valid(value))
           ) STRICT;
         `);
-        upgradeCredentials(database);
+        upgradeCredentials(this.root, database);
       });
 
       return database;
