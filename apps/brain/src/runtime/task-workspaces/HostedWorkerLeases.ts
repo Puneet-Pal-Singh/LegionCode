@@ -200,12 +200,16 @@ export class HostedWorkerLeases {
       lifetime.removeEventListener("abort", onAbort);
       stop.abort();
       const release = async () => {
+        let drain;
         try {
-          if (service && !await service.awaitQuiescence({ turnId: source.turnId, timeoutMs: 120_000 }))
-            throw new Error("WORKER_EXECUTION_UNSETTLED");
+          drain = service ? await service.drainWorker(source.turnId, 120_000) : "settled";
         } finally {
           await executionSession.release();
         }
+        // A signed cancellation always needs native closure. Workspace Stop
+        // can instead prove destruction after both original transports drain.
+        if (drain === "unknown" || (drain === "cancelled" && (signed || !executionSession.workerRetirementConfirmed)))
+          throw new Error("WORKER_EXECUTION_UNSETTLED");
       };
       const [retirement] = await Promise.allSettled([release()]);
       // The settlement transition requires an active row. After confirmed

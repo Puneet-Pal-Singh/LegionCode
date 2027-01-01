@@ -106,6 +106,10 @@ export class TaskCheckoutBoundExecutionSession implements SecureExecutionSession
     return await this.delegate.cancelTask(taskId);
   }
 
+  get workerRetirementConfirmed() {
+    return this.delegate.workerRetirementConfirmed === true;
+  }
+
   async release(): Promise<void> {
     await this.delegate.release();
   }

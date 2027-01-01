@@ -139,6 +139,11 @@ export class ExecutionService {
     return await this.nativeExecutionLifetime.awaitQuiescence(input.timeoutMs);
   }
 
+  async drainWorker(turnId: string, timeoutMs: number) {
+    if (!this.assertWorkerDispatch || turnId !== this.workspaceScope.turnId) return "unknown" as const;
+    return this.nativeExecutionLifetime.drain(timeoutMs);
+  }
+
   private async executeOwned(
     plugin: string, action: string, payload: Record<string, unknown>,
     options: ExecutionOptions | undefined, operation: NativeExecutionOperation,
