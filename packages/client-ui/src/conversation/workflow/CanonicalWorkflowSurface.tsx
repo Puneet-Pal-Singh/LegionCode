@@ -1,4 +1,5 @@
 import { SubagentActivity } from "./SubagentActivity.js";
+import { LocalCheckoutApproval, useLocalCheckoutApproval } from "./ParentApproval.js";
 import { WorkflowRequestsActive } from "./WorkflowRequestRow.js";
 import { useSubagents } from "./SubagentWorkspace.js";
 import { memo, useMemo, useState, type ReactNode } from "react";
@@ -77,6 +78,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
   const agents = useSubagents(projection, showSubagents);
+  const checkoutApproval = useLocalCheckoutApproval(projection);
   const local = precedingActivity && showSubagents && projection.nativeSubagentSpawnWorkerId && projection.runtimeAttempt
     ? <EarlierLocalActivity turnId={projection.turnId} attempt={projection.runtimeAttempt.runAttemptId} /> : subagents;
   const expandWorkflow = useDevicePreference("expandWorkflow");
@@ -165,7 +167,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         ) : null}
         {local || agents?.length ? (
           <div hidden={collapsible && !expanded}>
-            {local}
+            <LocalCheckoutApproval.Provider value={checkoutApproval}>{local}</LocalCheckoutApproval.Provider>
             {agents?.length ? <SubagentActivity agents={agents} /> : null}
           </div>
         ) : null}

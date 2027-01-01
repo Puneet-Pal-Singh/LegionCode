@@ -1,5 +1,6 @@
 import { LOCAL_SUBAGENT_ROLES, SteerTurnCommandSchema } from "@repo/platform-protocol";
-import { useCallback, useEffectEvent, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
+import { useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
+import { LocalCheckoutApproval } from "./ParentApproval.js";
 import {
   applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection,
   createLocalSubagentGraphReadOwner, followLocalSubagentGraph, projectLocalSubagentRoster, type AppServerClient, type LifecycleProjection,
@@ -285,7 +286,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       activeRequest: interactive && requests?.revision === graph?.revision
         ? requests?.requests.find(request => request.turnId === member.scope.turnId)?.kind : undefined,
       report: {
-        title: member.name, provider: "native", status, replies: [],
+        title: member.name, provider: "native", status, childTurnId: member.scope.turnId, replies: [],
         inspections,
         activity: assignmentActivity([...previous, member], messages, scope.runAttemptId),
         reportedAgentRole: member.worker ? LOCAL_SUBAGENT_ROLES[member.worker.role].name : undefined,
@@ -317,7 +318,23 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       </>,
     };
   }), [roots, descendants, members, requests, graph?.revision, settle, drafts, messages, actions, parentEnded, message, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
-  const agents = useMemo(() => [...direct, ...descendants], [direct, descendants]);
+  const approval = useContext(LocalCheckoutApproval);
+  const agents = useMemo(() => {
+    const rows = [...direct, ...descendants];
+    if (!approval || !live) return rows;
+    const { scope: review, target } = approval;
+    if (review.workspaceId !== scope.workspaceId || review.threadId !== scope.threadId ||
+        review.turnId !== scope.turnId || review.runAttemptId !== scope.runAttemptId) return rows;
+    return rows.map((agent): Subagent => {
+      if (agent.stopping || agent.report.status !== "working" || agent.report.attemptEnded) return agent;
+      if ((agent.workerId ?? agent.delegationId) !== review.delegationId ||
+          agent.report.childTurnId !== review.childTurnId) return agent;
+      return { ...agent, activeRequest: "approval", permissions: [{
+        id: review.approvalId, active: true, state: "pending",
+        review: target ? () => { if (target.panel.isConnected) target.panel.focus(); } : undefined,
+      }] };
+    });
+  }, [direct, descendants, approval, live, scope]);
   usePublishSubagents(agents);
 
   return (

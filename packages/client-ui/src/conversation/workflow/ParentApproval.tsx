@@ -1,5 +1,7 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { workerScope } from "./workerSelection.js";
 import type { LifecycleProjection, TurnWorkflowProjection, WorkflowDelegation } from "@legioncode/sdk";
+import { WorkerApprovalScopeSchema, type WorkerApprovalScope } from "@repo/platform-protocol";
 
 export type WorkerProjection = TurnWorkflowProjection & Partial<Pick<LifecycleProjection, "runtimeAttempt" | "recovery">>;
 type Target = {
@@ -11,6 +13,7 @@ type Target = {
 type Register = (target: Target) => () => void;
 const RegisterParent = createContext<Register | null>(null);
 const Parent = createContext<Target | undefined>(undefined);
+const LocalOwner = createContext<string | undefined>(undefined);
 
 export function ParentApprovals({ scope, children }: { scope: string; children: ReactNode }) {
   const [entry, setEntry] = useState<{ scope: string; target: Target }>();
@@ -19,7 +22,9 @@ export function ParentApprovals({ scope, children }: { scope: string; children: 
     return () => setEntry(last => last?.target === target ? undefined : last);
   }, [scope]);
   return <RegisterParent.Provider value={register}>
-    <Parent.Provider value={entry?.scope === scope ? entry.target : undefined}>{children}</Parent.Provider>
+    <LocalOwner.Provider value={workerScope(scope)?.localOwner}>
+      <Parent.Provider value={entry?.scope === scope ? entry.target : undefined}>{children}</Parent.Provider>
+    </LocalOwner.Provider>
   </RegisterParent.Provider>;
 }
 
@@ -61,6 +66,35 @@ export function useParentTarget(projection: WorkerProjection) {
   const target = useContext(Parent);
   const key = useContext(ApprovalParent);
   if (key && key === approvalIdentity(projection) && (!target?.hosted || target.hosted === key)) return target;
+}
+
+// Local checkout actions request approval on the root turn, even when
+// the nested worker's activity is recorded in a direct child's transcript.
+export const LocalCheckoutApproval = createContext<{
+  scope: WorkerApprovalScope;
+  target?: Target;
+} | undefined>(undefined);
+
+export function useLocalCheckoutApproval(projection: WorkerProjection) {
+  const target = useParentTarget(projection);
+  const active = useContext(ApprovalParent);
+  const owner = useContext(LocalOwner);
+  return useMemo(() => localCheckoutApproval(projection, active, owner, target), [projection, active, owner, target]);
+}
+
+function localCheckoutApproval(projection: WorkerProjection, active?: string, owner?: string, target?: Target) {
+  const pending = projection.pendingApproval;
+  if (!active || !pending || !projection.nativeSubagentSpawnWorkerId ||
+      active !== approvalIdentity(projection)) return;
+  const scope = WorkerApprovalScopeSchema.safeParse(pending.metadata?.workerReview).data;
+  if (!scope || scope.userId !== owner || scope.threadId !== projection.runtimeAttempt?.threadId ||
+      scope.turnId !== projection.turnId || scope.runAttemptId !== projection.runtimeAttempt.runAttemptId ||
+      scope.itemId !== pending.itemId || scope.approvalId !== pending.approvalId) return;
+  const request = projection.items.find(item => item.itemId === scope.itemId && item.kind === "approval_request" &&
+    item.status === "active" && item.request?.state === "pending" && item.request.requestId === scope.approvalId);
+  if (!request?.parentItemId || !projection.items.some(item => item.itemId === request.parentItemId &&
+      item.kind === "tool_call" && item.status === "active" && item.toolCallId === scope.toolCallId)) return;
+  return { scope, target };
 }
 
 export function workerPermissions(projection: WorkerProjection, report: WorkflowDelegation, target?: Target) {
