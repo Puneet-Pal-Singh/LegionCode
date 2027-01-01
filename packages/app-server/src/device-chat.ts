@@ -92,7 +92,7 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
         signal.throwIfAborted();
         await lifecycle.complete(answer, item(), () => !signal.aborted);
       } catch {
-        if (cancel.signal.aborted) await lifecycle.interrupt("Stopped by user");
+        if (cancel.signal.aborted) await lifecycle.interruptDeviceChat();
         else await lifecycle.fail({
           code: "worker_unavailable", retryable: false, correlationId: null, details: {},
           message: signal.aborted ? "Local chat timed out or lost project access."

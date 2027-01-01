@@ -1555,6 +1555,31 @@ export class RuntimeLifecycleCoordinator {
     await this.settleTurn({ status: "failed", failure, ...(stopRequested ? { stopRequested: true as const } : {}) });
   }
 
+  /** A device chat has no independent command or workspace settlement. Commit
+   * question cancellation, item interruption and the terminal pair together.
+   * A cancelled question alone cannot distinguish Stop from a failed turn. */
+  async interruptDeviceChat(): Promise<void> {
+    await this.enqueue(async () => {
+      if (this.isTerminal) return;
+      if (!this.accepted || this.liveHooks || this.isTerminalDecided ||
+          Object.values(this.itemKinds).some(kind => kind !== "user_input_request" && kind !== "assistant_message"))
+        throw new Error("Device chat interruption requires a running chat");
+      const events: LifecycleEvent[] = [];
+      const draft = new RuntimeLifecycleCoordinator({
+        ...this.options,
+        sink: { appendBatch: async batch => { events.push(...batch); return batch; } },
+      });
+      draft.copyStateFrom(this);
+      await draft.interrupt("Stopped by user");
+      try {
+        await this.appendTerminalBatch(events, "interrupted");
+      } catch (error) {
+        if (await this.readTerminalBatch(events) !== "committed") throw error;
+      }
+      this.copyStateFrom(draft);
+    });
+  }
+
   async interrupt(_reason: string): Promise<void> {
     // Preserve the command signature without publishing caller diagnostics.
     void _reason;

@@ -89,8 +89,10 @@ export function validateDeviceChatHistory(
           finished = true;
           continue;
         }
+        // A response can commit before its item write fails. A later failure
+        // or interruption may then close that still-active item.
         if (event.itemId !== question || (request && !response) ||
-            (event.type === "item.completed") !== (response === "answered")) break;
+            (event.type === "item.completed" && response !== "answered")) break;
         question = undefined;
         finished = event.type !== "item.completed";
         continue;
