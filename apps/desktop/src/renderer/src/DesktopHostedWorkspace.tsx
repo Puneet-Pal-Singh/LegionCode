@@ -376,6 +376,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     {active && draftCheckout.notice}
     {active && !session && captured?.phase === "destination-rejected" && captured.error &&
       <CloudDestinationToast message={captured.error}
+        onOpenGit={captured.repositoryAccessDenied ? () => setSettings("git") : undefined}
         onDismiss={() => handoff.dismissDestinationError(captured.draft.id)}
         onReload={() => {
           setDestination(undefined);
