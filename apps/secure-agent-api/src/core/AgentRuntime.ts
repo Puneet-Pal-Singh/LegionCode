@@ -227,10 +227,10 @@ export class AgentRuntime extends DurableObject<Env> {
       }
     }
 
-    // Marked cache entries retain their exact original after shared awaits.
-    // Unmarked legacy callers retain their existing multi-lease behavior.
+    // Private checkouts are one-shot even on the workspace backend.
+    // Only ordinary unmarked callers may share a cache entry across leases.
     if (
-      (entry.lease.executionDomainDigest !== undefined ||
+      (isWorkerCheckout(lease.workspaceScope) || entry.lease.executionDomainDigest !== undefined ||
         lease.executionDomainDigest !== undefined) &&
       !sameSandboxExecutionLease(entry.lease, lease)
     )
@@ -1191,7 +1191,16 @@ export class AgentRuntime extends DurableObject<Env> {
         if (!domain) return false;
       }
     }
+    // Worker runtime keys contain the physical attempt, not the lease ID.
+    // A missing owner after restart cannot be replaced by a sibling adapter.
+    const worker = owned.find(([, row]) => isWorkerCheckout(row.workspaceScope))?.[1];
+    if (worker) {
+      const runtime = this.workspaceRuntimes.get(workspaceLeaseKey(worker.lease));
+      if (owned.length !== 1 || !runtime || !this.matchesLease(runtime.lease, worker.lease)) return false;
+      return runtime.composed.executionPort.cancelTask(leaseId, taskId);
+    }
     for (const [workspaceKey, runtime] of this.workspaceRuntimes) {
+      if (isWorkerCheckout(runtime.lease.workspaceScope)) continue;
       if (
         runtime.lease.leaseId === leaseId &&
         runtime.lease.executionDomainDigest !== undefined &&
@@ -1226,12 +1235,13 @@ export class AgentRuntime extends DurableObject<Env> {
     const owned = records.filter(
       ([, session]) => session.lease.leaseId === leaseId,
     );
-    if (owned.length === 0) throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
+    const lease = owned[0]?.[1].lease;
+    const worker = owned.some(([, row]) => isWorkerCheckout(row.workspaceScope));
+    if (!lease || (worker && owned.length !== 1)) throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
     // Revoke bearer/capability before any awaited drain. Existing operations
     // may finish their original proof, but no fresh creator can use this row.
     // Keep a durable wakeup even if the owner disappears during Stop.
-    if (owned.some(([, row]) => isWorkerCheckout(row.workspaceScope)))
-      await this.armWorkerCleanup(Date.now() + CLEANUP_RETRY_BASE_MS);
+    if (worker) await this.armWorkerCleanup(Date.now() + CLEANUP_RETRY_BASE_MS);
     await this.markSandboxCleanupInProgress(owned);
     if (owned.some(([, session]) => hasUnsettledNativeCommand(session))) {
       await this.scheduleExecutionSessionAlarm();
@@ -1261,13 +1271,13 @@ export class AgentRuntime extends DurableObject<Env> {
       );
 
       if (hasOtherLiveReference) {
-        await this.releaseLoadedLease(leaseId);
+        await this.releaseLoadedLease(lease);
         continue;
       }
 
       await this.markSandboxCleanupInProgress(group);
       try {
-        await this.releaseLoadedLease(leaseId);
+        await this.releaseLoadedLease(lease);
       } catch {
         await this.persistSandboxCleanupRetry(group, now);
         await this.scheduleExecutionSessionAlarm();
@@ -1333,8 +1343,20 @@ export class AgentRuntime extends DurableObject<Env> {
     return sameSandboxExecutionLease(actual, expected);
   }
 
-  private async releaseLoadedLease(leaseId: string): Promise<void> {
+  private async releaseLoadedLease(lease: SandboxExecutionLease): Promise<void> {
+    const { leaseId } = lease;
+    if (isWorkerCheckout(lease.workspaceScope)) {
+      const runtime = this.workspaceRuntimes.get(workspaceLeaseKey(lease));
+      // A cold owner has no local tasks. Durable closure and physical destroy
+      // are still required by cleanupSandbox before issuing retirement.
+      if (!runtime) return;
+      if (!this.matchesLease(runtime.lease, lease))
+        throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
+      await runtime.composed.executionPort.releaseLease(leaseId, { destroySandbox: false });
+      return;
+    }
     for (const [workspaceKey, runtime] of this.workspaceRuntimes) {
+      if (isWorkerCheckout(runtime.lease.workspaceScope)) continue;
       const release = await runtime.composed.executionPort.releaseLease(
         leaseId,
         {
@@ -1696,7 +1718,7 @@ export class AgentRuntime extends DurableObject<Env> {
         : this.env.Sandbox.getByName(sandboxId);
       for (const [, session] of group) {
         if (session.executionDomain?.domain === "legioncode_native" && !this.hasPositiveNativeClosure(session)) throw new Error("Original physical closure remains unknown");
-        await this.releaseLoadedLease(session.lease.leaseId);
+        await this.releaseLoadedLease(session.lease);
       }
       await destroySandboxWithTimeout(sandbox, SANDBOX_DESTROY_TIMEOUT_MS);
       for (const [, session] of group) {
