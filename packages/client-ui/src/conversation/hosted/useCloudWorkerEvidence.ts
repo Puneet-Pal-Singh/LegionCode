@@ -196,8 +196,10 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
     } finally {
       stopping = false;
       if (!signal.aborted && !activity.terminal) {
-        if (recovery) show("Worker recovery required.", "recovery");
-        else {
+        if (recovery) {
+          // Only clear the stopping phase if read() has finished the page.
+          if (lastConnection === "recovery") show("Worker recovery required.", "recovery");
+        } else {
           refresh();
           // A detached tray cannot restart a pinned reader's continuation.
           if (!signal.aborted) restart();
@@ -287,7 +289,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
         if (activity.terminal) return show();
         if (page.nextSequence === null) break;
       }
-      if (recovery) return show("Worker recovery required.", "recovery");
+      if (recovery) return;
       if (settled) {
         receiptRetry = true;
         return show("Terminal activity is unavailable.", "unavailable");
@@ -301,10 +303,9 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
           if (tail.aborted) return;
           recovery = true;
           canStop = false;
-          // Stop future tail reads, but consume any terminal already
-          // validated in this recovery page.
+          // The SDK signals recovery before yielding this validated page.
+          // Abort future reads while allowing its terminal event to win.
           following.abort();
-          show("Worker recovery required.", "recovery");
         },
         onLifecycleContinuationStatus(status) {
           if (tail.aborted || recovery || activity.terminal) return;
@@ -324,14 +325,18 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
         if (!recovery) show();
       }
     } catch (error) {
-      if (tail.aborted) return;
+      if (tail.aborted || recovery) return;
       canStop = false;
-      if (recovery) return show("Worker recovery required.", "recovery");
       if (error instanceof PlatformClientOperationError && error.code === "capability_unsupported") {
         show("Worker activity is unavailable on this client.", "unavailable");
         return;
       }
       show("Could not read worker activity.", "unavailable");
+    } finally {
+      // The iterator may finish normally or reject the next read on abort.
+      if (recovery && !activity.terminal && !signal.aborted && tail === following.signal) {
+        show("Worker recovery required.", "recovery");
+      }
     }
   }
 
