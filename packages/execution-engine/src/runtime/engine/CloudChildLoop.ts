@@ -255,22 +255,21 @@ async function runInspection(workers: HostedNestedWorkers,
     const before = currentWindow();
     const { steps, tools: toolsLeft, output_tokens: outputLeft } = before;
     if (steps <= 0 || outputLeft <= 0) throw new Error("Worker budget exhausted");
-    let final = steps === 1 || toolsLeft <= 0 || outputLeft < 512;
-    controls.sealed = final;
-    if (workers.running && final) {
-      // No more coordination turns. Release senders before joining them.
-      await workers.drain();
-    } else if (!waited && workers.running && (waiting || steps === 2 || toolsLeft === 1 || outputLeft < 768)) {
+    const lastStep = steps === 1 || toolsLeft <= 0 || outputLeft < 512;
+    if (!lastStep && !waited && workers.running && (waiting || steps === 2 || toolsLeft === 1 || outputLeft < 768)) {
       if (await waitForProgress(workers, controls))
         messages.push({ role: "user", content: "Nested wait timed out. No completion confirmed. Do not relaunch." });
     }
     waited = false;
     const ready = currentWindow();
-    if (!final && (ready.steps <= 1 || !ready.tools || ready.output_tokens < 512)) {
-      final = true;
-      controls.sealed = true;
-      if (workers.running) await workers.drain();
+    const final = lastStep || ready.steps <= 1 || !ready.tools || ready.output_tokens < 512;
+    if (final && workers.running) {
+      // Hosted children can still send to their owner as they finish. Seal
+      // after they settle so the final inbox claim includes those messages.
+      if (controls.local) controls.sealed = true;
+      await workers.drain();
     }
+    controls.sealed = final;
     waiting = false;
     const reports = workers.take();
     if (reports.length) messages.push({ role: "user", content:
