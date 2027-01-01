@@ -548,9 +548,10 @@ export class LocalChildResults {
       // Transcript admission checks the canonical tail inside this transaction.
       // Apply the same bounded ancestry and first-terminal rules as the graph.
       const { entries, launches } = this.readNestedRoster(input, binding);
-      if (launches.get(nested)?.turn !== generation ||
+      const launch = launches.get(nested);
+      if (!launch || launch.turn !== generation ||
           !entries.some(entry => entry.delegationId === nested && entry.status === "completed")) return null;
-      return this.inbox.readReport(binding, nested);
+      return this.inbox.readReport(binding, nested, launch.call);
     })());
   }
 
