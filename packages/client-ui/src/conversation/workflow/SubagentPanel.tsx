@@ -239,14 +239,15 @@ function parentIndex(agents: readonly Subagent[]) {
   const key = (row: Subagent, kind: string, value: string) =>
     JSON.stringify([row.turnId, row.attemptId, row.report.provider, kind, value]);
   for (const agent of agents) {
-    if (agent.chat || agent.localRoot) continue;
+    // An admitted review can reuse a provider path outside the worker tree.
+    if (agent.chat || agent.localRoot || agent.report.reviewChild) continue;
     const add = (id: string) => index.set(id, index.has(id) ? null : agent);
     if (agent.delegationId) add(key(agent, "id", agent.delegationId));
     if (agent.report.reportedAgentPath) add(key(agent, "path", agent.report.reportedAgentPath));
   }
   const parents = new Map<Subagent, Subagent>();
   for (const child of agents) {
-    if (child.chat) continue;
+    if (child.chat || child.report.reviewChild) continue;
     if (child.localRoot) {
       const parent = child.parentId && byId.get(child.parentId);
       if (parent && parent.localRoot?.turnId === child.localRoot.turnId &&
