@@ -562,6 +562,22 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
   const terminal = buildLifecycleTerminalViewModel(projection);
   const assistantText = projection.assistantText || (terminal?.state === "completed" ? terminal.content : "");
   const loading = state === "idle" || state === "loading";
+  // The graph authorizes membership. Only the selected assignment's
+  // already validated transcript supplies outbound message receipts.
+  const owner = child.worker?.id;
+  const peers = nested.filter(agent => agent.turnId === turnId && agent.attemptId === runAttemptId);
+  const sends = projection.nestedSends?.filter(send => owner && send.childTurnId === turnId &&
+    peers.some(peer => peer.delegationId === send.target && peer.report.parentDelegationId === owner));
+  const nestedUpdates = peers.flatMap(peer => {
+    const report = projection.delegations?.find(item => item.provider === "native" &&
+      item.runAttemptId === runAttemptId && item.delegationId === peer.delegationId &&
+      item.parentDelegationId === peer.report.parentDelegationId && item.childTurnId === peer.report.childTurnId);
+    const sent = report?.sentMessages?.filter(send => send.childTurnId === report.childTurnId);
+    return sent?.length ? [<div key={peer.id}>
+      <span className="text-xs text-zinc-400">{peer.name}</span>
+      <WorkerUpdates reports={sent} />
+    </div>] : [];
+  });
 
   return (
     <section aria-label={child.name + " transcript"} className="mb-3 min-w-0 space-y-2 text-zinc-200">
@@ -578,9 +594,11 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
         <NestedReports.Provider value={nested}>
           <WorkflowRequestsActive.Provider value={current}>
             <CanonicalWorkflowSurface projection={projection} live={current}
-              workerActivity={inspections?.length || updates?.length ? <>
+              workerActivity={inspections?.length || updates?.length || sends?.length || nestedUpdates.length ? <>
                 <WorkspaceActivity inspections={inspections} />
                 <WorkerUpdates reports={updates} />
+                <WorkerUpdates reports={sends} />
+                {nestedUpdates}
               </> : undefined} />
           </WorkflowRequestsActive.Provider>
         </NestedReports.Provider>
