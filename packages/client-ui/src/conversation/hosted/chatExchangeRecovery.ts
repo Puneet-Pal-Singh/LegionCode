@@ -1,6 +1,6 @@
 import { useLayoutEffect } from "react";
 import type { CloudMessageRecovery } from "./cloudMessage.js";
-import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
+import { abandonExplicitSubmission, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
 import type { PrivateChatRequest, PrivateChatResult } from "@repo/platform-protocol";
 
 interface Authority {
@@ -21,7 +21,7 @@ interface Authority {
 interface Recovery {
   request: PrivateChatRequest;
   authority: Authority;
-  claim: Promise<PrivateChatResult>;
+  claim: Promise<PrivateChatResult> | undefined;
   destination?: string;
   cloud: CloudMessageRecovery;
   answer?: Promise<string | undefined>;
@@ -39,7 +39,12 @@ function retire(entry: Recovery, expired = false) {
   if (pending.get(key) !== entry) return;
   pending.delete(key);
   clearTimeout(entry.timer);
+  // A mounted dock can still reference the expired entry.
+  entry.claim = undefined;
+  delete entry.answer;
+  delete entry.delivery;
   entry.controller.abort(expired ? "expired" : "settled");
+  if (entry.cloud.attempt) abandonExplicitSubmission(entry.cloud.attempt);
 }
 
 export function useChatExchangeLifecycle(projection: LifecycleProjection | null | undefined) {

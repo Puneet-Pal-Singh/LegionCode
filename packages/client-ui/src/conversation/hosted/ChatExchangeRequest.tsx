@@ -88,6 +88,7 @@ export function ChatExchangeRequest(props: {
         }, { once: true, signal: controller.signal });
         const signal = AbortSignal.any([controller.signal, entry.controller.signal]);
         const claim = await entry.claim;
+        if (!claim || !active()) return;
         const execute = async (beforeWrite: () => void) => {
           if (action === "start_child_chats") {
             // Only a retained original launch can resume a cancelled preflight

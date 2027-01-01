@@ -43,7 +43,7 @@ export interface CloudMessageRecovery {
   binding?: string;
   previous?: ConversationScope;
   reservation?: ConversationScope;
-  attemptToken?: string;
+  attempt?: Pick<SubmissionAttempt, "sessionId" | "clientMessageId" | "token">;
   blocked?: boolean;
 }
 
@@ -117,7 +117,7 @@ export async function sendCloudMessage(
     return current;
   }
   if (recovery) {
-    if (retained && (retained.active || retained.token !== recovery.attemptToken || !matches(retained))) return blocked();
+    if (retained && (retained.active || retained.token !== recovery.attempt?.token || !matches(retained))) return blocked();
     if (reserved ? !sameConversationScope(reserved, retained?.scope) : retained?.scope) return blocked();
     // A reservation is not an admission. The latest admitted scope can still
     // be the preceding terminal turn. Never resume on top of a later turn.
@@ -158,7 +158,7 @@ export async function sendCloudMessage(
       // actually acquired before the SDK can reserve or dispatch anything.
       if (recovery && (!matches(attempt) ||
           (reserved ? !sameConversationScope(reserved, attempt.scope) : attempt.scope !== null))) blocked();
-      if (recovery) recovery.attemptToken = attempt.token;
+      if (recovery) recovery.attempt = { sessionId, clientMessageId: requestId, token: attempt.token };
       acquired = true;
     },
     reserveScope: async () => {
@@ -180,7 +180,7 @@ export async function sendCloudMessage(
       if (recovery) recovery.blocked = true;
       await dispatchHostedConversationSubmission({ attempt, client: hostedSubmissionClient(client, () => {
         guard();
-        if (recovery && (!attempt.active || attempt.token !== recovery.attemptToken))
+        if (recovery && (!attempt.active || attempt.token !== recovery.attempt?.token))
           throw new Error("Cloud submission attempt changed");
       }),
         request: hostedNativeRequest(config, scope, context) });
@@ -190,7 +190,7 @@ export async function sendCloudMessage(
   });
   if (recovery?.reservation && (outcome.status === "inactive" || outcome.status === "unconfirmed")) {
     const saved = findSubmissionAttempt(sessionId, requestId);
-    if (!acquired || !saved || saved.active || saved.token !== recovery.attemptToken || !matches(saved) ||
+    if (!acquired || !saved || saved.active || saved.token !== recovery.attempt?.token || !matches(saved) ||
         !sameConversationScope(saved.scope, recovery.reservation) ||
         (outcome.scope && !sameConversationScope(saved.scope, outcome.scope))) return blocked();
     recovery.blocked = false;
