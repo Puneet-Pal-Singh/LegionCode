@@ -148,6 +148,12 @@ export class HostedWorkerLeases {
         typeof leaseExpiry !== "number" || !Number.isFinite(leaseExpiry) || !Number.isFinite(original.expiresAt) ||
         leaseExpiry <= Date.now() || original.expiresAt <= Date.now()) throw new Error("WORKER_PARENT_UNAVAILABLE");
     check();
+    const assertCanStart = () => {
+      check();
+      if (!this.permissionsCurrent()) throw new Error("WORKER_PERMISSIONS_CHANGED");
+      if (leaseExpiry <= Date.now() || original.expiresAt <= Date.now())
+        throw new Error("WORKER_PARENT_UNAVAILABLE");
+    };
     const parentObject = original.nativeSandboxBinding?.sandboxObjectId;
     let intent: ReturnType<typeof nativeCheckoutBootstrapIntent> | undefined;
     ownership.uncertain = true;
@@ -160,8 +166,8 @@ export class HostedWorkerLeases {
         check();
         if (await resolveSecureCloudAuthority(this.env) !== this.authority)
           throw new Error("WORKER_CHECKOUT_AUTHORITY_CHANGED");
-        check();
-        return check;
+        assertCanStart();
+        return assertCanStart;
       },
     };
     const issued = await this.issuer.issueWorker(payload, source, runAttemptId, !signed
@@ -224,7 +230,7 @@ export class HostedWorkerLeases {
       const claimed = await orchestrator.claimForExecution(workspaceScope, correlationId);
       if (!matches(claimed, checkout)) throw new Error("WORKER_CLAIM_MISMATCH");
       active = true;
-      check();
+      assertCanStart();
       if (!issued.fresh || issued.restoreWorkspaceProgress || checkout.checkoutId === source.checkoutId ||
           checkout.filesystemRoot !== canonicalTaskCheckoutRoot(checkout.checkoutId) ||
           checkout.gitDir !== checkout.filesystemRoot + "/.git" || checkout.indexFile !== checkout.gitDir + "/index" ||
@@ -279,7 +285,7 @@ export class HostedWorkerLeases {
         check();
         stop.signal.throwIfAborted();
       };
-      check();
+      assertCanStart();
       service = new ExecutionService(this.env, sessionId, runId, signed ? undefined : userId, workspaceScope, executionSession);
       if (!signed) {
         // Materialize only the parent's authorized repository revision. Do not
@@ -311,7 +317,7 @@ export class HostedWorkerLeases {
       this.authorities.set(delegation, authority);
       const executor = hostedWorkerExecutor(service, parent.workspaceScope, workspaceScope,
         authority, this.permissionsCurrent);
-      check();
+      assertCanStart();
       ready = true;
       lifetime.addEventListener("abort", onAbort, { once: true });
       return Object.freeze({ executor, capabilities, close,

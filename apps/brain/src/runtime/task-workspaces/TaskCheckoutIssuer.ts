@@ -74,6 +74,7 @@ export type SecureExecutionSessionFactory = (input: {
   readonly executionDomain?: ServerExecutionDomainBinding;
   readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
   readonly requireRetirement?: boolean;
+  readonly assertWorkerStart?: () => void;
 }) => SecureExecutionSessionPort;
 
 export interface BeforeTaskCheckoutSessionAcquireInput {
@@ -131,6 +132,7 @@ export class TaskCheckoutIssuer {
         input.executionDomain,
         input.nativeCheckoutIntent,
         input.requireRetirement,
+        input.assertWorkerStart,
       );
     },
   ) {}
@@ -438,6 +440,7 @@ export class TaskCheckoutIssuer {
       if (workerParent) expose();
       executionSession = this.sessionFactory({
         requireRetirement: !!workerParent,
+        assertWorkerStart: workerParent ? assertCanReserve : undefined,
         nativeCheckoutIntent: bootstrapIntent,
         sessionId: payload.sessionId,
         runId: payload.runId,
@@ -457,7 +460,10 @@ export class TaskCheckoutIssuer {
           return repository.freezeIssuanceOriginalReference(checkoutId, reservation.issuanceToken, JSON.parse(JSON.stringify(original)));
         });
       }
-      if (bootstrapIntent) await bootstrapNativeCheckoutBeforeReady(this.env, payload, workspaceScope, executionSession, bootstrapIntent);
+      if (bootstrapIntent) {
+        if (workerParent) assertCanReserve?.();
+        await bootstrapNativeCheckoutBeforeReady(this.env, payload, workspaceScope, executionSession, bootstrapIntent);
+      }
       const checkout = TaskCheckoutSchema.parse({
         kind: "task_checkout",
         checkoutId,
