@@ -1,10 +1,26 @@
 import type { TaskCheckout } from "@repo/platform-protocol";
+import { DomainError } from "../../domain/errors";
 import type { SecureExecutionSessionPort } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { TaskCheckoutSettlementPort } from "./TaskCheckoutExecutionOrchestrator";
 
 export type TaskCheckoutTerminalOutcome =
   | { readonly status: "settled" }
   | { readonly status: "failed"; readonly failureCode: string };
+
+// Keep cleanup evidence private. The request mapper must still see the
+// original domain code and retry policy, even when release also fails.
+export function checkoutFailure(primary: unknown, ...additional: unknown[]) {
+  const errors = new Set([primary, ...additional]);
+  if (errors.size === 1) return primary;
+  if (primary instanceof DomainError) {
+    const failure = new DomainError(primary.code, primary.message, primary.status,
+      primary.retryable, primary.correlationId, primary.metadata);
+    return Object.defineProperty(failure, "cause", {
+      value: new AggregateError(errors, "Checkout settlement and cleanup failed"),
+    });
+  }
+  return new AggregateError(errors, "Checkout settlement and cleanup failed");
+}
 
 /**
  * Owns terminal settlement and lease release for one claimed checkout.
@@ -15,6 +31,8 @@ export type TaskCheckoutTerminalOutcome =
  */
 export class TaskCheckoutRunLifecycle {
   private settled = false;
+  private draining?: Promise<void>;
+  private releasing?: Promise<void>;
   private retainedUntilLeaseExpiry = false;
 
   constructor(
@@ -32,29 +50,62 @@ export class TaskCheckoutRunLifecycle {
     return this.settled;
   }
 
+  private drainWorkers(): Promise<void> {
+    return this.draining ??= Promise.resolve().then(() => this.workers?.drain());
+  }
+
   async settle(outcome: TaskCheckoutTerminalOutcome): Promise<TaskCheckout> {
     if (this.settled) {
       throw new Error("Task checkout has already settled");
     }
     // Close even an uncollected worker before the parent can be retained.
     // A rejected drain cannot attest successful parent resource settlement.
-    const [drain] = await Promise.allSettled([this.workers?.drain()]);
-    const checkout = await this.settlement.settleExecution(
-      this.checkoutId,
-      outcome,
-    );
+    const [drain] = await Promise.allSettled([this.drainWorkers()]);
+    const terminal: TaskCheckoutTerminalOutcome =
+      drain.status === "rejected" && outcome.status === "settled"
+        ? { status: "failed", failureCode: "WORKER_CHECKOUT_DRAIN_UNCONFIRMED" }
+        : outcome;
+    let checkout: TaskCheckout;
+    try {
+      checkout = await this.settlement.settleExecution(this.checkoutId, terminal);
+    } catch (error) {
+      if (drain.status === "rejected") {
+        throw new AggregateError(
+          [drain.reason, error],
+          "Worker drain and checkout settlement failed",
+        );
+      }
+      throw error;
+    }
     this.settled = true;
     this.retainedUntilLeaseExpiry =
-      outcome.status === "settled" && checkout.status === "settled";
-    if (drain?.status === "rejected") throw drain.reason;
+      terminal.status === "settled" && checkout.status === "settled";
+    if (drain.status === "rejected") throw drain.reason;
     return checkout;
   }
 
-  async release(): Promise<void> {
-    try {
-      await this.workers?.drain();
-    } finally {
-      if (!this.retainedUntilLeaseExpiry) await this.executionSession.release();
+  release(): Promise<void> {
+    return this.releasing ??= this.releaseResources();
+  }
+
+  private async releaseResources(): Promise<void> {
+    // A settle attempt already reports the shared drain failure. Repeating
+    // it in finally would replace the caller's settlement error.
+    const alreadyDrained = this.draining !== undefined;
+    const [drain] = await Promise.allSettled([this.drainWorkers()]);
+    if (!this.retainedUntilLeaseExpiry) {
+      try {
+        await this.executionSession.release();
+      } catch (releaseError) {
+        if (!alreadyDrained && drain.status === "rejected") {
+          throw new AggregateError(
+            [drain.reason, releaseError],
+            "Worker drain and parent release failed",
+          );
+        }
+        throw releaseError;
+      }
     }
+    if (!alreadyDrained && drain.status === "rejected") throw drain.reason;
   }
 }

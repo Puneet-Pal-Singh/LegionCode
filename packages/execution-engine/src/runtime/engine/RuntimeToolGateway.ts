@@ -87,15 +87,18 @@ export class RuntimeToolGateway {
   private dispatchSealed = false;
   private readonly checkouts = new Map<string, Awaited<ReturnType<NonNullable<RuntimeExecutionService["openWorker"]>>>>();
   private readonly opening = new Map<string, Promise<void>>();
+  // Keep each close receipt for the attempt, including failures observed by parent drain.
+  private readonly retirements = new Map<string, Promise<void>>();
   private workersSealed = false;
   private closingWorkers?: Promise<void>;
-  private retirementUnknown = false;
+  private readonly lateCloseFailures: unknown[] = [];
 
   get supportsWorkerCheckouts() { return Boolean(this.input.executor.openWorker); }
 
   async openWorker(id: string, signal: AbortSignal, assignment: HostedWorkerAssignment) {
     signal.throwIfAborted();
-    if (this.dispatchSealed || this.workersSealed) throw new Error("Worker checkout dispatch closed");
+    if (this.dispatchSealed || this.workersSealed || this.retirements.has(id))
+      throw new Error("Worker checkout dispatch closed");
     if (this.opening.has(id)) throw new Error("Worker checkout already opening");
     const existing = this.checkouts.get(id);
     if (existing) return existing.bindAssignment(assignment);
@@ -104,7 +107,8 @@ export class RuntimeToolGateway {
     try {
       await pending;
       signal.throwIfAborted();
-      if (this.dispatchSealed || this.workersSealed) throw new Error("Worker checkout closed");
+      if (this.dispatchSealed || this.workersSealed || this.retirements.has(id))
+        throw new Error("Worker checkout closed");
     } finally {
       this.opening.delete(id);
     }
@@ -122,11 +126,29 @@ export class RuntimeToolGateway {
       try {
         await lease.close();
       } catch (error) {
-        this.retirementUnknown = true;
+        this.lateCloseFailures.push(error);
         throw error;
       }
       throw cause;
     }
+  }
+
+  closeWorker(id: string): Promise<void> {
+    const existing = this.retirements.get(id);
+    if (existing) return existing;
+    // A restored handle may never have opened a checkout in this attempt.
+    if (!this.opening.has(id) && !this.checkouts.has(id)) return Promise.resolve();
+    const closing = this.retireWorker(id);
+    this.retirements.set(id, closing);
+    return closing;
+  }
+
+  private async retireWorker(id: string) {
+    await this.opening.get(id);
+    const lease = this.checkouts.get(id);
+    if (!lease) return;
+    await lease.close();
+    this.checkouts.delete(id);
   }
 
   closeWorkers() {
@@ -138,12 +160,11 @@ export class RuntimeToolGateway {
     // Once sealed, late acquisitions retire themselves before rejecting.
     // The host separately accounts for issuance without a returned handle.
     await Promise.allSettled(this.opening.values());
-    const results = await Promise.allSettled([...this.checkouts].map(async ([id, lease]) => {
-      await lease.close();
-      this.checkouts.delete(id);
-    }));
-    if (this.retirementUnknown || results.some(result => result.status === "rejected"))
-      throw new Error("Worker checkout closure unconfirmed");
+    const results = await Promise.allSettled([...this.checkouts.keys()].map(id => this.closeWorker(id)));
+    const failures = [...this.lateCloseFailures];
+    for (const result of results) if (result.status === "rejected") failures.push(result.reason);
+    if (failures.length)
+      throw new AggregateError(failures, "Worker checkout closure unconfirmed");
   }
   constructor(
     private readonly input: {
@@ -159,7 +180,7 @@ export class RuntimeToolGateway {
   async awaitQuiescence(input: { readonly turnId: string; readonly timeoutMs: number }, uncertainCancellation: boolean): Promise<boolean> {
     if (input.turnId !== this.input.scope.executionScope.turnId) return false;
     this.dispatchSealed = true;
-    if (this.retirementUnknown || this.opening.size || this.checkouts.size) return false;
+    if (this.lateCloseFailures.length || this.opening.size || this.checkouts.size) return false;
     if (!this.input.executor.awaitQuiescence) return !uncertainCancellation;
     return await this.input.executor.awaitQuiescence(input);
   }
@@ -251,7 +272,8 @@ export class RuntimeToolGateway {
           input.signal?.throwIfAborted();
           const executor = input.workerCheckout === undefined ? this.input.executor :
             this.checkouts.get(input.workerCheckout)?.executor;
-          if (!executor || (input.workerCheckout !== undefined && this.workersSealed))
+          if (!executor || (input.workerCheckout !== undefined &&
+              (this.workersSealed || this.retirements.has(input.workerCheckout))))
             throw new Error("Worker checkout is not active");
           return executor.execute(plugin, action, payload, {
             ...(input.workerCheckout !== undefined ? { workerPolicy: input.workerPolicy } : {}),

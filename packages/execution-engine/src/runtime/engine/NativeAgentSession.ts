@@ -736,12 +736,31 @@ export class NativeAgentSession {
     const retire = call.toolName === "close_agent" || (interruptible && this.store);
     if (retire) worker.closed = true;
     if (interruptible) worker.controller.abort();
-    await worker.job;
-    // A failed terminal append must not strand a closed generation.
-    if (retire) {
-      await this.store?.retire(worker.identity.delegationId, worker.generation,
-        call.toolName === "close_agent" ? "closed" : "stopped");
-      this.releaseHandle(worker);
+    const id = worker.identity.delegationId;
+    if (call.toolName === "close_agent") {
+      // Join publication before releasing the exact checkout. A failed append
+      // or durable retirement must not prevent physical cleanup.
+      const [job] = await Promise.allSettled([worker.job]);
+      const [durable, checkout] = await Promise.allSettled([
+        Promise.resolve().then(() => this.store?.retire(id, worker.generation, "closed")),
+        Promise.resolve().then(() => {
+          if (!this.commands.closeWorker) throw new Error("Worker checkout retirement unavailable");
+          return this.commands.closeWorker(id);
+        }),
+      ]);
+      if (durable.status === "fulfilled") this.releaseHandle(worker);
+      const failures: unknown[] = [];
+      for (const result of [job, durable, checkout]) {
+        if (result.status === "rejected") failures.push(result.reason);
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length) throw new AggregateError(failures, "Worker close failed");
+    } else {
+      await worker.job;
+      if (retire) {
+        await this.store?.retire(id, worker.generation, "stopped");
+        this.releaseHandle(worker);
+      }
     }
     this.check();
     if (worker.result?.status !== "completed") worker.unread = false;

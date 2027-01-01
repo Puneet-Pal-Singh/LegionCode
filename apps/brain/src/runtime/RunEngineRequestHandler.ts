@@ -132,6 +132,7 @@ import { ChatMediaStore } from "../services/chat/ChatMediaStore";
 import { resolveChatImageSettings } from "../services/chat/ChatImageSettings";
 import { BrainLifecycleEventStore } from "../services/lifecycle/BrainLifecycleEventStore";
 import { RuntimeWorkspaceScopeResponseSchema } from "./RuntimeWorkspaceScope";
+import { checkoutFailure } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import {
   TaskCheckoutExecutionOrchestrator,
   type TaskCheckoutScopeResolutionPort,
@@ -2136,6 +2137,7 @@ export class RunEngineRequestHandler {
         let bodyDrained = false;
         let artifactsSettled = false;
         let checkoutSettled = taskCheckoutLifecycle === undefined;
+        let failed: { error: unknown } | undefined;
         try {
           // Commit the handoff before any title, model or tool call. Preserve
           // a concurrent Stop written while checkout preparation was pending.
@@ -2326,8 +2328,8 @@ export class RunEngineRequestHandler {
                 failureCode: "RUN_PIPELINE_FAILED",
               });
               checkoutSettled = true;
-            } catch {
-              throw new DomainError(
+            } catch (settlement) {
+              const primary = mapRunExecutionErrorToDomain(error, effectivePayload.correlationId) ?? new DomainError(
                 "TASK_CHECKOUT_SETTLEMENT_FAILED",
                 "The task failed and its isolated checkout could not be settled. Retry after capacity recovery.",
                 503,
@@ -2338,8 +2340,10 @@ export class RunEngineRequestHandler {
                   runAttemptId,
                 },
               );
+              error = checkoutFailure(primary, error, settlement);
             }
           }
+          failed = { error };
           throw error;
         } finally {
           try {
@@ -2361,6 +2365,9 @@ export class RunEngineRequestHandler {
                 nativeObserver?.resourcesSettled("retained_for_review");
               }
             }
+          } catch (cleanup) {
+            if (failed && taskCheckoutLifecycle) throw checkoutFailure(failed.error, cleanup);
+            throw cleanup;
           } finally {
             startupInterruptReason =
               this.interruptRegistry.takePendingRequest(turnId) ??
