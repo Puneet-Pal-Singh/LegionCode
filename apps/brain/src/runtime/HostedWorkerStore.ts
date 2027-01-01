@@ -89,14 +89,13 @@ export async function hostedWorkerStore(
     assertLease: async (id, generation, checkoutId) => {
       // Nested checkouts have their own physical lease. The direct worker
       // retains the generation and admission fence for the entire subtree.
-      await leases.assertWorkerLease(id);
-      if (checkoutId !== id) await leases.assertWorkerLease(checkoutId);
+      await leases.assertWorkerLease(id, generation, checkoutId);
       await run(store => store.check(id, generation));
       if (!permissionsCurrent()) throw new Error("Hosted worker permissions changed");
     },
     prepareReport: async (...args) => {
       const [id, generation] = args;
-      await leases.assertWorkerLease(id);
+      await leases.assertWorkerLease(id, generation);
       if (!await retain(id, generation)) return false;
       await run(store => store.prepareReport(...args));
       return retain(id, generation);
@@ -105,7 +104,7 @@ export async function hostedWorkerStore(
       // The journal may already have committed a ready checkpoint. Revoke
       // that exact generation if its checkout expired during delivery.
       try {
-        await leases.assertWorkerLease(id);
+        await leases.assertReportLease(id, generation);
       } catch (error) {
         await run(store => store.retire(id, generation, "non_resumable"));
         throw error;

@@ -17,7 +17,6 @@ export interface HostedWorkerLease {
   readonly executor: RuntimeExecutionService;
   bindAssignment(assignment: HostedWorkerAssignment): void;
   readonly capabilities: ReturnType<typeof hostedWorkerCapabilities>;
-  assertLease(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -94,10 +93,18 @@ export class HostedWorkerLeases {
     return await original;
   };
 
-  async assertWorkerLease(id: string) {
-    const lease = await this.opening.get(DelegationIdSchema.parse(id));
-    if (!lease) throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
-    await lease.assertLease();
+  private boundCheckout(id: string) {
+    const authority = this.authorities.get(DelegationIdSchema.parse(id));
+    if (!authority) throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
+    return authority;
+  }
+
+  assertWorkerLease(id: string, generation: number, checkoutId = id) {
+    return this.boundCheckout(checkoutId).assertAssignment(id, generation);
+  }
+
+  assertReportLease(id: string, generation: number) {
+    return this.boundCheckout(id).assertReportLease(generation);
   }
 
   drain(): Promise<void> {
@@ -300,14 +307,14 @@ export class HostedWorkerLeases {
       await assertLease();
       const capabilities = this.capabilities;
       const authority = new WorkerCheckoutAuthority(delegation, capabilities.edit,
-        AbortSignal.any([lifetime, stop.signal]), this.authorities);
+        AbortSignal.any([lifetime, stop.signal]), assertLease, this.authorities);
       this.authorities.set(delegation, authority);
       const executor = hostedWorkerExecutor(service, parent.workspaceScope, workspaceScope,
-        authority, assertLease, this.permissionsCurrent);
+        authority, this.permissionsCurrent);
       check();
       ready = true;
       lifetime.addEventListener("abort", onAbort, { once: true });
-      return Object.freeze({ executor, capabilities, close, assertLease,
+      return Object.freeze({ executor, capabilities, close,
         bindAssignment: (assignment: HostedWorkerAssignment) => {
           if (!this.permissionsCurrent()) throw new Error("WORKER_PERMISSIONS_CHANGED");
           authority.bind(assignment);

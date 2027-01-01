@@ -97,6 +97,8 @@ function permitted(plugin: string, action: string, input: Record<string, unknown
 
 type Generation = {
   turn: string;
+  rootTurn: string;
+  checkLease(): Promise<void>;
   signal: AbortSignal;
   paths: ReadonlySet<string>;
   verification: string | undefined;
@@ -116,6 +118,7 @@ export class WorkerCheckoutAuthority {
     private readonly id: string,
     private readonly writable: boolean,
     private readonly lifetime: AbortSignal,
+    private readonly checkPhysical: () => Promise<void>,
     private readonly family: ReadonlyMap<string, WorkerCheckoutAuthority>,
   ) {}
 
@@ -148,8 +151,33 @@ export class WorkerCheckoutAuthority {
     }
     this.grant = grant;
     this.generation = generation;
-    this.active = { turn: this.id + "_" + generation, signal: bound, paths: new Set(paths),
+    const turn = this.id + "_" + generation;
+    // Capture the exact parent generation. A later follow-up cannot adopt
+    // a child issued to its predecessor, even on the same physical checkout.
+    const checkLease = async () => {
+      bound.throwIfAborted();
+      await Promise.all([this.checkPhysical(), owner?.checkLease()]);
+      bound.throwIfAborted();
+    };
+    this.active = { turn, rootTurn: owner?.rootTurn ?? turn, checkLease, signal: bound, paths: new Set(paths),
       verification: script, lent: new Set(), reads: new Map() };
+  }
+
+  async assertAssignment(root: string, generation: number) {
+    const assignment = this.current();
+    if (!assignment || assignment.rootTurn !== root + "_" + generation)
+      throw new Error("WORKER_ASSIGNMENT_MISMATCH");
+    await assignment.checkLease();
+  }
+
+  // Publication ends the tool generation before the private journal confirms
+  // delivery. Only its direct checkout can confirm, until the next bind.
+  async assertReportLease(generation: number) {
+    const last = this.active;
+    if (!last || last.turn !== last.rootTurn || generation !== this.generation)
+      throw new Error("WORKER_REPORT_MISMATCH");
+    await this.checkPhysical();
+    if (this.active !== last) throw new Error("WORKER_REPORT_MISMATCH");
   }
 
   current() {
@@ -164,7 +192,6 @@ export function hostedWorkerExecutor(
   parent: SecureExecutionWorkspaceScope,
   physical: SecureExecutionWorkspaceScope,
   authority: WorkerCheckoutAuthority,
-  assertLease: () => Promise<void>,
   permissionsCurrent: () => boolean,
 ): RuntimeExecutionService {
   if (parent.runId !== physical.runId || parent.workspaceId !== physical.workspaceId ||
@@ -215,7 +242,7 @@ export function hostedWorkerExecutor(
         const policy = options.workerPolicy;
         const authorized = !mutation || await policy?.reauthorize();
         signal.throwIfAborted();
-        await assertLease();
+        await assignment.checkLease();
         signal.throwIfAborted();
         // Approval may have outlived the session generation. Check the exact
         // checkout lineage and durable generation after physical validation.
@@ -232,7 +259,7 @@ export function hostedWorkerExecutor(
         const result = await service.execute(plugin, action, plugin === "bash" ? { command: payload.command } : payload,
           { scope: physical, signal });
         signal.throwIfAborted();
-        await assertLease();
+        await assignment.checkLease();
         signal.throwIfAborted();
         if (!success.safeParse(result).success)
           return privateFailure(result, plugin === "bash");
