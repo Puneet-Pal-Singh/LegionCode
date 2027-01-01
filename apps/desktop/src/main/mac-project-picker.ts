@@ -1,18 +1,19 @@
 import { dialog, type BrowserWindow } from "electron";
-import { savedMacProjectFolders } from "@legioncode/app-server/local-project-provision";
+import type { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import type { LocalProfile } from "./account-profile";
 import { standardProfile } from "./mac-profile";
 
 /** Only the native chooser sees the saved paths. A renderer repository name
  * cannot authorize a folder or supply a path to the grant service. */
 export async function pickSavedProject(
-  parent: BrowserWindow, profile: LocalProfile, repository: string, assertCurrent: () => void,
+  parent: BrowserWindow, profile: LocalProfile, repository: string,
+  server: LocalAppServerSupervisor, assertCurrent: () => void,
 ): Promise<string | null> {
   let paths: string[] = [];
   if (process.platform === "darwin") {
     try {
       const root = standardProfile(profile);
-      if (root && root !== profile.directory) paths = await savedMacProjectFolders(root, repository);
+      if (root && root !== profile.directory) paths = await server.savedProjectFolders(root, repository);
     } catch {
       assertCurrent();
       const { response } = await dialog.showMessageBox(parent, {

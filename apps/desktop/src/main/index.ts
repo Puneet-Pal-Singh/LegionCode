@@ -573,7 +573,7 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {
   } else if (request.mode === "open-repository") {
     const profile = activeProfile;
     if (!profile) throw new Error("Sign in to open a saved project");
-    const selected = await pickSavedProject(parent, profile, request.repository, assertCurrent);
+    const selected = await pickSavedProject(parent, profile, request.repository, localAppServer, assertCurrent);
     assertCurrent();
     if (!selected || activeProfile !== profile) return null;
     path = selected;

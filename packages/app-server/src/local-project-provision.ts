@@ -1,26 +1,9 @@
-import { savedGitCheckouts } from "@repo/event-store/local";
-import { parseNativeGitMetadataIdentity } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
-import { readProfileAnchor } from "./local-workspace-remount.js";
 import { spawn } from "node:child_process";
 import { lstat, mkdir, mkdtemp, realpath, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { provisionGitProject, type GitProjectSource } from "@repo/git-service/project-provision";
 import { resolveTrustedMacGitExecutable } from "./local-mac-git-execution.js";
-
-/** Offer only the same physical folders. A suggestion never grants access. */
-export async function savedMacProjectFolders(directory: string, repository: string): Promise<string[]> {
-  if (process.platform !== "darwin") return [];
-  const folders = new Set<string>();
-  for (const record of savedGitCheckouts(directory, repository)) {
-    const [, device, inode, seconds, nanos] = parseNativeGitMetadataIdentity(record.identity).split(":");
-    const birthtime = BigInt("0x" + seconds) * 1_000_000_000n + BigInt("0x" + nanos);
-    const current = await readProfileAnchor(record.path).catch(() => undefined);
-    if (!current || current.device !== device || current.inode !== inode || current.birthtimeNs !== birthtime.toString(16)) continue;
-    if (await realpath(record.path).catch(() => null) === record.path) folders.add(record.path);
-  }
-  return [...folders].sort();
-}
 
 /** Host composition for a person-selected new directory, outside agent run custody. */
 export async function provisionLocalGitProject(input: {
