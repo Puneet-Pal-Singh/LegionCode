@@ -251,7 +251,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private lostTransport?: { cause: unknown };
   private foregroundTerminalFailure?: { cause: unknown };
   private childSteps = 0;
-  private collectingLastReports = false;
+  private hostedCollectionId?: string;
   private skippedForCollection = 0;
   private skippedWorkers = "";
   private refusedBatch?: Pick<LLMTextResponse, "finishReason" | "usage"> & { counts: string };
@@ -924,15 +924,15 @@ export class KernelAgenticProvider implements ProviderPort {
         }
         if (!tasks) {
           const waiting = call.toolName === "wait_agent";
-          this.collectingLastReports = waiting && (!this.execution.hasToolCapacity(1) ||
+          // Only a host-issued collection may ignore polling targets and
+          // timeouts. A model call keeps its semantics even if capacity moves.
+          const automatic = waiting && call.toolCallId === this.hostedCollectionId;
+          if (automatic) this.hostedCollectionId = undefined;
+          const collectAll = automatic && (!this.execution.hasToolCapacity(1) ||
             !this.execution.canRequestModel(this.spent + 1));
-          try {
-            const result = this.agents.control(call, input.runAttemptId, input.signal, this.options.isRunCancelled,
-              () => this.threadInputBuffer.hasPending(), this.collectingLastReports);
-            return waiting ? await this.edits.duringWait(result, input, 1) : await result;
-          } finally {
-            this.collectingLastReports = false;
-          }
+          const result = this.agents.control(call, input.runAttemptId, input.signal, this.options.isRunCancelled,
+            () => this.threadInputBuffer.hasPending(), collectAll);
+          return waiting ? await this.edits.duringWait(result, input, 1) : await result;
         }
       }
     } else tasks = parseAgentTasks(call.input);
@@ -1658,16 +1658,18 @@ export class KernelAgenticProvider implements ProviderPort {
           const wait = toolCalls[0];
           let timer: ReturnType<typeof setTimeout> | undefined;
           let timedOut = false;
-          const steer = new Promise<void>(resolve => { this.wakeLocalWait = resolve; });
+          // With only synthesis left, carry steering and mail into that
+          // request after all receipts, rather than spending it on a wake.
+          const canYield = this.execution.canRequestModel(this.spent + 1);
+          const outcomes: Promise<void | "timeout">[] = [ready];
           try {
-            if (mailbox && this.execution.canRequestModel(this.spent + 1)) {
-              mailbox.onProgress = this.wakeLocalWait;
-              if (mailbox.pending) this.wakeLocalWait?.();
+            if (canYield) {
+              outcomes.push(new Promise<void>(resolve => { this.wakeLocalWait = resolve; }));
+              if (mailbox) mailbox.onProgress = this.wakeLocalWait;
+              if (mailbox?.pending || this.threadInputBuffer.hasPending()) this.wakeLocalWait?.();
             }
-            if (this.threadInputBuffer.hasPending()) this.wakeLocalWait?.();
             // Only an explicit poll can time out. Keep its slot separate from
             // every outstanding SQLite wait while servicing worker edits.
-            const outcomes: Promise<void | "timeout">[] = [ready, steer];
             if (wait) {
               const timeout = localWaitParameters.parse(wait.args).timeout_ms ?? 30000;
               outcomes.push(new Promise<"timeout">(resolve => {
@@ -1678,11 +1680,11 @@ export class KernelAgenticProvider implements ProviderPort {
               this.localWaits.length + (wait ? 1 : 0)) === "timeout";
           } finally {
             clearTimeout(timer);
-            if (mailbox) mailbox.onProgress = undefined;
+            if (canYield && mailbox) mailbox.onProgress = undefined;
             this.wakeLocalWait = undefined;
           }
           assertSignalNotAborted(input.signal);
-          if (timedOut || await this.flushThreadInputs() || (mailbox?.pending && this.execution.canRequestModel(this.spent + 1))) {
+          if (timedOut || (canYield && (await this.flushThreadInputs() || mailbox?.pending))) {
             // Keep every wait carrier until a report can actually be collected.
             await input.discardPreview?.();
             await this.accountIntermediateUsage(input, responseUsage);
@@ -1706,7 +1708,9 @@ export class KernelAgenticProvider implements ProviderPort {
       if (this.agents?.pending && !toolCalls.length) {
         await input.discardPreview?.();
         if (!this.execution.canRequestModel(this.spent)) this.stopAtLimit("model_step_limit_exceeded");
-        toolCalls = [{ id: "wait_" + crypto.randomUUID(), toolName: "wait_agent", args: {} }];
+        const id = "wait_" + crypto.randomUUID();
+        this.hostedCollectionId = toProtocolId("toolcall", id);
+        toolCalls = [{ id, toolName: "wait_agent", args: {} }];
         responseParts = [];
         responseReasoningSummary = undefined;
       }
