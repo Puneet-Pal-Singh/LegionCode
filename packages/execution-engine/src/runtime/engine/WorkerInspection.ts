@@ -15,7 +15,6 @@ type Checkout = {
   messages: JsonRecord[];
   omitted: boolean;
   pendingMessage?: Excerpt;
-  final?: Excerpt;
 };
 
 function excerpt(content: string, limit: number, truncated = false): Excerpt {
@@ -74,18 +73,13 @@ export class WorkerInspection {
     // Evidence reviews share the owner's gateway but have their own receipt.
     if (view?.status !== "working" || !key?.startsWith("runtime-kernel-native:child:" + view.turn + ":")) return;
     delete view.pendingMessage;
-    // A worker can yield a visible update while waiting for a child.
-    // Only the last reply followed by completion is a report.
-    if (view.final) this.message(view, "visible", excerpt(view.final.text, 512, view.final.truncated));
-    delete view.final;
     const calls = response.toolCalls;
     if (invalidChildFinish(response.finishReason, calls?.length ?? 0)) return;
+    // A no-tool response may still be refused or superseded. Only the
+    // confirmed history entry can provide a direct report.
+    if (!calls?.length) return;
     const text = projectVisibleTranscriptText(response.parts);
     const truncated = reachedModelOutputLimit(response.finishReason);
-    if (!calls?.length) {
-      if (text) view.final = excerpt(text, 4096, truncated);
-      return;
-    }
     if (text) this.message(view, "visible", excerpt(text, 512, truncated));
     // Only the root's own incoming mail, after a matching queue receipt.
     // Peer and descendant-to-owner bodies never cross their route.
@@ -97,17 +91,18 @@ export class WorkerInspection {
     }
   }
 
-  read(id: DelegationId): JsonRecord | undefined {
+  read(id: DelegationId, acceptedReport?: Excerpt): JsonRecord | undefined {
     const view = this.checkouts.get(id);
     if (!view) return;
     return {
-      agent_id: id, name: view.name, child_turn_id: view.turn, status: view.status, start_confirmed: true,
+      agent_id: id, name: view.name, child_turn_id: view.turn, status: view.status, turn_started: true,
       ...(view.parent ? { parent_agent_id: view.parent, report_via: view.parent } : {}),
       children: [...this.checkouts].filter(([, child]) => child.parent === id).map(([agent_id, child]) =>
         ({ agent_id, name: child.name, status: child.status })),
       activity: view.activity.map(item => ({ ...item })), messages: view.messages.map(item => ({ ...item })),
       omitted_earlier_entries: view.omitted,
-      ...(view.status === "completed" && view.final ? { report: { ...view.final } } : {}),
+      ...(id === this.root && view.status === "completed" && acceptedReport
+        ? { report: excerpt(acceptedReport.text, 4096, acceptedReport.truncated) } : {}),
     };
   }
 }

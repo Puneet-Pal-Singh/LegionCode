@@ -92,6 +92,7 @@ type Worker = {
   controller: AbortController;
   generation: number;
   acceptedGeneration?: number;
+  confirmedHistoryGeneration?: number;
   exhaustedGeneration?: number;
   confirmReport?: () => Promise<void>;
   history: CoreMessage[];
@@ -591,7 +592,10 @@ export class NativeAgentSession {
               current.checkpointUnavailable = true;
               return;
             }
-            if (!current.closed) current.history = cloud.history;
+            if (!current.closed && current.generation === generation) {
+              current.history = cloud.history;
+              current.confirmedHistoryGeneration = generation;
+            }
           } finally {
             // Immediate confirmation returns to the publishing job until
             // it installs the result. Deferred confirmation already has one.
@@ -659,17 +663,25 @@ export class NativeAgentSession {
           const view = worker.inspection;
           if (!view || view.attempt !== attempt || view.generation !== worker.generation ||
               worker.closed || worker.claiming || worker.controller.signal.aborted) continue;
-          const snapshot = view.read(target);
+          // runChild appends the published reply to this generation's private
+          // history. confirmReport installs it. Never search older turns.
+          const accepted = worker.acceptedGeneration === view.generation;
+          const last = target === view.root && accepted && worker.confirmedHistoryGeneration === view.generation &&
+            !worker.checkpointUnavailable &&
+            worker.exhaustedGeneration !== view.generation && !worker.reportPhase && !worker.confirmReport &&
+            worker.result?.status === "completed" ? worker.history.at(-1) : undefined;
+          const snapshot = view.read(target, last?.role === "assistant" && typeof last.content === "string"
+            ? { text: last.content, truncated: worker.result?.truncated === true } : undefined);
           if (snapshot) return {
             ...snapshot, root_agent_id: view.root, root_generation: view.generation,
             ...(target === view.root ? { unread: worker.unread,
-              report_delivery: worker.acceptedGeneration === view.generation ? "accepted" :
+              report_delivery: accepted ? "accepted" :
                 worker.exhaustedGeneration === view.generation ? "unavailable" : "unconfirmed" }
               : {}),
           };
           if (target === view.root) return {
             agent_id: target, generation: view.generation, status: worker.result?.status ?? "scheduled",
-            start_confirmed: false,
+            turn_started: false,
           };
         }
         return { error: "No current checkout observation for this ID." };
