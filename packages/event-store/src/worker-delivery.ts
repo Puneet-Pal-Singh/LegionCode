@@ -1,4 +1,4 @@
-import { DelegationIdSchema } from "@repo/platform-protocol";
+import { DelegationIdSchema, MAX_NESTED_WORKERS } from "@repo/platform-protocol";
 import { z } from "zod";
 import { LocalTurnArtifactScopeSchema } from "./local-turn-artifact-scope.js";
 
@@ -12,13 +12,16 @@ const Message = z.object({
 }).strict();
 const Entry = Message.extend({
   state: z.enum(["retained", "staged", "pending", "claimed", "dispatched", "accepted", "retryable", "uncertain", "cancelled"]),
+  // Private, verified child identities on the direct final. Never part of
+  // a delivery command or provider message, even on a recovered claim.
+  nestedReports: z.array(DelegationIdSchema).max(MAX_NESTED_WORKERS).optional(),
   claim: key.optional(),
   priorClaims: z.array(key).max(32).optional(),
 });
 const Journal = z.array(Entry).max(128);
 const Command = z.discriminatedUnion("type", [
-  // Nested replies are carried by their immediate owner. Retain a private
-  // copy for authorized replay without enqueueing it to the root model.
+  // Retention alone grants no root delivery. Hosted persistence may stage
+  // this same entry with its verified direct owner's final.
   z.object({ type: z.literal("retain"), message: Message.extend({
     kind: z.literal("result"), messageId: z.literal("final"),
   }) }).strict(),
@@ -65,8 +68,14 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
       e.workerId === m.workerId && e.childTurnId === m.childTurnId && e.messageId === m.messageId);
     if (prior) {
       if (prior.state === "cancelled" || prior.state === "uncertain") throw new Error("Delivery not confirmed");
+      // A retry of the original retain can arrive after promotion or even
+      // acceptance. It must neither enqueue again nor reset a claim.
+      const retained = prior.state === "retained" || (prior.kind === "result" &&
+        prior.messageId === "final" && prior.childTurnId === prior.workerId + "_1" &&
+        entries.some(owner => owner.kind === "result" && owner.messageId === "final" &&
+          owner.nestedReports?.includes(prior.workerId)));
       if (prior.kind !== m.kind || prior.content !== m.content ||
-          prior.truncated !== m.truncated || (prior.state === "retained") !== (command.type === "retain")) throw new Error("Conflicting worker delivery identity");
+          prior.truncated !== m.truncated || retained !== (command.type === "retain")) throw new Error("Conflicting worker delivery identity");
       return result;
     }
     if (command.type === "retain") {
@@ -76,7 +85,7 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
     }
     if (command.existingOnly) throw new Error("Worker inbox sealed");
     // Persist the private body once. Only a root claim can move staged
-    // reports into a provider batch. Nested retained reports never enter it.
+    // reports into a provider batch. Retained reports stay out until staged.
     if (stage) {
       if (entries.length >= 128) throw new Error("Worker report capacity exhausted");
       entries.push({ ...m, state: "staged" });
