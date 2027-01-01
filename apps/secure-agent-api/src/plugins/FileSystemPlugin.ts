@@ -261,6 +261,10 @@ export class FileSystemPlugin implements IPlugin {
         );
       }
       if (parsedPayload.action === "edit_file") {
+        // A worker edit requires both the read receipt and descriptor-backed conditional write.
+        if (worker && (!files || !parsedPayload.expectedSha256)) {
+          return { success: false, error: "Private worker edit rejected.", failure: { kind: "invalid_input" } };
+        }
         return logFilesystemResult(
           runId,
           parsedPayload.action,
