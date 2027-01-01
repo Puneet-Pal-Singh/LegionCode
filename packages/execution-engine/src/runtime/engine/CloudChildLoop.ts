@@ -293,7 +293,11 @@ async function runInspection(workers: HostedNestedWorkers,
     const mode = offers.mode;
     // An independent parent step must leave room for a reply and synthesis.
     const protectReply = workers.running && !delivery && !updates.length && window.steps > 2 && window.output_tokens >= 768;
-    const reserve = final ? 0 : protectReply ? 512 : 256;
+    // Leave the nested reader a separate turn to message its immediate owner.
+    const protectMail = nested && controls.contact && !controls.inspectionOnly &&
+      window.tools >= 2 && window.steps >= 3 && window.output_tokens >= 3 * replyTokens;
+    const reserve = final ? 0 : Math.max(protectReply || protectMail ? 2 * replyTokens : replyTokens,
+      canSpawn ? offers.reserveForMail : 0);
     if (!window.steps) throw new WorkerBudgetError("steps");
     if (window.output_tokens <= reserve) throw new WorkerBudgetError("output_tokens");
     const finalReason = !ready.tools ? "tools" : ready.steps <= 1 ? "steps" : "output_tokens";
