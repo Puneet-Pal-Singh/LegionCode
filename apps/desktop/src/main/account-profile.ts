@@ -10,6 +10,9 @@ import { prepareDesktopPrivateDirectory } from "./desktop-private-profile";
 import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
 type Account = NonNullable<HostedAccountSnapshot["account"]>;
+export const macDesktopRoot = () => join(app.getPath("appData"), "@legioncode", "desktop");
+export const accountProfileKey = (id: string) =>
+  createHash("sha256").update(DESKTOP_HOSTED_TARGET.target + ":" + id).digest("hex");
 const root = () => realpathSync(app.getPath("userData"));
 const offlinePath = () => join(root(), "offline-" + DESKTOP_HOSTED_TARGET.target + (fileStorage ? "-v2.bin" : ".bin"));
 
@@ -110,7 +113,7 @@ export async function selectProfile(parent: BrowserWindow, account: Account) {
     return active;
   }
   const directory = root();
-  const key = createHash("sha256").update(DESKTOP_HOSTED_TARGET.target + ":" + account.id).digest("hex");
+  const key = accountProfileKey(account.id);
   const marker = join(directory, "legacy-profile-owner");
   const files = readdirSync(directory);
   const legacy = ["local-events.sqlite", "thread-events.json", "workspace-grant.json", "provider-credentials",

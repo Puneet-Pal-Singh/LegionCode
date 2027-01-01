@@ -10,7 +10,7 @@ import { provisionLocalGitProject } from "@legioncode/app-server/local-project-p
 import { publicInstructions } from "./public-instructions";
 import { discoverAgentServers } from "./mcp/discovery";
 import { MCP_DISCOVERY } from "../shared/mcpDiscovery";
-import { profileDirectory, selectProfile, type LocalProfile } from "./account-profile";
+import { macDesktopRoot, profileDirectory, selectProfile, type LocalProfile } from "./account-profile";
 import type { HostedAccountSnapshot } from "../shared/hosted-account";
 import { ServerStore } from "./mcp/store";
 import { MCP_CONTENT, MCP_PICKER } from "../shared/mcp-content";
@@ -112,7 +112,7 @@ const preloadPath = fileURLToPath(
 // Electron otherwise derives two roots from the development package name and
 // the packaged product name. Pin both before session creation and the lock.
 if (process.platform === "darwin" && !app.commandLine.hasSwitch("user-data-dir")) {
-  const profile = join(app.getPath("appData"), "@legioncode", "desktop");
+  const profile = macDesktopRoot();
   prepareDesktopPrivateDirectory(profile);
   app.setPath("userData", profile);
   app.setPath("sessionData", profile);

@@ -1,11 +1,62 @@
 import { dialog, type BrowserWindow } from "electron";
 import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
-import type { LocalProfile } from "./account-profile";
+import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { getDesktopProtectedProfilePath } from "./desktop-private-profile";
+import { accountProfileKey, macDesktopRoot, type LocalProfile } from "./account-profile";
+
+function owned(path: string, directory: boolean) {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) return false;
+  if (info.uid !== process.getuid?.() || (info.mode & 0o077) || realpathSync(path) !== path ||
+      (directory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1)) {
+    throw new Error("Invalid Mac profile");
+  }
+  return true;
+}
+
+// Resolve only the standard Desktop profile for this target and account.
+// Never accept a path or account identity from the renderer.
+function standardProfile(profile: LocalProfile) {
+  const root = macDesktopRoot();
+  if (!owned(root, true)) return;
+  const key = accountProfileKey(profile.owner);
+  const owner = join(root, "legacy-profile-owner");
+  if (owned(owner, false) && readFileSync(owner, "utf8") === key) return root;
+  const path = join(root, "account-profiles", key);
+  return owned(path, true) ? path : undefined;
+}
+
+async function chooseStore(parent: BrowserWindow, profile: LocalProfile, local: DesktopProviderCredentialStore) {
+  const root = standardProfile(profile);
+  if (!root || root === profile.directory) return local;
+  const sharedDirectory = getDesktopProtectedProfilePath(root);
+  if (!owned(sharedDirectory, true)) return local;
+  const choice = join(profile.directory, "mac-provider-source");
+  const key = accountProfileKey(profile.owner);
+  if (owned(choice, false)) {
+    return readFileSync(choice, "utf8") === key ? new DesktopProviderCredentialStore(root) : local;
+  }
+  // A separate build with its own keys must never silently switch accounts or providers.
+  if (owned(join(getDesktopProtectedProfilePath(profile.directory), "credentials.sqlite"), false) ||
+      (await local.listConnectedProviders()).length) return local;
+  const { response } = await dialog.showMessageBox(parent, {
+    type: "question",
+    message: "Use saved provider keys on this Mac?",
+    detail: "Share provider connections with other LegionCode builds using this account and environment. Adding, replacing or removing a key affects those builds. Chats and projects stay separate.",
+    buttons: ["Use saved keys", "Keep separate", "Later"],
+    defaultId: 2, cancelId: 2,
+  });
+  if (response === 2) return local;
+  writeFileSync(choice, response === 0 ? key : "local", { flag: "wx", mode: 0o600 });
+  return response === 0 ? new DesktopProviderCredentialStore(root) : local;
+}
 
 export async function openProviderStore(parent: BrowserWindow, profile: LocalProfile, signedIn: boolean) {
-  const store = new DesktopProviderCredentialStore(profile.directory);
+  let store = new DesktopProviderCredentialStore(profile.directory);
   if (process.platform !== "darwin" || !signedIn) return store;
   try {
+    store = await chooseStore(parent, profile, store);
     await store.restorePreviousMacKeys(async () => {
       const { response } = await dialog.showMessageBox(parent, {
         type: "question",
