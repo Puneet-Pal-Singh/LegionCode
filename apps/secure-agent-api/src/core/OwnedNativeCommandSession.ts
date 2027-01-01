@@ -98,6 +98,8 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
   private original: Promise<unknown> | undefined;
   private readonly operations = new Set<Promise<unknown>>();
   private stopped = false;
+  private dispatched = false;
+  private reservationPending = false;
   private stopRequested = false;
   private materializedDeployment?: NativeContainerDeploymentEvidence;
   private readySettlement?: Promise<NativeCheckoutReadyEvidence>;
@@ -114,6 +116,7 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
   constructor(private readonly input: {
     state: DurableObjectState; sessionId: string; lease: SandboxExecutionLease; taskId: string;
     sandbox: OwnedNativeSandboxPort; artifacts: ArtifactStorePort;
+    workerStop?: AbortController;
   }) {}
 
   /** One-shot materialization of the plan admitted by the original session API.
@@ -195,15 +198,16 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
     if (this.stopped || this.original) throw unavailable();
     if (metadataPaths.workspaceRoot !== this.input.lease.workspaceScope.root) throw unavailable();
     const intent = this.intent("workspace_prepare");
-    await this.reserve(intent);
+    const { original } = await this.createPhysical(intent, () => this.input.sandbox.prepareNativeWorkspace({
+      binding: intent.binding, root: this.input.lease.workspaceScope.root, metadataPaths,
+    }));
     try {
-      const prepared = await this.input.sandbox.prepareNativeWorkspace({
-        binding: intent.binding, root: this.input.lease.workspaceScope.root, metadataPaths,
-      });
+      const prepared = await original;
       await this.update(intent.binding.nonce, session => ({ ...session,
         nativeWorkspace: { root: prepared.root, sandboxBootId: prepared.sandboxBootId, metadata: prepared.metadata },
         nativeCommand: { ...intent, phase: "settled", originalTransportSettled: true },
       }));
+      this.original = undefined;
       return prepared.root;
     } catch {
       await this.markUnknown(intent.binding.nonce);
@@ -457,9 +461,7 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
     });
     if (new TextEncoder().encode(JSON.stringify(request)).byteLength > 64 * 1024) throw unavailable();
     intent.request = request;
-    await this.reserve(intent); // Durable intent precedes any physical launch.
-    const original = this.input.sandbox.executeNativeCommand(request);
-    this.original = original;
+    const { original } = await this.createPhysical(intent, () => this.input.sandbox.executeNativeCommand(request));
     let originalOutcome: PromiseSettledResult<NativeCommandOriginal> | undefined;
     void original.then(value => { originalOutcome = { status: "fulfilled", value }; }, reason => { originalOutcome = { status: "rejected", reason }; });
     try {
@@ -564,13 +566,12 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
     if (!relative || relative === ".." || relative.startsWith("../") || path.posix.isAbsolute(relative) || bytes.byteLength > 200_000) throw unavailable();
     const intent = this.intent("file_write");
     intent.writeIntent = { path: relative, bytes: bytes.byteLength, sha256: await digest(bytes) };
-    await this.reserve(intent);
-    const original = write.call(this.input.sandbox, {
+    const workspace = session.nativeWorkspace;
+    const { original } = await this.createPhysical(intent, () => write.call(this.input.sandbox, {
       binding: intent.binding, root: this.input.lease.workspaceScope.root,
-      expectedRoot: session.nativeWorkspace.root, expectedBootId: session.nativeWorkspace.sandboxBootId,
-      metadata: session.nativeWorkspace.metadata, path: relative, content, exclusive: options.exclusive === true,
-    });
-    this.original = original;
+      expectedRoot: workspace.root, expectedBootId: workspace.sandboxBootId,
+      metadata: workspace.metadata, path: relative, content, exclusive: options.exclusive === true,
+    }));
     try {
       const receipt = await original;
       if (!sameNativeBinding(receipt.binding, intent.binding) || receipt.root.device !== session.nativeWorkspace.root.device ||
@@ -588,9 +589,28 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
     await Promise.allSettled([...this.operations]);
   }
 
+  cancelTask(): Promise<boolean> {
+    // Adapter settlement also calls stop(). Only explicit worker cancellation
+    // can certify that a task ended before its first physical operation.
+    this.input.workerStop?.abort();
+    return this.stop();
+  }
+
+  cancelledBeforeDispatch(leaseId: string, taskId: string): boolean {
+    return this.input.workerStop?.signal.aborted === true && this.stopped &&
+      this.input.lease.leaseId === leaseId && this.input.taskId === taskId &&
+      !this.dispatched && !this.reservationPending && !this.original && !this.operations.size;
+  }
+
   async stop(): Promise<boolean> {
     this.stopRequested = true;
     this.stopped = true;
+    if (this.input.workerStop && !this.original) {
+      // A reservation still in preparation owns its rollback. Never send
+      // control to a supervisor that has not been created.
+      await this.drainOriginalOperations();
+      return this.cancelledBeforeDispatch(this.input.lease.leaseId, this.input.taskId) || this.awaitClosure();
+    }
     // The payload may already be closed while its original placement, proof
     // reread, or final Ready write is still draining under this owner.
     const settlement = this.readySettlement;
@@ -632,7 +652,7 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
   }
 
   async awaitClosure(): Promise<boolean> {
-    return this.stopped && !this.original && !this.qualificationTransportUnconfirmed && this.operations.size === 0 &&
+    return this.stopped && !this.reservationPending && !this.original && !this.qualificationTransportUnconfirmed && this.operations.size === 0 &&
       this.settledOriginal?.closure.state === "settled";
   }
 
@@ -655,11 +675,11 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
     };
   }
   private track<T>(operation: () => Promise<T>, kind: "mutation" | "observation" = "mutation"): Promise<T> {
-    if (this.stopped || this.original || this.operations.size > 0) return Promise.reject(unavailable());
+    if (this.stopped || this.original || this.reservationPending || this.operations.size > 0) return Promise.reject(unavailable());
     // Placement GET/artifact work borrows the same original-operation lifetime
     // without replacing the already settled physical command or bootstrap.
     // Every mutating caller still invalidates both receipts before its effects.
-    if (kind === "mutation") {
+    if (kind === "mutation" && !this.input.workerStop) {
       this.settledOriginal = undefined;
       this.settledBootstrap = undefined;
     }
@@ -669,12 +689,36 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
     void original.then(settled, settled);
     return original;
   }
-  private async reserve(intent: NativeCommandIntent): Promise<void> {
-    await this.input.state.blockConcurrencyWhile(async () => {
+  private async createPhysical<T>(intent: NativeCommandIntent, create: () => Promise<T>) {
+    if (this.stopped) throw unavailable();
+    const previous = await this.reserve(intent);
+    if (this.stopped) {
+      // The durable intent preceded dispatch. Restore only our unlaunched
+      // reservation, retaining any earlier physical receipt and cleanup flags.
+      await this.update(intent.binding.nonce, row => {
+        if (row.nativeCommand?.phase !== "dispatching") throw unavailable();
+        return { ...row, nativeCommand: previous };
+      });
+      this.reservationPending = false;
+      throw unavailable();
+    }
+    // No yield between the final fence, creator and original ownership.
+    this.dispatched = true;
+    this.reservationPending = false;
+    this.settledOriginal = undefined;
+    const original = create();
+    this.original = original;
+    return { original };
+  }
+
+  private async reserve(intent: NativeCommandIntent) {
+    return this.input.state.blockConcurrencyWhile(async () => {
       const session = await this.read();
       const sessions = await this.input.state.storage.list<Session>({ prefix });
       if ([...sessions.values()].some(value => value.lease?.sandboxId === this.input.lease.sandboxId && hasUnsettledNativeCommand(value))) throw unavailable();
+      if (this.input.workerStop) this.reservationPending = true;
       await this.input.state.storage.put(prefix + this.input.sessionId, { ...session, nativeCommand: intent });
+      return session.nativeCommand;
     });
   }
   private async read(allowClosing = false): Promise<Session> {
@@ -713,6 +757,14 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
   }
   private async control(intent: NativeCommandIntent, action: "status" | "start" | "stop" | "ack") {
+    // Gate preparation and persistence can yield to Stop. Once a creator
+    // exists, keep observing it through ACK and the original transport.
+    if (action === "start") {
+      const current = await this.read(true);
+      if (current.nativeCommand?.binding.nonce !== intent.binding.nonce ||
+          current.nativeCommand.phase !== "gate_dispatching" || current.nativeCommand.stopRequested ||
+          current.cleanupInProgress || this.input.lease.expiresAt <= Date.now() || this.stopped) action = "stop";
+    }
     const receipt = await this.input.sandbox.controlNativeCommand({
       action, binding: intent.binding, controlToken: intent.controlToken, identity: intent.identity,
     });

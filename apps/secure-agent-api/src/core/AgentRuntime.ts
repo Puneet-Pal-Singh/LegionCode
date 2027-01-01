@@ -1047,13 +1047,12 @@ export class AgentRuntime extends DurableObject<Env> {
       // No await from removing the admission through native or adapter registration.
       if (admission) this.workerAdmissions.delete(commandKey);
     }
-    if (execution === "cancelled" || (execution && admission?.signal.aborted)) {
-      return {
-        taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
-        status: "cancelled", retryable: false,
-        error: { code: "WORKER_CANCELLED_BEFORE_DISPATCH", message: "Worker stopped before dispatch." },
-      };
-    }
+    const cancelledBeforeDispatch = (): TaskExecutionResult => ({
+      taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
+      status: "cancelled", retryable: false,
+      error: { code: "WORKER_CANCELLED_BEFORE_DISPATCH", message: "Worker stopped before dispatch." },
+    });
+    if (execution === "cancelled" || (execution && admission?.signal.aborted)) return cancelledBeforeDispatch();
     if (!execution) {
       return {
         taskId: input.taskId,
@@ -1072,7 +1071,7 @@ export class AgentRuntime extends DurableObject<Env> {
       throw new Error("Native command execution already has an owner");
     }
     const nativeCommands = nativeDomain && !input.borrowedLease ? new OwnedNativeCommandSession({
-      state: this.ctx, sessionId, lease: input.lease, taskId: input.taskId,
+      state: this.ctx, sessionId, lease: input.lease, taskId: input.taskId, workerStop: admission,
       sandbox: runtime.sandbox as unknown as OwnedNativeSandboxPort,
       artifacts: runtime.composed.artifactPort,
     }) : undefined;
@@ -1134,6 +1133,10 @@ export class AgentRuntime extends DurableObject<Env> {
     if (nativeCommands) {
       if (result.status === "cancelled" || result.status === "timeout") await nativeCommands.stop();
       await nativeCommands.drainOriginalOperations();
+      if (nativeCommands.cancelledBeforeDispatch(input.lease.leaseId, input.taskId)) {
+        this.nativeCommands.delete(commandKey);
+        return cancelledBeforeDispatch();
+      }
     }
     // Prefer the immutable exact-task result captured before the queue tail
     // released. A later task's current session slot cannot revise this proof.
@@ -1218,7 +1221,7 @@ export class AgentRuntime extends DurableObject<Env> {
     const pending = this.workerAdmissions.get(key);
     pending?.abort();
     const nativeCommands = this.nativeCommands.get(key);
-    if (nativeCommands && !await nativeCommands.stop()) return false;
+    const stopping = nativeCommands?.cancelTask().catch(() => false);
     // The authenticated cancel RPC can overtake execute at the HTTP route.
     // Serialize this lookup with admission, without holding the lock during
     // physical Stop. A recorded refusal is never a native closure receipt.
@@ -1229,8 +1232,8 @@ export class AgentRuntime extends DurableObject<Env> {
         if (hasExecutionDomain(session) && !await validExecutionDomain(session)) return null;
       }
       const row = rows.length === 1 ? rows[0]?.[1] : undefined;
-      if (!nativeCommands && row && isWorkerCheckout(row.workspaceScope) && !row.cleanupInProgress &&
-          row.lease.expiresAt > Date.now() && row.nativeCommand?.binding.taskId !== taskId &&
+      if (row && isWorkerCheckout(row.workspaceScope) && !row.cleanupInProgress &&
+          row.lease.expiresAt > Date.now() &&
           (!hasExecutionDomain(row) || row.executionDomain?.domain === "legioncode_native") &&
           NativeCommandScopeSchema.shape.taskId.safeParse(taskId).success) {
         const stopKey = WORKER_STOP_PREFIX + leaseId;
@@ -1244,6 +1247,7 @@ export class AgentRuntime extends DurableObject<Env> {
       }
       return rows;
     });
+    if (stopping && !await stopping) return false;
     if (!owned) return false;
     if (pending && retained) return true;
     // Worker runtime keys contain the physical attempt, not the lease ID.
