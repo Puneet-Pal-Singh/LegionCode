@@ -186,6 +186,32 @@ export async function inspectIndependently(
   }
 }
 
+// This scheduler owns only immediate descendants. Reports stay in take()
+// and directed mail stays in claim() so neither is delivered twice.
+const nestedWait = {
+  description: "Call alone to wait for any immediate child report or incoming message. A timeout leaves workers running.",
+  parameters: agentControls.wait_agent.parameters.omit({ targets: true }),
+};
+
+async function waitForProgress(workers: HostedNestedWorkers, controls: CloudChildControls, timeout = 30_000) {
+  if (!workers.running || workers.ready || controls.inbox.length) return false;
+  let timedOut = false;
+  const wake = () => workers.notify();
+  // Wake the registered waiter itself so a timeout cannot leave a listener behind.
+  const timer = setTimeout(() => {
+    timedOut = true;
+    wake();
+  }, timeout);
+  try {
+    if (controls.directed) await controls.directed.waitWhileEmpty(() => workers.wait(), wake);
+    else await workers.wait();
+    workers.signal.throwIfAborted();
+    return timedOut;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function runInspection(workers: HostedNestedWorkers,
   ...[controls, child, task, base, signal, observe, generate, delegate, admission]: Parameters<typeof inspectIndependently>
 ): Promise<LLMTextResponse> {
@@ -207,6 +233,7 @@ async function runInspection(workers: HostedNestedWorkers,
   delete tools.spawn_agent;
   delete tools.spawn_agents;
   delete tools.interrupt_agent;
+  delete tools.wait_agent;
   if (controls.inspectionOnly || !controls.contact) {
     delete tools.send_message;
     delete tools.list_agents;
@@ -221,6 +248,7 @@ async function runInspection(workers: HostedNestedWorkers,
     controls.budget.remaining, controls.canInspect, controls.liveWindow?.());
   let resume: (() => void) | undefined;
   let waiting = false;
+  let waited = false;
   for (let step = 0; step < controls.steps; step++) {
     resume?.();
     signal.throwIfAborted();
@@ -232,15 +260,11 @@ async function runInspection(workers: HostedNestedWorkers,
     if (workers.running && final) {
       // No more coordination turns. Release senders before joining them.
       await workers.drain();
-    } else if (workers.running && !controls.inbox.length && (waiting || steps === 2 || toolsLeft === 1 || outputLeft < 768)) {
-      if (controls.directed) {
-        // A directed arrival is progress too. The scheduler releases the
-        // wake-up at the same model boundary as paused nested senders.
-        await controls.directed.waitWhileEmpty(() => workers.wait(), () => workers.notify());
-      } else {
-        await workers.wait();
-      }
+    } else if (!waited && workers.running && (waiting || steps === 2 || toolsLeft === 1 || outputLeft < 768)) {
+      if (await waitForProgress(workers, controls))
+        messages.push({ role: "user", content: "Nested wait timed out. No completion confirmed. Do not relaunch." });
     }
+    waited = false;
     const ready = currentWindow();
     if (!final && (ready.steps <= 1 || !ready.tools || ready.output_tokens < 512)) {
       final = true;
@@ -311,6 +335,8 @@ async function runInspection(workers: HostedNestedWorkers,
         ...tools, ...actions, ...(canDelegate ? { spawn_agents: nestedReviewTool } : {}),
         ...(canSpawn && spawn ? { spawn_agent: spawn } : {}),
         ...(workers.running ? { interrupt_agent: agentControls.interrupt_agent } : {}),
+        ...(protectReply && window.tools >= 2
+          ? { wait_agent: nestedWait } : {}),
       },
       system: instructions + " " + accountForWorkers + (final ? "" : offers.guidance) +
         (canDelegate ? " " + workerAssignmentGuidance : "") +
@@ -403,6 +429,30 @@ async function runInspection(workers: HostedNestedWorkers,
       await acknowledge();
       const unsupported = calls.some(call => !request.tools || !Object.hasOwn(request.tools, call.toolName));
       refuse(refused ? "tools" : unsupported ? "unsupported" : singleOnly ? "call_alone" : "batch_limit");
+      continue;
+    }
+    if (calls.length === 1 && first.toolName === "wait_agent") {
+      seen.add(first.id);
+      await acknowledge();
+      const parsed = nestedWait.parameters.safeParse(first.args);
+      if (!request.tools?.wait_agent || !parsed.success) {
+        refuse("unsupported");
+        continue;
+      }
+      if (!controls.admit([`toolcall_${child.delegationId}_${controls.generation ?? 0}_${step}_wait`])) {
+        refuse("tools");
+        continue;
+      }
+      // A child whose message was just acknowledged can now make progress.
+      resume();
+      resume = undefined;
+      const timed_out = await waitForProgress(workers, controls, parsed.data.timeout_ms);
+      signal.throwIfAborted();
+      waited = true;
+      messages.push(buildAssistantMessage("", calls), buildToolResultMessage([{
+        toolId: first.id, toolName: first.toolName,
+        result: JSON.stringify({ timed_out, pending: workers.running, agents: workers.list() }),
+      }]));
       continue;
     }
     if (calls.length === 1 && !controls.inspectionOnly && controls.contact &&
