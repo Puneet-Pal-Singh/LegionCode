@@ -690,6 +690,12 @@ export function createSubagentSupervisor(options: Options) {
         if (!released) failedRelease = true;
         else if (!worker.channel.history || !worker.channel.budget.available ||
             !worker.channel.budget.partition.followups) discardReleased(worker);
+        else {
+          // Evidence spends a delegation without opening a checkout. Retain
+          // only the allocations still reachable by an in-turn follow-up.
+          const remaining = worker.channel.budget.remaining.delegations;
+          for (const ticket of worker.nestedStorage.splice(remaining)) ticket.cancel();
+        }
       });
     } else quota.withdraw(callId);
     return { name: title, agent_id: live.get(agentId)?.lease?.id ?? agentId, delegationId: receipt.binding.delegationId,
@@ -697,7 +703,9 @@ export function createSubagentSupervisor(options: Options) {
   }
 
   function discardReleased(worker: Worker) {
-    if (!worker.lease || !worker.released || stopping || childLifetime.aborted) return;
+    if (!worker.released) return;
+    for (const ticket of worker.nestedStorage.splice(0)) ticket.cancel();
+    if (!worker.lease || stopping || childLifetime.aborted) return;
     try { options.sessions?.discard(worker.lease); }
     catch { console.error("Local worker session retirement could not be confirmed."); }
   }
