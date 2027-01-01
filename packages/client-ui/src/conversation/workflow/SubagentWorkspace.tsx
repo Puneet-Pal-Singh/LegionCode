@@ -1,26 +1,28 @@
+import { subagentState, subagentStates } from "@legioncode/sdk";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { ParentApprovals, useParentTarget, workerPermissions, type WorkerProjection } from "./ParentApproval.js";
-import { useWorkerSelection, workerScope } from "./workerSelection.js";
+import { ownsLinkedChat, useWorkerSelection, workerScope } from "./workerSelection.js";
 import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 import { ArtifactDirectory } from "../../workspace/SummaryArtifacts.js";
 import { useCloudChildCommands, type ChildOwner } from "./useCloudChildCommands.js";
-import type { AppServerClient, ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
+import type { AppServerClient, ConversationScope, LinkedChat, LinkedChatProvider, WorkflowDelegation } from "@legioncode/sdk";
 
 export interface Subagent {
   id: string;
   name: string;
-  report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
+  report: Pick<WorkflowDelegation, "title" | "reportedModel" |
     "attemptEnded" | "inboxReceipts" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
+    status: WorkflowDelegation["status"] | "queued";
+    provider: LinkedChatProvider;
     delivery?: { uncertain: number; cancelled: number };
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
-  chat?: {
+  chat?: LinkedChat & {
     id: string;
     location: "Local" | "Cloud";
     phase: string;
-    source?: { kind: "local" | "hosted"; id: string; workspaceId?: string | null };
   };
   permissions?: ReturnType<typeof workerPermissions>;
   activeRequest?: "approval" | "user_input";
@@ -104,7 +106,7 @@ export function useSubagents(projection: WorkerProjection, show: boolean) {
       counts.set(title, count);
       const permissions = workerPermissions(projection, report, target);
       return {
-        permissions, activeRequest: permissions.some(item => item.review) ? "approval" as const : undefined,
+        permissions, activeRequest: permissions.some(item => item.active) ? "approval" as const : undefined,
         threadId: runtimeAttempt?.runAttemptId === report.runAttemptId ? threadId : undefined,
         turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
         id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
@@ -154,16 +156,13 @@ export function SubagentWorkspace({ scope, show, children }: {
       for (const agent of group) {
         const thread = agent.localRoot?.threadId ?? agent.threadId;
         if (thread && thread !== binding?.threadId) continue;
-        if (agent.chat && !binding) continue;
-        const source = agent.chat?.source;
-        if (source?.kind === "hosted" && (!binding || source.id !== binding.source || source.workspaceId !== binding.workspaceId)) continue;
-        if (source?.kind === "local" && source.id !== binding?.threadId) continue;
+        if (agent.chat && !ownsLinkedChat(binding, agent.chat.binding)) continue;
         unique.set(agent.id, agent);
       }
     }
     return [...unique.values()].sort((a, b) =>
-      Number(b.report.status === "working") - Number(a.report.status === "working") ||
-      (b.report.lastObservedAt ?? "").localeCompare(a.report.lastObservedAt ?? "") || a.id.localeCompare(b.id));
+      subagentStates.indexOf(subagentState(a)) - subagentStates.indexOf(subagentState(b)) ||
+      (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0) || a.id.localeCompare(b.id));
   }, [scope, groups, binding]);
   const { id, request, open } = useWorkerSelection(scope, agents, show);
   const active = owner?.scope === scope && owner.value.scope.workspaceId === binding?.workspaceId &&

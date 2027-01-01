@@ -1,3 +1,4 @@
+import { linkedChatKey } from "@legioncode/sdk";
 import { Cloud, Laptop } from "lucide-react";
 import { useWorkerLinks } from "../conversation/workflow/linkedWorkers.js";
 import { useStartedChats } from "../conversation/hosted/StartedChatDirectory.js";
@@ -7,10 +8,10 @@ export function SummaryChats({ close }: { close: () => void }) {
   const link = useWorkerLinks();
   const seen = new Set<string>();
   const chats = useStartedChats().flatMap(chat => {
-    const key = chat.location + chat.id;
+    const key = linkedChatKey(chat.linked.binding);
     if (seen.has(key)) return [];
     seen.add(key);
-    const inspect = link(chat.location, chat.id);
+    const inspect = link(chat.linked.binding);
     if (!inspect && chat.location === "Cloud") return [];
     return [{ ...chat, open: inspect ?? chat.open }];
   });
@@ -19,7 +20,7 @@ export function SummaryChats({ close }: { close: () => void }) {
     <div className="max-h-60 overflow-y-auto overscroll-contain">
       {chats.map(chat => {
         const Icon = chat.location === "Cloud" ? Cloud : Laptop;
-        return <button type="button" key={chat.location + chat.id}
+        return <button type="button" key={linkedChatKey(chat.linked.binding)}
           className={summaryRowClass + " " + summaryActionClass}
           title={chat.title + " · " + chat.location + " · " + chat.phase}
           onClick={() => { close(); chat.open(); }}>

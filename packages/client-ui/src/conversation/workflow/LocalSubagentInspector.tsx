@@ -68,7 +68,7 @@ function assignmentKey(member: Member) {
 function assignmentActivity(assignments: readonly Member[], messages: Props["messages"], attempt: string) {
   const activity: NonNullable<Subagent["report"]["activity"]>[number][] = [];
   for (const task of assignments) {
-    if (task.startedAt) {
+    if (task.startedAt && task.executionEvidence !== "bound") {
       activity.push({ kind: (task.worker?.generation ?? 1) > 1 ? "followup" : "started", at: task.startedAt });
     }
     for (const receipt of messages ?? []) {
@@ -265,7 +265,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       firstObservedAt: entry.startedAt, lastObservedAt: entry.updatedAt,
     },
   }))), [roots, scope, readerFor]);
-  const direct = useMemo(() => roots.map(({ id, member, previous, active, status }): Subagent => {
+  const direct = useMemo(() => roots.map(({ id, member, previous, tracked, active, status }): Subagent => {
     const reportUnconfirmed = status === "completed" && member.resultState === "cancelled";
     const updates = (task: Member) => messages?.flatMap(receipt =>
       receipt.target && receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
@@ -277,8 +277,8 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     ).map(({ action }) => action.state === "running" && (task.settledAt || task.executionEvidence === "evicted" || parentEnded)
       ? { ...action, state: "interrupted" as const } : action);
     const inspections = history(member);
-    const isStopping = live && active && stopping.has(member.scope.turnId);
-    const interactive = live && member.executionEvidence === "started" && !stopping.has(member.scope.turnId);
+    const isStopping = tracked && stopping.has(member.scope.turnId);
+    const interactive = active && !isStopping;
     return {
       id: directoryId(scope, id), workerId: id, turnId: scope.turnId, name: member.name, attemptId: scope.runAttemptId,
       localRoot: scope,
@@ -293,7 +293,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
         firstObservedAt: member.startedAt, lastObservedAt: member.settledAt ?? member.startedAt,
         reportedModel: member.modelId, reportedReasoningEffort: member.reasoningEffort,
       },
-      stop: live && active ? () => void stop(member) : undefined,
+      stop: tracked ? () => void stop(member) : undefined,
       stopping: isStopping,
       detail: <>
         {previous.map(prior => (
@@ -303,18 +303,18 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
           </div>
         ))}
         <ChildTranscript nested={descendants.filter(agent => agent.turnId === member.scope.turnId)} drafts={drafts} updates={updates(member)} inspections={inspections} key={assignmentKey(member)} client={client} root={scope} child={member}
-          drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
+          drain={transcriptDrain} sequenceHint={member.sequence} onSettled={tracked || member.executionEvidence === "attempt_terminal" ? settle : undefined}
           interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
             scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
           }) : undefined} />
-        {live && active && stopErrors.has(member.scope.turnId) &&
+        {tracked && stopErrors.has(member.scope.turnId) &&
           <p role="alert" className="py-1 text-xs text-amber-200">Couldn’t confirm that {member.name} stopped. Check its status and try again.</p>}
         <ChildComposer key={member.scope.turnId} name={member.name} active={interactive} stopping={isStopping}
           drafts={drafts} turn={member.scope.turnId}
           send={draft => void message(member, draft)} />
       </>,
     };
-  }), [roots, descendants, members, requests, graph?.revision, settle, drafts, messages, actions, parentEnded, message, live, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
+  }), [roots, descendants, members, requests, graph?.revision, settle, drafts, messages, actions, parentEnded, message, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
   const agents = useMemo(() => [...direct, ...descendants], [direct, descendants]);
   usePublishSubagents(agents);
 

@@ -1,3 +1,5 @@
+export { advanceLinkedChat, cloudLinkedChat, linkedChatKey, linkedChatPresentation, localLinkedChat, savedCloudState,
+  type LinkedChat, type LinkedChatBinding, type LinkedChatProvider, type LinkedChatState } from "./workflow/linked-chats.js";
 export { cloudReviewReceipt, startedChats } from "./workflow/started-chats.js";
 export { integrationOutput, redactIntegrationValue } from "./workflow/integration-output.js";
 export { deleteHostedAccount, type AccountDeletionResult } from "./platform/account-deletion.js";
@@ -484,4 +486,4 @@ export { CloudTurnError, executeCloudTurn, type CloudModel } from "./platform/cl
 export { planCloudWorkers, cloudWorkerPrompt, type CloudProposal, type CloudWorkerJob } from "./platform/cloud-workers.js";
 
 export { runDiagnostic } from "./platform/run-diagnostics.js";
-export { projectLocalSubagentRoster, subagentCounts } from "./workflow/local-subagent-roster.js";
+export { projectLocalSubagentRoster, subagentCounts, subagentState, subagentStates, type SubagentState } from "./workflow/local-subagent-roster.js";

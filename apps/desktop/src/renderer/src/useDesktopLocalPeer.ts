@@ -1,5 +1,5 @@
 import type { LocalPeer } from "@legioncode/client-ui";
-import { LocalTurnStartParamsSchema, projectConversationHistoryMessages, type AppServerClient } from "@legioncode/sdk";
+import { localLinkedChat, LocalTurnStartParamsSchema, projectConversationHistoryMessages, type AppServerClient } from "@legioncode/sdk";
 import { isDeviceChat, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
@@ -109,7 +109,8 @@ export function useDesktopLocalPeer(
           return { client, scope: { threadId, turnId: receipt.turn.id, runAttemptId: receipt.runAttemptId } };
         },
       } : undefined,
-      list: async () => (await peers()).map(row => ({ id: row.id, title: row.title, busy: busy(row), parentThreadId: row.parentThreadId })),
+      list: async () => (await peers()).map(row => ({ id: row.id, title: row.title, busy: busy(row),
+        parentThreadId: row.parentThreadId, linked: localLinkedChat(row) })),
       open(id) {
         signal();
         if (visible.has(id)) navigate.current("local", { kind: "thread", id });

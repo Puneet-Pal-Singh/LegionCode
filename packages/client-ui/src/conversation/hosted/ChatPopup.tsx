@@ -1,3 +1,4 @@
+import type { LinkedChat, LinkedChatState } from "@legioncode/sdk";
 import { createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Cloud, Laptop, LoaderCircle, MessagesSquare } from "lucide-react";
@@ -6,7 +7,7 @@ import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
 import { activityHarnessName } from "../../navigation/ActivityMarks.js";
 
-const active = new Set(["Preparing", "Queued", "Working", "Stopping", "Retry scheduled", "Reconnecting"]);
+const active = new Set<LinkedChatState>(["queued", "working", "stopping", "retry_scheduled"]);
 
 const Popup = createContext<{ shown: boolean; close: () => void } | null>(null);
 
@@ -16,14 +17,16 @@ export interface SpawnedChat {
   createdAt: string;
   harness?: ActivityContext["harness"];
   role?: ActivityContext["role"];
+  linked?: LinkedChat;
+  state?: LinkedChatState;
   phase: string;
   open: () => void;
   stop?: { runId: string; interrupt: () => Promise<void> };
 }
 
-export function ChatPopup({ phases, children }: { phases: string[]; children: ReactNode }) {
+export function ChatPopup({ states, children }: { states: LinkedChatState[]; children: ReactNode }) {
   const [mode, setMode] = useState<"closed" | "preview" | "open">("closed");
-  const running = phases.filter(phase => active.has(phase)).length;
+  const running = states.filter(state => active.has(state)).length;
   const shown = running > 0 && mode !== "closed";
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -111,8 +114,9 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
   const location = cloud ? "Cloud" : "Local";
   const harness = chat.harness === "native" ? "Native" : chat.harness && activityHarnessName(chat.harness);
   const context = [location, harness].filter(Boolean).join(" · ");
-  const working = active.has(chat.phase);
-  const stop = phase !== "Stopping" ? chat.stop : undefined;
+  const state = chat.linked?.state ?? chat.state ?? "unknown";
+  const working = active.has(state);
+  const stop = !stopping && state !== "stopping" ? chat.stop : undefined;
   useEffect(() => {
     if (!working) setFailed(false);
   }, [working]);
