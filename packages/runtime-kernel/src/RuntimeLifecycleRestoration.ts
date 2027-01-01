@@ -1,5 +1,5 @@
 import { HookInvocationLifecycleAuditSchema } from "@repo/hook-protocol";
-import { JsonRecordSchema, TurnWorkspaceSnapshotSchema } from "@repo/platform-protocol";
+import { JsonRecordSchema, PublicUserInputRequestSchema, TurnWorkspaceSnapshotSchema } from "@repo/platform-protocol";
 import type {
   ItemId,
   JsonRecord,
@@ -28,6 +28,75 @@ import {
   type TurnStatus,
 } from "@repo/platform-protocol/lifecycle";
 import type { RuntimeLifecycleCoordinatorOptions } from "./RuntimeLifecycleCoordinator.js";
+
+/** Device chats can ask only for a launch and then a paired wait. Keep this
+ * narrower than harness restoration and separate from Native Plan recovery. */
+export function validateDeviceChatHistory(
+  events: readonly LifecycleEvent[],
+  options: Omit<RuntimeLifecycleCoordinatorOptions, "sink" | "initialSequence">,
+): void {
+  const attempt = events[2];
+  if (attempt?.type !== "run_attempt.started" || attempt.payload.executionCapability !== options.executionCapability)
+    throw new Error("Missing device chat attempt or changed capability");
+  let questionCount = 0;
+  let question: ItemId | undefined;
+  let request: string | undefined;
+  let response: "answered" | "cancelled" | undefined;
+  let answer: ItemId | undefined;
+  let finished = false;
+  for (const event of events) {
+    if (finished) throw invalid(event, "Unexpected work after the last device chat item");
+    if (event.producer.kind !== "runtime_kernel" || event.producer.id !== options.producerId)
+      throw invalid(event, "Device chat producer changed");
+    switch (event.type) {
+      case "turn.queued":
+      case "turn.started":
+      case "run_attempt.started":
+      case "turn.blocking_changed":
+        // The coordinator checks sequencing and exact pending blocking membership.
+        continue;
+      case "item.started":
+        if (question || answer) break;
+        if (event.payload.kind === "assistant_message") answer = event.itemId;
+        else if (event.payload.kind === "user_input_request" && questionCount < 2) {
+          question = event.itemId;
+          request = undefined;
+          response = undefined;
+        } else break;
+        continue;
+      case "user_input.requested": {
+        const chat = PublicUserInputRequestSchema.parse(event.payload).chatExchange;
+        if (!question || question !== event.itemId || request || !chat ||
+            (questionCount === 0 ? chat.action !== "start_child_chats" : !chat.launchedPair)) break;
+        request = event.requestId;
+        questionCount++;
+        continue;
+      }
+      case "user_input.responded":
+      case "request.resolved":
+        if (event.itemId !== question || event.requestId !== request || response ||
+            (event.type === "request.resolved" && event.payload.status !== "cancelled")) break;
+        response = event.type === "user_input.responded" ? "answered" : "cancelled";
+        continue;
+      case "assistant_message.delta":
+        if (answer && event.itemId === answer && event.payload.phase === "final_answer") continue;
+        break;
+      case "item.completed":
+      case "item.failed":
+      case "item.interrupted":
+        if (event.itemId === answer) {
+          finished = true;
+          continue;
+        }
+        if (event.itemId !== question || (request && !response) ||
+            (event.type === "item.completed") !== (response === "answered")) break;
+        question = undefined;
+        finished = event.type !== "item.completed";
+        continue;
+    }
+    throw invalid(event, "Unexpected device chat work or request ownership");
+  }
+}
 
 /** A fenced Native Stop can close a logical attempt, but cannot certify
  * workspace quiescence, finish a hook invocation or take over another owner. */

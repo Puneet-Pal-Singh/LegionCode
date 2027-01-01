@@ -55,6 +55,7 @@ import {
 import { RuntimeLifecycleSettlementError, toProtocolError } from "./errors.js";
 import {
   restoreRuntimeLifecycle,
+  validateDeviceChatHistory,
   validateNativeStopHistory,
   compactionFailure,
   type RestoredItemSettlement,
@@ -304,6 +305,37 @@ export class RuntimeLifecycleCoordinator {
 
     if (needsSnapshotDisposition) await draft.markWorkspaceSnapshotUnavailable("worker_not_quiescent");
     await draft.interrupt(reason);
+    return batch;
+  }
+
+  /** Startup owns the exact lost device admission. Construct settlement only,
+   * without restoring a live chat claim, executor or provider session. */
+  static async buildLostDeviceChatSettlement(
+    options: Omit<RuntimeLifecycleCoordinatorOptions, "sink" | "initialSequence">,
+    history: readonly LifecycleEvent[],
+    failure: ProtocolError,
+  ): Promise<readonly LifecycleEvent[]> {
+    const events = history.map(event => LifecycleEventSchema.parse(event));
+    const batch: LifecycleEvent[] = [];
+    const draft = new RuntimeLifecycleCoordinator({
+      ...options,
+      initialSequence: 0,
+      sink: { appendBatch: async pending => { batch.push(...pending); return pending; } },
+    });
+    if (!events.length) await draft.start();
+    else {
+      validateDeviceChatHistory(events, options);
+      draft.restoreApprovalWaitState(events, false);
+      if (draft.isTerminal || draft.runAttemptStatus !== "running")
+        throw new Error("Device chat settlement requires a nonterminal attempt");
+      // A response and its item completion are separate durable writes.
+      for (const [id, item] of Object.entries(draft.userInputItems)) {
+        if (draft.userInputStatuses[id] === "responded" && draft.itemStatuses[item] === "active")
+          await draft.settleItem(item, "completed", { result: {} });
+      }
+    }
+    if (events.some(event => event.type === "item.interrupted")) await draft.interrupt("Stopped by user");
+    else await draft.fail(failure);
     return batch;
   }
 
