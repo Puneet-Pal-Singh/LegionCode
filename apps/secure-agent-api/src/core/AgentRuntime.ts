@@ -1212,6 +1212,14 @@ export class AgentRuntime extends DurableObject<Env> {
     const runtime = this.workspaceRuntimes.get(workspaceLeaseKey(lease));
     const captured = await runtime?.composed.executionPort.getNativeCommandClosure?.(sessionId, lease, taskId);
     if (captured) return captured;
+    if (isWorkerCheckout(lease.workspaceScope)) {
+      // A signed edit can own several physical operations. A session slot
+      // sampled before adapter observation may still describe an earlier one.
+      const owner = this.nativeCommands.get(`${lease.leaseId}:${taskId}`);
+      if (owner) return await owner.awaitClosure() ? owner.closureEvidence() : undefined;
+      const current = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
+      if (JSON.stringify(current) !== JSON.stringify(session)) return undefined;
+    }
     return nativeClosureEvidence(sessionId, lease, taskId, session);
   }
 
