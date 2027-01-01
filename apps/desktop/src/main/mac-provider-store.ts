@@ -42,8 +42,7 @@ async function chooseStore(
   // An unexpired offline session can resume a previous choice, never make a new one.
   if (!signedIn) return local;
   // A separate build with its own keys must never silently switch accounts or providers.
-  if (owned(join(getDesktopProtectedProfilePath(profile.directory), "credentials.sqlite"), false) ||
-      (await local.listConnectedProviders()).length) return local;
+  if ((await local.listConnectedProviders()).length || local.hasPreviousMacKeys()) return local;
   const { response } = await dialog.showMessageBox(parent, {
     type: "question",
     message: "Use saved provider keys on this Mac?",

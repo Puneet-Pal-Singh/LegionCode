@@ -115,9 +115,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
       !db.prepare("SELECT 1 FROM mac_removed_provider WHERE provider_id = ?").get(providerId);
   }
 
-  // Offer the earlier store only once. Keep it read-only and never revive a
-  // removed provider after a decision. No plaintext crosses the main process.
-  async restorePreviousMacKeys(confirm: () => Promise<"restore" | "skip" | "later">): Promise<void> {
+  private previousMacStore() {
     if (!fileStorage) return;
     const path = join(this.directory, "credentials.sqlite");
     const file = lstatSync(path, { throwIfNoEntry: false });
@@ -125,13 +123,37 @@ export class DesktopProviderCredentialStore implements CredentialVault {
     if (!file.isFile() || file.nlink !== 1 || file.uid !== process.getuid?.() || (file.mode & 0o077))
       throw credentialStoreUnavailable();
 
-    const decided = (db: DatabaseSync) =>
-      !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'mac_restore_complete'").get();
-    if (this.withDatabase(decided)) return;
     const previous = new DatabaseSync(path, { readOnly: true });
     try {
       previous.exec("PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;");
       if (previous.prepare("PRAGMA user_version").get()?.user_version !== 1) throw credentialStoreUnavailable();
+      return previous;
+    } catch {
+      previous.close();
+      throw credentialStoreUnavailable();
+    }
+  }
+
+  hasPreviousMacKeys(): boolean {
+    const previous = this.previousMacStore();
+    if (!previous) return false;
+    try {
+      return !!previous.prepare("SELECT 1 FROM credential LIMIT 1").get();
+    } finally {
+      previous.close();
+    }
+  }
+
+  // Offer the earlier store only once. Keep it read-only and never revive a
+  // removed provider after a decision. No plaintext crosses the main process.
+  async restorePreviousMacKeys(confirm: () => Promise<"restore" | "skip" | "later">): Promise<void> {
+    if (!fileStorage) return;
+    const decided = (db: DatabaseSync) =>
+      !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'mac_restore_complete'").get();
+    if (this.withDatabase(decided)) return;
+    const previous = this.previousMacStore();
+    if (!previous) return;
+    try {
       const providers = previous.prepare("SELECT provider_id FROM credential").all()
         .map(row => parseCredentialProvider(row.provider_id));
       if (!providers.length) return;
