@@ -665,7 +665,7 @@ export class NativeAgentSession {
             ...(target === view.root ? { unread: worker.unread,
               report_delivery: worker.acceptedGeneration === view.generation ? "accepted" :
                 worker.exhaustedGeneration === view.generation ? "unavailable" : "unconfirmed" }
-              : { report_via: snapshot.parent_agent_id! }),
+              : {}),
           };
           if (target === view.root) return {
             agent_id: target, generation: view.generation, status: worker.result?.status ?? "scheduled",
