@@ -2,7 +2,7 @@ import type { WorkerCapacity } from "./local-worker-capacity.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, opendir, realpath } from "node:fs/promises";
+import { lstat, mkdir, open, opendir, realpath, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { maxWorkerTreeDepth } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
 import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
@@ -55,10 +55,14 @@ type ScratchPin = Readonly<{ path: string; original: BigIntStats }>;
 
 // The profile writer is exclusive. Keep evidence outside both the captured
 // tree and the command sandbox. Never persist source names or command text.
-export async function startWorkerJournal(root: string, parent: BigIntStats, checkout: BigIntStats,
+export async function startWorkerJournal(root: string, parent: BigIntStats, signal: AbortSignal,
     checkRoot: () => Promise<void>) {
-  await checkRoot();
   const path = root + suffix;
+  const profile = dirname(root);
+  if (recordName.exec(basename(path))?.[1] !== basename(root) ||
+      identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
+  signal.throwIfAborted();
+  let rootHandle: FileHandle | undefined;
   const file = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
   try {
     const original = await file.stat({ bigint: true });
@@ -68,8 +72,34 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       if (size > maxBytes) throw invalid();
       await file.writeFile(data, "ascii");
     }
+    async function checkAllocation() {
+      const held = await file.stat({ bigint: true });
+      if (held.size !== BigInt(size) || identity(held) !== identity(original) ||
+          receipt(path, await inspect(path, parent.dev)) !== receipt(path, held) ||
+          identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
+    }
+    await checkAllocation();
+    await append(rootIntent(root, parent, original, process.pid) + "\n");
+    await file.sync();
+    await syncDirectory(profile, parent);
+    await checkAllocation();
+    signal.throwIfAborted();
+
+    // Once mkdir succeeds, finish recording custody even if Stop arrives.
+    // Never open an existing name after a failed exclusive creation.
+    await mkdir(root, { mode: 0o700 });
+    const created = await lstat(root, { bigint: true });
+    if (!created.isDirectory()) throw invalid();
+    validate(created, parent.dev, true);
+    rootHandle = await open(root, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
+    const checkout = await rootHandle.stat({ bigint: true });
+    if (!checkout.isDirectory() || identity(created) !== identity(checkout) ||
+        identity(await inspect(root, parent.dev)) !== identity(checkout)) throw invalid();
+    await checkAllocation();
     await append(process.pid + " " + binding(root, parent, identity(checkout), original, process.pid) + "\n");
     await file.sync();
+    await syncDirectory(profile, parent);
+    await checkAllocation();
     let scratchReceipts = new Set<string>();
     let retainedBytes = 0n;
     let containerReceipt: string | undefined;
@@ -123,6 +153,7 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       return records;
     }
     return {
+      handle: rootHandle, checkout,
       async allocating(name: string) {
         if (intent || !allocationName.test(name)) throw invalid();
         await checkRoot();
@@ -241,7 +272,8 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       },
     };
   } catch (error) {
-    await file.close();
+    try { await rootHandle?.close(); }
+    finally { await file.close(); }
     throw error;
   }
 }

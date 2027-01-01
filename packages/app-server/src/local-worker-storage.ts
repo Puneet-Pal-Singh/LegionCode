@@ -1,8 +1,8 @@
 import type { CheckoutReservation } from "./local-worker-capacity.js";
 import { assertWorkerPermission } from "./local-worker-refusal.js";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, rename } from "node:fs/promises";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { createCommandScratch, createWorkerGitDirectory, createWorkerScratch } from "./local-worker-directories.js";
 import { startWorkerJournal } from "./local-worker-recovery.js";
@@ -40,15 +40,11 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
   const profile = await checkParent();
   signal.throwIfAborted();
   reservation.claim(host.capacity, shell);
-  // Keep the failure boundary on creation alone. Once a root exists,
-  // even a failed identity check must leave its reservation charged.
-  const root = await mkdtemp(join(parent, "worker-")).catch((error: unknown) => {
-    reservation.creationFailed(error);
-    throw error;
-  });
-  await checkParent();
-  const original = await privateDirectory(root);
-  const entries = new Map<string, BigIntStats>([[".", original]]);
+  // The journal reserves the name first. Keep the full charge on any
+  // uncertain allocation, including an intent without a verified root.
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const root = join(parent, "worker-" + Array.from({ length: 6 }, () => letters[randomInt(letters.length)]).join(""));
+  const entries = new Map<string, BigIntStats>();
   async function check(path: string, directory: boolean) {
     const expected = entries.get(path);
     if (!expected || expected.isDirectory() !== directory) throw changed();
@@ -210,20 +206,20 @@ export async function openWorkerStorage(host: Host, source: string, signal: Abor
 
   let pin: LocalWorkspaceRootPin | undefined;
   try {
-    journal = await startWorkerJournal(root, profile, original, checkRoot);
-    const handle = await open(root, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
-    pin = new LocalWorkspaceRootPin(root, handle, signal, original, () => signal.throwIfAborted(),
+    journal = await startWorkerJournal(root, profile, signal, checkRoot);
+    entries.set(".", journal.checkout);
+    pin = new LocalWorkspaceRootPin(root, journal.handle, signal, journal.checkout, () => signal.throwIfAborted(),
       retained => quarantined.add(retained));
     await pin.assertPathCurrent();
-    await checkParent();
+    await checkRoot();
     return {
       pin, create, check, cleanup, replace, prepareRepository,
       get editFailed() { return editFailed; },
       contains: (path: string, directory: boolean) => entries.get(path)?.isDirectory() === directory,
     };
   } catch (error) {
-    await pin?.close();
-    await cleanup();
+    try { await pin?.close(); }
+    finally { await cleanup(); }
     throw error;
   }
 }
