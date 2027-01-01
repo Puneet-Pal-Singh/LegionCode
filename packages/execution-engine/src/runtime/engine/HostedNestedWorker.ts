@@ -162,18 +162,40 @@ export class HostedNestedWorkers extends NestedWorkspaceScheduler {
       const workspace = parent.local ? parent.localWorkspace!(owner, lease.editor, signal) : parent.workspace;
       if (parent.local && (workspace === parent.workspace || workspace.mailbox !== parent.workspace.mailbox))
         throw new Error("Invalid local descendant lease");
+      let retire: (() => Promise<void>) | undefined;
+      let failed: { cause: unknown } | undefined;
       try {
-        return await run(workspaceAssignment(parsed.data),
-          this.bind(name, {
-            parentDelegationId: owner.delegationId, parentTurn: owner.childTurnId, ancestors: [...lineage, owner.delegationId],
-            local: parent.local, generation: 1, editor: lease.editor, inbox: [], inspectionOnly: mode === "inspection",
-            budget: childBudget, reserve: parent.reserve, steps: childBudget.remaining.steps, workspace,
-            canInspect: parent.canInspect, admit: parent.admit, countStep: parent.countStep,
-            messagingCurrent: parent.messagingCurrent, liveWindow: parent.liveWindow,
-            assertActionLease: parent.assertActionLease,
-          }));
+        const child = this.bind(name, {
+          parentDelegationId: owner.delegationId, parentTurn: owner.childTurnId, ancestors: [...lineage, owner.delegationId],
+          local: parent.local, generation: 1, editor: lease.editor, inbox: [], inspectionOnly: mode === "inspection",
+          budget: childBudget, reserve: parent.reserve, steps: childBudget.remaining.steps, workspace,
+          canInspect: parent.canInspect, admit: parent.admit, countStep: parent.countStep,
+          messagingCurrent: parent.messagingCurrent, liveWindow: parent.liveWindow,
+          assertActionLease: parent.assertActionLease,
+        });
+        if (!parent.local) {
+          // Wrap only this child's bound workspace. A deeper fork unwraps it
+          // and records its own gateway-issued checkout independently.
+          const { open, closeWorker } = child.workspace;
+          if (!closeWorker) throw new Error("Nested checkout retirement unavailable");
+          child.workspace.open = async (id, lifetime, assignment) => {
+            await open(id, lifetime, assignment);
+            retire = () => closeWorker(id);
+          };
+        }
+        return await run(workspaceAssignment(parsed.data), child);
+      } catch (cause) {
+        failed = { cause };
+        throw cause;
       } finally {
         if (parent.local) await workspace.close();
+        else if (retire) {
+          try {
+            await retire();
+          } catch (cause) {
+            throw new AggregateError(failed ? [failed.cause, cause] : [cause], "Nested checkout retirement failed");
+          }
+        }
       }
     });
     return { name, status: "scheduled" };
