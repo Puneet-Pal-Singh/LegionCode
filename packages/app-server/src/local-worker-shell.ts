@@ -23,7 +23,7 @@ export function workerShellSupported() {
 export async function openWorkerShell(storage: Storage, assertCurrent: () => Promise<void>,
     signal: AbortSignal, policy: Permits) {
   const executable = trustedWorkerGit();
-  if (!executable) return;
+  if (!executable) throw new Error("Private worker shell and Git are unavailable on this host.");
   const git: string = executable;
 
   const root = storage.pin.path;

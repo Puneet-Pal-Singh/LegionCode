@@ -474,7 +474,7 @@ export function createLocalNativeRuntime(
             }
             supervisor = createSubagentSupervisor({
               sessions, history,
-              policyUnchanged: () => revision === 0,
+              policy: initialPolicy, policyUnchanged: () => revision === 0,
               admission, configuration: childConfiguration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, modelSnapshot, toolAuthorization, approvals,
               workerHistory,

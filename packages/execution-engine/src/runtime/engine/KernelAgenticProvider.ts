@@ -377,6 +377,7 @@ export class KernelAgenticProvider implements ProviderPort {
           id: ToolResult["toolCallId"]) => Promise<ToolResult["output"]>;
         hasContinuations?: () => boolean;
         directCapacity?: () => number;
+        privateActions?: () => { edits: boolean; shell: boolean };
         capacityIssue?: (count: number) => string | undefined;
         followup?: (target: string, message: string, registeredId: string, wake?: WorkerMessageInput) => Record<string, unknown> | undefined;
         finish?: (recoverTransport: boolean) => Promise<void>;
@@ -538,16 +539,20 @@ export class KernelAgenticProvider implements ProviderPort {
     return !this.options.attachedSourcesOnly && offeredLaunches(this.chat.tools).launchOnly;
   }
 
+  private workerActionsEnabled = false;
+
   private workerAccess(): WorkerAccess {
     const { childChannel, cloudChildren, childResultInference, tools, input } = this.options;
     if (!childChannel && !cloudChildren && !childResultInference?.schedule) return { kind: "evidence" };
-    const reviewedEdits = childChannel ? Boolean(childChannel.editor) : Boolean(tools.edit_file && input.mode === "build");
+    const local = childResultInference?.privateActions?.();
+    const reviewedEdits = childChannel ? Boolean(childChannel.editor)
+      : Boolean(this.workerActionsEnabled && tools.edit_file && input.mode === "build" && (cloudChildren || local?.edits));
     return {
       kind: "workspace", nested: Boolean(childChannel),
       source: Boolean(cloudChildren?.tools.read_file || (!cloudChildren && tools.read_file)),
       privateCheckout: Boolean(cloudChildren || childChannel?.nested || childResultInference?.schedule),
       reviewedEdits,
-      commands: !reviewedEdits || childChannel || !tools.bash ? "none" : cloudChildren ? "verification" : "isolated",
+      commands: !reviewedEdits || childChannel || !tools.bash ? "none" : cloudChildren ? "verification" : local?.shell ? "isolated" : "none",
     };
   }
 
@@ -1068,6 +1073,7 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private async generateStep(input: ProviderCallInput): Promise<ProviderStep> {
+    this.workerActionsEnabled = Boolean(input.executeWorkerAction);
     assertSignalNotAborted(input.signal);
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (this.limit) throw this.limit;
@@ -1476,7 +1482,9 @@ export class KernelAgenticProvider implements ProviderPort {
         (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
       if (!invalidDelegation && schedule && assignments.length) {
         const scheduled = assignments.map(call => ({ ...call, id: toProtocolId("toolcall", call.id) }));
-        const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, false, Boolean(this.options.tools.bash)));
+        const access = this.workerAccess();
+        const shell = access.kind === "workspace" && access.commands === "isolated";
+        const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, false, shell));
         const waits = schedule(scheduled, resume, editors, input.onLocalWorkerMessage);
         if (waits === "checkout_capacity") {
           for (const editor of editors ?? []) if (editor) this.edits.releaseUnstarted(editor);

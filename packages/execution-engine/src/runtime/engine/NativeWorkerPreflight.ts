@@ -69,7 +69,7 @@ export function workerOffer(parent: WorkerRoute, access: WorkerAccess, admission
   const edits = access.kind === "workspace" && access.reviewedEdits;
   return {
     ...provider, edits,
-    commands: access.kind === "workspace" && edits ? access.commands : "none",
+    commands: access.kind === "workspace" && edits && !access.nested ? access.commands : "none",
     history: Boolean(admittedHistory(access, admission)),
   } as const;
 }

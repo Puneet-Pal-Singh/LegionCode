@@ -9,7 +9,8 @@ import { createChildCommands } from "@legioncode/execution-engine/runtime/engine
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
 import type { WorkerMessageInput } from "@legioncode/execution-engine/runtime/tools/NativeAgentTool";
 import { localWorkerQuota, type LocalWorkerHost, type WorkerGrant } from "./local-worker-quota.js";
-import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
+import { evaluateToolPermission, type PermissionPolicy } from "@repo/permission-policy";
+import { localWorkerCapabilities, openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
@@ -60,6 +61,7 @@ type Options = {
   admission: TurnAdmission;
   history: readonly TurnAdmission[];
   sessions?: ReturnType<typeof workerSessions>;
+  policy: PermissionPolicy;
   policyUnchanged(): boolean;
   configuration: LocalTurnConfiguration;
   modelSnapshot: BYOKDiscoveredProviderModel;
@@ -248,6 +250,18 @@ export function createSubagentSupervisor(options: Options) {
     return 0;
   }
 
+  // Discovery is advisory. Checkout creation probes the launcher again and
+  // the kernel reauthorizes the exact command or edit under the live policy.
+  function privateActions() {
+    const { tools, commands } = options.policy;
+    const edits = admission.run.mode === "auto_edit" && admission.run.executionCapability === "repository" &&
+      !childLifetime.aborted && options.policyUnchanged() && sourceCapacity() > 0 &&
+      evaluateToolPermission(tools, "edit_file", "edit_file").effect !== "deny";
+    const allowCommands = commands.defaultEffect !== "deny" || commands.rules.some(rule => rule.effect !== "deny");
+    const shell = edits && allowCommands && !!capacity?.available(true) && !!localWorkerCapabilities(true).commands;
+    return { edits, shell };
+  }
+
   function capacityIssue(count: number) {
     if (!options.policyUnchanged()) return launchDenied;
     if (count > turnCapacity()) return "Direct worker limit reached for this turn.";
@@ -299,6 +313,10 @@ export function createSubagentSupervisor(options: Options) {
       if (editor && (assignment.role !== "worker" || admission.run.mode !== "auto_edit"))
         throw new Error("Worker scope changed");
       if (!agentId) {
+        if (editor) {
+          const actions = privateActions();
+          if (!actions.edits || (editor.shell && !actions.shell)) throw new Error("Private worker capability changed.");
+        }
         if (assignment.verification !== editor?.verification) throw new Error("Worker verification changed");
         if (editor && JSON.stringify(assignment.owned_paths) !== JSON.stringify(editor.paths))
           throw new Error("Worker scope changed");
@@ -805,7 +823,7 @@ export function createSubagentSupervisor(options: Options) {
     childResultInference: {
       // Provider tool discovery must also work before a new root spawns
       // and after its only assignment was a restored continuation.
-      bindWorkerQuota, directCapacity, capacityIssue,
+      bindWorkerQuota, directCapacity, capacityIssue, privateActions,
       hasContinuations: () => options.policyUnchanged() && (live.size > 0 || saved.size > 0),
       gateway, custody: bindCustody(results, scope, acknowledge), schedule, assignmentIssue, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {
