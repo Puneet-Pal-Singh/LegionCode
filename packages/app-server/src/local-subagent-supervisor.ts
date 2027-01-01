@@ -789,9 +789,10 @@ export function createSubagentSupervisor(options: Options) {
       throw new Error("Delegation requires the original parent attempt.");
     if (input.workerCheckout !== undefined) {
       const worker = live.get(input.workerCheckout);
-      const target = worker?.active && !worker.interrupted && !worker.closed && worker.checkout
+      const descendant = nested.get(input.workerCheckout);
+      const target = worker?.checkout && worker.channel.privateActionsCurrent?.()
         ? { checkout: worker.checkout, editor: worker.channel.editor, permits: worker.permits }
-        : nested.get(input.workerCheckout);
+        : descendant?.current() ? descendant : undefined;
       if (!target?.editor || !options.policyUnchanged() || !target.editor.claimLocalAction(input.toolCall))
         throw new Error("Private worker action does not match the active checkout generation.");
       const signal = input.signal ? AbortSignal.any([input.signal, childLifetime]) : childLifetime;

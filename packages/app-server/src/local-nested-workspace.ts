@@ -21,6 +21,7 @@ export type NestedCheckout = {
   bindingId: string;
   parent: string;
   signal: AbortSignal;
+  current: () => boolean;
   tools: CloudChildWorkspace["tools"];
 };
 const windowSchema = z.object({
@@ -140,7 +141,10 @@ export function localNestedWorkspace(input: {
       const checkout = await openWorkerCheckout(binding, bound, policy.permits, false, reservation);
       checkouts.add(checkout);
       lease = { checkout, editor, permits: policy.permits, bindingId: owner.bindingId,
-        parent: immediate, signal: bound, tools };
+        parent: immediate, signal: bound, tools,
+        // Registration can outlive a disconnected owner while the inbox drains.
+        current: () => !bound.aborted && current(id) && input.commands.mailbox.ownsCheckout(parent, turn.id, id),
+      };
       bound.throwIfAborted();
       if (!current(id) || active.has(id)) throw new Error("Invalid nested checkout");
       reads = createNativeReadExecutionService({
