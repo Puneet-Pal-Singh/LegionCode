@@ -1,3 +1,4 @@
+import { linkedChatPresentation, localLinkedChat } from "@legioncode/sdk";
 import { useCloudWorkers, type SpawnedChat } from "@legioncode/client-ui";
 import type { DesktopLocalPeer } from "./useDesktopLocalPeer";
 import type { Thread, ThreadId } from "@repo/platform-protocol";
@@ -49,14 +50,12 @@ export function useLocalChats(source: Thread | null, threads?: readonly Thread[]
     if (chat.parentThreadId !== source.id || chat.id === source.id || chat.status !== "active" || chat.archivedAt ||
         chat.workspaceId !== source.workspaceId || chat.userId !== source.userId) return [];
     const activity = chat.activity;
-    const phase = activity && "outcome" in activity ?
-      ({ completed: "Completed", failed: "Failed", stopped: "Stopped" })[activity.outcome] :
-      activity?.blocking === "waiting_for_user_input" ? "Waiting for input" :
-      activity?.blocking === "waiting_for_approval" ? "Waiting for approval" :
-      chat.activeRunId || activity ? "Working" : "Idle";
+    const linked = localLinkedChat(chat);
+    if (!linked) return [];
+    const { phase } = linkedChatPresentation(linked.state);
     const run = chat.activeRunId;
     const turn = activity && "blocking" in activity ? activity.turnId : undefined;
-    return [{ id: chat.id, title: chat.title, phase, harness: chat.activityContext?.harness, role: chat.activityContext?.role,
+    return [{ id: chat.id, title: chat.title, linked, phase, harness: chat.activityContext?.harness, role: chat.activityContext?.role,
       stop: stop && run && turn ? { runId: run, interrupt: () => stop(chat.id, run, turn) } : undefined,
       createdAt: chat.createdAt, open: () => open("local", { kind: "thread", id: chat.id }) }];
   });

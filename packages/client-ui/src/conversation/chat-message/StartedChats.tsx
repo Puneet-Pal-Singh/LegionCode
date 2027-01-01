@@ -1,4 +1,4 @@
-import type { LifecycleProjection } from "@legioncode/sdk";
+import { linkedChatKey, linkedChatPresentation, type LinkedChat, type LifecycleProjection } from "@legioncode/sdk";
 import { useEffect, useRef, useState } from "react";
 import { chatAnswerPreview } from "../hosted/chatExchange.js";
 import { savedWorkerPhase } from "../hosted/useCloudWorkerEvidence.js";
@@ -12,14 +12,15 @@ import { useStartedChats, workerBinding } from "../hosted/StartedChatDirectory.j
 import type { ChatInterfaceEntry } from "../chat-interface/chatEntries.js";
 
 type Row = StartedChatInfo & {
+  linked: LinkedChat;
   id: string;
   open: () => void;
   reader?: LocalPeer;
   preview?: string;
 };
 
-function ChatRow({ id, reader, title, location, phase, open, preview: savedPreview }: Row) {
-  const inspect = useWorkerLinks()(location, id);
+function ChatRow({ linked, id, reader, title, location, phase, open, preview: savedPreview }: Row) {
+  const inspect = useWorkerLinks()(linked.binding);
   const button = useRef<HTMLButtonElement>(null);
   const [preview, setPreview] = useState<{ id: string; reader: Row["reader"]; text: string }>();
   useEffect(() => {
@@ -64,31 +65,32 @@ function launchRows(projection: LifecycleProjection, directory: ReturnType<typeo
   const { host, local, byId } = directory;
   const rows = new Map<string, Row>();
   for (const { request } of projection.items) {
-    if (!request?.launch) continue;
-    for (const { id, local: isLocal } of launchLinks(request, allowed, directory).links) {
-      if (rows.has(id)) continue;
+    if (!request?.launch || request.launch.turnId !== projection.turnId ||
+        request.launch.threadId !== projection.runtimeAttempt?.threadId ||
+        request.launch.runAttemptId !== projection.runtimeAttempt.runAttemptId) continue;
+    for (const { id, local: isLocal, linked } of launchLinks(request, allowed, directory, chats).links) {
+      const key = linkedChatKey(linked.binding);
+      if (rows.has(key)) continue;
       if (isLocal) {
         // The scoped navigation list can load before the execution grant on refresh.
         // Only a verified peer may read a preview, but navigation needs no tool access.
-        const saved = chats.find(row => row.location === "Local" && row.id === id);
-        const target = local?.rows.find(r => r.id === id && r.parentThreadId === local.peer.sourceId);
-        const chat = saved ?? (target && byId(id));
+        const saved = chats.find(row => linkedChatKey(row.linked.binding) === key);
+        const target = local?.rows.find(r => r.linked && linkedChatKey(r.linked.binding) === key);
+        const chat = saved ?? (target && byId(id, "Local"));
         if (!chat) continue;
-        const phase = saved?.phase ?? (target?.busy ? "Working" : "Idle");
-        rows.set(id, { ...chat, id, location: "Local", phase,
-          reader: target && !target.busy && (phase === "Completed" || phase === "Idle") ? local?.peer : undefined });
+        const phase = linkedChatPresentation(linked.state).phase;
+        rows.set(key, { ...chat, linked, id, location: "Local", phase,
+          reader: target && !target.busy && (linked.state === "completed" || linked.state === "idle") ? local?.peer : undefined });
       } else {
-        const chat = byId(id);
+        const chat = byId(id, "Cloud");
         if (!chat) continue;
         const session = allowed.get(id);
-        if (!host || !session ||
-            request.launch.turnId !== projection.turnId || request.launch.threadId !== projection.runtimeAttempt?.threadId ||
-            request.launch.runAttemptId !== projection.runtimeAttempt.runAttemptId) continue;
+        if (!host || !session) continue;
         const live = chats.find(row => row.location === "Cloud" && row.id === id &&
           row.client === host.client && row.binding === workerBinding(session));
         const phase = live?.phase ?? savedWorkerPhase(session);
         const preview = live?.preview;
-        rows.set(id, { ...chat, id, location: "Cloud", phase, preview });
+        rows.set(key, { ...chat, linked, id, location: "Cloud", phase, preview });
       }
     }
   }
@@ -114,9 +116,9 @@ export function ConversationChats({ entries }: { entries: readonly ChatInterface
       const session = allowed.get(chat.id);
       if (!session || session.dispatch?.proposalId || chat.client !== directory.host?.client || chat.binding !== workerBinding(session)) continue;
     }
-    const canRead = chat.location === "Local" && (chat.phase === "Completed" || chat.phase === "Idle") &&
-      local?.rows.some(row => row.id === chat.id && row.parentThreadId === local.peer.sourceId && !row.busy);
-    rows.set(chat.id, { ...chat, reader: canRead ? local?.peer : undefined });
+    const canRead = chat.location === "Local" && (chat.linked.state === "completed" || chat.linked.state === "idle") &&
+      local?.rows.some(row => row.linked && linkedChatKey(row.linked.binding) === linkedChatKey(chat.linked.binding) && !row.busy);
+    rows.set(linkedChatKey(chat.linked.binding), { ...chat, reader: canRead ? local?.peer : undefined });
   }
   for (const entry of entries) {
     if (entry.kind !== "workflow" || !entry.projection.terminal ||
@@ -133,7 +135,7 @@ function ChatCards({ rows, label }: { rows: Map<string, Row>; label: string }) {
   return <section aria-label={label}
     className={replyCardClass + " @container overflow-hidden"}>
     <div className="max-h-[calc(17.5rem+4px)] divide-y divide-[var(--lc-color-border-subtle)] overflow-y-auto overscroll-contain">
-      {Array.from(rows.values(), row => <ChatRow key={row.id} {...row} />)}
+      {Array.from(rows.values(), row => <ChatRow key={linkedChatKey(row.linked.binding)} {...row} />)}
     </div>
     {rows.size > 4 && <div className="border-t border-[var(--lc-color-border-subtle)] px-4 py-1.5 text-[var(--lc-color-text-secondary)]">
       {rows.size} chats

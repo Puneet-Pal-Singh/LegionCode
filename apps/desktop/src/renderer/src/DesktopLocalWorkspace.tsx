@@ -1114,7 +1114,8 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
       >
         <PreviewComparison.Provider value={previewComparison}>
         <DesktopSavedReads thread={selectedThread ? "local/" + selectedThread.id : undefined} scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
-        <SubagentWorkspace scope={JSON.stringify([active, cloud.accountKey, workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={() => setRightPanelOpen(true)}>
+        <SubagentWorkspace scope={JSON.stringify([active, cloud.accountKey, cloud.accountId, selectedThread?.userId,
+          workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={() => setRightPanelOpen(true)}>
         <WorkspaceFrame
           environmentProject={environments?.project}
           onShowRightPanel={() => setRightPanelOpen(true)}

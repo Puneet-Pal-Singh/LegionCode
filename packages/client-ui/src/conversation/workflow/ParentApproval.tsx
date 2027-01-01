@@ -64,10 +64,11 @@ export function useParentTarget(projection: WorkerProjection) {
 }
 
 export function workerPermissions(projection: WorkerProjection, report: WorkflowDelegation, target?: Target) {
-  const attempt = projection.runtimeAttempt;
   const pending = projection.pendingApproval;
-  const current = target && pending && !pending.decidedAt && !pending.decision && attempt && attempt.runAttemptId === report.runAttemptId &&
-    !projection.terminal && !projection.recovery && !report.parentEnded && !report.attemptEnded &&
+  // A restored request can still block the worker before its parent dock mounts.
+  const current = approvalIdentity(projection) !== undefined &&
+    projection.runtimeAttempt?.runAttemptId === report.runAttemptId &&
+    !report.parentEnded && !report.attemptEnded &&
     (report.status === "working" || report.status === "unknown");
   return projection.items.flatMap(({ itemId, request, kind, status }) => {
     const worker = request?.worker;
@@ -76,7 +77,7 @@ export function workerPermissions(projection: WorkerProjection, report: Workflow
     const active = current && status === "active" && worker.childTurnId === report.childTurnId && request.state === "pending" &&
       pending?.approvalId === request.requestId && pending.itemId === itemId;
     return [{
-      id: request.requestId, state: request.state,
+      id: request.requestId, state: request.state, active,
       review: active && target ? () => {
         if (target.panel.isConnected) target.panel.focus();
       } : undefined,

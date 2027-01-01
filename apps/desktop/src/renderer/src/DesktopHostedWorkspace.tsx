@@ -365,7 +365,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
       <DesktopSavedReads thread={session ? "cloud/" + session.id : undefined} scope={viewKey} show={setRightOpen}>
-      <SubagentWorkspace scope={JSON.stringify([active, accountKey, workspaceId, session?.id, session?.threadId])} show={() => setRightOpen(true)}>
+      <SubagentWorkspace scope={JSON.stringify([active, accountKey, accountId, workspaceId, session?.id, session?.threadId])} show={() => setRightOpen(true)}>
       <WorkspaceFrame
         environmentProject={active && workspaceClient && workspaceId ? {
           client: workspaceClient, workspaceId, scopeKey: environmentScope, sessionTitle: session?.title, terminal: session?.lastTerminalTurn, openSetup,
