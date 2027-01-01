@@ -205,6 +205,12 @@ export function createSubagentSupervisor(options: Options) {
     }
   }
 
+  function workerStatus(worker: Worker) {
+    if (worker.active) return worker.interrupted ? "stop_requested" : "working";
+    if (!worker.released) return "unconfirmed";
+    return worker.closed ? "closed" : "settled";
+  }
+
   function eligible(worker: Worker) {
     return !worker.active && !worker.interrupted && !worker.closed && worker.released &&
       !!worker.channel.history && acknowledged.has(worker.binding.bindingId) && !!worker.channel.budget.snapshot();
@@ -816,10 +822,22 @@ export function createSubagentSupervisor(options: Options) {
       throw new Error("Wait requires every assigned child to be attached.");
     // A completed job only wakes this waiter. SQLite chooses the next
     // unclaimed result by durable arrival order, independent of job order.
-    if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);
+    const waitSignal = input.signal ? AbortSignal.any([input.signal, childLifetime]) : childLifetime;
+    waitSignal.throwIfAborted();
+    if (jobs.length - pending.size <= collected && pending.size) {
+      let wake!: () => void;
+      const cancelled = new Promise<void>(resolve => { wake = resolve; });
+      waitSignal.addEventListener("abort", wake, { once: true });
+      try {
+        await Promise.race([...pending, stopRequested, cancelled]);
+      } finally {
+        waitSignal.removeEventListener("abort", wake);
+      }
+    }
+    waitSignal.throwIfAborted();
     assertActive();
     if (failedRelease) throw new Error("A subagent could not confirm settlement.");
-    const marker = await results.waitForChildResult(scope, { toolCallId, timeoutMs: 0, signal: input.signal ?? signal });
+    const marker = await results.waitForChildResult(scope, { toolCallId, timeoutMs: 0, signal: waitSignal });
     if (marker.status === "timeout") throw new Error("A subagent result is missing.");
     waits.delete(toolCallId);
     unconfirmed.add(toolCallId);
@@ -897,7 +915,7 @@ export function createSubagentSupervisor(options: Options) {
           } : {}),
           can_follow_up: !!followupProposal(agent_id),
           agent_id: worker.lease?.id ?? agent_id, route_id: agent_id, delegation_id: worker.binding.delegationId, name: worker.name,
-          remaining: worker.channel.budget.partition, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
+          remaining: worker.channel.budget.partition, status: workerStatus(worker),
         }));
         if (name === "list_agents") {
           const resumable = options.policyUnchanged() ? [...saved.values()].map(item => ({
@@ -972,14 +990,21 @@ export function createSubagentSupervisor(options: Options) {
         worker.channel.budget.stop();
         worker.channel.contact?.disconnect();
         worker.closed = name === "close_agent";
-        worker.inbox.cancel();
-        if (worker.active) await children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent");
-        if (worker.closed) {
-          worker.channel.privateContext.length = 0;
-          worker.channel.history = undefined;
-          discardReleased(worker);
+        // A journal failure must not prevent the executor from stopping its subtree.
+        const interrupt = worker.active
+          ? children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent")
+          : Promise.resolve();
+        try {
+          worker.inbox.cancel();
+        } finally {
+          await interrupt;
+          if (!worker.active) {
+            worker.channel.privateContext.length = 0;
+            worker.channel.history = undefined;
+            discardReleased(worker);
+          }
         }
-        return { name: worker.name, status: worker.closed ? "closed" : worker.active ? "stop_requested" : "settled" };
+        return { name: worker.name, status: workerStatus(worker) };
       },
       async finish(recoverTransport = false) {
         finishing = true;
