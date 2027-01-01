@@ -1,4 +1,4 @@
-import { LocalSubagentAssignmentSchema, MAX_DIRECT_WORKERS } from "@repo/platform-protocol";
+import { DelegationIdSchema, LocalSubagentAssignmentSchema, MAX_DIRECT_WORKERS } from "@repo/platform-protocol";
 import { RuntimeKernelError } from "@repo/runtime-kernel";
 import { z } from "zod";
 import { preflightWorker, workerOptions, type WorkerAccess, type WorkerAdmission, type workerOffer } from "../engine/NativeWorkerPreflight.js";
@@ -37,8 +37,10 @@ export const agentControls = {
     }),
   },
   list_agents: {
-    description: "List agents, states and outstanding questions. Use active nested IDs for messages or interrupts. Collect nested results through their parent.",
-    parameters: z.object({}).strict(),
+    description: "Use {} for the roster, states and outstanding questions. Parents may inspect one current worker without waiting or collecting. " +
+      "Pass the exact delegation ID as target. Use hosted agent_id, local delegation_id, or a nested agent_id that is itself a delegation ID. " +
+      "Local session and route IDs cannot select an inspection. Use active IDs for messages or interrupts. Collect nested reports through their immediate parent.",
+    parameters: z.object({ target: DelegationIdSchema.optional() }).strict(),
   },
   wait_agent: {
     description: "Wait for the next unread result from selected agents or any agent. A timeout leaves them running.",
