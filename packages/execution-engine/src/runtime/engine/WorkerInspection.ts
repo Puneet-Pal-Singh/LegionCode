@@ -7,17 +7,28 @@ import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
 
 type Excerpt = { text: string; truncated: boolean };
+type ParentMessage = { id: string; kind: string; body: Excerpt };
+
+function parentState(outcomes: readonly JsonRecord[], sender: DelegationId, turn: string, message: ParentMessage) {
+  const state = outcomes.find(item =>
+    item.message_id === message.id && item.kind === message.kind &&
+    item.sender === sender && item.sender_turn === turn &&
+    item.recipient === "root" && item.recipient_turn === "root")?.state;
+  if (state === "queued" || state === "applied" || state === "uncertain" ||
+      state === "pending" || state === "expired") return state;
+}
+
 type Checkout = {
   turn: string;
   name: string;
   parent?: DelegationId;
   status: ObservedDelegation["status"];
   activity: JsonRecord[];
-  messages: JsonRecord[];
+  messages: (ParentMessage | Excerpt)[];
   omitted: boolean;
   nextStep: number;
   seen: Set<string>;
-  candidate?: { id: string; kind: string; body: Excerpt };
+  candidate?: ParentMessage;
 };
 
 function excerpt(content: string, limit: number, truncated = false): Excerpt {
@@ -75,12 +86,9 @@ export class WorkerInspection {
     if (event.messageTarget) {
       const candidate = view.candidate;
       delete view.candidate;
-      const receipt = candidate && event.messageTarget === "parent" && outcomes.find(item =>
-        item.message_id === candidate.id && item.kind === candidate.kind &&
-        item.sender === id && item.sender_turn === turn && item.recipient === "root" && item.recipient_turn === "root" &&
-        (item.state === "queued" || item.state === "applied"));
-      if (candidate && receipt) {
-        this.message(view, { kind: "to_parent", message_id: candidate.id, state: receipt.state!, ...candidate.body });
+      if (candidate && event.messageTarget === "parent") {
+        const state = parentState(outcomes, id, turn, candidate);
+        if (state === "queued" || state === "applied") this.message(view, candidate);
       }
       record("destination:" + event.messageTarget, { message_target: event.messageTarget });
     }
@@ -90,7 +98,7 @@ export class WorkerInspection {
     }
   }
 
-  private message(view: Checkout, value: JsonRecord) {
+  private message(view: Checkout, value: ParentMessage | Excerpt) {
     view.messages.push(value);
     if (view.messages.length > 4) {
       view.messages.shift();
@@ -123,10 +131,10 @@ export class WorkerInspection {
     // Tool-step visible_text is non-final by design. Never include final
     // parts, summaries, tool output or reasoning in these progress excerpts.
     const text = projectVisibleTranscriptText(response.parts.filter(part => part.type === "visible_text"));
-    if (text) this.message(view, { kind: "visible", ...excerpt(text, 512, reachedModelOutputLimit(response.finishReason)) });
+    if (text) this.message(view, excerpt(text, 512, reachedModelOutputLimit(response.finishReason)));
   }
 
-  read(id: DelegationId, acceptedReport?: Excerpt): JsonRecord | undefined {
+  read(id: DelegationId, outcomes: readonly JsonRecord[], acceptedReport?: Excerpt): JsonRecord | undefined {
     const view = this.checkouts.get(id);
     if (!view) return;
     return {
@@ -134,7 +142,12 @@ export class WorkerInspection {
       ...(view.parent ? { parent_agent_id: view.parent, report_via: view.parent } : {}),
       children: [...this.checkouts].filter(([, child]) => child.parent === id).map(([agent_id, child]) =>
         ({ agent_id, name: child.name, status: child.status })),
-      activity: view.activity.map(item => ({ ...item })), messages: view.messages.map(item => ({ ...item })),
+      activity: view.activity.map(item => ({ ...item })),
+      messages: view.messages.flatMap<JsonRecord>(message => {
+        if (!("id" in message)) return [{ kind: "visible", ...message }];
+        const state = parentState(outcomes, id, view.turn, message);
+        return state ? [{ kind: "to_parent", message_id: message.id, state, ...message.body }] : [];
+      }),
       omitted_earlier_entries: view.omitted,
       ...(id === this.root && view.status === "completed" && acceptedReport
         ? { report: excerpt(acceptedReport.text, 4096, acceptedReport.truncated) } : {}),
