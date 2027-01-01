@@ -11,7 +11,7 @@ export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "reportedModel" |
-    "attemptEnded" | "inboxReceipts" |
+    "attemptEnded" | "inboxReceipts" | "reviewChild" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
     status: WorkflowDelegation["status"] | "queued";
     provider: LinkedChatProvider;
