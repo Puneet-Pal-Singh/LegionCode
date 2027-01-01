@@ -71,7 +71,6 @@ export const ObservedDelegationSchema = z
     reviewChild, reportedAgentRole }) =>
     (!reviewChild || (provider !== "native" && reportedAgentRole === "reviewer" &&
       !parentDelegationId && !cloudTask && !inspection && !reportedReply && childTurnId &&
-      status !== "unknown" &&
       /^[a-f0-9]{64}$/u.test(providerChildId) && /^[a-f0-9]{64}$/u.test(childTurnId))) &&
     (!inboxReceipt || (provider === "native" && childTurnId && cloudTask && status === "working" &&
       !childTurnStarted && !reportedReply && !inspection && !cloudPreview && !workerAction && !messageTarget && !messagesApplied)) &&
