@@ -175,6 +175,7 @@ export class WorkerInbox {
   // The attempt journal bounds these IDs. A claim can overtake a later
   // reconciliation, which must not re-publish queued after applied.
   private readonly claimed = new Set<string>();
+  private readonly unconfirmed = new Set<string>();
   private readonly unpublished = new Set<string>();
   private notify?: () => void;
 
@@ -223,9 +224,21 @@ export class WorkerInbox {
         if (this.signal.aborted || (active && !active())) return false;
         // A lost admission receipt can be retried even during the last request.
         // The journal still checks identity and content, without admitting new work.
-        const inserted = await admitPrivate(this.delivery, {
-          ...this.recipient, kind: "inbox", messageId, content,
-        }, this.sealed, active, reconcile);
+        let inserted: boolean;
+        try {
+          inserted = await admitPrivate(this.delivery, {
+            ...this.recipient, kind: "inbox", messageId, content,
+          }, this.sealed, active, reconcile);
+        } catch (error) {
+          // A failed probe is not proof of rejection. Let the serialized
+          // claim check for a committed row before finish seals this inbox.
+          if (active && !this.sealed && !reconcile && !this.signal.aborted && !(error instanceof WorkerQueueFull)) {
+            this.unconfirmed.add(messageId);
+            this.pending = true;
+            this.notify?.();
+          }
+          throw error;
+        }
         if (inserted && !this.claimed.has(messageId)) {
           this.pending = true;
           this.unpublished.add(messageId);
@@ -252,6 +265,7 @@ export class WorkerInbox {
 
   private async publishQueued(messageId: string) {
     await this.record({ messageId, state: "queued" });
+    this.unconfirmed.delete(messageId);
     this.unpublished.delete(messageId);
   }
 
@@ -263,7 +277,15 @@ export class WorkerInbox {
       this.signal.throwIfAborted();
       const claim = crypto.randomUUID();
       const batch = await this.delivery({ type: "claim", recipient: this.recipient, claim });
-      for (const { messageId } of batch) this.claimed.add(messageId);
+      for (const { messageId } of batch) {
+        // Recover a lost admission receipt only for a proven recipient row.
+        if (this.unconfirmed.has(messageId)) {
+          this.signal.throwIfAborted();
+          await this.publishQueued(messageId);
+        }
+        this.claimed.add(messageId);
+      }
+      this.unconfirmed.clear();
       this.pending = false;
       if (!batch.length) return;
       let dispatched = false;
@@ -380,9 +402,21 @@ export class WorkerMailbox {
 
   async enqueue(message: Message, stageReport = false, current?: () => boolean, reconcile = false) {
     if (!this.delivery) throw new Error("Worker delivery unavailable");
-    const inserted = stageReport
-      ? (await this.delivery({ type: "enqueue", message, stageReport: true })).length > 0
-      : await admitPrivate(this.delivery, message, false, current, reconcile);
+    let inserted: boolean;
+    try {
+      inserted = stageReport
+        ? (await this.delivery({ type: "enqueue", message, stageReport: true })).length > 0
+        : await admitPrivate(this.delivery, message, false, current, reconcile);
+    } catch (error) {
+      // Progress has no final-report recovery queue. If both the write and
+      // its read-only probe lose their receipts, invalidate even an in-flight
+      // empty claim. Only the next journal read can establish delivery.
+      if (!stageReport && !reconcile && !(error instanceof WorkerQueueFull)) {
+        this.revision++;
+        this.onProgress?.();
+      }
+      throw error;
+    }
     // A duplicate after a lost receipt must still wake a restored parent.
     if (!inserted && !stageReport) return false;
     this.revision++;
