@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { queuedAssignment } from "./IdleWorkerMessages.js";
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
@@ -146,7 +147,7 @@ export interface NativeModelStepProgress {
   readonly requiresMutation: boolean;
 }
 
-const localWaitParameters = agentControls.wait_agent.parameters.pick({ timeout_ms: true });
+const localWaitParameters = z.object({ timeout_ms: agentControls.wait_agent.parameters.shape.timeout_ms }).strict();
 
 const nestedWorkspaceTool = {
   description: "Only if explicitly authorized, start one scoped task in a fresh local checkout. Reports arrive asynchronously. Supply rules and acceptance criteria. Send alone.",
@@ -849,8 +850,11 @@ export class KernelAgenticProvider implements ProviderPort {
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
       const name = call.toolName as "list_agents" | "send_message" | "interrupt_agent" | "close_agent";
       const message = name === "send_message" ? agentControls.send_message.parameters.parse(call.input) : undefined;
-      const control: { target?: string } = message ?? agentControls[name].parameters.parse(call.input);
-      return local.control(name, control.target, message, call.toolCallId);
+      // Only the parent roster schema may supply a target. Preserve the
+      // parsed selector for the supervisor's attempt-scoped lookup.
+      const control = message ?? agentControls[name].parameters.parse(call.input);
+      const target = "target" in control && typeof control.target === "string" ? control.target : undefined;
+      return local.control(name, target, message, call.toolCallId);
     }
     const workspace = this.options.cloudChildren;
     const channel = this.options.childChannel;
