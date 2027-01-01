@@ -109,7 +109,7 @@ export class LocalWorkerInbox {
     return "queued";
   }
 
-  readReport(target: Target, sender: string) {
+  readReport(target: Target, sender: string, launchCall: string) {
     const rows = this.db.prepare(`SELECT id,text,digest,state FROM local_worker_inbox
       WHERE root=? AND child=? AND binding=? AND sender=? AND kind='report' AND text IS NOT NULL LIMIT 2`)
       .all(target.root.turnId, target.child.turnId, target.bindingId, JSON.stringify([target.bindingId, sender, "report"]));
@@ -118,7 +118,7 @@ export class LocalWorkerInbox {
       id: ToolCallIdSchema, text, digest: z.string(),
       state: z.enum(["retained", "pending", "dispatched", "accepted", "uncertain", "cancelled"]),
     })]).parse(rows);
-    if (entry.digest !== fingerprint(target, "report", entry.id, entry.text))
+    if (entry.id !== launchCall || entry.digest !== fingerprint(target, "report", entry.id, entry.text))
       throw new Error("Nested report changed");
     if (entry.state === "cancelled" || entry.state === "uncertain") {
       // The caller verified the matching completion event and sole generation.

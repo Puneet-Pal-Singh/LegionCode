@@ -34,7 +34,10 @@ const historicalProof = z.object({
   providerResponseByteLength: z.number().int().min(2).max(MAX_RESPONSE_BYTES),
 }).strict();
 export const ChildProviderPrepareSchema = z.object({
-  ...identity, inputIds, history: z.array(historicalProof).min(1).max(MAX_CHILD_PROVIDER_INPUTS).optional(),
+  ...identity, inputIds,
+  // Parallel to fresh artifact IDs. Private report bodies stay in the inbox.
+  nestedReportDigests: z.array(digestSchema.nullable()).min(1).max(MAX_CHILD_PROVIDER_INPUTS).optional(),
+  history: z.array(historicalProof).min(1).max(MAX_CHILD_PROVIDER_INPUTS).optional(),
 }).strict();
 export type HistoricalChildProviderProof = z.infer<typeof historicalProof>;
 export const ChildProviderLookupSchema = z.object(identity).strict();
@@ -67,6 +70,7 @@ export function childProviderReceiptKey(scope: ChildProviderScope, requestId: st
 export function assertChildProviderManifest(input: z.infer<typeof ChildProviderPrepareSchema>): void {
   const ids = [...input.inputIds, ...(input.history ?? []).map((entry) => entry.artifactId)];
   if (!ids.length || ids.length > MAX_CHILD_PROVIDER_INPUTS || new Set(ids).size !== ids.length ||
+      (input.nestedReportDigests && input.nestedReportDigests.length !== input.inputIds.length) ||
       (input.history && new Set(input.history.map((entry) => entry.toolCallId)).size !== input.history.length))
     throw corrupt("Provider request manifest must contain distinct exact child evidence");
 }
