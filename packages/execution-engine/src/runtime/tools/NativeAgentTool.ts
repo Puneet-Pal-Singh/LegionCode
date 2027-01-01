@@ -37,8 +37,9 @@ export const agentControls = {
     }),
   },
   list_agents: {
-    description: "Use {} for agents, states and outstanding questions. Only a hosted parent can supply target, an exact agent_id, " +
-      "to inspect one checkout without waiting or collecting. Use active nested IDs for messages or interrupts. Collect nested results through their parent.",
+    description: "Use {} for the roster, states and outstanding questions. Parents may inspect one current worker without waiting or collecting. " +
+      "Pass the exact delegation ID as target. Use hosted agent_id, local delegation_id, or a nested agent_id that is itself a delegation ID. " +
+      "Local session and route IDs cannot select an inspection. Use active IDs for messages or interrupts. Collect nested reports through their immediate parent.",
     parameters: z.object({ target: DelegationIdSchema.optional() }).strict(),
   },
   wait_agent: {
