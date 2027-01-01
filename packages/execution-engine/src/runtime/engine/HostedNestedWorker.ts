@@ -42,7 +42,7 @@ export class NestedWorkspaceScheduler extends NestedScheduler {
     if (paths && !fork) return nestedDenial("workspace", "scope");
     if (fork && "error" in fork) return nestedDenial("workspace", "scope");
     const room = typeof window === "number" ? { ...parent.budget.remaining, steps: window } : window;
-    const decision = parent.budget.tryReserveWorkspace(room, assignment.budget, mode);
+    const decision = parent.budget.tryReserveWorkspace(room, assignment.budget, mode, !!fork);
     if (!decision.ok) {
       fork?.release();
       return nestedDenial("workspace", decision.reason);
