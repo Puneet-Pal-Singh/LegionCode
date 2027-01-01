@@ -1277,7 +1277,11 @@ const DelegationObservedEventSchema = z
     type: z.literal("delegation.observed"),
     payload: ObservedDelegationSchema,
   })
-  .strict();
+  .strict()
+  .refine(({ payload: { reviewChild }, threadId, turnId, runAttemptId }) =>
+    !reviewChild || (reviewChild.threadId !== threadId && reviewChild.turnId !== turnId &&
+      reviewChild.runAttemptId !== runAttemptId),
+  "Reviewer admission must be distinct from its parent");
 
 export const LifecycleEventSchema = z.union([
   DelegationObservedEventSchema,

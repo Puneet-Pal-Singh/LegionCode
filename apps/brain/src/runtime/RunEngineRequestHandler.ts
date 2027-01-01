@@ -1,7 +1,7 @@
 import { devicePublication, publishReviewedPrompt, VerifyWorker } from "./ReviewedPromptAdmission";
 import { withAdmissionEvidence } from "../services/turn-admissions/ReviewedWorker";
 import { NativeUserInput } from "@repo/runtime-kernel";
-import { PrivateReviewRequestSchema } from "@repo/platform-protocol";
+import { PrivateChatRequestSchema, PrivateReviewRequestSchema } from "@repo/platform-protocol";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
 import { UserInputResponses } from "@legioncode/app-server/server";
@@ -1302,7 +1302,7 @@ export class RunEngineRequestHandler {
       }
       if (body && typeof body === "object" && "privateReview" in body) {
         const { privateReview, account, workspaceId, sessionId } = z.object({
-          privateReview: PrivateReviewRequestSchema, account: z.string().min(1),
+          privateReview: z.union([PrivateReviewRequestSchema, PrivateChatRequestSchema]), account: z.string().min(1),
           workspaceId: BrainWorkspaceIdSchema, sessionId: z.string().uuid(),
         }).strict().parse(body);
         await this.ensureTurnToRunMapLoaded();
@@ -1311,6 +1311,17 @@ export class RunEngineRequestHandler {
             identity.runId !== runIdFromTurnId(privateReview.turnId) ||
             workspaceIdFromExternalId(workspaceId) !== workspaceIdFromExternalId(identity.workspaceId))
           return runEngineErrorResponse(request, this.env, "Turn not found", 404);
+        if (privateReview.review === "chat") {
+          const result = !identity.pendingInterruptReason && this.nativeTurnOwners.has(privateReview.turnId) &&
+            privateReview.action === "send_message_to_chat" &&
+            NativeUserInput.claimChat({
+              ...identity, workspaceId: workspaceIdFromExternalId(workspaceId), userId: userIdFromExternalId(account),
+            }, privateReview);
+          if (!result) return runEngineErrorResponse(request, this.env, "Chat unavailable", 409);
+          const response = runEngineJsonResponse(request, this.env, result);
+          response.headers.set("Cache-Control", "private, no-store");
+          return response;
+        }
         const result = NativeUserInput.cloudReview({ ...identity, userId: userIdFromExternalId(account) },
           privateReview, { kind: "hosted", account, sessionId, workspaceId });
         return result ? runEngineJsonResponse(request, this.env, await withAdmissionEvidence(this.env, result)) :
@@ -2170,7 +2181,16 @@ export class RunEngineRequestHandler {
           this.contextCompactionRegistry.register(turnId, async () => {
             await runtimeRunner.compact(turnId);
           });
-          this.userInputResponses.register(turnId, input => runtimeRunner.respondUserInput(input));
+          this.userInputResponses.register(turnId, async input => {
+            // Recheck after replay, immediately before live delivery. An
+            // already committed answer can still be confirmed after Stop.
+            const current = this.turnRuntimeIdentities.get(turnId);
+            if (input.response.answers.chatExchange && (!current || current.pendingInterruptReason ||
+                current.runAttemptId !== runAttemptId || current.threadId !== threadId ||
+                attemptController.signal.aborted || this.nativeTurnOwners.get(turnId) !== runtimeRunner))
+              throw new Error("Question owner unavailable");
+            await runtimeRunner.respondUserInput(input);
+          });
           if (nativeObserver && resources.runEngineDeps.aiService && !attemptController.signal.aborted) {
             await scheduleClaimedInitialThreadTitle(this.env, {
               admission: claimedAdmission, identity, prompt: effectivePayload.input.prompt,

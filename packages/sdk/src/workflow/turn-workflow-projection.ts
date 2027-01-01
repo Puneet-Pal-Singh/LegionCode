@@ -172,6 +172,8 @@ export interface WorkflowTerminal {
 }
 
 export interface TurnWorkflowProjection {
+  // Undefined until a lifecycle boundary is observed, null after settlement.
+  readonly delegationAttemptId?: LifecycleEvent["runAttemptId"] | null;
   readonly nativeSubagentSpawnWorkerId?: string;
   readonly localWorkerActions?: readonly {
     readonly attempt: string;
@@ -379,12 +381,14 @@ function applyKnownEvent(
       };
     }
     case "delegation.observed":
-      if (projection.terminal) return projection;
+      if (projection.terminal || event.sequence <= projection.lastSequence ||
+          (projection.delegationAttemptId !== undefined && projection.delegationAttemptId !== event.runAttemptId))
+        return projection;
       // A delivery receipt cannot create a second directory entry. Only the
       // authorized local graph may attach it to an admitted generation.
       if (event.payload.workerAction && !event.payload.cloudTask) {
         if (event.producer.kind !== "runtime_kernel" || event.producer.id !== projection.nativeSubagentSpawnWorkerId ||
-            !event.payload.childTurnId || event.sequence <= projection.lastSequence) return projection;
+            !event.payload.childTurnId) return projection;
         const action = event.payload.workerAction;
         const receipt = { attempt: event.runAttemptId, worker: event.payload.delegationId,
           turn: event.payload.childTurnId, action };
@@ -397,7 +401,7 @@ function applyKnownEvent(
       }
       if ((event.payload.messagesApplied || event.payload.messageTarget) && !event.payload.cloudTask) {
         if (event.producer.kind !== "runtime_kernel" || event.producer.id !== projection.nativeSubagentSpawnWorkerId ||
-            !event.payload.childTurnId || event.sequence <= projection.lastSequence) return projection;
+            !event.payload.childTurnId) return projection;
         const receipt = { attempt: event.runAttemptId, worker: event.payload.delegationId,
           turn: event.payload.childTurnId, count: event.payload.messagesApplied ?? 1, at: event.createdAt,
           sequence: event.sequence, target: event.payload.messageTarget };
@@ -409,11 +413,18 @@ function applyKnownEvent(
     case "run_attempt.succeeded":
     case "run_attempt.interrupted":
     case "run_attempt.failed":
-      return { ...projection, delegations: endDelegations(projection.delegations, event, true),
+      if (event.sequence <= projection.lastSequence) return projection;
+      return { ...projection,
+        delegationAttemptId: projection.delegationAttemptId && projection.delegationAttemptId !== event.runAttemptId
+          ? projection.delegationAttemptId : null,
+        delegations: endDelegations(projection.delegations, event, true),
         localWorkerActions: closeWorkerActions(projection.localWorkerActions, event.runAttemptId) };
     case "run_attempt.started":
+      if (projection.terminal || event.sequence <= projection.lastSequence) return projection;
       return {
         ...projection,
+        delegationAttemptId: event.runAttemptId,
+        nativeSubagentSpawnWorkerId: undefined,
         executionCapability: event.payload.executionCapability ?? "repository",
         phase: "working",
         startedAt: earlierTimestamp(projection.startedAt, event.createdAt),

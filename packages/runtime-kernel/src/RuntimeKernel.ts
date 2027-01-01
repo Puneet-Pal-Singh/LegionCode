@@ -418,7 +418,9 @@ export class RuntimeKernel {
       delegated,
       get artifacts() { return startArtifacts ? artifactSettlement : null; },
       tools,
-      questions: new NativeUserInput(lifecycle, executionController.signal),
+      questions: new NativeUserInput(lifecycle, executionController.signal, {
+        userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId, turnId: turn.id, runAttemptId,
+      }),
       executionSignal: executionController.signal,
       hookTriggerEvents: lifecycleStart ? {
         sessionStart: lifecycleStart.turnStarted,
@@ -734,6 +736,7 @@ export class RuntimeKernel {
     readonly turnId: Turn["id"];
     readonly requestId: string;
     readonly response: import("@repo/platform-protocol").JsonRecord;
+    readonly claimToken?: string;
     readonly respondedBy: import("@repo/platform-protocol").UserId | null;
   }): Promise<void> {
     const prepared = this.preparedTurns.get(input.turnId);
@@ -741,7 +744,7 @@ export class RuntimeKernel {
     if (prepared.delegated) {
       return prepared.delegated.respondUserInput(input.requestId, input.response, input.respondedBy);
     }
-    await prepared.questions.respond(input.requestId, input.response, input.respondedBy);
+    await prepared.questions.respond(input.requestId, input.response, input.respondedBy, input.claimToken);
   }
 
   async compactTurn(
@@ -1035,6 +1038,7 @@ export class RuntimeKernel {
           proposesCloud !== Boolean(step.userInput?.cloudAssignments)) {
         throw new RuntimeKernelError("invalid_tool_input", "Question tool and form must match");
       }
+      if (exchange) privateWorkerContext = true;
       dispatched.add(step.content.toolCallId);
       if (!step.commentary || privateWorkerContext) await prepared.lifecycle.discardPreview();
       if (step.commentary && !privateWorkerContext) {
@@ -1101,6 +1105,9 @@ export class RuntimeKernel {
         prepared.executionSignal.throwIfAborted();
         const dispatch = provider.spawnAgents(providerInput, step.content, event => {
           const payload = ObservedDelegationSchema.parse(event);
+          if (payload.provider !== "native") {
+            throw new RuntimeKernelError("invalid_tool_input", "Native dispatch requires native worker evidence");
+          }
           const read = payload.inspection;
           // The batch itself consumes the loop increment. Count each distinct
           // child request once, before dispatch, including denied requests.

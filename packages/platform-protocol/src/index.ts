@@ -1,4 +1,5 @@
 export * from "./cloud-review.js";
+export * from "./private-chat.js";
 export { WorkerApprovalActionSchema, WorkerApprovalScopeSchema, WorkerApprovalReviewSchema, type WorkerApprovalScope, type WorkerApprovalReview } from "./worker-approval.js";
 export {
   WorkerBudgetBalanceSchema, WorkerBudgetSnapshotSchema, type WorkerBudgetBalance, type WorkerBudgetSnapshot,
@@ -739,7 +740,7 @@ export {
 export {
   childChatRequest, chatLaunchForm, chatLaunchIssues,
   UserInputQuestionSchema,
-  UserInputRequestSchema,
+  UserInputRequestSchema, PublicUserInputRequestSchema,
   UserInputResponseSchema,
   SubmitUserInputResponseRequestSchema,
   type SubmitUserInputResponseRequest,
