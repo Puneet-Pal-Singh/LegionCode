@@ -523,14 +523,29 @@ async function cloudFileOperation(
     return { success: true, output: result.output, truncated: capped || body.endsWith("\n[more files]") };
   }
   if (input.action !== "read_file") return { success: true, output: capReadOutput(result.output).output };
-  const offset = input.offset ?? 0;
-  const limit = input.limit ?? DEFAULT_READ_LIMIT;
-  const lines = result.output.split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  const window = readWindow(input, lines.slice(offset, offset + limit), lines.length);
+  return wholeTextWindow(input, result.output, worker);
+}
+
+async function wholeTextWindow(
+  input: Extract<FileSystemPayload, { action: "read_file" }>,
+  content: string,
+  worker: boolean,
+  metadata?: Record<string, unknown>,
+): Promise<PluginResult> {
+  const { offset = 0, limit = DEFAULT_READ_LIMIT } = input;
+  // Count every record but retain only the requested page, even for newline-heavy files.
+  const lines: string[] = [];
+  let total = 0;
+  for (let start = 0; start < content.length; total++) {
+    const end = content.indexOf("\n", start);
+    if (total >= offset && lines.length < limit)
+      lines.push(content.slice(start, end < 0 ? content.length : end));
+    start = end < 0 ? content.length : end + 1;
+  }
+  const window = readWindow(input, lines, total, metadata);
   if (!worker || !window.success) return window;
-  // Hash the exact descriptor read, including line endings outside the displayed page.
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(result.output));
+  // Hash the same source, including line endings outside the displayed page.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(content));
   const workerReadSha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
   return { ...window, metadata: { ...window.metadata, workerReadSha256 } };
 }
