@@ -22,6 +22,10 @@ function initial(scope: string) {
   return { scope, generation: Symbol(), entries: new Map<string, CommandState>() };
 }
 
+function commandKey(scope: ConversationScope, id: string, childTurnId: string) {
+  return JSON.stringify([scope.runId, scope.runAttemptId, id, childTurnId]);
+}
+
 // Keep drafts above the panel. A late receipt belongs to the original workspace
 // generation even if the user has left and reopened the same conversation.
 export function useCloudChildCommands(workspace: string, owner?: ChildOwner, agent?: Subagent) {
@@ -38,7 +42,7 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
   }, [guard]);
   const stops = useRef(new Set<string>());
   if (state.scope !== scope) setState(initial(scope));
-  return useMemo(() => {
+  const commands = useMemo(() => {
     if (state.scope !== scope) return;
     if (!owner || !agent?.delegationId || agent.localRoot || agent.report.attemptEnded ||
         owner.scope.threadId !== agent.threadId || agent.report.provider !== "native" ||
@@ -52,7 +56,7 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
         live.parentEnded || live.attemptEnded) return;
     const { client } = owner;
     const { id, delegationId } = agent;
-    const key = JSON.stringify([owner.scope.runId, owner.scope.runAttemptId, id, agent.report.childTurnId]);
+    const key = commandKey(owner.scope, id, agent.report.childTurnId);
     const target = {
       childTurnId: agent.report.childTurnId,
       ...owner.scope, workspaceId: workspaceIdFromExternalId(owner.scope.workspaceId), delegationId,
@@ -111,4 +115,20 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
       },
     };
   }, [owner, agent, guard, state, scope]);
+  // Selection can change while Stop is in flight. Only an active generation
+  // can remain stopping. Acceptance alone does not establish interruption.
+  const stopping = useMemo(() => {
+    const pending = new Map<string, string>();
+    if (!owner || state.scope !== scope || !state.entries.size) return;
+    for (const report of owner.reports) {
+      if (report.provider !== "native" || !report.cloudTask || !report.childTurnId ||
+          report.status !== "working" || report.parentEnded || report.attemptEnded ||
+          report.runAttemptId !== owner.scope.runAttemptId) continue;
+      const id = JSON.stringify([owner.scope.turnId, report.runAttemptId, report.delegationId]);
+      if (state.entries.get(commandKey(owner.scope, id, report.childTurnId))?.stopping === "pending")
+        pending.set(id, report.childTurnId);
+    }
+    return pending.size ? { threadId: owner.scope.threadId, pending } : undefined;
+  }, [owner, state, scope]);
+  return { commands, stopping };
 }
