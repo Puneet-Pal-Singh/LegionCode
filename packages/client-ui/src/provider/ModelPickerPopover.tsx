@@ -1,3 +1,4 @@
+import { formatEffort } from "./ControlledReasoningEffortPicker.js";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocalAgentHandoff } from "../harness/LocalAgentHandoff.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
@@ -365,7 +366,7 @@ export function ModelPickerPopover({
   const disconnected = !activeModelLabel && selectedProviderId && selectedModelId &&
     !connectedProviderIds.has(selectedProviderId) && selectedProviderId !== AXIS_PROVIDER_ID &&
     hasProvider(catalog, selectedProviderId) && canShowProviderInPrimaryUi(policy, selectedProviderId);
-  const triggerLabel = isLoading && !harnessChoice
+  const triggerLabel = isLoading && !harnessChoice && !activeModel
     ? loadingLabel
     : disconnected ? formatModelDisplayName({ id: selectedModelId, name: "" }) + (hasSavedProviders ? " · Check key" : " · Reconnect")
     : activeModelLabel ?? (needsProvider && hasSavedProviders ? "Saved providers" : "Select model");
@@ -780,7 +781,7 @@ export function ModelPickerPopover({
                   </div>
                   {browsingSelection && activeModelLabel && reasoning?.efforts.length ? (
                     <div className="grid grid-cols-2 gap-0.5 p-2 @[30rem]:grid-cols-1">
-                      {(["default", ...reasoning.efforts] as const).map((option) => (
+                      {Array.from(new Set(["default", ...reasoning.efforts])).map((option) => (
                         <button
                           key={option}
                           type="button"
@@ -849,9 +850,4 @@ export function ModelPickerPopover({
         : null}
     </div>
   );
-}
-
-function formatEffort(value: ReasoningEffort | "default"): string {
-  if (value === "xhigh") return "Extra high";
-  return value.charAt(0).toUpperCase() + value.slice(1);
 }

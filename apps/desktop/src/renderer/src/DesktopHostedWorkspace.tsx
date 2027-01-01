@@ -9,7 +9,7 @@ import {
   loadStoredProductMode, persistProductMode, readDevicePreferences,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
-import { DesktopProjectSidebar } from "./DesktopProjectNavigation";
+import { DesktopProjectSidebar, useProjectNavigation } from "./DesktopProjectNavigation";
 import { cloudDestination, RunIdSchema, sameConversationScope, type ConversationScope, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import { runIdFromTurnId, type HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -40,6 +40,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   cloud: DesktopCloudProjects;
   onPlacementChange: (placement: "local" | "cloud") => void;
 }) {
+  const navigation = useProjectNavigation();
   const { accountId, accountKey, binding, metadataClient, sessions } = cloud;
   const inputQueueCustody = useDesktopHostedInputQueueCustody(accountKey);
   const savedReviewCustody = useDesktopHostedSavedReviewCustody(accountKey);
@@ -261,6 +262,41 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const confirmedDestination = project && destination?.workspaceId === project.workspaceId &&
     destination.repository.providerRepoId === project.repository.providerRepoId &&
     destination.selectedBranch === project.selectedBranch ? destination : undefined;
+  const { newChatPermissions } = useDevicePreferences();
+  // A real Cloud task survives sign-in generations. Welcome drafts must never
+  // seed another task, even when it uses the same project.
+  const permissionKey = binding && session ? JSON.stringify([binding.target, binding.accountId, session.id]) : null;
+  const savedMode = useMemo(() => permissionKey
+    ? loadStoredProductMode(permissionKey, newChatProductMode(readDevicePreferences().newChatPermissions))
+    : undefined, [permissionKey]);
+  const chosenMode = drafts[draftKey]?.productMode;
+  useEffect(() => {
+    if (permissionKey && chosenMode) persistProductMode(permissionKey, chosenMode);
+  }, [permissionKey, chosenMode]);
+  const draft = drafts[draftKey] ?? (captured && captured.phase !== "accepted" ? {
+    input: submittedDrafts.current.get(captured.draft.id)?.input ?? captured.draft.prompt, mode: captured.draft.configuration.mode ?? "build",
+    productMode: captured.draft.configuration.productMode ?? "ask_always",
+    reasoningEffort: captured.draft.configuration.reasoningEffort,
+  } : { ...emptyDraft, productMode: savedMode ?? newChatProductMode(newChatPermissions) });
+  const localUnavailable = session ? undefined
+    : sessions.pendingCreation || sessions.mutating || captured?.locked
+      ? "Confirm the current Cloud request before switching locations."
+      : imageDraft.isReading || imageDraft.attachments.length || browserDrafts.draft.entries.length || draft.setupLaunch?.matches(draft.input)
+        ? "Finish or remove Cloud attachments and setup instructions before switching locations."
+        : undefined;
+  const openLocalComposer = (chooseFolder: boolean) => {
+    if (!active || localUnavailable) return;
+    if (session) {
+      if (chooseFolder) onOpenLocal("open-folder");
+      else onPlacementChange("local");
+      return;
+    }
+    // A location change copies editable text only. Leave the Cloud draft and
+    // its submission identity, permissions and provider binding in their scope.
+    navigate(() => navigation.open("local", {
+      kind: "local-welcome", input: draft.input, cloudProject: workspaceId, chooseFolder,
+    }));
+  };
   const renderWorkspaceBar = (locked = false) => <ComposerWorkspaceBar key={destinationRefresh}
     scopeKey={session ? viewKey : welcomeComposerKey} onDestination={setDestination} projectless={!workspaceId}
     cloudProjects={active && binding && !workspaceId && !sessions.pendingCreation && !sessions.mutating ? {
@@ -287,7 +323,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         onNewProject={openSources}
         onGitHub={openPicker}
         onClone={() => setSourcesOpen("git-url")}
-        onOpenFolder={() => onOpenLocal("open-folder")}
+        onOpenFolder={localUnavailable ? undefined : () => openLocalComposer(true)}
         onNoProject={() => navigate(() => sessions.selectNewChat({ clearProject: true }))}>
         {trigger}
       </ProjectChooser>
@@ -297,25 +333,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         : sessions.pendingCreation ? "Confirm the pending task before changing projects."
         : sessions.mutating ? "Wait for the current project change." : undefined }}
     localMachine={{ name: build.machineName, platformLabel: build.platform === "darwin" ? "This Mac" : "This computer" }}
-    placement="cloud" placementOptions={[{ value: "local" }, { value: "cloud" }]}
-    onPlacementChange={onPlacementChange}
+    placement="cloud" placementOptions={[{ value: "local", unavailableReason: localUnavailable }, { value: "cloud" }]}
+    onPlacementChange={next => next === "local" ? openLocalComposer(false) : onPlacementChange(next)}
     disabledReason={!active ? "This view is not active." : undefined} />;
-  const { newChatPermissions } = useDevicePreferences();
-  // A real Cloud task survives sign-in generations. Welcome drafts must never
-  // seed another task, even when it uses the same project.
-  const permissionKey = binding && session ? JSON.stringify([binding.target, binding.accountId, session.id]) : null;
-  const savedMode = useMemo(() => permissionKey
-    ? loadStoredProductMode(permissionKey, newChatProductMode(readDevicePreferences().newChatPermissions))
-    : undefined, [permissionKey]);
-  const chosenMode = drafts[draftKey]?.productMode;
-  useEffect(() => {
-    if (permissionKey && chosenMode) persistProductMode(permissionKey, chosenMode);
-  }, [permissionKey, chosenMode]);
-  const draft = drafts[draftKey] ?? (captured && captured.phase !== "accepted" ? {
-    input: submittedDrafts.current.get(captured.draft.id)?.input ?? captured.draft.prompt, mode: captured.draft.configuration.mode ?? "build",
-    productMode: captured.draft.configuration.productMode ?? "ask_always",
-    reasoningEffort: captured.draft.configuration.reasoningEffort,
-  } : { ...emptyDraft, productMode: savedMode ?? newChatProductMode(newChatPermissions) });
   const draftCheckout = useCloudDraftCheckout({
     client: active ? workspaceClient : null, scope: viewKey, sessionId: session?.id, workspaceId,
     repository: session?.repository, branch, destination, input: draft.input, mode: draft.mode, productMode: draft.productMode,
@@ -356,6 +376,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     {active && draftCheckout.notice}
     {active && !session && captured?.phase === "destination-rejected" && captured.error &&
       <CloudDestinationToast message={captured.error}
+        onOpenGit={captured.repositoryAccessDenied ? () => setSettings("git") : undefined}
         onDismiss={() => handoff.dismissDestinationError(captured.draft.id)}
         onReload={() => {
           setDestination(undefined);
@@ -533,7 +554,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     {active && sourcesOpen && <DesktopProjectSources initialPage={sourcesOpen}
       onClose={() => setSourcesOpen(false)}
       onNewProject={name => onOpenLocal({ mode: "new-project", name })}
-      onOpenFolder={() => onOpenLocal("open-folder")}
+      onOpenFolder={() => openLocalComposer(true)}
       onCloneUrl={url => onOpenLocal({ mode: "clone-url", url })}
       onOpenGitHub={binding && !sessions.pendingCreation && !sessions.mutating ? openPicker : undefined}
     />}

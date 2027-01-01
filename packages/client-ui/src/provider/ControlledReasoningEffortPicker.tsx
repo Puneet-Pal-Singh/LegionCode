@@ -22,7 +22,7 @@ export function ControlledReasoningEffortPicker(props: ReasoningEffortPickerProp
   const [openKey, setOpenKey] = useState<string | null>(null);
   const value = props.value === "default" || props.efforts.includes(props.value) ? props.value : "default";
   const open = openKey === selectionKey && !props.disabled;
-  const options: ReasoningEffortSelection[] = ["default", ...props.efforts];
+  const options: ReasoningEffortSelection[] = Array.from(new Set(["default", ...props.efforts]));
   const menuStyle = useViewportPopoverPosition(
     open,
     triggerRef,
@@ -94,8 +94,9 @@ export function ControlledReasoningEffortPicker(props: ReasoningEffortPickerProp
   );
 }
 
-function formatEffort(value: ReasoningEffortSelection): string {
-  if (value === "default") return "Default";
-  if (value === "xhigh") return "XHigh";
+export function formatEffort(value: ReasoningEffortSelection): string {
+  if (value === "default") return "Model default";
+  if (value === "none") return "Off";
+  if (value === "xhigh") return "Extra high";
   return value.charAt(0).toUpperCase() + value.slice(1);
 }

@@ -5,7 +5,8 @@ import { desktopRecents, desktopProjectSidebar, type LocalProjects, type Locatio
 import { useCloudThreadLink } from "./useCloudThreadLink";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
-type Destination = { kind: "worktrees"; id: string; grant: string } | { kind: "agent-settings"; request: DeviceAgentRequest } | { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
+type Destination = { kind: "local-welcome"; input: string; cloudProject: string | null; chooseFolder: boolean } |
+  { kind: "worktrees"; id: string; grant: string } | { kind: "agent-settings"; request: DeviceAgentRequest } | { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
 type Pending = { owner: string | null; location: Location; destination: Destination };
 type Actions = Omit<ThreadSidebarProps, "model">;
 
@@ -75,6 +76,8 @@ export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgen
   useLayoutEffect(() => {
     const request = pending.current;
     if (!request || request.location !== location || active !== location) return;
+    // The local composer consumes welcome text only after its grants are ready.
+    if (request.destination.kind === "local-welcome") return;
     pending.current = null;
     if (request.owner !== cloud.accountKey) return;
     const destination = request.destination;

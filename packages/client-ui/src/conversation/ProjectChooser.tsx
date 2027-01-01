@@ -42,7 +42,12 @@ export function ProjectChooser({
   const panelRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setIsOpen(false), []);
   const insideRefs = useMemo(() => [panelRef], []);
-  const panelStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, workspacePickerPosition);
+  const panelStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
+    ...workspacePickerPosition,
+    // Leave room for both the project list and the fixed actions below it.
+    minSpaceBelow: Infinity,
+    preferredWidth: 360,
+  });
   // The shared dismissal owner also guards Escape during IME composition and
   // restores the trigger without reclaiming focus after an outside click.
   useOutsideDismiss(rootRef, isOpen, close, {

@@ -16,6 +16,7 @@ export interface HostedComposerCapture {
   readonly runId: string | null;
   readonly phase: HostedComposerCapturePhase;
   readonly error: string | null;
+  readonly repositoryAccessDenied: boolean;
   readonly locked: boolean;
   readonly retryable: boolean;
   readonly canStopStartup: boolean;
@@ -46,6 +47,7 @@ interface Capture {
   runId: string | null;
   phase: HostedComposerCapturePhase;
   error: string | null;
+  repositoryAccessDenied?: boolean;
   automatic: boolean;
   started: boolean;
   accepted: boolean;
@@ -67,7 +69,7 @@ const locked = (capture: Capture) => capture.original !== null || capture.creati
 const view = (capture: Capture): HostedComposerCapture => Object.freeze({
   draft: capture.draft, selection: capture.selection, workspaceId: capture.workspaceId,
   session: capture.session, runId: capture.runId, phase: capture.phase,
-  error: capture.error, locked: locked(capture),
+  error: capture.error, locked: locked(capture), repositoryAccessDenied: capture.repositoryAccessDenied === true,
   canStopStartup: capture.automatic && !capture.started && (capture.phase === "creating" || capture.phase === "waiting"),
   retryable: !capture.accepted && !capture.original && !capture.creation &&
     (capture.phase === "unconfirmed" || capture.phase === "creation-unconfirmed" ||
@@ -221,6 +223,9 @@ export function useDesktopHostedComposerHandoff(options: Options) {
         if (isCloudDestinationError(error)) {
           if (capture.phase !== "cancelled") {
             capture.phase = "destination-rejected";
+            const failure = error.serverError;
+            capture.repositoryAccessDenied = Boolean(failure && failure.code === "forbidden" &&
+              "operationCode" in failure && failure.operationCode === "CLOUD_DESTINATION_ACCESS");
             capture.error = capture.navigation === owner.navigation ? error.message : null;
           }
         } else {
