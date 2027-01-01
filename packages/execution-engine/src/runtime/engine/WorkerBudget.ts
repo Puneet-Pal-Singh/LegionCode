@@ -367,11 +367,13 @@ export class WorkerBudget {
       reserve = this.reviewWindow.reserve;
     } else if (review || tools?.spawn_agent || tools?.spawn_agents) {
       const kind = tools?.spawn_agent ? dispatch?.mode ?? "interactive" : "evidence";
-      // An interactive launch may lend an owned path to an editor. Keep
-      // its read, edit and final answer affordable through the launch call.
-      const edits = !review && kind === "interactive" && !!tools?.request_edit &&
-        this.canOfferImplementation(room);
-      const plan = this.plan(room, kind, !review, undefined, edits);
+      // A last-hop reader needs the same room for read, message and final
+      // as an editor needs for read, edit and final. Protect the launch only
+      // when it fits. Actual admission still honors smaller requested grants.
+      const lastHop = this.delegations === 1 && this.depth >= 1;
+      const protectThreeSteps = !review && kind === "interactive" &&
+        (lastHop || !!tools?.request_edit) && this.canOfferImplementation(room);
+      const plan = this.plan(room, kind, !review, undefined, protectThreeSteps);
       if (!plan.ok) throw new WorkerBudgetError(plan.reason);
       reserve = plan.reserve;
     }
