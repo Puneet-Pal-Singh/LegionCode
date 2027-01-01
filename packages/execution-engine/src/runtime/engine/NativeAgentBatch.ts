@@ -206,6 +206,8 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
   let reply: ReturnType<typeof visibleReply>;
   let fatal = false;
   let openingCheckout = false;
+  // A follow-up retains the physical checkout but never the prior generation's reads.
+  const generationEnd = new AbortController();
   try {
     const observe = async (event: ObservedDelegation) => {
       try { await batch.observe(event); }
@@ -247,7 +249,20 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
         receive: (text, messageId) => !cloud.inspectionOnly && inbox.enqueue(messageId, text),
       }, messageTarget => observe({ ...child, messageTarget }), parentDelegationId);
       openingCheckout = true;
-      await cloud.workspace.open(child.delegationId, signal);
+      const editor = cloud.editor;
+      if (editor && (checked.role !== "worker" || cloud.inspectionOnly))
+        throw new Error("Invalid worker checkout role");
+      if (!cloud.local && (!cloud.generation || (parentDelegationId && !cloud.parentTurn)))
+        throw new Error("Missing hosted worker generation");
+      await cloud.workspace.open(child.delegationId, signal, {
+        generation: generation ?? 1,
+        signal: AbortSignal.any([signal, generationEnd.signal]),
+        ...(parentDelegationId && cloud.parentTurn
+          ? { parent: { delegationId: parentDelegationId, turn: cloud.parentTurn } } : {}),
+        access: editor
+          ? { role: "worker", paths: editor.paths, verification: editor.verification }
+          : { role: "inspection" },
+      });
       openingCheckout = false;
     }
     const response = cloud
@@ -336,6 +351,7 @@ export async function runChild(batch: Batch, task: WorkerAssignment, index: numb
     return { ...handle, status, ...undelivered(), ...(openingCheckout && status === "failed"
       ? { error: "Private worker checkout unavailable. No model request was sent." } : {}) };
   } finally {
+    generationEnd.abort();
     batch.cloud?.contact?.disconnect();
     unregister?.();
   }

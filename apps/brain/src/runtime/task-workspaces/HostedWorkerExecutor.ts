@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { restrictedInspectionPath } from "@legioncode/execution-engine/runtime/engine/CloudChildWindow";
+import { childReadWindow, restrictedInspectionPath } from "@legioncode/execution-engine/runtime/engine/CloudChildWindow";
 import { requestEdit } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
-import type { RuntimeExecutionService } from "@legioncode/execution-engine/runtime";
+import type { HostedWorkerAssignment, RuntimeExecutionService } from "@legioncode/execution-engine/runtime";
 import { LocalSubagentAssignmentSchema, ProtocolErrorSchema, toPublicProtocolError } from "@repo/platform-protocol";
 import type { SecureExecutionWorkspaceScope } from "../RuntimeWorkspaceScope";
 import { sameWorkspaceScope } from "../../services/ExecutionService";
@@ -91,14 +91,75 @@ function permitted(plugin: string, action: string, input: Record<string, unknown
   }
 }
 
+type Generation = {
+  turn: string;
+  signal: AbortSignal;
+  paths: ReadonlySet<string>;
+  verification: string | undefined;
+  lent: Set<string>;
+  reads: Map<string, { ready: boolean }>;
+  editing?: string;
+};
+
+// One authority per physical checkout. Retain the original grant through follow-ups,
+// but expire read evidence and descendant reservations with their exact generation.
+export class WorkerCheckoutAuthority {
+  private grant?: string;
+  private generation = 0;
+  private active?: Generation;
+
+  constructor(
+    private readonly id: string,
+    private readonly writable: boolean,
+    private readonly lifetime: AbortSignal,
+    private readonly family: ReadonlyMap<string, WorkerCheckoutAuthority>,
+  ) {}
+
+  bind({ generation, parent, access, signal }: HostedWorkerAssignment) {
+    const owner = parent && this.family.get(parent.delegationId)?.current();
+    const paths = access.role === "worker"
+      ? LocalSubagentAssignmentSchema.shape.owned_paths.unwrap().safeParse(access.paths).data : [];
+    const script = access.role === "worker" ? access.verification : undefined;
+    if (!paths || !verification.optional().safeParse(script).success)
+      throw new Error("WORKER_ASSIGNMENT_MISMATCH");
+    const grant = JSON.stringify([parent?.delegationId, paths, script]);
+    if (!Number.isSafeInteger(generation) || generation < 1 || this.current() ||
+        (this.grant !== undefined && (grant !== this.grant || generation !== this.generation + 1)) ||
+        (paths.length && (!this.writable || (this.grant === undefined && generation !== 1))) ||
+        new Set(paths.map(path => path.toLowerCase())).size !== paths.length ||
+        paths.some(restrictedInspectionPath) ||
+        (parent && (!owner || owner.turn !== parent.turn || generation !== 1 || script ||
+          paths.some(path => !owner.paths.has(path) || owner.lent.has(path) || owner.editing === path))))
+      throw new Error("WORKER_ASSIGNMENT_MISMATCH");
+    const bound = AbortSignal.any([this.lifetime, signal, ...(owner ? [owner.signal] : [])]);
+    bound.throwIfAborted();
+    if (owner) {
+      for (const path of paths) {
+        owner.reads.delete(path);
+        owner.lent.add(path);
+      }
+      bound.addEventListener("abort", () => {
+        for (const path of paths) owner.lent.delete(path);
+      }, { once: true });
+    }
+    this.grant = grant;
+    this.generation = generation;
+    this.active = { turn: this.id + "_" + generation, signal: bound, paths: new Set(paths),
+      verification: script, lent: new Set(), reads: new Map() };
+  }
+
+  current() {
+    return this.active?.signal.aborted ? undefined : this.active;
+  }
+}
+
 /** The kernel owns assignment, permission and approval. Only normalized relative
  * tool inputs cross from its logical scope into this physical checkout. */
 export function hostedWorkerExecutor(
   service: RuntimeExecutionService,
   parent: SecureExecutionWorkspaceScope,
   physical: SecureExecutionWorkspaceScope,
-  lifetime: AbortSignal,
-  writable: boolean,
+  authority: WorkerCheckoutAuthority,
   assertLease: () => Promise<void>,
   permissionsCurrent: () => boolean,
 ): RuntimeExecutionService {
@@ -107,9 +168,12 @@ export function hostedWorkerExecutor(
       parent.runAttemptId === physical.runAttemptId || parent.root === physical.root)
     throw new Error("WORKER_SCOPE_MISMATCH");
   let verificationRequested = false;
-  const reads = new Set<string>();
+  let mutating = false;
   return Object.freeze({
     async execute(plugin, action, input, options) {
+      const assignment = authority.current();
+      if (!assignment) return refused("tool_unavailable_in_backend");
+      const { signal: lifetime, paths, lent, reads } = assignment;
       const signal = options?.signal ? AbortSignal.any([lifetime, options.signal]) : lifetime;
       signal.throwIfAborted();
       const payload = { ...input };
@@ -117,44 +181,68 @@ export function hostedWorkerExecutor(
         payload.path = ".";
       if (!options?.scope || !sameWorkspaceScope(options.scope, parent))
         throw new Error("WORKER_SCOPE_MISMATCH");
-      if (!permitted(plugin, action, payload, writable) || (plugin === "bash" && verificationRequested))
+      if (!permitted(plugin, action, payload, paths.size > 0) ||
+          (plugin === "bash" && (verificationRequested || payload.command !== assignment.verification)) ||
+          (action === "edit_file" && (typeof payload.path !== "string" || !paths.has(payload.path) || lent.has(payload.path))))
         return refused("tool_unavailable_in_backend");
-      if (action === "edit_file" && (typeof payload.path !== "string" || !reads.delete(payload.path)))
-        return refused("validation_failed");
+      // Only a completed, non-binary text window in this generation can authorize
+      // an edit. A late read cannot restore a ticket consumed by a fork or script.
+      if (mutating) return refused("tool_unavailable_in_backend");
+      const path = typeof payload.path === "string" ? payload.path : undefined;
+      const ticket = action === "read_file" && path && paths.has(path) && !lent.has(path)
+        ? { ready: false } : undefined;
+      if (ticket && path) reads.set(path, ticket);
+      if (action === "edit_file") {
+        if (!path || !reads.get(path)?.ready) return refused("validation_failed");
+        reads.delete(path);
+        assignment.editing = path;
+      }
       if (plugin === "bash") {
         verificationRequested = true;
         reads.clear();
       }
       const mutation = plugin === "bash" || action === "edit_file";
-      const policy = options.workerPolicy;
-      const authorized = !mutation || await policy?.reauthorize();
-      signal.throwIfAborted();
-      await assertLease();
-      signal.throwIfAborted();
-      // Approval may have outlived the session generation. Check the exact
-      // checkout lineage and durable generation after physical validation.
-      if (mutation) {
-        if (!authorized || !policy?.current()) return refused("tool_unavailable_in_backend");
-        if (!policy.assertLease) throw new Error("WORKER_ACTION_AUTHORITY_UNAVAILABLE");
-        await policy.assertLease();
+      if (mutation) mutating = true;
+      try {
+        const policy = options.workerPolicy;
+        const authorized = !mutation || await policy?.reauthorize();
         signal.throwIfAborted();
-        if (!policy.current()) return refused("tool_unavailable_in_backend");
+        await assertLease();
+        signal.throwIfAborted();
+        // Approval may have outlived the session generation. Check the exact
+        // checkout lineage and durable generation after physical validation.
+        if (mutation) {
+          if (!authorized || !policy?.current()) return refused("tool_unavailable_in_backend");
+          if (!policy.assertLease) throw new Error("WORKER_ACTION_AUTHORITY_UNAVAILABLE");
+          await policy.assertLease();
+          signal.throwIfAborted();
+          if (!policy.current()) return refused("tool_unavailable_in_backend");
+        }
+        if (!permissionsCurrent())
+          return refused("tool_unavailable_in_backend");
+        // Never stream a private source window or verification log to observers.
+        const result = await service.execute(plugin, action, plugin === "bash" ? { command: payload.command } : payload,
+          { scope: physical, signal });
+        signal.throwIfAborted();
+        await assertLease();
+        signal.throwIfAborted();
+        if (!success.safeParse(result).success)
+          return privateFailure(result, plugin === "bash");
+        if (!mutation && !permissionsCurrent()) return refused("tool_unavailable_in_backend");
+        if (ticket && path && reads.get(path) === ticket) {
+          const output = success.extend({ output: z.string() }).safeParse(result);
+          const window = output.success && childReadWindow(output.data.output, payload);
+          ticket.ready = Boolean(window && window.includes("\n"));
+        }
+        if (mutation)
+          return { success: true, status: "success", output: "Private worker operation completed." };
+        return result;
+      } finally {
+        if (mutation) {
+          delete assignment.editing;
+          mutating = false;
+        }
       }
-      if (!permissionsCurrent())
-        return refused("tool_unavailable_in_backend");
-      // Never stream a private source window or verification log to observers.
-      const result = await service.execute(plugin, action, plugin === "bash" ? { command: payload.command } : payload,
-        { scope: physical, signal });
-      signal.throwIfAborted();
-      await assertLease();
-      signal.throwIfAborted();
-      if (!success.safeParse(result).success)
-        return privateFailure(result, plugin === "bash");
-      if (!mutation && !permissionsCurrent()) return refused("tool_unavailable_in_backend");
-      if (action === "read_file" && typeof payload.path === "string") reads.add(payload.path);
-      if (plugin === "bash" || action === "edit_file")
-        return { success: true, status: "success", output: "Private worker operation completed." };
-      return result;
     },
     async awaitQuiescence(input) {
       return input.turnId === parent.turnId && !!service.awaitQuiescence && await service.awaitQuiescence(input);
