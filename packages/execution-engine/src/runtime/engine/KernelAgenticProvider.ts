@@ -1379,6 +1379,31 @@ export class KernelAgenticProvider implements ProviderPort {
         continue;
       }
       if (channel && !toolCalls.length) channel.accepting = false;
+      // Reject the whole batch before any message, private action or file read.
+      // Spend the call identities, but keep arguments out of the retry transcript.
+      if (channel && toolCalls.length > 1 && toolCalls.some(({ toolName }) =>
+        Object.hasOwn(workerMessageTools, toolName) || toolName === "interrupt_agent" ||
+        toolName === "request_edit" || toolName === "request_shell" || toolName === "request_verification")) {
+        await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
+        await input.discardPreview?.();
+        if (toolCalls.some(call => !call.id || !offered || !Object.hasOwn(offered, call.toolName)))
+          throw new RuntimeKernelError("invalid_tool_input", "Invalid worker batch.");
+        const admission = this.execution.admitBatch(toolCalls.map(call => toProtocolId("toolcall", call.id)));
+        if (admission === "limit") this.stopAtLimit("tool_loop_limit_exceeded");
+        if (admission === "duplicate")
+          throw new RuntimeKernelError("invalid_tool_input", "Repeated worker call identity.");
+        await acknowledgeUpdates();
+        await this.checkCost();
+        assertSignalNotAborted(input.signal);
+        this.messages.push(
+          buildAssistantMessage("", toolCalls.map(call => ({ ...call, args: {} }))),
+          buildToolResultMessage(toolCalls.map(call => ({
+            toolId: call.id, toolName: call.toolName,
+            result: JSON.stringify({ reason: "call_alone", error: "No action taken. Request one worker operation at a time." }),
+          }))),
+        );
+        continue;
+      }
       if (channel?.contact && toolCalls.some(call => Object.hasOwn(workerMessageTools, call.toolName) ||
           call.toolName === "interrupt_agent")) {
         const call = toolCalls[0]!;
