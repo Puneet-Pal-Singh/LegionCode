@@ -1,10 +1,26 @@
 import type { TaskCheckout } from "@repo/platform-protocol";
+import { DomainError } from "../../domain/errors";
 import type { SecureExecutionSessionPort } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { TaskCheckoutSettlementPort } from "./TaskCheckoutExecutionOrchestrator";
 
 export type TaskCheckoutTerminalOutcome =
   | { readonly status: "settled" }
   | { readonly status: "failed"; readonly failureCode: string };
+
+// Keep cleanup evidence private. The request mapper must still see the
+// original domain code and retry policy, even when release also fails.
+export function checkoutFailure(primary: unknown, ...additional: unknown[]) {
+  const errors = new Set([primary, ...additional]);
+  if (errors.size === 1) return primary;
+  if (primary instanceof DomainError) {
+    const failure = new DomainError(primary.code, primary.message, primary.status,
+      primary.retryable, primary.correlationId, primary.metadata);
+    return Object.defineProperty(failure, "cause", {
+      value: new AggregateError(errors, "Checkout settlement and cleanup failed"),
+    });
+  }
+  return new AggregateError(errors, "Checkout settlement and cleanup failed");
+}
 
 /**
  * Owns terminal settlement and lease release for one claimed checkout.
@@ -73,12 +89,15 @@ export class TaskCheckoutRunLifecycle {
   }
 
   private async releaseResources(): Promise<void> {
+    // A settle attempt already reports the shared drain failure. Repeating
+    // it in finally would replace the caller's settlement error.
+    const alreadyDrained = this.draining !== undefined;
     const [drain] = await Promise.allSettled([this.drainWorkers()]);
     if (!this.retainedUntilLeaseExpiry) {
       try {
         await this.executionSession.release();
       } catch (releaseError) {
-        if (drain.status === "rejected") {
+        if (!alreadyDrained && drain.status === "rejected") {
           throw new AggregateError(
             [drain.reason, releaseError],
             "Worker drain and parent release failed",
@@ -87,6 +106,6 @@ export class TaskCheckoutRunLifecycle {
         throw releaseError;
       }
     }
-    if (drain.status === "rejected") throw drain.reason;
+    if (!alreadyDrained && drain.status === "rejected") throw drain.reason;
   }
 }

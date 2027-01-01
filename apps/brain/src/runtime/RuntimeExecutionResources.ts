@@ -35,7 +35,7 @@ import { buildRuntimeDependencies } from "./factories/ExecutionGatewayFactory";
 import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
 import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckoutExecutionOrchestrator";
-import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
+import { checkoutFailure, TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
 import { resolveSecureCloudCapabilities } from "../services/secure-execution/SecureExecutionSessionClient";
 
@@ -532,16 +532,22 @@ async function prepareOwnedRuntimeResources(
       }),
     };
   } catch (error) {
+    const failures: unknown[] = [];
     try {
       await checkoutLifecycle.settle({
         status: "failed",
         failureCode: "RUN_PIPELINE_FAILED",
       });
-    } finally {
+    } catch (settlement) {
+      failures.push(settlement);
+    }
+    try {
       await checkoutLifecycle.release();
+    } catch (release) {
+      failures.push(release);
     }
     // A void secure release can include a missing-session response. Without
     // an exact physical closure receipt, failed exposed preparation stays unknown.
-    throw error;
+    throw checkoutFailure(error, ...failures);
   }
 }
