@@ -785,15 +785,16 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
       projects.clear();
       // An unknown or ambiguous clone needs an explicit local grant. Cancel
       // leaves the text editable without attaching it to a previous checkout.
-      if (cloudProject || chooseFolder) void chooseWorkspace(false, "open-folder");
+      const repository = navigation.cloud.projectItems.find(item => item.id === cloudProject)?.label;
+      if (cloudProject || chooseFolder) void chooseWorkspace(false, "open-folder", chooseFolder ? undefined : repository);
     }
   });
 
-  async function grantWorkspace(selection: WorkspaceSelection): Promise<void> {
-    await changeWorkspace({ kind: "folder", selection });
+  async function grantWorkspace(selection: WorkspaceSelection, expectedRepository?: string): Promise<void> {
+    await changeWorkspace({ kind: "folder", selection }, expectedRepository);
   }
 
-  async function changeWorkspace(source: DesktopWorkspaceAccessSource): Promise<void> {
+  async function changeWorkspace(source: DesktopWorkspaceAccessSource, expectedRepository?: string): Promise<void> {
     if (!active || !sdkReady || !appServerClient || workspaceCommand.current) return;
     const client = appServerClient;
     const retainedSource = source.kind === "retained" ? Object.freeze({ ...source }) : null;
@@ -865,6 +866,12 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
     setUnboundGrant(null);
     closeCompactSidebar();
     void projects.refresh();
+    if (expectedRepository && granted.githubRepository?.toLowerCase() !== expectedRepository.toLowerCase()) {
+      setUnboundGrant(granted);
+      setNotice({ message: `The selected folder doesn’t match ${expectedRepository}. Choose its local checkout to continue.` });
+      if (granted.readiness === "ready") await refreshThreads();
+      return;
+    }
     if (intent && projects.currentIntent.current === intent) {
       if (granted.workspaceId !== intent.workspaceId || granted.readiness !== "ready") {
         setThreadError("The selected folder belongs to a different project.");
@@ -1062,6 +1069,12 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
       setChangesRequestId(id => id + 1);
     },
   } : undefined;
+  // A hosted repository can offer a folder choice, never a local grant.
+  // Already linked checkouts are represented by their actual local folders.
+  const linkedCloudIds = new Set(lists.launchTargets.values());
+  const folderChoices = cloudBinding ? cloud.projectItems
+    .filter(item => !linkedCloudIds.has(item.id))
+    .map(item => ({ id: "checkout:" + item.id, label: item.label, detail: "Choose folder" })) : [];
   const projectChoices = {
     environments, cloudProjects,
     branchPicker,
@@ -1078,11 +1091,17 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
     onOpenFolder: () => void chooseWorkspace(),
     onWorktrees: !projectless && canBrowseWorktrees ? () => setWorktreePickerScope(threadScope.current) : undefined,
     currentProject: projectless ? undefined : projects.intent?.workspaceId ?? workspace?.workspaceId,
-    projects: (projects.navigation?.projects ?? [])
-      .filter(item => item.association === "known")
-      .map(item => ({ id: item.workspaceId, label: item.displayName ?? "Local folder" })),
+    projects: [
+      ...(projects.navigation?.projects ?? [])
+        .filter(item => item.association === "known")
+        .map(item => ({ id: item.workspaceId, label: item.displayName ?? "Local folder" })),
+      ...folderChoices,
+    ],
     onSelect: (id: string) => {
-      if (active && !projectChangeUnavailableReason && (workspaceUnconfirmed || projects.intent || id !== workspace?.workspaceId || !selectedThread))
+      if (!active || projectChangeUnavailableReason) return;
+      const checkout = folderChoices.find(item => item.id === id);
+      if (checkout) void chooseWorkspace(false, "open-folder", checkout.label);
+      else if (workspaceUnconfirmed || projects.intent || id !== workspace?.workspaceId || !selectedThread)
         startNewTask(id, sectionDraft.current);
     },
   };
