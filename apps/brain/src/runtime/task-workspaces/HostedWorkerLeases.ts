@@ -287,7 +287,14 @@ export class HostedWorkerLeases {
         stop.signal.throwIfAborted();
       };
       assertCanStart();
-      service = new ExecutionService(this.env, sessionId, runId, signed ? undefined : userId, workspaceScope, executionSession);
+      // Keep the live permission revision and both original deadlines at
+      // the final fetch boundary, including workspace bootstrap operations.
+      service = new ExecutionService(this.env, sessionId, runId, signed ? undefined : userId,
+        workspaceScope, executionSession, undefined, () => {
+          stop.signal.throwIfAborted();
+          assertCanStart();
+          if (deadline <= Date.now()) throw new Error("WORKER_LEASE_EXPIRED");
+        });
       if (!signed) {
         // Materialize only the parent's authorized repository revision. Do not
         // copy the live worktree, login, environment secrets or setup scripts.
