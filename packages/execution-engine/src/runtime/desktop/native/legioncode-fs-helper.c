@@ -389,6 +389,7 @@ static int run(void) {
   unsigned char header[6]; uint32_t path_length; char name[MAX_PATH_BYTES + 1];
   if (read_exact(0, header, 6)) return stopped ? cancelled() : fail(1, "Invalid native filesystem protocol");
   if (!memcmp(header, "LCWR\2P", 6)) return probe_worker_storage();
+  if (!memcmp(header, "LCWR\2A", 6)) return run_worker_allocation();
   if (!memcmp(header, "LCWR\2X", 6)) return run_worker_retirement();
   if (memcmp(header, "LCFM", 4) ||
       (header[4] != 1 && (header[4] != 2 || header[5] != 'T')) ||
