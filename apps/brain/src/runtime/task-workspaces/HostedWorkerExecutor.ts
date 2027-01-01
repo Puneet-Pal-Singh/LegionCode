@@ -161,6 +161,7 @@ export class WorkerCheckoutAuthority {
     };
     this.active = { turn, rootTurn: owner?.rootTurn ?? turn, checkLease, signal: bound, paths: new Set(paths),
       verification: script, lent: new Set(), reads: new Map() };
+    return bound;
   }
 
   async assertAssignment(root: string, generation: number) {

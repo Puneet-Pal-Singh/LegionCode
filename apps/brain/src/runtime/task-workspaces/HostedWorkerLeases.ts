@@ -317,7 +317,13 @@ export class HostedWorkerLeases {
       return Object.freeze({ executor, capabilities, close,
         bindAssignment: (assignment: HostedWorkerAssignment) => {
           if (!this.permissionsCurrent()) throw new Error("WORKER_PERMISSIONS_CHANGED");
-          authority.bind(assignment);
+          const generation = authority.bind(assignment);
+          // Only direct workers can resume. A terminal child's checkout has
+          // no further use once its generation ends, including on owner Stop.
+          // Keep the same close promise in the attempt drain for lost replies.
+          if (assignment.parent) generation.addEventListener("abort", () => {
+            if (!stop.signal.aborted) onAbort();
+          }, { once: true });
         },
       });
     } catch (error) {
