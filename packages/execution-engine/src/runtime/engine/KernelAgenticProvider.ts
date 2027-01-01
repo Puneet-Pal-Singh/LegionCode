@@ -1673,6 +1673,17 @@ export class KernelAgenticProvider implements ProviderPort {
         responseParts = [];
         responseReasoningSummary = undefined;
       }
+      if (!toolCalls.length && mailbox?.pending) {
+        // A late journal update can outlive the direct worker's unread flag.
+        // Discard stale synthesis, without issuing another launch or wait.
+        await input.discardPreview?.();
+        await this.accountIntermediateUsage(input, responseUsage);
+        await this.checkCost();
+        assertSignalNotAborted(input.signal);
+        if (!this.execution.canRequestModel(this.spent))
+          throw new RuntimeKernelError("worker_failed", "Worker report delivery remains unconfirmed.");
+        continue;
+      }
       visibleText = projectVisibleTranscriptText(responseParts);
 
       if (
