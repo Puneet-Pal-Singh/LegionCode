@@ -23,12 +23,12 @@ export function useWorkerReplies(agent: Subagent) {
   }
   const generations = JSON.stringify([...ids].slice(-17));
   const [revision, refresh] = useState(0);
-  // Reconcile the last read at parent settlement
-  // even if that first read is still in flight. Replay object churn is irrelevant.
+  // A follow-up can confirm an earlier reply without changing the completed IDs.
+  // Reconcile on generation changes and parent settlement, even during a read.
   const query = useMemo(() => {
     if (!reader || provider !== "native" || !turnId || !attemptId || !delegationId || generations === "[]") return;
-    return { reader, turnId, attemptId, delegationId, generations, attemptEnded, revision };
-  }, [reader, provider, turnId, attemptId, delegationId, generations, attemptEnded, revision]);
+    return { reader, turnId, attemptId, delegationId, childTurnId, generations, attemptEnded, revision };
+  }, [reader, provider, turnId, attemptId, delegationId, childTurnId, generations, attemptEnded, revision]);
   const [result, setResult] = useState<{ query: typeof query; texts?: Map<string, SavedReply>; issue?: string }>();
   useEffect(() => {
     setResult(undefined);

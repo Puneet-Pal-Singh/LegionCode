@@ -213,7 +213,7 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
       })}
       <Report report={report} replies={current} nested={nested} current />
       {answer && <PrivateReply {...answer} />}
-      {answer && answer.unconfirmed && !report.attemptEnded && !issue &&
+      {saved && Array.from(saved.values()).some(reply => reply.unconfirmed) && !issue &&
         <button type="button" className="text-xs underline" onClick={retry}>Refresh delivery status</button>}
       {loading && <p role="status" className="text-zinc-400">Loading worker replies…</p>}
       {issue && <p role="status" className="text-zinc-400">{issue}{" "}
