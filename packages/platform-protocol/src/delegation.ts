@@ -10,6 +10,8 @@ export const ObservedDelegationSchema = z
     providerChildId: z.string().min(1).max(256),
     // Evidence of a separate admission. This receipt grants no control authority.
     reviewChild: z.object({
+      // Supplied by the admission journal, independent of the provider session.
+      taskId: z.string().regex(/^[a-f0-9]{64}$/u).brand<"ReviewTaskId">(),
       threadId: ThreadIdSchema,
       turnId: TurnIdSchema,
       runId: RunIdSchema,
@@ -68,7 +70,8 @@ export const ObservedDelegationSchema = z
     providerChildId, delegationId, parentDelegationId, workerAction, undeliveredMessages, messageTarget, inboxReceipt,
     reviewChild, reportedAgentRole }) =>
     (!reviewChild || (provider !== "native" && reportedAgentRole === "reviewer" &&
-      !parentDelegationId && !cloudTask && !inspection && childTurnId &&
+      !parentDelegationId && !cloudTask && !inspection && !reportedReply && childTurnId &&
+      status !== "unknown" &&
       /^[a-f0-9]{64}$/u.test(providerChildId) && /^[a-f0-9]{64}$/u.test(childTurnId))) &&
     (!inboxReceipt || (provider === "native" && childTurnId && cloudTask && status === "working" &&
       !childTurnStarted && !reportedReply && !inspection && !cloudPreview && !workerAction && !messageTarget && !messagesApplied)) &&
