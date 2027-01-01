@@ -7,6 +7,7 @@ import type { workerSessions, WorkerLease, WorkerCheckpoint } from "./local-work
 import { inspectLocalWorker, ParentUpdates } from "./local-worker-inspection.js";
 import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
+import { workerNameKey } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
 import type { WorkerMessageInput } from "@legioncode/execution-engine/runtime/tools/NativeAgentTool";
 import { localWorkerQuota, type LocalWorkerHost, type WorkerGrant } from "./local-worker-quota.js";
@@ -118,30 +119,7 @@ export function createSubagentSupervisor(options: Options) {
   const children = new Map<TurnId, LocalTurnExecutor>();
   const jobs: Promise<boolean>[] = [];
   const nested = new Map<string, NestedCheckout>();
-  // A disconnected worker must not silently redirect a later name-based
-  // command to a different recipient. Keep collisions for this root attempt.
-  const nameKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-  const names = new Map<string, string | null>();
-  function rememberName(name: string, id: string) {
-    const key = nameKey(name);
-    const previous = names.get(key);
-    names.set(key, previous === undefined || previous === id ? id : null);
-  }
   const commands = createChildCommands();
-  const register = commands.register;
-  commands.register = (id, turn, controller, enqueue, child) => {
-    const unregister = register(id, turn, controller, enqueue, child);
-    if (child) rememberName(child.name, id);
-    return unregister;
-  };
-  // Both nested replies and sibling sends consult this attempt's mailbox
-  // before resolving a name. Preserve its exact-ID and parent routing.
-  const resolveChild = commands.mailbox.resolveChild.bind(commands.mailbox);
-  commands.mailbox.resolveChild = (owner, target) => {
-    if (target !== "parent" && !DelegationIdSchema.safeParse(target).success &&
-        names.get(nameKey(target)) === null) return "ambiguous";
-    return resolveChild(owner, target);
-  };
   const live = new Map<string, Worker>();
   const observers = new Map<ToolCallId, NonNullable<ProviderCallInput["onLocalWorkerMessage"]>>();
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
@@ -160,7 +138,7 @@ export function createSubagentSupervisor(options: Options) {
       if (quota.accepts(record.grant) && prior && prior.runAttemptId === record.attempt &&
           sameWorkerAuthority(prior, admission)) {
         saved.set(record.id, record);
-        rememberName(record.name, record.id);
+        commands.mailbox.rememberName(record.name, record.id);
       }
     }
   }
@@ -196,12 +174,12 @@ export function createSubagentSupervisor(options: Options) {
     if (alias) return alias[0];
     if (live.has(target) || saved.has(target) || nested.some(item => item.agent_id === target)) return target;
     if (DelegationIdSchema.safeParse(target).success) return;
-    const name = nameKey(target);
-    if (names.get(name) === null) return;
+    const name = workerNameKey(target);
     const matches = [...live].map(([agent_id, worker]) => ({ agent_id, name: worker.name }))
       .concat([...saved].map(([agent_id, item]) => ({ agent_id, name: item.name })), nested)
-      .filter(item => nameKey(item.name) === name);
-    return matches.length === 1 ? matches[0]?.agent_id : undefined;
+      .filter(item => workerNameKey(item.name) === name);
+    const route = matches.length === 1 ? matches[0]?.agent_id : undefined;
+    if (route && commands.mailbox.allowsName(target, live.get(route)?.lease?.id ?? route)) return route;
   };
   const pending = new Set<Promise<boolean>>();
   let collected = 0;
@@ -674,12 +652,14 @@ export function createSubagentSupervisor(options: Options) {
       const settled = () => executor.awaitResourceRelease(child.turn.id);
       worker.channel.accepting = !deferred.length && worker.channel.budget.canContinue;
       previous?.updates.clear();
-      rememberName(title, lease?.id ?? agentId);
+      const sessionId = lease?.id ?? DelegationIdSchema.parse(agentId);
+      commands.mailbox.rememberName(title, sessionId);
       live.set(agentId, worker);
       if (record) {
         const delegationId = DelegationIdSchema.parse(agentId);
         const contact = commands.mailbox.connect(delegationId, {
           name: title,
+          sessionId,
           receive(text, messageId, from) {
             if (!worker.active || worker.closed || worker.interrupted || !worker.channel.accepting || childLifetime.aborted ||
                 stopping || !options.policyUnchanged() || live.get(agentId) !== worker)

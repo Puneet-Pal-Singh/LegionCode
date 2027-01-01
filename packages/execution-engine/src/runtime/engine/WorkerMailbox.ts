@@ -114,6 +114,8 @@ export class WorkerReportRecovery {
 type Destination = NonNullable<ObservedDelegation["messageTarget"]>;
 type Contact = {
   name: string;
+  // A restored local session can have a new attempt-local routing ID.
+  sessionId?: Id;
   receive: (text: string, messageId: string, from: { id: Id; owner?: Id; turn: string; reconcile: boolean }) => boolean | Promise<boolean>;
 };
 type Connection = Contact & {
@@ -130,7 +132,7 @@ function available(worker: Connection): boolean {
   return !!worker.endpoint.turn && worker.permitted?.() !== false && (!worker.parent || available(worker.parent));
 }
 
-function nameKey(name: string) {
+export function workerNameKey(name: string) {
   return name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
@@ -341,6 +343,7 @@ export class WorkerInbox {
 // Nested tasks can contact their immediate owner, never an unrelated chat.
 export class WorkerMailbox {
   private readonly active = new Map<Id, Connection>();
+  private readonly names = new Map<string, Id | null>();
   private readonly questions = new WorkerQuestions();
   private delivery?: Delivery;
   private readonly history: string[] = [];
@@ -547,7 +550,7 @@ export class WorkerMailbox {
     if (!worker || worker.parent?.endpoint.id !== nestedOwner || worker.endpoint.turn !== turn || !turn || !active() ||
         (nestedOwner !== undefined && target !== id) ||
         (target !== id && (DelegationIdSchema.safeParse(target).success ||
-          target.toLowerCase() !== worker.name.toLowerCase())))
+          target.toLowerCase() !== worker.name.toLowerCase() || !this.allowsName(target, worker.sessionId ?? id))))
       return { error: "Inactive or mismatched worker." };
     const current = () => this.active.get(id) === worker && available(worker) && active() &&
       (!!deferred || worker.receiving?.() !== false);
@@ -600,15 +603,31 @@ export class WorkerMailbox {
     return () => signal.removeEventListener("abort", interrupt);
   }
 
+  // Remember admitted identities for this attempt, including after disconnect.
+  // Never evict a collision. Beyond the bound, new names require exact IDs.
+  rememberName(name: string, id: Id) {
+    const key = workerNameKey(name);
+    const prior = this.names.get(key);
+    if (prior === undefined && this.names.size >= 128) return;
+    this.names.set(key, prior === undefined || prior === id ? id : null);
+  }
+
+  // History can veto a live match, never grant access to an inactive worker.
+  allowsName(name: string, id: string) {
+    return this.names.get(workerNameKey(name)) === id;
+  }
+
   // A direct owner may see both siblings and its own children in list_agents.
   resolveChild(owner: Id, name: string) {
     const sender = this.active.get(owner);
     if (!sender || !available(sender) || name === "parent" || DelegationIdSchema.safeParse(name).success) return;
     const matches = [...this.active].filter(([, peer]) => peer !== sender && available(peer) &&
       peer.receiving?.() !== false && (peer.parent === sender || peer.parent === sender.parent) &&
-      nameKey(peer.name) === nameKey(name));
-    if (matches.length > 1) return "ambiguous";
-    return matches[0]?.[1].parent === sender ? matches[0][0] : undefined;
+      workerNameKey(peer.name) === workerNameKey(name));
+    const match = matches[0];
+    if (!match) return;
+    if (matches.length > 1 || !this.allowsName(name, match[1].sessionId ?? match[0])) return "ambiguous";
+    return match[1].parent === sender ? match[0] : undefined;
   }
 
   async sendToNested(owner: Id, turn: string, id: Id, inbox: WorkerInbox, callId: string,
@@ -643,7 +662,8 @@ export class WorkerMailbox {
       this.questions.disconnect(connection.endpoint);
       for (const child of this.active.values()) if (child.parent === connection) child.disconnect();
     };
-    const connection: Connection = { ...contact, parent, endpoint: { id, turn: "", owner }, disconnect };
+    const connection: Connection = { ...contact, sessionId: owner ? id : contact.sessionId ?? id,
+      parent, endpoint: { id, turn: "", owner }, disconnect };
     this.active.set(id, connection);
     const connected = () => this.active.get(id) === connection && (!owner || this.active.get(owner) === parent);
     const applied = (messageId: string) => this.questions.applied(connection.endpoint, messageId);
@@ -662,7 +682,10 @@ export class WorkerMailbox {
       }
       connection.lifetime = lifetime = signal;
       if (signal.aborted) disconnect();
-      else signal.addEventListener("abort", disconnect, { once: true });
+      else {
+        this.rememberName(connection.name, connection.sessionId ?? id);
+        signal.addEventListener("abort", disconnect, { once: true });
+      }
     };
     const peers = () => [...this.active].filter(([key, peer]) => key !== id && peer.parent === parent &&
       available(peer) && peer.receiving?.() !== false);
@@ -684,7 +707,7 @@ export class WorkerMailbox {
       if (target !== "parent" && this.resolveChild(id, target))
         return { error: "Ambiguous or unavailable child. Use an active ID." };
       const named = DelegationIdSchema.safeParse(target).success ? [] :
-        siblings.filter(([, peer]) => nameKey(peer.name) === nameKey(target));
+        siblings.filter(([, peer]) => workerNameKey(peer.name) === workerNameKey(target));
       const match = target === "parent" ? owner : siblings.find(([key]) => key === target)?.[0] ??
         (named.length === 1 ? named[0]?.[0] : undefined);
       if (target !== "parent" && !match && named.length > 1) return { error: "Ambiguous worker name. Use a sibling ID." };
