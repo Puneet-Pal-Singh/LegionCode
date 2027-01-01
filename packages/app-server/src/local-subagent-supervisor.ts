@@ -741,14 +741,25 @@ export function createSubagentSupervisor(options: Options) {
     catch { console.error("Local worker session retirement could not be confirmed."); }
   }
 
+  function revokeWorker(worker: Worker) {
+    worker.interrupted = true;
+    worker.channel.budget.stop();
+    worker.channel.contact?.disconnect();
+    worker.channel.accepting = false;
+  }
+
+  // active includes physical drain after the terminal. Only the executor
+  // can distinguish a successful interrupt from an already settled attempt.
+  function interruptAttempt(worker: Worker, reason: string) {
+    return children.get(worker.turnId)!.interruptAttempt(worker.binding.child, reason);
+  }
+
   function interruptActive(reason: string) {
     return [...live.values()].filter(worker => worker.active)
-      .map(worker => {
-        worker.interrupted = true;
-        worker.channel.budget.stop();
-        worker.channel.contact?.disconnect();
-        worker.channel.accepting = false;
-        return children.get(worker.turnId)!.interrupt(worker.turnId, reason);
+      .map(async worker => {
+        if (stopping) revokeWorker(worker);
+        const outcome = await interruptAttempt(worker, reason);
+        if (outcome === "interrupted" && !worker.interrupted) revokeWorker(worker);
       });
   }
 
@@ -1067,18 +1078,20 @@ export function createSubagentSupervisor(options: Options) {
               worker.inbox.parent(ToolCallIdSchema.parse(messageId), content, reconcile));
         }
         if (name !== "interrupt_agent" && name !== "close_agent") return { error: "Unknown control." };
-        if (name === "interrupt_agent" && !worker.active)
-          return { name: worker.name, status: workerStatus(worker) };
-        worker.channel.accepting = false;
-        worker.interrupted = true;
-        worker.channel.budget.stop();
-        worker.channel.contact?.disconnect();
-        worker.closed = name === "close_agent";
+        const reason = "Stopped by parent";
+        if (name === "interrupt_agent") {
+          if (!worker.active) return { name: worker.name, status: workerStatus(worker) };
+          const outcome = await interruptAttempt(worker, reason);
+          if (outcome === "already_settled")
+            return { name: worker.name, status: worker.active && !worker.closed ? "settled" : workerStatus(worker) };
+        } else {
+          worker.closed = true;
+        }
+        revokeWorker(worker);
         worker.updates.clear();
-        // A journal failure must not prevent the executor from stopping its subtree.
-        const interrupt = worker.active
-          ? children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent")
-          : Promise.resolve();
+        // Explicit close revokes even a settled continuation. Start cancellation
+        // before journal cleanup, without repeating a confirmed interrupt.
+        const interrupt = name === "close_agent" && worker.active ? interruptAttempt(worker, reason) : undefined;
         try {
           worker.inbox.cancel();
         } finally {
