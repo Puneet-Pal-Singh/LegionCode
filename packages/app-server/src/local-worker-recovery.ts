@@ -2,9 +2,9 @@ import type { WorkerCapacity } from "./local-worker-capacity.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, mkdir, open, opendir, realpath, type FileHandle } from "node:fs/promises";
+import { lstat, open, opendir, realpath, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { maxWorkerTreeDepth } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
+import { maxWorkerTreeDepth, type WorkerAllocation } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
 import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 
 const suffix = ".checkout-v1";
@@ -56,49 +56,38 @@ type ScratchPin = Readonly<{ path: string; original: BigIntStats }>;
 // The profile writer is exclusive. Keep evidence outside both the captured
 // tree and the command sandbox. Never persist source names or command text.
 export async function startWorkerJournal(root: string, parent: BigIntStats,
-    reserveJournal: (path: string) => Promise<FileHandle>, checkRoot: () => Promise<void>) {
+    allocation: WorkerAllocation, checkRoot: () => Promise<void>) {
   const path = root + suffix;
   const profile = dirname(root);
   if (recordName.exec(basename(path))?.[1] !== basename(root) ||
       identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
+  // Reopen without creation and compare both pins to the native receipt.
+  // Neither a replacement parent nor a same-name leaf can supply custody.
+  const named = await inspect(path, parent.dev);
+  if (!named.isFile() || named.ino !== allocation.journalInode || named.birthtimeNs !== allocation.journalBirth ||
+      named.ctimeNs !== allocation.journalChange) throw invalid();
   let rootHandle: FileHandle | undefined;
-  const file = await reserveJournal(path);
+  const file = await open(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const original = await file.stat({ bigint: true });
-    let size = 0;
+    if (receipt(path, original) !== receipt(path, named)) throw invalid();
+    rootHandle = await open(root, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
+    const checkout = await rootHandle.stat({ bigint: true });
+    if (!checkout.isDirectory() || checkout.ino !== allocation.rootInode || checkout.birthtimeNs !== allocation.rootBirth ||
+        identity(await inspect(root, parent.dev)) !== identity(checkout)) throw invalid();
+    const header = rootIntent(root, parent, original, process.pid) + "\n" +
+      process.pid + " " + binding(root, parent, identity(checkout), original, process.pid) + "\n";
+    let size = header.length;
+    const bytes = Buffer.alloc(size + 1);
+    if (original.size !== BigInt(size) || (await file.read(bytes, 0, bytes.length, 0)).bytesRead !== size ||
+        !bytes.subarray(0, size).equals(Buffer.from(header, "ascii")) ||
+        receipt(path, await inspect(path, parent.dev)) !== receipt(path, original) ||
+        identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
     async function append(data: string) {
       size += data.length;
       if (size > maxBytes) throw invalid();
       await file.writeFile(data, "ascii");
     }
-    async function checkAllocation() {
-      const held = await file.stat({ bigint: true });
-      if (held.size !== BigInt(size) || identity(held) !== identity(original) ||
-          receipt(path, await inspect(path, parent.dev)) !== receipt(path, held) ||
-          identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
-    }
-    await checkAllocation();
-    await append(rootIntent(root, parent, original, process.pid) + "\n");
-    await file.sync();
-    await syncDirectory(profile, parent);
-    await checkAllocation();
-
-    // Once the journal is reserved, finish the allocation and its receipt
-    // together. The root pin checks Stop before admitting any checkout use.
-    // Never open an existing name after a failed exclusive creation.
-    await mkdir(root, { mode: 0o700 });
-    const created = await lstat(root, { bigint: true });
-    if (!created.isDirectory()) throw invalid();
-    validate(created, parent.dev, true);
-    rootHandle = await open(root, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
-    const checkout = await rootHandle.stat({ bigint: true });
-    if (!checkout.isDirectory() || identity(created) !== identity(checkout) ||
-        identity(await inspect(root, parent.dev)) !== identity(checkout)) throw invalid();
-    await checkAllocation();
-    await append(process.pid + " " + binding(root, parent, identity(checkout), original, process.pid) + "\n");
-    await file.sync();
-    await syncDirectory(profile, parent);
-    await checkAllocation();
     let scratchReceipts = new Set<string>();
     let retainedBytes = 0n;
     let containerReceipt: string | undefined;
