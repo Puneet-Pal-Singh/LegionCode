@@ -262,6 +262,10 @@ export function createSubagentSupervisor(options: Options) {
     return { edits, shell };
   }
 
+  function directGrants(requests: readonly LocalSubagentAssignment["budget"][]) {
+    return quota.direct(MAX_DIRECT_WORKERS - turnCapacity(), requests, directCapacity());
+  }
+
   function capacityIssue(count: number) {
     if (!options.policyUnchanged()) return launchDenied;
     if (count > turnCapacity()) return "Direct worker limit reached for this turn.";
@@ -333,7 +337,7 @@ export function createSubagentSupervisor(options: Options) {
       children = [saved.get(agentId)?.remaining.delegations ?? 0];
       if (restoring) restoredCalls.add(id);
     } else {
-      const grants = quota.direct(MAX_DIRECT_WORKERS - turnCapacity(), batch.map(item => item.assignment.budget), directCapacity());
+      const grants = directGrants(batch.map(item => item.assignment.budget));
       if (!grants) throw new Error("Insufficient local worker budget.");
       children = grants.map(grant => grant.max_delegations);
       quota.proposeDirect(batch.map(item => item.callId), grants);
@@ -823,7 +827,7 @@ export function createSubagentSupervisor(options: Options) {
     childResultInference: {
       // Provider tool discovery must also work before a new root spawns
       // and after its only assignment was a restored continuation.
-      bindWorkerQuota, directCapacity, capacityIssue, privateActions,
+      bindWorkerQuota, directCapacity, capacityIssue, privateActions, directGrants,
       hasContinuations: () => options.policyUnchanged() && (live.size > 0 || saved.size > 0),
       gateway, custody: bindCustody(results, scope, acknowledge), schedule, assignmentIssue, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {

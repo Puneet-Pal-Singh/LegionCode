@@ -2,14 +2,14 @@ import { queuedAssignment } from "./IdleWorkerMessages.js";
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { workerProviderCapabilities, workerRouteMatches } from "./WorkerProviderCapabilities.js";
-import { workerAdmissionFor, workerOffer, type WorkerAccess } from "./NativeWorkerPreflight.js";
+import { privateGrantIssue, workerAdmissionFor, workerOffer, type WorkerAccess } from "./NativeWorkerPreflight.js";
 import { describeWorkerOffer, nestedCoordination } from "./AgenticLoopSystemPrompt.js";
 import { NestedWorkspaceScheduler } from "./HostedNestedWorker.js";
 import { childReservations, type CloudChildControls } from "./CloudChildLoop.js";
 import { WorkerMailbox, WorkerReportRecovery, workerMessageGuidance, workerMessageTools, type WorkerContact } from "./WorkerMailbox.js";
 import { HostedKernelQuota } from "./HostedKernelQuota.js";
 import { KernelWorkerQuota, rejectedWorkers, workerCeiling } from "./KernelWorkerQuota.js";
-import { limitsSchema, replyTokens, type WorkerLimits, type WorkerWindow } from "./WorkerGrants.js";
+import { coordination, limitsSchema, replyTokens, type WorkerLimits, type WorkerWindow } from "./WorkerGrants.js";
 import { WorkerBudget, WorkerBudgetError } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
@@ -377,6 +377,7 @@ export class KernelAgenticProvider implements ProviderPort {
           id: ToolResult["toolCallId"]) => Promise<ToolResult["output"]>;
         hasContinuations?: () => boolean;
         directCapacity?: () => number;
+        directGrants?: (requests: readonly (WorkerLimits | undefined)[]) => WorkerLimits[] | undefined;
         privateActions?: () => { edits: boolean; shell: boolean };
         capacityIssue?: (count: number) => string | undefined;
         followup?: (target: string, message: string, registeredId: string, wake?: WorkerMessageInput) => Record<string, unknown> | undefined;
@@ -541,18 +542,39 @@ export class KernelAgenticProvider implements ProviderPort {
 
   private workerActionsEnabled = false;
 
-  private workerAccess(): WorkerAccess {
+  private actionGrant(reserved: number, request?: WorkerLimits) {
+    const child = this.options.childChannel;
+    if (child) {
+      const room = this.childWindow(child.budget);
+      // Interactive nested admission splits unrequested balances and
+      // retains coordination for the owner after the launch.
+      const share = (total: number, keep: number, limit?: number) =>
+        Math.min(limit ?? Math.ceil(total / 2), total - keep);
+      return {
+        max_tools: share(room.tools - reserved, coordination.tools, request?.max_tools),
+        max_steps: share(room.steps - reserved, coordination.steps, request?.max_steps),
+        max_output_tokens: share(room.output_tokens - reserved * replyTokens, coordination.output_tokens, request?.max_output_tokens),
+      };
+    }
+    if (!this.workerActionsEnabled) return;
+    return this.options.childResultInference?.directGrants?.([request])?.[0] ??
+      this.hostedQuota?.plan(this.parentWindow(reserved), this.agents?.availableSlots ?? 0, request)?.grant;
+  }
+
+  private workerAccess(reserved = 1): WorkerAccess {
     const { childChannel, cloudChildren, childResultInference, tools, input } = this.options;
     if (!childChannel && !cloudChildren && !childResultInference?.schedule) return { kind: "evidence" };
     const local = childResultInference?.privateActions?.();
-    const reviewedEdits = childChannel ? Boolean(childChannel.editor)
-      : Boolean(this.workerActionsEnabled && tools.edit_file && input.mode === "build" && (cloudChildren || local?.edits));
+    const grant = this.actionGrant(reserved);
+    const reviewedEdits = !privateGrantIssue(grant, false) && (childChannel ? Boolean(childChannel.editor)
+      : Boolean(this.workerActionsEnabled && tools.edit_file && input.mode === "build" && (cloudChildren || local?.edits)));
     return {
       kind: "workspace", nested: Boolean(childChannel),
       source: Boolean(cloudChildren?.tools.read_file || (!cloudChildren && tools.read_file)),
       privateCheckout: Boolean(cloudChildren || childChannel?.nested || childResultInference?.schedule),
       reviewedEdits,
-      commands: !reviewedEdits || childChannel || !tools.bash ? "none" : cloudChildren ? "verification" : local?.shell ? "isolated" : "none",
+      commands: !reviewedEdits || childChannel || !tools.bash || privateGrantIssue(grant, true) ? "none"
+        : cloudChildren ? "verification" : local?.shell ? "isolated" : "none",
     };
   }
 
@@ -560,7 +582,7 @@ export class KernelAgenticProvider implements ProviderPort {
     return workerOffer(this.modelRoute(), access, workerAdmissionFor(this.options.llmGateway, Boolean(this.options.childChannel)));
   }
 
-  private launchIssue(name: string, args: unknown) {
+  private launchIssue(name: string, args: unknown, reserved = 1) {
     const nested = Boolean(this.options.childChannel);
     const admission = workerAdmissionFor(this.options.llmGateway, nested);
     if (name === "spawn_agents") {
@@ -572,7 +594,7 @@ export class KernelAgenticProvider implements ProviderPort {
         if (issue) return issue;
       }
     } else if (name === "spawn_agent" || name === "subagent_spawn") {
-      const access = this.workerAccess();
+      const access = this.workerAccess(reserved);
       if (access.kind !== "workspace") return "Workspace workers are unavailable.";
       const issue = workerIssue(this.modelRoute(), access, args, admission);
       if (issue) return issue;
@@ -581,6 +603,10 @@ export class KernelAgenticProvider implements ProviderPort {
       const parsed = workspaceParameters(offer, name === "subagent_spawn", nested).safeParse(args);
       if (!parsed.success) return "Use only the offered worker fields, roles and budget limits.";
       const limits = parsed.data.budget;
+      if (parsed.data.role === "worker") {
+        const problem = privateGrantIssue(this.actionGrant(reserved, limits), Boolean(parsed.data.verification));
+        if (problem) return problem;
+      }
       if (limits?.max_delegations && (limits.max_depth === 0 || limits.max_fanout === 0 ||
           (limits.max_depth ?? 1) > limits.max_delegations))
         return "A positive nested grant requires fanout and enough delegation slots for the requested depth.";
@@ -819,7 +845,7 @@ export class KernelAgenticProvider implements ProviderPort {
     const workspace = this.options.cloudChildren;
     const channel = this.options.childChannel;
     const nested = channel?.budget;
-    const issue = this.launchIssue(call.toolName, call.input);
+    const issue = this.launchIssue(call.toolName, call.input, 0);
     if (issue) return { error: issue };
     const localTask = channel?.nested && call.toolName === "spawn_agent"
       ? nestedWorkspaceTool.parameters.parse(call.input) : undefined;
@@ -978,7 +1004,7 @@ export class KernelAgenticProvider implements ProviderPort {
         }
       } else if (workspace) {
         if (!this.agents || !this.hostedQuota || !input.signal) throw new Error("Missing hosted worker session");
-        const capability = this.workerCapabilities();
+        const capability = this.workerCapabilities(this.workerAccess(0));
         const request = limitsSchema.parse(workerArgs?.budget);
         const plan = this.hostedQuota.plan(this.parentWindow(), target ? 1 : this.agents.availableSlots, request);
         const continuation = target && plan ? this.agents.continuation(target, plan.window) : undefined;
@@ -986,7 +1012,7 @@ export class KernelAgenticProvider implements ProviderPort {
           output = { error: "error" in capability ? capability.error : "Insufficient hosted worker capacity." };
         } else {
           if (!this.agents.reserve) this.agents.setReserve(childReservations(estimate.synthesis, new Map(), allowed));
-          const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
+          const editor = workerArgs && this.edits.assign(workerArgs, capability.commands === "verification");
           const budget = continuation?.budget ?? new WorkerBudget(plan.grant, this.hostedQuota.ceiling);
           const hold = this.hostedQuota.hold(continuation?.window ?? plan.window, input.signal, budget);
           output = await this.agents.start({
@@ -1465,12 +1491,18 @@ export class KernelAgenticProvider implements ProviderPort {
           hostedIssue = "Choose distinct authorized worker paths and verification requests.";
       }
       const grants = resume ? [] : assignments.map(call => limitsSchema.safeParse(call.args.budget));
+      const actualGrants = grants.length ? this.options.childResultInference?.directGrants?.(
+        grants.map(grant => grant.success ? grant.data : undefined)) : undefined;
+      const privateIssue = resume ? undefined : assignments.map((call, index) =>
+        call.args.role === "worker" ? privateGrantIssue(actualGrants?.[index], false) : undefined).find(Boolean);
       const requested = grants.reduce((sum, grant) => sum + (grant.success ? grant.data?.max_delegations ?? 0 : 0), 0);
       const free = assignments.length * (this.workerCeiling().max_delegations ?? 0);
       const grantIssue = requested > free
         ? "Nested delegations requested " + requested + ", available " + free + ", shortfall " + (requested - free) + "."
         : undefined;
-      let issue = reviewIssue ?? capacityIssue ?? hostedIssue ?? grantIssue ?? toolCalls.map(call => this.launchIssue(call.toolName, call.args)).find(Boolean) ??
+      let issue = reviewIssue ?? capacityIssue ?? grantIssue ?? privateIssue ??
+        toolCalls.map(call => this.launchIssue(call.toolName, call.args, channel ? 0 : toolCalls.length)).find(Boolean) ??
+        hostedIssue ??
         assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
       const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
@@ -1484,7 +1516,8 @@ export class KernelAgenticProvider implements ProviderPort {
         const scheduled = assignments.map(call => ({ ...call, id: toProtocolId("toolcall", call.id) }));
         const access = this.workerAccess();
         const shell = access.kind === "workspace" && access.commands === "isolated";
-        const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, false, shell));
+        const editors = resume ? undefined : assignments.map((call, index) =>
+          this.edits.assign(call.args, false, shell && !privateGrantIssue(actualGrants?.[index], true)));
         const waits = schedule(scheduled, resume, editors, input.onLocalWorkerMessage);
         if (waits === "checkout_capacity") {
           for (const editor of editors ?? []) if (editor) this.edits.releaseUnstarted(editor);
