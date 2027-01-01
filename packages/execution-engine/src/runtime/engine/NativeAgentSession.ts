@@ -8,6 +8,7 @@ import { runWithNativeCancellationPolling } from "./NativeRunCancellation.js";
 import type { CloudChildControls } from "./CloudChildLoop.js";
 import { HostedWorkerTree } from "./HostedWorkerTree.js";
 import { WorkerBudget, type WorkerLimits } from "./WorkerBudget.js";
+import { workerNameKey as nameKey } from "./WorkerMailbox.js";
 import { limitsSchema, normalizeWorkerGrant, workerWindow, WorkerBudgetSnapshotSchema, type WorkerBudgetBalance, type WorkerWindow } from "./WorkerGrants.js";
 
 function sameBalance(a: WorkerBudgetBalance, b: WorkerBudgetBalance) {
@@ -101,10 +102,6 @@ type Worker = {
   closed: boolean;
 };
 
-function nameKey(name: string) {
-  return name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-}
-
 function admission(worker: Worker, startedThisAttempt: number, cloud?: Pick<CloudChildControls, "steps" | "window" | "liveWindow" | "canInspect">) {
   const remaining = worker.budget.remaining;
   const window = cloud ? workerWindow(remaining, {
@@ -166,6 +163,8 @@ export class NativeAgentSession {
     await (this.restoring ??= store.list().then(saved => {
       this.check();
       for (const { identity, generation, remaining, resumable, idle } of saved) {
+        // A stopped handle still owns its old name for collision detection.
+        this.commands.mailbox.rememberName(identity.title, identity.delegationId);
         const snapshot = WorkerBudgetSnapshotSchema.safeParse(remaining);
         if (!resumable || !snapshot.success || snapshot.data.lifetimeGeneration !== generation) {
           this.lost.add(identity.delegationId);
@@ -247,7 +246,8 @@ export class NativeAgentSession {
       ({ agent_id: identity.delegationId, name: identity.title }));
     const matches = [...direct, ...this.commands.listNested()]
       .filter(item => nameKey(item.name) === nameKey(target));
-    return matches.length === 1 ? matches[0]?.agent_id : undefined;
+    const match = matches.length === 1 ? matches[0] : undefined;
+    return match && this.commands.mailbox.allowsName(target, match.agent_id) ? match.agent_id : undefined;
   }
 
   private lookup(target: string) {
@@ -331,6 +331,7 @@ export class NativeAgentSession {
             this.workers.delete(id);
             return { error: "Duplicate assignment or worker limit reached." };
           }
+          this.commands.mailbox.rememberName(current.identity.title, id);
         } else {
           await current.job;
           this.check();
