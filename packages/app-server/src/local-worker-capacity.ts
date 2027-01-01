@@ -1,14 +1,19 @@
+import type { WorkerAllocation } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
+import { constants } from "node:os";
 import type { BigIntStats } from "node:fs";
 import { lstat, opendir, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 
 type Usage = { bytes: bigint; entries: number };
-export type RetirementProbe = (anchor: BigIntStats) => Promise<() => boolean>;
+type StorageAuthority = {
+  (): boolean;
+  allocate(name: string, signal: AbortSignal, onDispatch: () => void): Promise<WorkerAllocation | { errno: number }>;
+};
+export type RetirementProbe = (anchor: BigIntStats) => Promise<StorageAuthority>;
 export type WorkerAdmission = Pick<WorkerCapacity, "initialize" | "available" | "reserve">;
 export type CheckoutReservation = {
-  claim(owner: WorkerAdmission, shell: boolean): void;
-  creationFailed(error: unknown): void;
+  allocate(owner: WorkerAdmission, shell: boolean, name: string, signal: AbortSignal): Promise<WorkerAllocation>;
   cancel(): void;
   detached(usage: Usage): void;
 };
@@ -22,11 +27,12 @@ const shell = { bytes: source.bytes + (768n + 64n) * MiB, entries: 150_001 };
 export class CheckoutCapacityError extends Error {}
 const unavailable = () => new Error("Private worker storage capacity unavailable");
 
-// On the supported local volume these mkdtemp failures precede creation.
-// I/O errors, interruption and unknown outcomes retain the entire charge.
-const noDirectory = new Set([
-  "EACCES", "EPERM", "EROFS", "EDQUOT", "ENOSPC", "EEXIST", "EMLINK",
-  "ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG",
+// Only a verified refusal of the native exclusive journal open can refund
+// a claimed allocation. Ambiguous I/O and all later failures stay charged.
+const { errno } = constants;
+const journalRefusals = new Set([
+  errno.EACCES, errno.EPERM, errno.EROFS, errno.EDQUOT, errno.ENOSPC, errno.EEXIST,
+  errno.EMLINK, errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG,
 ]);
 
 function priorCharge(name: string): Usage {
@@ -48,7 +54,7 @@ export class WorkerCapacity {
 
   private prior = new Map<string, Usage>();
   private used: Usage = { bytes: 0n, entries: 0 };
-  private current?: () => boolean;
+  private current?: StorageAuthority;
   private ready?: Promise<void>;
   private shutdown?: AbortSignal;
 
@@ -145,20 +151,36 @@ export class WorkerCapacity {
       throw new CheckoutCapacityError("Private worker storage capacity unavailable");
     this.used = total;
     return charges.map(charge => {
-      let state: "pending" | "claimed" | "done" = "pending";
+      let state: "pending" | "allocating" | "claimed" | "done" = "pending";
       return {
-        claim: (owner, enabled) => {
-          if (owner !== this.admission || state !== "pending" || (enabled && charge !== shell) || !this.current?.())
-            throw unavailable();
-          state = "claimed";
-        },
-        creationFailed: error => {
-          if (state !== "claimed" || !(error instanceof Error) ||
-              !("syscall" in error) || error.syscall !== "mkdtemp" ||
-              !("code" in error) || typeof error.code !== "string" ||
-              !noDirectory.has(error.code) || !this.current?.()) return;
-          state = "done";
-          this.adjust(charge, -1);
+        allocate: async (owner, enabled, name, signal) => {
+          const current = this.current;
+          signal.throwIfAborted();
+          if (owner !== this.admission || state !== "pending" || (enabled && charge !== shell) ||
+              !current || !current()) throw unavailable();
+          state = "allocating";
+          // Cancellation can arrive while opening the profile. Only the
+          // helper can create a journal, and exchange joins it before returning.
+          let dispatched = false;
+          let result: WorkerAllocation | { errno: number };
+          try {
+            result = await current.allocate(name, signal, () => { dispatched = true; });
+          } catch (error) {
+            if (!dispatched) {
+              state = "done";
+              this.adjust(charge, -1);
+            }
+            throw error;
+          }
+          if (!("errno" in result)) {
+            state = "claimed";
+            return result;
+          }
+          if (result.errno > 0 && journalRefusals.has(result.errno) && current()) {
+            state = "done";
+            this.adjust(charge, -1);
+          }
+          throw unavailable();
         },
         cancel: () => {
           if (state !== "pending") return;

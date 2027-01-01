@@ -301,7 +301,7 @@ done:
 #include "legioncode-fs-transaction.h"
 #include "legioncode-worker-retirement.h"
 
-/* Capability only: no journal descriptor, manifest or mutation. */
+/* Q probes both allocation and retirement without mutating storage. */
 static int probe_worker_storage(void) {
 #if defined(__APPLE__) && defined(RENAME_EXCL)
   struct statfs volume;
@@ -310,7 +310,7 @@ static int probe_worker_storage(void) {
       (profile.st_mode & 0077) || !profile.st_ino || !worker_ns(profile.st_birthtimespec) ||
       fstatfs(3, &volume) || !(volume.f_flags & MNT_LOCAL) || (volume.f_flags & MNT_RDONLY) ||
       strcmp(volume.f_fstypename, "apfs")) return 1;
-  return write_exact(1, "LCWR\2P", 6) ? 1 : 0;
+  return write_exact(1, "LCWR\2Q", 6) ? 1 : 0;
 #else
   return 1;
 #endif
@@ -388,7 +388,8 @@ static int send_window(const unsigned char *bytes, uint32_t length, int exists) 
 static int run(void) {
   unsigned char header[6]; uint32_t path_length; char name[MAX_PATH_BYTES + 1];
   if (read_exact(0, header, 6)) return stopped ? cancelled() : fail(1, "Invalid native filesystem protocol");
-  if (!memcmp(header, "LCWR\2P", 6)) return probe_worker_storage();
+  if (!memcmp(header, "LCWR\2Q", 6)) return probe_worker_storage();
+  if (!memcmp(header, "LCWR\2A", 6)) return run_worker_allocation();
   if (!memcmp(header, "LCWR\2X", 6)) return run_worker_retirement();
   if (memcmp(header, "LCFM", 4) ||
       (header[4] != 1 && (header[4] != 2 || header[5] != 'T')) ||

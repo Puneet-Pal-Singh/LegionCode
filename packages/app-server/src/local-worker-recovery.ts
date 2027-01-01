@@ -2,9 +2,9 @@ import type { WorkerCapacity } from "./local-worker-capacity.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, opendir, realpath } from "node:fs/promises";
+import { lstat, open, opendir, realpath, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { maxWorkerTreeDepth } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
+import { maxWorkerTreeDepth, type WorkerAllocation } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
 import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 
 const suffix = ".checkout-v1";
@@ -47,25 +47,47 @@ function binding(root: string, parent: BigIntStats, checkout: string, journal: B
   return digest("checkout-v1", root, identity(parent), checkout, identity(journal), String(pid));
 }
 
+function rootIntent(root: string, parent: BigIntStats, journal: BigIntStats, pid: number) {
+  return "allocate-root " + pid + " " + digest("allocate-root", root, identity(parent), identity(journal), String(pid));
+}
+
 type ScratchPin = Readonly<{ path: string; original: BigIntStats }>;
 
 // The profile writer is exclusive. Keep evidence outside both the captured
 // tree and the command sandbox. Never persist source names or command text.
-export async function startWorkerJournal(root: string, parent: BigIntStats, checkout: BigIntStats,
-    checkRoot: () => Promise<void>) {
-  await checkRoot();
+export async function startWorkerJournal(root: string, parent: BigIntStats,
+    allocation: WorkerAllocation, checkRoot: () => Promise<void>) {
   const path = root + suffix;
-  const file = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  const profile = dirname(root);
+  if (recordName.exec(basename(path))?.[1] !== basename(root) ||
+      identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
+  // Reopen without creation and compare both pins to the native receipt.
+  // Neither a replacement parent nor a same-name leaf can supply custody.
+  const named = await inspect(path, parent.dev);
+  if (!named.isFile() || named.ino !== allocation.journalInode || named.birthtimeNs !== allocation.journalBirth ||
+      named.ctimeNs !== allocation.journalChange) throw invalid();
+  let rootHandle: FileHandle | undefined;
+  const file = await open(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const original = await file.stat({ bigint: true });
-    let size = 0;
+    if (receipt(path, original) !== receipt(path, named)) throw invalid();
+    rootHandle = await open(root, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
+    const checkout = await rootHandle.stat({ bigint: true });
+    if (!checkout.isDirectory() || checkout.ino !== allocation.rootInode || checkout.birthtimeNs !== allocation.rootBirth ||
+        identity(await inspect(root, parent.dev)) !== identity(checkout)) throw invalid();
+    const header = rootIntent(root, parent, original, process.pid) + "\n" +
+      process.pid + " " + binding(root, parent, identity(checkout), original, process.pid) + "\n";
+    let size = header.length;
+    const bytes = Buffer.alloc(size + 1);
+    if (original.size !== BigInt(size) || (await file.read(bytes, 0, bytes.length, 0)).bytesRead !== size ||
+        !bytes.subarray(0, size).equals(Buffer.from(header, "ascii")) ||
+        receipt(path, await inspect(path, parent.dev)) !== receipt(path, original) ||
+        identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
     async function append(data: string) {
       size += data.length;
       if (size > maxBytes) throw invalid();
       await file.writeFile(data, "ascii");
     }
-    await append(process.pid + " " + binding(root, parent, identity(checkout), original, process.pid) + "\n");
-    await file.sync();
     let scratchReceipts = new Set<string>();
     let retainedBytes = 0n;
     let containerReceipt: string | undefined;
@@ -119,6 +141,7 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       return records;
     }
     return {
+      handle: rootHandle, checkout,
       async allocating(name: string) {
         if (intent || !allocationName.test(name)) throw invalid();
         await checkRoot();
@@ -237,7 +260,8 @@ export async function startWorkerJournal(root: string, parent: BigIntStats, chec
       },
     };
   } catch (error) {
-    await file.close();
+    try { await rootHandle?.close(); }
+    finally { await file.close(); }
     throw error;
   }
 }
@@ -279,7 +303,7 @@ export type RetireWorkerStorage = (request: Readonly<{
   scratch: readonly Entry[];
   signal: AbortSignal;
   pending?: number;
-  mode?: "scratch" | "stage";
+  mode?: "scratch" | "stage" | "journal";
 }>) => Promise<"retired" | "unknown">;
 
 // LCWR/2 leaves one checksummed claim, or a root plus journal claim.
@@ -297,13 +321,23 @@ function retirementEvidence(bytes: Buffer, journal: BigIntStats) {
   }
   const [first, final] = claims;
   const kind = first?.toString("ascii", 8, 9);
-  if (end > maxBytes || (kind && !["f", "d", "r"].includes(kind)) ||
+  if (end > maxBytes || (kind && !["f", "d", "r", "j"].includes(kind)) ||
       (final && (kind !== "r" || final[8] !== 106))) throw invalid();
+  if (kind === "j" && first && (first.readBigUInt64BE(96) || first.readBigUInt64BE(104))) throw invalid();
   const root = first && [journal.dev, first.readBigUInt64BE(96), first.readBigUInt64BE(104)]
     .map(value => value.toString(16)).join(":");
   return { lines: bytes.toString("latin1", 0, end).split("\n"), pending: claims.length, root, kind,
     claimedSlot: first && ".worker-retire-" + first.toString("hex", 9, 33),
-    movedSuffix: final?.toString("hex", 9, 33) };
+    movedSuffix: (kind === "j" ? first : final)?.toString("hex", 9, 33) };
+}
+
+async function absent(path: string) {
+  try { await lstat(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw error;
+  }
+  return false;
 }
 
 async function recover(root: string, parent: BigIntStats, budget: Budget, signal: AbortSignal,
@@ -323,8 +357,42 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
     await checkJournal();
     const { lines, pending, root: recordedRoot, kind, claimedSlot, movedSuffix } = retirementEvidence(bytes.subarray(0, -1), journal);
     if (path !== root + suffix && (!movedSuffix || path !== root + suffix + "." + movedSuffix)) throw invalid();
+    if (lines.pop() !== "") throw invalid();
+    // Existing journals start directly with the bound header. New journals
+    // also attest the intended name before the checkout exists.
+    const intent = /^allocate-root ([1-9]\d{0,9}) [a-f0-9]{64}$/u.exec(lines[0] ?? "");
+    if (intent) {
+      const owner = Number(intent[1]);
+      if (lines.shift() !== rootIntent(root, parent, journal, owner)) throw invalid();
+      if (!lines.length) {
+        if (pending && kind !== "j") throw invalid();
+        if (!expired(owner)) return;
+        const profile = dirname(root);
+        const checkProfile = async () => {
+          if (identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
+        };
+        await checkProfile();
+        // No intent can identify a tree. Even an empty directory or a
+        // dangling symlink must prevent journal-only retirement.
+        if (!retire || !await absent(root)) {
+          console.error("WORKER_ROOT_ALLOCATION_REQUIRES_REVIEW");
+          return;
+        }
+        await checkJournal();
+        signal.throwIfAborted();
+        const result = await retire({
+          profile, anchor: parent, journal: { name: basename(path), stat: journal },
+          checkout: [], scratch: [], pending, signal, mode: "journal",
+        });
+        if (result !== "retired" || !await absent(path) || !await absent(root + suffix) ||
+            !await absent(root)) throw invalid();
+        await checkProfile();
+        return [basename(path)];
+      }
+    }
+    if (kind === "j") throw invalid();
     const header = /^([1-9]\d{0,9}) ([a-f0-9]{64})$/u.exec(lines.shift() ?? "");
-    if (!header || lines.pop() !== "") throw invalid();
+    if (!header || (intent && header[1] !== intent[1])) throw invalid();
     const pid = Number(header[1]);
     if (!expired(pid)) return;
     const present = await lstat(root, { bigint: true }).catch(error => {

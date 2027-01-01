@@ -45,11 +45,15 @@ static bool worker_bound(int parent, const worker_item *item, int fd, bool priva
     !fstatat(parent, item->name, &named, AT_SYMLINK_NOFOLLOW) && same_stat(&held, &named);
 }
 
-static bool worker_current(const worker_plan *plan) {
+static bool worker_profile_current(const worker_plan *plan) {
   struct stat profile;
   return !stopped && plan->owner > 1 && getppid() == plan->owner &&
     !fstat(3, &profile) && worker_matches(&plan->anchor, &profile, true, false) &&
-    worker_path(3, plan->profile) && worker_bound(3, &plan->journal, 4, true);
+    worker_path(3, plan->profile);
+}
+
+static bool worker_current(const worker_plan *plan) {
+  return worker_profile_current(plan) && worker_bound(3, &plan->journal, 4, true);
 }
 
 static bool worker_empty(int fd) {
@@ -180,6 +184,138 @@ static bool worker_decode(unsigned char **cursor, const unsigned char *end, work
     !strchr(item->name, '/') && strcmp(item->name, ".") && strcmp(item->name, "..");
 }
 
+/* Match the checkout-v1 digest over JSON string fields. Only the profile
+ * can contain characters that JSON.stringify escapes. */
+static int worker_record(const worker_plan *plan, pid_t pid, bool bound, char line[96]) {
+  char path[6 * PATH_MAX + 16], input[sizeof(path) + 256], checkout[64] = "";
+  size_t n = 0;
+  for (const unsigned char *p = (const unsigned char *)plan->profile; *p; ++p) {
+    if (n + 6 > 6 * PATH_MAX) return -1;
+    static const char controls[] = "\b\t\n\f\r";
+    const char *escape = strchr(controls, *p);
+    if (escape) {
+      path[n++] = '\\';
+      path[n++] = "btnfr"[escape - controls];
+    } else if (*p < 32) {
+      snprintf(path + n, 7, "\\u%04x", (unsigned)*p);
+      n += 6;
+    } else {
+      if (*p == '\\' || *p == '"') path[n++] = '\\';
+      path[n++] = (char)*p;
+    }
+  }
+  const worker_item *root = plan->items, *a = &plan->anchor, *j = &plan->journal;
+  snprintf(path + n, sizeof(path) - n, "/%s", root->name);
+  if (bound) snprintf(checkout, sizeof(checkout), "\"%" PRIx64 ":%" PRIx64 ":%" PRIx64 "\",",
+    root->device, root->inode, root->birth);
+  int len = snprintf(input, sizeof(input),
+    "[\"%s\",\"%s\",\"%" PRIx64 ":%" PRIx64 ":%" PRIx64 "\",%s\"%" PRIx64 ":%" PRIx64 ":%" PRIx64 "\",\"%d\"]",
+    bound ? "checkout-v1" : "allocate-root", path, a->device, a->inode, a->birth,
+    checkout, j->device, j->inode, j->birth, (int)pid);
+  unsigned char hash[32];
+  if (len <= 0 || (size_t)len >= sizeof(input) || !CC_SHA256(input, (CC_LONG)len, hash)) return -1;
+  int offset = snprintf(line, 96, "%s%d ", bound ? "" : "allocate-root ", (int)pid);
+  if (offset <= 0 || offset + 66 > 96) return -1;
+  for (unsigned i = 0; i < 32; ++i) snprintf(line + offset + 2 * i, 3, "%02x", hash[i]);
+  line[offset + 64] = '\n';
+  return offset + 65;
+}
+
+/* LCWR/2 A accepts only the anchored profile and one worker leaf. The
+ * native owner keeps both new objects pinned through the durable binding. */
+static bool worker_allocate(worker_plan *plan, int journal, unsigned char receipt[41]) {
+  worker_item *root = plan->items;
+  struct stat file, named, held;
+  char line[96];
+  if (fstat(journal, &file) || file.st_size || flock(journal, LOCK_EX | LOCK_NB)) return false;
+  plan->journal.inode = file.st_ino;
+  plan->journal.birth = worker_ns(file.st_birthtimespec);
+  plan->journal.change = worker_ns(file.st_ctimespec);
+  int intent = worker_record(plan, plan->owner, false, line);
+  if (intent <= 0 || !worker_bound(3, &plan->journal, journal, true) ||
+      write_exact(journal, line, (size_t)intent) || fsync(journal) || fsync(3) ||
+      fstat(journal, &file) || file.st_size != intent) return false;
+  plan->journal.change = worker_ns(file.st_ctimespec);
+  if (!worker_bound(3, &plan->journal, journal, true) || !worker_profile_current(plan) ||
+      mkdirat(3, root->name, 0700) || fstatat(3, root->name, &named, AT_SYMLINK_NOFOLLOW) ||
+      !S_ISDIR(named.st_mode)) return false;
+  root->inode = named.st_ino;
+  root->birth = worker_ns(named.st_birthtimespec);
+  int fd = openat(3, root->name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK);
+  if (fd < 0) return false;
+  /* Once created, finish custody even if the parent exits. No checkout
+   * can be admitted without a separate successful receipt. */
+  int binding = worker_record(plan, plan->owner, true, line);
+  bool ok = binding > 0 && !fstat(fd, &held) && same_stat(&named, &held) &&
+    worker_bound(3, root, fd, true) && worker_empty(fd) &&
+    worker_bound(3, &plan->journal, journal, true) &&
+    !write_exact(journal, line, (size_t)binding) && !fsync(journal) && !fsync(3) &&
+    !fstat(journal, &file) && file.st_size == intent + binding;
+  if (ok) {
+    plan->journal.change = worker_ns(file.st_ctimespec);
+    ok = worker_profile_current(plan) && worker_bound(3, root, fd, true) &&
+      worker_bound(3, &plan->journal, journal, true);
+  }
+  if (close(fd) || !ok) return false;
+  receipt[0] = 'A';
+  lc_put64(receipt + 1, plan->journal.inode);
+  lc_put64(receipt + 9, plan->journal.birth);
+  lc_put64(receipt + 17, plan->journal.change);
+  lc_put64(receipt + 25, root->inode);
+  lc_put64(receipt + 33, root->birth);
+  return true;
+}
+
+static int run_worker_allocation(void) {
+  uint32_t length;
+  char profile[PATH_MAX], name[14] = {0}, canonical[32];
+  unsigned char identity[24], extra, receipt[41];
+  struct statfs volume;
+  if (read_u32(&length) || length < 2 || length >= sizeof(profile) ||
+      read_exact(0, identity, sizeof(identity)) || read_exact(0, profile, length) ||
+      profile[0] != '/' || memchr(profile, 0, length) || read_exact(0, name, 13) ||
+      read(0, &extra, 1) != 0 || fstatfs(3, &volume) || !(volume.f_flags & MNT_LOCAL) ||
+      (volume.f_flags & MNT_RDONLY) || strcmp(volume.f_fstypename, "apfs")) return 1;
+  profile[length] = 0;
+  worker_item root = { .name = name, .directory = 1, .device = lc_get64(identity) };
+  worker_plan plan = { .profile = profile, .owner = getppid(), .items = &root,
+    .anchor = { .name = profile, .directory = 1, .device = root.device,
+      .inode = lc_get64(identity + 8), .birth = lc_get64(identity + 16) },
+    .journal = { .name = canonical, .device = root.device } };
+  if (!worker_root(&root, "worker-") || !worker_profile_current(&plan) || !worker_absent(3, name)) return 1;
+  snprintf(canonical, sizeof(canonical), "%s.checkout-v1", name);
+  int journal = openat(3, canonical, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW, 0600);
+  if (journal < 0) {
+    /* Only this syscall can report a pre-creation refusal. */
+    uint32_t error = (uint32_t)errno;
+    return !worker_profile_current(&plan) || write_exact(1, "R", 1) || write_u32(error);
+  }
+  bool ok = worker_allocate(&plan, journal, receipt);
+  return close(journal) || !ok || write_exact(1, receipt, sizeof(receipt));
+}
+
+/* A standalone journal claim has zero root identity. It may never walk,
+ * claim or retire a checkout, including when resuming after a rename. */
+static bool worker_retire_intent(worker_plan *plan, const char *canonical, const struct stat *journal) {
+  worker_intent claim;
+  const char *root = plan->items[0].name;
+  off_t size = journal->st_size - 160 * plan->pending;
+  char saved[96] = {0}, expected[96], slot[96];
+  if (plan->pending > 1 || size < 80 || size >= (off_t)sizeof(saved) ||
+      pread(4, saved, (size_t)size, 0) != size || memcmp(saved, "allocate-root ", 14)) return false;
+  char *end;
+  long pid = strtol(saved + 14, &end, 10);
+  if (pid <= 1 || pid > INT_MAX || *end != ' ' ||
+      worker_record(plan, (pid_t)pid, false, expected) != size || memcmp(saved, expected, (size_t)size) ||
+      !kill((pid_t)pid, 0) || errno != ESRCH || !worker_absent(3, root)) return false;
+  if (plan->pending) {
+    if (!worker_read_claim(plan, size, &claim) || claim.bytes[8] != 'j' ||
+        lc_get64(claim.bytes + 96) || lc_get64(claim.bytes + 104)) return false;
+  } else if (strcmp(canonical, plan->journal.name) ||
+             !worker_begin(plan, 'j', journal, &claim, slot)) return false;
+  return worker_absent(3, root) && worker_finish_journal(plan, canonical, &claim) && worker_absent(3, root);
+}
+
 static bool worker_finish(worker_plan *plan, const char *canonical) {
   worker_intent final;
   struct stat journal;
@@ -256,7 +392,9 @@ static bool worker_retire(unsigned char *bytes, uint32_t length, worker_plan *pl
   snprintf(canonical, sizeof(canonical), "%s.checkout-v1", root);
   if (!plan->count) {
     plan->items[0] = (worker_item){ .name = root, .directory = 1 };
-    return worker_root(plan->items, "worker-") && worker_resume_root(plan, canonical, journal.st_size);
+    if (!worker_root(plan->items, "worker-")) return false;
+    if (plan->mode == 'J') return worker_retire_intent(plan, canonical, &journal);
+    return worker_resume_root(plan, canonical, journal.st_size);
   }
   if (!worker_root(plan->items, "worker-") || strcmp(root, plan->items[0].name) ||
       strcmp(canonical, plan->journal.name)) return false;
@@ -300,6 +438,7 @@ static int run_worker_retirement(void) {
   return ok && !write_exact(1, "retired\n", 8) ? 0 : 1;
 }
 #else
+static int run_worker_allocation(void) { return 1; }
 static int run_worker_retirement(void) { return 1; }
 #endif
 #endif
