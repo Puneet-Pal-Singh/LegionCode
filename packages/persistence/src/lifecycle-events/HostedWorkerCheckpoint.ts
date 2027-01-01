@@ -1,5 +1,6 @@
 import { WorkerBudgetBalanceSchema } from "@repo/platform-protocol";
 import { z } from "zod";
+import { completedNestedReports } from "./HostedNestedReports.js";
 import type { SqlClient } from "../sql.js";
 
 export const history = z.array(z.object({
@@ -20,10 +21,13 @@ export async function commitWorkerReport(tx: SqlClient, turn: string, attempt: s
   message: { workerId: string; childTurnId: string; content: string }) {
   const { workerId, childTurnId, content } = message;
   const args = [turn, attempt, workerId, childTurnId];
-  const { rows } = await tx.query(`SELECT w.checkpoint, w.generation FROM hosted_workers w
+  const { rows } = await tx.query(`SELECT w.checkpoint, w.generation, w.remaining,
+      w.thread_id, w.identity_json->>'providerChildId' AS provider_child_id FROM hosted_workers w
     JOIN canonical_turn_admissions a ON a.turn_id=w.turn_id AND a.run_attempt_id=w.attempt_id
       AND a.execution_claim_id=w.claim_id AND a.session_id=w.session_id
       AND a.thread_id=w.thread_id AND a.workspace_id=w.workspace_id
+    JOIN sessions s ON s.id=a.session_id AND s.user_id::text=w.user_id AND s.thread_id=w.thread_id
+      AND s.workspace_id::text=w.workspace_id AND s.current_turn_id=a.turn_id AND s.active_run_id=a.run_id
     WHERE w.turn_id=$1 AND w.attempt_id=$2 AND w.worker_id=$3
       AND w.worker_id || '_' || w.generation=$4 AND w.state='running'
       AND a.execution_state='running' AND a.admission_state='admitted' FOR UPDATE OF w`, args);
@@ -41,13 +45,17 @@ export async function commitWorkerReport(tx: SqlClient, turn: string, attempt: s
         AND e.event_json->'payload'->'parentDelegationId' IS NULL
         AND NOT EXISTS (SELECT 1 FROM hosted_workers WHERE worker_id=$3)`, args);
     if (evidence.rowCount !== 1) throw new Error("Hosted worker report fenced");
-    return;
+    return [];
   }
   const checkpoint = z.array(z.unknown()).min(1).max(63).parse(rows[0]!.checkpoint);
   const pending = pendingCheckpoint.parse(checkpoint.pop());
   if (pending.remaining.lifetimeGeneration !== rows[0]!.generation ||
       checkpoint.length !== 2 * (pending.remaining.lifetimeGeneration - 1))
     throw new Error("Invalid prepared worker generation");
+  const before = WorkerBudgetBalanceSchema.parse(rows[0]!.remaining);
+  const nested = await completedNestedReports(tx, turn, attempt, workerId, childTurnId,
+    z.string().parse(rows[0]!.thread_id), z.string().parse(rows[0]!.provider_child_id),
+    pending.remaining.admitted.workspace - before.admitted.workspace);
   const messages = pending.state === "non_resumable" ? [] : history.parse([
     ...checkpoint, { role: "user", content: pending.assignment }, { role: "assistant", content },
   ]);
@@ -57,4 +65,5 @@ export async function commitWorkerReport(tx: SqlClient, turn: string, attempt: s
       AND state='running' AND idle_messages='[]'::jsonb`,
     [...args, pending.state, JSON.stringify(pending.remaining), JSON.stringify(messages)]);
   if (result.rowCount !== 1) throw new Error("Hosted worker completion fenced");
+  return nested;
 }
