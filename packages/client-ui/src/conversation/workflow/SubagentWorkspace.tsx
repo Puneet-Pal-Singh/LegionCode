@@ -10,9 +10,10 @@ import type { AppServerClient, ConversationScope, LinkedChat, LinkedChatProvider
 export interface Subagent {
   id: string;
   name: string;
-  report: Pick<WorkflowDelegation, "title" | "status" | "reportedModel" |
+  report: Pick<WorkflowDelegation, "title" | "reportedModel" |
     "attemptEnded" | "inboxReceipts" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
+    status: WorkflowDelegation["status"] | "queued";
     provider: LinkedChatProvider;
     delivery?: { uncertain: number; cancelled: number };
     firstObservedAt?: string;
@@ -105,7 +106,7 @@ export function useSubagents(projection: WorkerProjection, show: boolean) {
       counts.set(title, count);
       const permissions = workerPermissions(projection, report, target);
       return {
-        permissions, activeRequest: permissions.some(item => item.review) ? "approval" as const : undefined,
+        permissions, activeRequest: permissions.some(item => item.active) ? "approval" as const : undefined,
         threadId: runtimeAttempt?.runAttemptId === report.runAttemptId ? threadId : undefined,
         turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
         id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
