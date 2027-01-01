@@ -1,5 +1,5 @@
 import { HookInvocationLifecycleAuditSchema } from "@repo/hook-protocol";
-import { JsonRecordSchema, PublicUserInputRequestSchema, TurnWorkspaceSnapshotSchema } from "@repo/platform-protocol";
+import { JsonRecordSchema, UserInputRequestSchema, TurnWorkspaceSnapshotSchema } from "@repo/platform-protocol";
 import type {
   ItemId,
   JsonRecord,
@@ -37,7 +37,7 @@ export function validateDeviceChatHistory(
 ): void {
   const attempt = events[2];
   if (attempt?.type !== "run_attempt.started" || attempt.payload.executionCapability !== options.executionCapability)
-    throw new Error("Missing device chat attempt or changed capability");
+    throw new LifecycleTransitionError("run_attempt", "unknown", "failed", "Missing device chat attempt or changed capability");
   let questionCount = 0;
   let question: ItemId | undefined;
   let request: string | undefined;
@@ -65,7 +65,8 @@ export function validateDeviceChatHistory(
         } else break;
         continue;
       case "user_input.requested": {
-        const chat = PublicUserInputRequestSchema.parse(event.payload).chatExchange;
+        // Settlement needs no live claim reference. Both allowed forms forbid a message body.
+        const chat = UserInputRequestSchema.parse(event.payload).chatExchange;
         if (!question || question !== event.itemId || request || !chat ||
             (questionCount === 0 ? chat.action !== "start_child_chats" : !chat.launchedPair)) break;
         request = event.requestId;

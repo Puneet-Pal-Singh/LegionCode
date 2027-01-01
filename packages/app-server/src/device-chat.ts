@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { publicUserInputResponse, chatLaunchIssues, chatLaunchForm, childChatRequest, ThreadIdSchema, ItemIdSchema, type HarnessNextSelection, type TurnAdmission } from "@repo/platform-protocol";
+import { LifecycleTransitionError, publicUserInputResponse, chatLaunchIssues, chatLaunchForm, childChatRequest, ThreadIdSchema, ItemIdSchema, type HarnessNextSelection, type TurnAdmission } from "@repo/platform-protocol";
 import { NativeUserInput, RuntimeLifecycleCoordinator, type RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
 import type { LocalTurnExecutor } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
@@ -11,9 +11,9 @@ export type DeviceChatRunner = (route: HarnessNextSelection, prompt: string,
   binding: LocalWorkspaceExecutionBinding, signal: AbortSignal) => Promise<string>;
 
 const item = () => ItemIdSchema.parse("itm_" + randomUUID().replaceAll("-", ""));
-function options({ run, turn, runAttemptId }: TurnAdmission, sink: Events) {
+function options({ run, turn, runAttemptId }: TurnAdmission) {
   return {
-    sink, producerId: run.workerId, clock: { now: () => new Date().toISOString() },
+    producerId: run.workerId, clock: { now: () => new Date().toISOString() },
     threadId: run.threadId, workspaceId: run.workspaceId, turnId: turn.id,
     runAttemptId, executionCapability: run.executionCapability,
   };
@@ -48,7 +48,7 @@ function describePair(receipt: string, response: string) {
 // trigger dispatch. Launch and wait use the same durable questions as Native.
 export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorkspaceExecutionBinding,
   sink: Events, run: DeviceChatRunner, route: HarnessNextSelection, prompt: string, launch: boolean, reportResponse?: string): LocalTurnExecutor {
-  const lifecycle = new RuntimeLifecycleCoordinator(options(admission, sink));
+  const lifecycle = new RuntimeLifecycleCoordinator({ ...options(admission), sink });
   const cancel = new AbortController();
   const signal = AbortSignal.any([binding.signal, cancel.signal, AbortSignal.timeout(15 * 60_000)]);
   const input = new NativeUserInput(lifecycle, signal, {
@@ -114,20 +114,32 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
 // Device chats have at most two questions and one bounded answer. A lost
 // process cannot resume a CLI or resend either assignment.
 export async function recoverDeviceChat(admission: TurnAdmission, sink: Events) {
-  const { events, nextSequence } = await sink.replay({ turnId: admission.turn.id, afterSequence: null, limit: 128 });
-  if (events.some(event => event.turnId !== admission.turn.id || event.threadId !== admission.run.threadId ||
+  const turnId = admission.turn.id;
+  // Request one extra slot so even a full 128-event history proves its tail.
+  const { events, nextSequence } = await sink.replay({ turnId, afterSequence: null, limit: 129, endAtTail: true });
+  if (events.some(event => event.producer.kind !== "runtime_kernel" ||
+      event.turnId !== turnId || event.threadId !== admission.run.threadId ||
       event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId) ||
       nextSequence !== null) return "unsupported" as const;
   if (events.some(event => ["turn.failed", "turn.interrupted", "turn.completed"].includes(event.type)))
     return "already_terminal" as const;
-  const source = options(admission, sink);
-  const failure = { code: "worker_unavailable" as const, retryable: false, correlationId: null,
-    details: {}, message: "Desktop closed before this local chat finished." };
-  if (events.length) await RuntimeLifecycleCoordinator.restoreForProcessLoss(source, events).failAfterProcessLoss(failure);
-  else {
-    const lifecycle = new RuntimeLifecycleCoordinator(source);
-    await lifecycle.start();
-    await lifecycle.fail(failure);
+  const batch = await RuntimeLifecycleCoordinator.buildLostDeviceChatSettlement(options(admission), events, {
+    code: "worker_unavailable", retryable: false, correlationId: null,
+    details: {}, message: "Desktop closed before this local chat finished.",
+  }).catch(error => {
+    if (error instanceof LifecycleTransitionError || error instanceof z.ZodError) return undefined;
+    throw error;
+  });
+  if (!batch) return "unsupported" as const;
+  try {
+    const receipt = await sink.appendBatch(batch);
+    if (!isDeepStrictEqual(receipt, batch)) throw new Error("Device chat settlement receipt mismatch");
+  } catch (error) {
+    // A lost append receipt must never cause another launch or a competing outcome.
+    const tail = await sink.replay({
+      turnId, afterSequence: events.at(-1)?.sequence ?? null, limit: batch.length + 1, endAtTail: true,
+    });
+    if (tail.nextSequence !== null || !isDeepStrictEqual(tail.events, batch)) throw error;
   }
   return "settled" as const;
 }
