@@ -1379,11 +1379,32 @@ export class KernelAgenticProvider implements ProviderPort {
         continue;
       }
       if (channel && !toolCalls.length) channel.accepting = false;
+      const schedule = this.execution.usage && this.options.childResultInference?.schedule;
+      // A continuation needs its own admission and a wait can replace only
+      // one local carrier. Never queue a mixed wake as an ordinary message.
+      const mixedControl = !channel && toolCalls.length > 1 && toolCalls.some(call =>
+        (schedule && call.toolName === "wait_agent") || call.toolName === "followup_task" ||
+        (call.toolName === "send_message" && call.args.kind !== "answer" &&
+          (call.args.mode === "wake_idle" || call.args.mode === "new_turn")));
+      // Leave one carrier per local report or a single hosted collection, plus
+      // a response to synthesize the results. A refusal cannot claim an edit.
+      const reserved = this.localWaits.length + (this.agents?.pending ? 1 : 0);
+      if (reserved && (!this.execution.canRequestModel(this.spent + 1) ||
+          !this.execution.hasToolCapacity(reserved + toolCalls.length, mixedControl ? [] : this.reviewSlots(toolCalls)))) {
+        if (toolCalls.length && !(toolCalls.length === 1 && toolCalls[0]?.toolName === "wait_agent")) {
+          this.skippedForCollection += toolCalls.length;
+          this.skippedWorkers += rejectedWorkers(toolCalls);
+        }
+        toolCalls = [];
+      }
       // Reject the whole batch before any message, private action or file read.
       // Spend the call identities, but keep arguments out of the retry transcript.
-      if (channel && toolCalls.length > 1 && toolCalls.some(({ toolName }) =>
+      const mixedWorkerOperation = channel && toolCalls.length > 1 && toolCalls.some(({ toolName }) =>
+        toolName === "spawn_agent" || toolName === "spawn_agents" ||
         Object.hasOwn(workerMessageTools, toolName) || toolName === "interrupt_agent" ||
-        toolName === "request_edit" || toolName === "request_shell" || toolName === "request_verification")) {
+        toolName === "request_edit" || toolName === "request_shell" || toolName === "request_verification");
+      if (mixedWorkerOperation || (mixedControl && toolCalls.length && this.execution.hasToolCapacity(toolCalls.length) &&
+          toolCalls.every(call => offered && Object.hasOwn(offered, call.toolName)))) {
         await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
         await input.discardPreview?.();
         if (toolCalls.some(call => !call.id || !offered || !Object.hasOwn(offered, call.toolName)))
@@ -1451,22 +1472,8 @@ export class KernelAgenticProvider implements ProviderPort {
         await this.checkCost();
         continue;
       }
-      // Leave one carrier per local report or a single hosted collection, plus
-      // a response to synthesize the results. Never partially execute a batch.
-      const reserved = this.localWaits.length + (this.agents?.pending ? 1 : 0);
-      if (reserved && (!this.execution.canRequestModel(this.spent + 1) ||
-          !this.execution.hasToolCapacity(reserved + toolCalls.length, this.reviewSlots(toolCalls)))) {
-        // The host will issue collection calls below. Never let synthesis
-        // mistake the model's replaced batch for work that actually ran.
-        if (toolCalls.length && !(toolCalls.length === 1 && toolCalls[0]?.toolName === "wait_agent")) {
-          this.skippedForCollection += toolCalls.length;
-          this.skippedWorkers += rejectedWorkers(toolCalls);
-        }
-        toolCalls = [];
-      }
       let assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
       const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
-      const schedule = this.execution.usage && this.options.childResultInference?.schedule;
       this.agents?.check();
       const invalidControl = toolCalls.some(call => {
         if (channel && call.toolName === "spawn_agent")
@@ -1505,15 +1512,8 @@ export class KernelAgenticProvider implements ProviderPort {
         ? "Remaining calls are reserved for unread edits. Review each unread edit once or finish." : undefined;
       const hosted = this.hostedQuota && toolCalls.filter(call => call.toolName === "spawn_agent");
       const slots = hosted?.length ? this.hostedQuota?.plan(this.parentWindow(toolCalls.length), this.agents?.availableSlots ?? 0)?.slots ?? 0 : 0;
-      // A continuation draws from a verified predecessor balance. Its hold
-      // cannot be shared with sibling launches in the same proposal.
-      const mixedContinuation = this.hostedQuota && !single && toolCalls.some(call =>
-        call.toolName === "followup_task" || (call.toolName === "send_message" && call.args.kind !== "answer" &&
-          (call.args.mode === "wake_idle" || call.args.mode === "new_turn")));
       let hostedIssue: string | undefined;
-      if (mixedContinuation) {
-        hostedIssue = "Submit a follow-up or idle wake alone so its remaining budget can be reserved.";
-      } else if (hosted?.length && !invalidControl) {
+      if (hosted?.length && !invalidControl) {
         const requests = hosted.map(call => agentControls.spawn_agent.parameters.parse(call.args));
         if (requests.length > slots)
           hostedIssue = "Hosted workspace capacity " + slots + ". Submit only a fully authorized batch that fits.";
@@ -1538,7 +1538,8 @@ export class KernelAgenticProvider implements ProviderPort {
         hostedIssue ??
         assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
-      const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
+      const invalidDelegation = issue || invalidControl || (mixedControl && toolCalls.length) ||
+        (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
           assignments.length > (this.options.childResultInference?.directCapacity?.() ?? MAX_DIRECT_WORKERS) ||
           assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
