@@ -1030,11 +1030,12 @@ export class AgentRuntime extends DurableObject<Env> {
       };
     }
     const commandKey = `${input.lease.leaseId}:${input.taskId}`;
-    const admission = input.lease.executionDomainDigest && !input.borrowedLease &&
-      isWorkerCheckout(input.lease.workspaceScope) ? new AbortController() : undefined;
+    const admission = isWorkerCheckout(input.lease.workspaceScope) ? new AbortController() : undefined;
     if (admission) {
+      // Only admit identities that can be retained by the matching Stop RPC.
+      NativeCommandScopeSchema.shape.taskId.parse(input.taskId);
       if (this.workerAdmissions.has(commandKey) || this.nativeCommands.has(commandKey))
-        throw new Error("Native worker admission already owned");
+        throw new Error("Worker admission already owned");
       // Cancellation must find this exact task even during the first storage
       // read or the sandbox readiness callback outside the admission lock.
       this.workerAdmissions.set(commandKey, admission);
@@ -1043,7 +1044,7 @@ export class AgentRuntime extends DurableObject<Env> {
     try {
       execution = await this.admitTask(sessionId, input, admission?.signal);
     } finally {
-      // No await from removing the admission through native registration.
+      // No await from removing the admission through native or adapter registration.
       if (admission) this.workerAdmissions.delete(commandKey);
     }
     if (execution === "cancelled" || (execution && admission?.signal.aborted)) {
@@ -1221,6 +1222,7 @@ export class AgentRuntime extends DurableObject<Env> {
     // The authenticated cancel RPC can overtake execute at the HTTP route.
     // Serialize this lookup with admission, without holding the lock during
     // physical Stop. A recorded refusal is never a native closure receipt.
+    let retained = false;
     const owned = await this.ctx.blockConcurrencyWhile(async () => {
       const rows = (await this.listExecutionSessions()).filter(([, row]) => row.lease.leaseId === leaseId);
       for (const [, session] of rows) {
@@ -1229,7 +1231,7 @@ export class AgentRuntime extends DurableObject<Env> {
       const row = rows.length === 1 ? rows[0]?.[1] : undefined;
       if (!nativeCommands && row && isWorkerCheckout(row.workspaceScope) && !row.cleanupInProgress &&
           row.lease.expiresAt > Date.now() && row.nativeCommand?.binding.taskId !== taskId &&
-          row.executionDomain?.domain === "legioncode_native" &&
+          (!hasExecutionDomain(row) || row.executionDomain?.domain === "legioncode_native") &&
           NativeCommandScopeSchema.shape.taskId.safeParse(taskId).success) {
         const stopKey = WORKER_STOP_PREFIX + leaseId;
         const stopped = await this.ctx.storage.get<string[]>(stopKey) ?? [];
@@ -1237,19 +1239,23 @@ export class AgentRuntime extends DurableObject<Env> {
           if (stopped.length >= MAX_WORKER_STOPS) return null;
           await this.ctx.storage.put(stopKey, [...stopped, taskId]);
         }
+        retained = true;
         this.workerAdmissions.get(key)?.abort();
       }
       return rows;
     });
     if (!owned) return false;
-    if (pending) return true;
+    if (pending && retained) return true;
     // Worker runtime keys contain the physical attempt, not the lease ID.
     // A missing owner after restart cannot be replaced by a sibling adapter.
     const worker = owned.find(([, row]) => isWorkerCheckout(row.workspaceScope))?.[1];
     if (worker) {
       const runtime = this.workspaceRuntimes.get(workspaceLeaseKey(worker.lease));
-      if (owned.length !== 1 || !runtime || !this.matchesLease(runtime.lease, worker.lease)) return false;
-      return runtime.composed.executionPort.cancelTask(leaseId, taskId);
+      if (!runtime) return retained;
+      if (owned.length !== 1 || !this.matchesLease(runtime.lease, worker.lease)) return false;
+      // Acknowledge the durable fence even when execute has not arrived.
+      // Only the original transport and physical retirement prove closure.
+      return await runtime.composed.executionPort.cancelTask(leaseId, taskId) || retained;
     }
     for (const [workspaceKey, runtime] of this.workspaceRuntimes) {
       if (isWorkerCheckout(runtime.lease.workspaceScope)) continue;
