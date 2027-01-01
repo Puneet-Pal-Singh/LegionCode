@@ -118,7 +118,30 @@ export function createSubagentSupervisor(options: Options) {
   const children = new Map<TurnId, LocalTurnExecutor>();
   const jobs: Promise<boolean>[] = [];
   const nested = new Map<string, NestedCheckout>();
+  // A disconnected worker must not silently redirect a later name-based
+  // command to a different recipient. Keep collisions for this root attempt.
+  const nameKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+  const names = new Map<string, string | null>();
+  function rememberName(name: string, id: string) {
+    const key = nameKey(name);
+    const previous = names.get(key);
+    names.set(key, previous === undefined || previous === id ? id : null);
+  }
   const commands = createChildCommands();
+  const register = commands.register;
+  commands.register = (id, turn, controller, enqueue, child) => {
+    const unregister = register(id, turn, controller, enqueue, child);
+    if (child) rememberName(child.name, id);
+    return unregister;
+  };
+  // Both nested replies and sibling sends consult this attempt's mailbox
+  // before resolving a name. Preserve its exact-ID and parent routing.
+  const resolveChild = commands.mailbox.resolveChild.bind(commands.mailbox);
+  commands.mailbox.resolveChild = (owner, target) => {
+    if (target !== "parent" && !DelegationIdSchema.safeParse(target).success &&
+        names.get(nameKey(target)) === null) return "ambiguous";
+    return resolveChild(owner, target);
+  };
   const live = new Map<string, Worker>();
   const observers = new Map<ToolCallId, NonNullable<ProviderCallInput["onLocalWorkerMessage"]>>();
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
@@ -135,7 +158,10 @@ export function createSubagentSupervisor(options: Options) {
     for (const record of options.sessions?.list() ?? []) {
       const prior = priorRoots.get(record.root);
       if (quota.accepts(record.grant) && prior && prior.runAttemptId === record.attempt &&
-          sameWorkerAuthority(prior, admission)) saved.set(record.id, record);
+          sameWorkerAuthority(prior, admission)) {
+        saved.set(record.id, record);
+        rememberName(record.name, record.id);
+      }
     }
   }
   // Cache only routing metadata. The protected profile is authoritative
@@ -163,7 +189,6 @@ export function createSubagentSupervisor(options: Options) {
       if (receipt.result.input.status === "completed") acknowledged.set(receipt.result.input.binding.bindingId, wait);
     }
   }
-  const nameKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
   const lookup = (value: string) => {
     const target = value.trim();
     const nested = commands.listNested();
@@ -172,6 +197,7 @@ export function createSubagentSupervisor(options: Options) {
     if (live.has(target) || saved.has(target) || nested.some(item => item.agent_id === target)) return target;
     if (DelegationIdSchema.safeParse(target).success) return;
     const name = nameKey(target);
+    if (names.get(name) === null) return;
     const matches = [...live].map(([agent_id, worker]) => ({ agent_id, name: worker.name }))
       .concat([...saved].map(([agent_id, item]) => ({ agent_id, name: item.name })), nested)
       .filter(item => nameKey(item.name) === name);
@@ -648,6 +674,7 @@ export function createSubagentSupervisor(options: Options) {
       const settled = () => executor.awaitResourceRelease(child.turn.id);
       worker.channel.accepting = !deferred.length && worker.channel.budget.canContinue;
       previous?.updates.clear();
+      rememberName(title, lease?.id ?? agentId);
       live.set(agentId, worker);
       if (record) {
         const delegationId = DelegationIdSchema.parse(agentId);
