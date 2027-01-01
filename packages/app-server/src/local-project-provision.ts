@@ -13,9 +13,10 @@ export async function savedMacProjectFolders(directory: string, repository: stri
   if (process.platform !== "darwin") return [];
   const folders = new Set<string>();
   for (const record of savedGitCheckouts(directory, repository)) {
-    const [, device, inode, birthtime] = parseNativeGitMetadataIdentity(record.identity).split(":");
+    const [, device, inode, seconds, nanos] = parseNativeGitMetadataIdentity(record.identity).split(":");
+    const birthtime = BigInt("0x" + seconds) * 1_000_000_000n + BigInt("0x" + nanos);
     const current = await readProfileAnchor(record.path).catch(() => undefined);
-    if (!current || current.device !== device || current.inode !== inode || current.birthtimeNs !== birthtime) continue;
+    if (!current || current.device !== device || current.inode !== inode || current.birthtimeNs !== birthtime.toString(16)) continue;
     if (await realpath(record.path).catch(() => null) === record.path) folders.add(record.path);
   }
   return [...folders].sort();
