@@ -48,9 +48,9 @@ export function useChatExchangeLifecycle(projection: LifecycleProjection | null 
       const request = entry.request;
       if (request.turnId !== projection.turnId || request.threadId !== threadId ||
           request.runAttemptId !== runAttemptId) continue;
-      const item = projection.items.find(row => row.itemId === request.itemId);
-      if (projection.terminal || (item?.request?.requestId === request.requestId &&
-          item.request.state !== "pending")) retire(entry);
+      const question = projection.items.find(row => row.itemId === request.itemId)?.request;
+      if (projection.terminal || (question && question.requestId === request.requestId &&
+          question.state !== "pending")) retire(entry);
     }
   }, [projection]);
 }
