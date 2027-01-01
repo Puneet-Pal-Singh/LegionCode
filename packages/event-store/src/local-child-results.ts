@@ -555,6 +555,40 @@ export class LocalChildResults {
     })());
   }
 
+  // The verified direct wait owns this exact child turn, even on failure or
+  // interruption. Its roster is in launch order, with one entry per generation.
+  private nestedReports(scope: RootInput, binding: LocalChildResultBinding) {
+    const { entries, launches } = this.readNestedRoster(scope, binding);
+    return entries.flatMap(({ delegationId, parentDelegationId, ownerTurnId, status, delivery, undeliveredMessages }) => {
+      const launch = launches.get(delegationId);
+      if (!launch?.turn) return []; // Legacy reviews lack a provable generation.
+      const report = status === "completed" ? this.inbox.readReport(binding, delegationId, launch.call) : null;
+      if (report && report.childTurnId !== launch.turn) throw conflict("Nested report generation changed");
+      return [{
+        ownerTurnId, parentDelegationId, delegationId, childTurnId: launch.turn,
+        kind: launch.workspace ? "workspace" as const : "evidence" as const,
+        status, delivery, undeliveredMessages: undeliveredMessages ?? null,
+        reply: report?.text ?? null, truncated: report?.truncated ?? null,
+        ownerDelivery: !report ? "unavailable" as const : report.unconfirmed ? "unconfirmed" as const : "accepted" as const,
+      }];
+    });
+  }
+
+  private protectedResult(scope: RootInput, result: { input: LocalChildResultInput; output: string },
+    expected?: string | null, disposing = false) {
+    // A terminal append disposes the direct claim before projecting the new
+    // graph tail. It must neither read private reports nor depend on that tail.
+    const reports = disposing ? [] : this.nestedReports(scope, result.input.binding);
+    const encoded = reports.length ? JSON.stringify(reports) : null;
+    const digest = encoded && createHash("sha256").update(encoded).digest("hex");
+    if (!disposing && expected !== undefined && digest !== expected) throw conflict("Nested provider evidence changed");
+    return {
+      ...result, ...(reports.length ? { nestedReports: reports } : {}),
+      providerBytes: result.input.artifact.byteLength + (encoded ? Buffer.byteLength(encoded) : 0),
+      nestedDigest: digest,
+    };
+  }
+
   // requireGraphWorkerId has already verified the admission fingerprint.
   // getByTurn reconstructs the entire transcript, including private output.
   private graphDisplay(scope: LocalTurnArtifactScope, workerId: string, latestEventId: string | null) {
@@ -926,13 +960,16 @@ export class LocalChildResults {
     if (!verified.result || verified.waitCarrier.artifactId !== artifactId)
       throw conflict("Historical child wait result changed");
     const { requestId, fingerprint, state, evidence: { sha256, byteLength } } = originating;
-    return { ...verified, result: verified.result, waitCarrier: { ...verified.waitCarrier, artifactId },
+    // Never add evidence retrospectively to a pre-existing provider transcript.
+    const index = originating.inputIds.indexOf(artifactId);
+    const result = this.protectedResult(scope, verified.result, originating.nestedReportDigests?.[index] ?? null);
+    return { ...verified, result, waitCarrier: { ...verified.waitCarrier, artifactId },
       providerReceipt: { requestId, fingerprint, state, evidence: { sha256, byteLength } } };
   }
 
   private verifyProviderHistory(scope: RootInput, history: readonly HistoricalChildProviderProof[], requestId: string,
-    fresh: readonly LocalChildResultInput[]): void {
-    let bytes = fresh.reduce((total, result) => total + result.artifact.byteLength, 0);
+    fresh: readonly { providerBytes: number }[]): void {
+    let bytes = fresh.reduce((total, result) => total + result.providerBytes, 0);
     for (const proof of history) {
       const historical = this.readHistoricalChildWaitWithin(scope, proof.toolCallId);
       if (!historical || historical.providerReceipt.requestId === requestId ||
@@ -941,7 +978,7 @@ export class LocalChildResults {
           historical.providerReceipt.evidence.sha256 !== proof.providerResponseSha256 ||
           historical.providerReceipt.evidence.byteLength !== proof.providerResponseByteLength)
         throw conflict("Historical child provider proof changed");
-      bytes += historical.result.input.artifact.byteLength;
+      bytes += historical.result.providerBytes;
       if (bytes > MAX_CHILD_PROVIDER_MANIFEST_BYTES)
         throw conflict("Historical child provider result bytes exceeded their bound");
     }
@@ -1022,9 +1059,8 @@ export class LocalChildResults {
     const candidates = this.inputs.listChildResultsWithin(scope.root, 0, MAX_CHILD_PROVIDER_INPUTS, scope.rootEpoch);
     let bytes = 0;
     for (const input of candidates) {
-      bytes += input.artifact.byteLength;
+      bytes += this.protectedResult(scope, this.readProviderInput(scope, input, true)).providerBytes;
       if (bytes > MAX_CHILD_PROVIDER_INPUT_BYTES) return null;
-      this.readProviderInput(scope, input, true);
       const earlierCallId = findChildWaitCall(this.database, input.artifact.artifactId);
       if (!earlierCallId) return input;
 
@@ -1125,8 +1161,8 @@ export class LocalChildResults {
       const existing = readChildProviderReceipt(this.database, exact, requestId);
       if (existing) {
         if (existing.state === "prepared") this.requireProviderOpen(exact, requestId);
-        const results = this.readProviderClaims(existing, existing.state === "prepared");
-        this.verifyProviderHistory(exact, existing.history ?? [], requestId, results.map(({ input }) => input));
+        const results = this.readProviderClaims(existing, existing.state === "prepared" ? "dispatch" : "verify");
+        this.verifyProviderHistory(exact, existing.history ?? [], requestId, results);
         return { receipt: publicProviderReceipt(existing), results: existing.state === "prepared" ? results : [] };
       }
       this.requireProviderOpen(exact);
@@ -1142,19 +1178,23 @@ export class LocalChildResults {
       const existing = readChildProviderReceipt(this.database, exact, input.requestId);
       if (existing) {
         this.verifyProviderReceipt(existing, input);
-        if (!same(existing.inputIds, input.inputIds) || !same(existing.history ?? [], input.history ?? []))
+        if (!same(existing.nestedReportDigests ?? [], input.nestedReportDigests ?? []) ||
+            !same(existing.inputIds, input.inputIds) || !same(existing.history ?? [], input.history ?? []))
           throw conflict("Provider request ordered input or history manifest changed");
         if (existing.state === "prepared") {
           this.requireProviderOpen(exact, input.requestId);
-          this.readProviderClaims(existing, true);
+          this.readProviderClaims(existing, "dispatch");
         }
         return publicProviderReceipt(existing);
       }
       this.requireProviderOpen(exact);
-      const results = this.pendingWaitCarriers(exact, input.inputIds.length).map(({ input: result }) => result);
+      const carriers = this.pendingWaitCarriers(exact, input.inputIds.length);
+      const results = carriers.map(({ input }) => input);
+      if (carriers.some((carrier, i) => carrier.nestedDigest !== (input.nestedReportDigests?.[i] ?? null)))
+        throw conflict("Provider request changed the nested report manifest");
       if (!same(results.map((result) => result.artifact.artifactId), input.inputIds))
         throw conflict("Provider request does not claim the exact ordered child result prefix");
-      this.verifyProviderHistory(exact, input.history ?? [], input.requestId, results);
+      this.verifyProviderHistory(exact, input.history ?? [], input.requestId, carriers);
       const receipt = { ...input, scope: exact, state: "prepared" } as const;
       this.inputs.claimChildResultsWithin(results, childProviderReceiptKey(exact, input.requestId));
       if (results.length > 0) this.graph.advance(exact.root.turnId);
@@ -1170,7 +1210,7 @@ export class LocalChildResults {
       const receipt = this.requireProviderReceipt(exact, input);
       if (receipt.state !== "prepared") return { dispatchToken: null, receipt: publicProviderReceipt(receipt) };
       this.requireProviderOpen(exact, input.requestId);
-      this.readProviderClaims(receipt, true);
+      this.readProviderClaims(receipt, "dispatch");
       const dispatchToken = randomUUID();
       const dispatched = { ...receipt, state: "in_flight", dispatchToken } as const;
       writeChildProviderReceipt(this.database, dispatched, false);
@@ -1265,7 +1305,7 @@ export class LocalChildResults {
     if (requestId === null) return false;
     const receipt = readChildProviderReceipt(this.database, scope, requestId);
     if (receipt?.state !== "prepared") return false;
-    const claims = this.readProviderClaims(receipt).map(({ input }) => input);
+    const claims = this.readProviderClaims(receipt, "dispose").map(({ input }) => input);
     this.inputs.abandonChildResultsWithin(claims, childProviderReceiptKey(scope, requestId), disposition);
     writeChildProviderReceipt(this.database, { ...receipt, state: "abandoned" }, false);
     return true;
@@ -1287,15 +1327,17 @@ export class LocalChildResults {
 
   private pendingWaitCarriers(scope: RootInput, limit: number) {
     const results = [];
+    let bytes = 0;
     for (const result of this.pendingProviderInputs(scope, limit)) {
       const carried = this.readWaitCarrier(scope, result);
-      if (!carried) break;
+      if (!carried || (bytes += carried.providerBytes) > MAX_CHILD_PROVIDER_INPUT_BYTES) break;
       results.push(carried);
     }
     return results;
   }
 
-  private readWaitCarrier(scope: RootInput, result: { input: LocalChildResultInput; output: string }) {
+  private readWaitCarrier(scope: RootInput, result: { input: LocalChildResultInput; output: string },
+    expected?: string | null, disposing = false) {
     const artifactId = result.input.artifact.artifactId;
     const toolCallId = findChildWaitCall(this.database, artifactId);
     if (!toolCallId) return null;
@@ -1305,7 +1347,7 @@ export class LocalChildResults {
     const verified = this.verifyWaitCompletion(receipt);
     if (!verified.result || verified.waitCarrier.artifactId !== artifactId || !same(verified.result, result))
       throw conflict("Child result wait carrier escaped the selected result");
-    return { ...result, waitCarrier: { ...verified.waitCarrier, artifactId } };
+    return { ...this.protectedResult(scope, result, expected, disposing), waitCarrier: { ...verified.waitCarrier, artifactId } };
   }
 
   private readProviderInput(scope: RootInput, input: LocalChildResultInput, requireAvailable: boolean) {
@@ -1317,7 +1359,7 @@ export class LocalChildResults {
     return { input, output: readChildResultArtifact(this.database, binding, input.artifact) };
   }
 
-  private readProviderClaims(receipt: ChildProviderReceipt, requireAvailable = false) {
+  private readProviderClaims(receipt: ChildProviderReceipt, mode: "verify" | "dispatch" | "dispose" = "verify") {
     const { scope, requestId, state, inputIds } = receipt;
     if (state !== "settled" && state !== "abandoned" && activeChildProviderRequest(this.database, scope) !== requestId)
       throw conflict("Provider request has no exact active receipt");
@@ -1325,15 +1367,13 @@ export class LocalChildResults {
     const results = this.inputs.readClaimedChildResultsWithin(inputIds, childProviderReceiptKey(scope, requestId), rowState);
     let order = 0;
     let bytes = 0;
-    for (const result of results) {
-      bytes += result.artifact.byteLength;
+    return results.map((result, i) => {
+      const verified = this.readProviderInput(scope, result, mode === "dispatch");
+      const carrier = this.readWaitCarrier(scope, verified, receipt.nestedReportDigests?.[i] ?? null, mode === "dispose");
+      if (!carrier) throw conflict("Provider claim lacks its canonical wait carrier");
+      bytes += carrier.providerBytes;
       if (result.order <= order || bytes > MAX_CHILD_PROVIDER_INPUT_BYTES) throw conflict("Provider request claim exceeded its ordered bounds");
       order = result.order;
-    }
-    return results.map((result) => {
-      const verified = this.readProviderInput(scope, result, requireAvailable);
-      const carrier = this.readWaitCarrier(scope, verified);
-      if (!carrier) throw conflict("Provider claim lacks its canonical wait carrier");
       return carrier;
     });
   }
@@ -1343,7 +1383,7 @@ export class LocalChildResults {
     this.requireAdmission(receipt.scope.root);
     if (receipt.fingerprint !== input.fingerprint) throw conflict("Provider request fingerprint changed");
     const results = this.readProviderClaims(receipt);
-    this.verifyProviderHistory(receipt.scope, receipt.history ?? [], receipt.requestId, results.map(({ input: result }) => result));
+    this.verifyProviderHistory(receipt.scope, receipt.history ?? [], receipt.requestId, results);
   }
 
   private requireProviderReceipt(scope: RootInput, input: z.input<typeof ChildProviderLookupSchema>) {
