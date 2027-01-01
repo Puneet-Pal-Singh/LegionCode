@@ -314,6 +314,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
       if (!mapping) return this.failure(input, "UNKNOWN_ACTION", `Unknown task action: ${input.action}`);
       const plugin = this.plugins.get(mapping.pluginName);
       if (!plugin) return this.failure(input, "PLUGIN_NOT_FOUND", `Plugin not found: ${mapping.pluginName}`);
+      const receipt: Pick<TaskExecutionResult, "workerReadSha256"> = {};
       let launch!: () => void;
       const pluginOperation = new Promise<unknown>((resolve, reject) => {
         launch = () => {
@@ -323,7 +324,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
           if (active.abortController.signal.aborted) {
             reject(new TaskInterruptedError(active.terminationReason ?? "cancelled")); return;
           }
-          void this.invokePlugin(plugin, mapping, input, active.abortController.signal, hooks).then(resolve, reject);
+          void this.invokePlugin(plugin, mapping, input, active.abortController.signal, receipt, hooks).then(resolve, reject);
         };
       });
       // Register the original promise before invokePlugin can produce effects.
@@ -344,6 +345,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
         correlationId: lease.correlationId,
         status: "success",
         retryable: false,
+        ...receipt,
         output: typeof output === "string" ? output : JSON.stringify(output),
         metrics: { duration: Date.now() - startedAt },
       };
@@ -503,6 +505,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     mapping: TaskActionMapping,
     input: TaskExecutionInput,
     signal: AbortSignal,
+    receipt: Pick<TaskExecutionResult, "workerReadSha256">,
     hooks?: TaskExecutionHooks,
   ): Promise<unknown> {
     if (mapping.method === "execute") {
@@ -552,6 +555,10 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
       );
       await logDrain;
       if (!result.success) throw pluginFailure(result, mapping.pluginName);
+      const digest = result.metadata?.workerReadSha256;
+      if (mapping.pluginName === "filesystem" && pluginAction === "read_file" &&
+          !pluginContext.borrowedLease && (pluginContext.cloudFiles || pluginContext.nativeCommands) &&
+          typeof digest === "string" && /^[a-f0-9]{64}$/u.test(digest)) receipt.workerReadSha256 = digest;
       return result.output ?? "";
     }
     const method = (plugin as unknown as Record<string, unknown>)[mapping.method];

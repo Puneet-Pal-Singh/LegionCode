@@ -29,6 +29,10 @@ const list = z.object({ path }).strict();
 const glob = list.extend({ pattern: path, maxResults: z.number().int().min(1).max(200).optional() });
 const success = z.object({ success: z.literal(true), status: z.literal("success") });
 
+const readResult = success.extend({ output: z.string() });
+const readReceipt = z.object({ workerReadSha256: z.string().regex(/^[a-f0-9]{64}$/u) });
+type ReadTicket = { digest?: string };
+
 const failedExecution = z.object({
   success: z.literal(false),
   metadata: z.object({ success: z.literal(false), runtimeFailure: ProtocolErrorSchema }),
@@ -97,7 +101,7 @@ type Generation = {
   paths: ReadonlySet<string>;
   verification: string | undefined;
   lent: Set<string>;
-  reads: Map<string, { ready: boolean }>;
+  reads: Map<string, ReadTicket>;
   editing?: string;
 };
 
@@ -189,12 +193,16 @@ export function hostedWorkerExecutor(
       // an edit. A late read cannot restore a ticket consumed by a fork or script.
       if (mutating) return refused("tool_unavailable_in_backend");
       const path = typeof payload.path === "string" ? payload.path : undefined;
-      const ticket = action === "read_file" && path && paths.has(path) && !lent.has(path)
-        ? { ready: false } : undefined;
+      const ticket: ReadTicket | undefined = action === "read_file" && path && paths.has(path) && !lent.has(path)
+        ? {} : undefined;
       if (ticket && path) reads.set(path, ticket);
       if (action === "edit_file") {
-        if (!path || !reads.get(path)?.ready) return refused("validation_failed");
+        if (!path) return refused("validation_failed");
+        const digest = reads.get(path)?.digest;
         reads.delete(path);
+        if (!digest) return refused("validation_failed");
+        // Only the host can supply the precondition, after strict tool input validation.
+        payload.expectedSha256 = digest;
         assignment.editing = path;
       }
       if (plugin === "bash") {
@@ -229,10 +237,16 @@ export function hostedWorkerExecutor(
         if (!success.safeParse(result).success)
           return privateFailure(result, plugin === "bash");
         if (!mutation && !permissionsCurrent()) return refused("tool_unavailable_in_backend");
-        if (ticket && path && reads.get(path) === ticket) {
-          const output = success.extend({ output: z.string() }).safeParse(result);
-          const window = output.success && childReadWindow(output.data.output, payload);
-          ticket.ready = Boolean(window && window.includes("\n"));
+        if (action === "read_file") {
+          const output = readResult.safeParse(result);
+          if (!output.success) return refused("validation_failed");
+          if (ticket && path && reads.get(path) === ticket) {
+            const receipt = readReceipt.safeParse(result);
+            const window = childReadWindow(output.data.output, payload);
+            if (receipt.success && window?.includes("\n")) ticket.digest = receipt.data.workerReadSha256;
+          }
+          // Project every read, including unassigned paths and superseded tickets.
+          return output.data;
         }
         if (mutation)
           return { success: true, status: "success", output: "Private worker operation completed." };

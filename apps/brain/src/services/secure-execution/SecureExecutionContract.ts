@@ -23,6 +23,7 @@ export interface SecureExecutionOutcome {
   status: SecureExecutionStatus;
   retryable: boolean;
   output?: string;
+  workerReadSha256?: string;
   error?: SecureExecutionError;
   metrics?: SecureExecutionMetrics;
 }
@@ -100,6 +101,11 @@ export function parseSecureExecutionOutcome(
     status: value.status,
     retryable: value.retryable,
     output: typeof value.output === "string" ? value.output : undefined,
+    ...(value.status === "success" &&
+      typeof value.workerReadSha256 === "string" &&
+      /^[a-f0-9]{64}$/u.test(value.workerReadSha256)
+      ? { workerReadSha256: value.workerReadSha256 }
+      : {}),
     error: error as SecureExecutionError | undefined,
     metrics:
       isRecord(value.metrics) && typeof value.metrics.duration === "number"

@@ -58,6 +58,7 @@ interface LegacyExecutionResult {
   success: boolean;
   status?: SecureExecutionStatus;
   output?: string;
+  workerReadSha256?: string;
   error?: string | SecureExecutionError;
   metrics?: SecureExecutionMetrics;
   title?: string;
@@ -760,6 +761,12 @@ function toLegacyExecutionResult(
       success: true,
       status: result.outcome.status,
       output: result.outcome.output ?? "",
+      ...(context?.plugin === "filesystem" &&
+        context.action === "read_file" &&
+        /^attempt_worker_[a-f0-9]{64}$/u.test(context.workspaceScope?.runAttemptId ?? "") &&
+        result.outcome.workerReadSha256
+        ? { workerReadSha256: result.outcome.workerReadSha256 }
+        : {}),
       metrics: result.outcome.metrics,
     };
   }
