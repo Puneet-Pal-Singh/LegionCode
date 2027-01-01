@@ -165,7 +165,9 @@ export class WorkerCheckoutAuthority {
   }
 
   async assertAssignment(root: string, generation: number) {
-    const assignment = this.current();
+    // Preserve the original Stop reason for the session cancellation handler.
+    // checkLease throws from the captured signal before doing any I/O.
+    const assignment = this.active;
     if (!assignment || assignment.rootTurn !== root + "_" + generation)
       throw new Error("WORKER_ASSIGNMENT_MISMATCH");
     await assignment.checkLease();
@@ -175,7 +177,7 @@ export class WorkerCheckoutAuthority {
   // delivery. Only its direct checkout can confirm, until the next bind.
   async assertReportLease(generation: number) {
     const last = this.active;
-    if (!last || last.turn !== last.rootTurn || generation !== this.generation)
+    if (!last?.signal.aborted || last.turn !== last.rootTurn || generation !== this.generation)
       throw new Error("WORKER_REPORT_MISMATCH");
     await this.checkPhysical();
     if (this.active !== last) throw new Error("WORKER_REPORT_MISMATCH");

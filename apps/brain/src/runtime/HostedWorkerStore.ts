@@ -81,6 +81,9 @@ export async function hostedWorkerStore(
       return { kind: "resumed", saved };
     },
     confirmHandoff: async (id, generation, entries) => {
+      // The durable queue is handed to the newly bound direct checkout only.
+      // A stale handle must not clear its successor's pending messages.
+      await leases.assertWorkerLease(id, generation);
       if (!permissionsCurrent()) throw new Error("Worker handoff unavailable");
       await run(store => store.confirmHandoff(id, generation, entries));
       if (!permissionsCurrent()) throw new Error("Worker handoff expired");
@@ -98,6 +101,9 @@ export async function hostedWorkerStore(
       await leases.assertWorkerLease(id, generation);
       if (!await retain(id, generation)) return false;
       await run(store => store.prepareReport(...args));
+      // The checkpoint write can outlive the physical lease. Fence publication
+      // while this exact generation is still active, before the journal write.
+      await leases.assertWorkerLease(id, generation);
       return retain(id, generation);
     },
     confirmReport: async (id, generation) => {
