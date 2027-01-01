@@ -375,9 +375,9 @@ export class WorkerBudget {
       if (!plan.ok) throw new WorkerBudgetError(plan.reason);
       reserve = plan.reserve;
     }
-    // A fresh editor must read before its first replacement. Preserve a
-    // tool-capable turn and synthesis, including on a claimed follow-up.
-    if (!this.dispatched && tools?.read_file && tools.request_edit &&
+    // Prior calls may have launched a child or read a different file. Keep
+    // an edit and synthesis affordable whenever another read can precede them.
+    if (tools?.read_file && tools.request_edit &&
         room.steps >= implementation.steps && room.tools >= implementation.tools &&
         room.output_tokens >= implementation.output_tokens) {
       reserve = Math.max(reserve, 2 * reply);
