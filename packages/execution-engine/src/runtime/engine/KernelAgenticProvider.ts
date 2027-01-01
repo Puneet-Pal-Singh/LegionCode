@@ -1193,17 +1193,23 @@ export class KernelAgenticProvider implements ProviderPort {
 
     do {
       if (delivery) throw new Error("Unconfirmed local worker dispatch");
+      let drainedForSynthesis = false;
       if (workers && channel) {
         this.resumeNested?.();
         const free = channel.budget.remaining;
-        if (workers.running) {
-          if (this.recoveryAttempt || !channel.budget.canContinue ||
-              !this.execution.canRequestModel(this.spent + 1) || !this.execution.hasToolCapacity(1)) {
-            channel.accepting = false;
-            await workers.drain();
-          } else if (!channel.inbox.length && (waitingForNested ||
-              free.steps <= 2 || free.tools === 1 || free.output_tokens < 768 ||
-              !this.execution.canRequestModel(this.spent + 2))) {
+        const canCoordinate = () => !this.recoveryAttempt && channel.budget.canContinue &&
+          this.execution.canRequestModel(this.spent + 1) && this.execution.hasToolCapacity(1);
+        if (workers.running && canCoordinate() && !channel.inbox.length && (waitingForNested ||
+            free.steps <= 2 || free.tools === 1 || free.output_tokens < 768 ||
+            !this.execution.canRequestModel(this.spent + 2))) {
+          // Wake the actual scheduler wait so it removes its abort listener
+          // and the contact releases its subscription on every exit.
+          let timedOut = false;
+          const timer = setTimeout(() => {
+            timedOut = true;
+            workers.notify();
+          }, 30000);
+          try {
             if (channel.contact) {
               await channel.contact.waitForProgress(() => workers.wait(), () => {
                 if (channel.inbox.length) workers.notify();
@@ -1211,7 +1217,22 @@ export class KernelAgenticProvider implements ProviderPort {
             } else {
               await workers.wait();
             }
+          } finally {
+            clearTimeout(timer);
           }
+          assertSignalNotAborted(input.signal);
+          if (timedOut && workers.running && !workers.ready && !channel.inbox.length)
+            channel.privateContext.push({ before: this.messages.length,
+              content: "Nested wait timed out. Work is still pending. No report was collected by this wait." });
+        }
+        // A child may spend the remaining coordination allowance while we
+        // wait. Preserve its live mail route through drain, then take the
+        // final inbox snapshot with admission closed.
+        if (workers.running && !canCoordinate()) {
+          await workers.drain();
+          channel.accepting = false;
+          drainedForSynthesis = true;
+          assertSignalNotAborted(input.signal);
         }
         waitingForNested = false;
         const reports = workers.take();
@@ -1251,7 +1272,7 @@ export class KernelAgenticProvider implements ProviderPort {
           : text,
       })) ?? [];
       if (channel) {
-        channel.accepting = !finalRecovery && channel.budget.canContinue &&
+        channel.accepting = !drainedForSynthesis && !finalRecovery && channel.budget.canContinue &&
           this.execution.canRequestModel(this.spent + 1) && this.execution.hasToolCapacity(1);
       }
       const batch = delivery;
@@ -1259,7 +1280,7 @@ export class KernelAgenticProvider implements ProviderPort {
         assertSignalNotAborted(input.signal);
         batch.dispatch();
       } : undefined;
-      const offered = finalRecovery ? undefined : this.requestTools;
+      const offered = finalRecovery || drainedForSynthesis ? undefined : this.requestTools;
       // A staged steering input isn't canonical until provider acknowledgement.
       // Worker requests and later requests carrying accepted private evidence
       // must stay off the public preview stream.
