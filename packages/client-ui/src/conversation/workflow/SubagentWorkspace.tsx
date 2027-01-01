@@ -11,11 +11,10 @@ export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "reportedModel" |
-    "attemptEnded" | "inboxReceipts" | "reviewChild" |
+    "attemptEnded" | "inboxReceipts" | "delivery" | "reviewChild" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
     status: WorkflowDelegation["status"] | "queued";
     provider: LinkedChatProvider;
-    delivery?: { queued: number; applied: number; uncertain: number; cancelled: number };
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
