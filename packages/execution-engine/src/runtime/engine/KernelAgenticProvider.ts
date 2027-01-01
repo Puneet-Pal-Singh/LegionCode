@@ -2,7 +2,7 @@ import { queuedAssignment } from "./IdleWorkerMessages.js";
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { workerProviderCapabilities, workerRouteMatches } from "./WorkerProviderCapabilities.js";
-import { workerGrantIssue, workerAdmissionFor, workerOffer, type WorkerAccess } from "./NativeWorkerPreflight.js";
+import { workerGrantIssue, workerAdmissionFor, workerOffer, workerOptions, type WorkerAccess } from "./NativeWorkerPreflight.js";
 import { describeWorkerOffer, nestedCoordination } from "./AgenticLoopSystemPrompt.js";
 import { NestedWorkspaceScheduler } from "./HostedNestedWorker.js";
 import { childReservations, type CloudChildControls } from "./CloudChildLoop.js";
@@ -605,9 +605,10 @@ export class KernelAgenticProvider implements ProviderPort {
       const parsed = workspaceParameters(offer, name === "subagent_spawn", nested).safeParse(args);
       if (!parsed.success) return "Use only the offered worker fields, roles and budget limits.";
       const limits = parsed.data.budget;
-      if (parsed.data.role === "worker") {
+      if (nested && parsed.data.role === "worker") {
+        const owned = workerOptions.shape.owned_paths.unwrap().safeParse(parsed.data.owned_paths);
         const paths = this.options.childChannel?.editor?.availablePaths();
-        if (nested && parsed.data.owned_paths?.some(path => !paths?.includes(path)))
+        if (!owned.success || !paths || owned.data.some(path => !paths.includes(path)))
           return "Nested edits require available paths within the issuing worker's assignment.";
       }
       const work = parsed.data.verification ? "verification" : parsed.data.role === "worker" ? "edit" : "inspection";
