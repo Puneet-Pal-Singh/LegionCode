@@ -453,6 +453,11 @@ export class ExecutionService {
               response.status,
             );
           }
+          if (marked && this.assertWorkerDispatch && response.status === 499 &&
+              outcome.correlationId === "secure-api:" + executionSession.sessionId &&
+              outcome.status === "cancelled" && !outcome.retryable &&
+              outcome.error?.code === "WORKER_CANCELLED_BEFORE_DISPATCH")
+            operation.cancelledBeforeDispatch = true;
           operation.receivedResult = true;
         }
         return { response, outcome };

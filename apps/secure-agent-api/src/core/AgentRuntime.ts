@@ -145,6 +145,7 @@ const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
 export class AgentRuntime extends DurableObject<Env> {
   private qualificationAuthority?: NativeBoundaryQualificationOwner;
   private readonly nativeCommands = new Map<string, OwnedNativeCommandSession>();
+  private readonly workerAdmissions = new Map<string, AbortController>();
   private readonly nativeSnapshotOperations = new Map<string, Promise<NativeCheckoutSnapshotResult>>();
   private readonly workspaceRuntimes = new Map<string, WorkspaceRuntimeEntry>();
   private readonly workspaceRuntimePromises = new Map<string, Promise<WorkspaceRuntimeEntry>>();
@@ -1025,39 +1026,30 @@ export class AgentRuntime extends DurableObject<Env> {
         },
       };
     }
-    const key = this.getExecutionSessionKey(sessionId);
-    const before = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
-    let qualifiedRow: string | undefined;
-    if (before && !isQualificationRecord(before) && !isRetiredExecutionSession(before) &&
-      before.executionDomain?.domain === "legioncode_native" && !input.borrowedLease && this.matchesLease(before.lease, input.lease)) {
-      // The original Sandbox observation calls back into this actor. Verify it
-      // before taking the storage lock, then compare the exact row under lock.
-      try {
-        await this.getNativeCheckoutReadyEvidence(sessionId, input.lease);
-        qualifiedRow = JSON.stringify(before);
-      } catch { /* A missing current proof leaves this lease unavailable. */ }
+    const commandKey = `${input.lease.leaseId}:${input.taskId}`;
+    const admission = input.lease.executionDomainDigest && !input.borrowedLease &&
+      isWorkerCheckout(input.lease.workspaceScope) ? new AbortController() : undefined;
+    if (admission) {
+      if (this.workerAdmissions.has(commandKey) || this.nativeCommands.has(commandKey))
+        throw new Error("Native worker admission already owned");
+      // Cancellation must find this exact task even during the first storage
+      // read or the sandbox readiness callback outside the admission lock.
+      this.workerAdmissions.set(commandKey, admission);
     }
-    const execution = await this.ctx.blockConcurrencyWhile(async () => {
-      const persisted = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
-      if (
-        !persisted ||
-        isQualificationRecord(persisted) ||
-        isRetiredExecutionSession(persisted) ||
-        persisted.cleanupInProgress ||
-        hasUnsettledNativeCommand(persisted) ||
-        persisted.nativeCommand?.binding.taskId === input.taskId ||
-        persisted.lease.owner !== sessionId ||
-        !this.matchesLease(persisted.lease, input.lease)
-      ) {
-        return null;
-      }
-      const nativeDomain = hasExecutionDomain(persisted);
-      if (nativeDomain && qualifiedRow !== JSON.stringify(persisted)) return null;
-      if (persisted.executionDomain?.domain === "legioncode_native" && await this.hasNativeSnapshotWriter(input.lease.sandboxId))
-        return null;
-      const runtime = await this.ensureWorkspaceRuntime(input.lease, !input.borrowedLease);
-      return { runtime, nativeDomain };
-    });
+    let execution;
+    try {
+      execution = await this.admitTask(sessionId, input, admission?.signal);
+    } finally {
+      // No await from removing the admission through native registration.
+      if (admission) this.workerAdmissions.delete(commandKey);
+    }
+    if (execution === "cancelled" || (execution && admission?.signal.aborted)) {
+      return {
+        taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
+        status: "cancelled", retryable: false,
+        error: { code: "WORKER_CANCELLED_BEFORE_DISPATCH", message: "Worker stopped before dispatch." },
+      };
+    }
     if (!execution) {
       return {
         taskId: input.taskId,
@@ -1072,7 +1064,6 @@ export class AgentRuntime extends DurableObject<Env> {
       };
     }
     const { runtime, nativeDomain } = execution;
-    const commandKey = `${input.lease.leaseId}:${input.taskId}`;
     if (nativeDomain && !input.borrowedLease && this.nativeCommands.has(commandKey)) {
       throw new Error("Native command execution already has an owner");
     }
@@ -1167,6 +1158,43 @@ export class AgentRuntime extends DurableObject<Env> {
     return { ...result, ...(nativeCommandClosure ? { nativeCommandClosure } : {}) };
   }
 
+  private async admitTask(sessionId: string, input: TaskExecutionInput, signal?: AbortSignal) {
+    const key = this.getExecutionSessionKey(sessionId);
+    const before = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+    let qualifiedRow: string | undefined;
+    if (!signal?.aborted && before && !isQualificationRecord(before) && !isRetiredExecutionSession(before) &&
+      before.executionDomain?.domain === "legioncode_native" && !input.borrowedLease && this.matchesLease(before.lease, input.lease)) {
+      // The original Sandbox observation calls back into this actor. Verify it
+      // before taking the storage lock, then compare the exact row under lock.
+      try {
+        await this.getNativeCheckoutReadyEvidence(sessionId, input.lease);
+        qualifiedRow = JSON.stringify(before);
+      } catch { /* A missing current proof leaves this lease unavailable. */ }
+    }
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const persisted = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+      if (
+        !persisted ||
+        isQualificationRecord(persisted) ||
+        isRetiredExecutionSession(persisted) ||
+        persisted.cleanupInProgress ||
+        hasUnsettledNativeCommand(persisted) ||
+        persisted.nativeCommand?.binding.taskId === input.taskId ||
+        persisted.lease.owner !== sessionId ||
+        !this.matchesLease(persisted.lease, input.lease)
+      ) {
+        return null;
+      }
+      if (signal?.aborted) return "cancelled" as const;
+      const nativeDomain = hasExecutionDomain(persisted);
+      if (nativeDomain && qualifiedRow !== JSON.stringify(persisted)) return null;
+      if (persisted.executionDomain?.domain === "legioncode_native" && await this.hasNativeSnapshotWriter(input.lease.sandboxId))
+        return null;
+      const runtime = await this.ensureWorkspaceRuntime(input.lease, !input.borrowedLease);
+      return { runtime, nativeDomain };
+    });
+  }
+
   async getNativeCommandClosure(sessionId: string, lease: SandboxExecutionLease, taskId: string) {
     this.assertProductPlane();
     const session = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
@@ -1180,7 +1208,13 @@ export class AgentRuntime extends DurableObject<Env> {
 
   async cancelTask(leaseId: string, taskId: string): Promise<boolean> {
     this.assertProductPlane();
-    const nativeCommands = this.nativeCommands.get(`${leaseId}:${taskId}`);
+    const key = `${leaseId}:${taskId}`;
+    const pending = this.workerAdmissions.get(key);
+    if (pending) {
+      pending.abort();
+      return true;
+    }
+    const nativeCommands = this.nativeCommands.get(key);
     if (nativeCommands && !await nativeCommands.stop()) return false;
     const owned = (await this.listExecutionSessions()).filter(
       ([, session]) => session.lease.leaseId === leaseId,

@@ -6,6 +6,7 @@ export interface NativeExecutionOperation {
   dispatched: boolean;
   receivedResult?: boolean;
   cancelled?: boolean;
+  cancelledBeforeDispatch?: boolean;
   closure: NativeCommandClosure | null;
 }
 
@@ -78,6 +79,9 @@ export class NativeExecutionLifetime {
     let cancelled = false;
     for (const operation of this.operations) {
       if (!operation.dispatched || operation.closure?.state === "settled") continue;
+      // Only the authenticated original response can prove non-dispatch.
+      // A cancellation acknowledgement alone never closes a native command.
+      if (operation.receivedResult && operation.cancelledBeforeDispatch) continue;
       if (operation.cancelled) cancelled = true;
       else if (!operation.receivedResult) return "unknown";
     }
