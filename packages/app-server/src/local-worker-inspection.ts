@@ -1,0 +1,118 @@
+import { isDeepStrictEqual } from "node:util";
+import { isLocalChildTool } from "@legioncode/execution-engine/runtime/desktop/LocalChildTools";
+import { sanitizeChildText } from "@legioncode/execution-engine/runtime/engine/CloudChildWindow";
+import type { LocalPersistence } from "@repo/event-store/local";
+import {
+  DelegationIdSchema, MAX_DIRECT_WORKERS, type JsonRecord, type LifecycleEvent, type ToolCallId,
+} from "@repo/platform-protocol";
+import { safeChildSource } from "./local-subagent-workspace.js";
+
+type Results = LocalPersistence["childResults"];
+type Scope = Parameters<Results["openRoot"]>[0];
+type Binding = Parameters<Results["workerInbox"]>[0];
+
+function excerpt(value: string, limit: number, truncated = false) {
+  // Screen the complete message before clipping across a possible secret.
+  const clean = sanitizeChildText(value);
+  if (!clean.trim() || !safeChildSource(clean, "message.txt")) return;
+  return { text: clean.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, ""), truncated: truncated || clean.length > limit };
+}
+
+function visibleActivity(events: readonly LifecycleEvent[]) {
+  const messages: JsonRecord[] = [];
+  const activity: JsonRecord[] = [];
+  const commentary = new Map<string, string>();
+  for (const event of events) {
+    switch (event.type) {
+      case "item.started":
+        if (event.payload.kind === "commentary") commentary.set(event.itemId, "");
+        break;
+      case "assistant_message.delta":
+        if (event.payload.phase === "commentary" && commentary.has(event.itemId))
+          commentary.set(event.itemId, commentary.get(event.itemId)! + (event.payload.delta ?? ""));
+        break;
+      case "item.completed": {
+        const text = commentary.get(event.itemId);
+        if (!text || event.payload.result.previewReplaced) break;
+        const preview = excerpt(text, 512);
+        if (preview) messages.push({ kind: "visible", ...preview });
+        break;
+      }
+      case "tool_call.started":
+      case "tool_call.completed":
+      case "tool_call.failed":
+      case "tool_call.declined":
+      case "tool_call.interrupted": {
+        const tool = event.payload.toolName;
+        if (tool && isLocalChildTool(tool)) activity.push({ tool, state: event.type === "tool_call.started"
+          ? "running" : event.type === "tool_call.declined" ? "denied" : event.type.slice("tool_call.".length) });
+        break;
+      }
+    }
+  }
+  return { messages: messages.slice(-4), activity: activity.slice(-16),
+    omitted_earlier_entries: (events[0]?.sequence ?? 1) > 1 || messages.length > 4 || activity.length > 16 };
+}
+
+// Only the parent inference control path may receive this projection. Reading
+// an existing receipt never opens a wait or claims a provider input.
+export async function inspectLocalWorker(results: Results, scope: Scope, target: string,
+    current: (binding: Binding) => boolean, acknowledged: ReadonlyMap<string, ToolCallId>): Promise<JsonRecord> {
+  const id = DelegationIdSchema.parse(target);
+  const graph = await results.readGraph(scope, { limit: MAX_DIRECT_WORKERS * 2, after: null });
+  if (graph.status !== "available" || graph.next || graph.root.seal || graph.root.executionEvidence !== "started")
+    throw new Error("Inactive worker graph");
+  const matches = graph.children.filter(row => row.binding.delegationId === id);
+  const member = matches[0];
+  if (!member || matches.length !== 1) throw new Error("Unknown worker");
+  const { binding, executionEvidence, result } = member;
+  const { child, delegationId, worker } = binding;
+  if (!worker || graph.children.some(row => row.binding.worker?.id === worker.id &&
+      row.binding.bindingId !== binding.bindingId && row.binding.worker.generation >= worker.generation))
+    throw new Error("Stale worker");
+  function authorize() {
+    if (!current(binding)) throw new Error("Inactive worker");
+    const resolved = results.resolveGraphTranscript(scope, child, delegationId);
+    if (!resolved || resolved.bindingId !== binding.bindingId) throw new Error("Unverified worker");
+    return resolved.workerId;
+  }
+  const producer = authorize();
+  async function read(afterSequence: number, limit: number) {
+    if (authorize() !== producer) throw new Error("Worker changed");
+    const { events } = await results.forBinding(binding).replay({
+      turnId: child.turnId, afterSequence, limit, maxBytes: 512 * 1024,
+    });
+    if (authorize() !== producer || events.some((event, index) =>
+      event.sequence !== afterSequence + index + 1 || event.turnId !== child.turnId ||
+      event.threadId !== child.threadId || event.runAttemptId !== child.runAttemptId ||
+      event.producer.kind !== "runtime_kernel" || event.producer.id !== producer))
+      throw new Error("Invalid worker transcript");
+    return events;
+  }
+
+  if (executionEvidence !== "started" && executionEvidence !== "completed" && executionEvidence !== "failed")
+    throw new Error("Unverified worker status");
+  const limit = Math.min(member.sequence, 32);
+  const events = await read(member.sequence - limit, limit);
+  if (events.at(-1)?.eventId !== member.latestEventId) throw new Error("Incomplete worker activity");
+  let report;
+  if (executionEvidence === "completed" && result?.input.status === "completed" && result.disposition === null &&
+      result.input.artifact.terminalEventId === member.latestEventId) {
+    authorize();
+    if (result.state === "pending") {
+      report = excerpt(await results.readPending(scope.root, result.input), 4096);
+    } else if (result.state === "consumed") {
+      const wait = acknowledged.get(binding.bindingId);
+      const receipt = wait && await results.readHistoricalChildWait(scope, wait);
+      if (receipt && isDeepStrictEqual(receipt.result.input, result.input))
+        report = excerpt(receipt.result.output, 4096);
+    }
+  }
+  authorize();
+  return {
+    agent_id: id, child_turn_id: child.turnId, root_agent_id: delegationId, root_generation: worker.generation,
+    status: executionEvidence === "started" ? "working" : executionEvidence, start_confirmed: true,
+    ...visibleActivity(events), children: [], ...(report ? { report } : {}),
+    report_delivery: result?.state === "consumed" ? "accepted" : "unconfirmed",
+  };
+}

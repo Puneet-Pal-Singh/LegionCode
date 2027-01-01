@@ -4,6 +4,7 @@ import {
 } from "@legioncode/execution-engine/runtime/engine/IdleWorkerMessages";
 import { pendingDelivery, sameWorkerAuthority, workerContinuation } from "./local-worker-continuation.js";
 import type { workerSessions, WorkerLease, WorkerCheckpoint } from "./local-worker-sessions.js";
+import { inspectLocalWorker } from "./local-worker-inspection.js";
 import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
@@ -152,13 +153,13 @@ export function createSubagentSupervisor(options: Options) {
     return usage;
   }
   const unconfirmed = new Set<ToolCallId>();
-  const acknowledged = new Set<string>();
+  const acknowledged = new Map<string, ToolCallId>();
   async function acknowledge() {
     for (const wait of unconfirmed) {
       const receipt = await results.readHistoricalChildWait(scope, wait);
       if (!receipt) continue;
       unconfirmed.delete(wait);
-      if (receipt.result.input.status === "completed") acknowledged.add(receipt.result.input.binding.bindingId);
+      if (receipt.result.input.status === "completed") acknowledged.set(receipt.result.input.binding.bindingId, wait);
     }
   }
   const nameKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
@@ -916,6 +917,28 @@ export function createSubagentSupervisor(options: Options) {
       async control(name: string, target: string | undefined, message: WorkerMessageInput | undefined,
         callId: ToolCallId): Promise<JsonRecord> {
         assertAccepting();
+        if (name === "list_agents" && target !== undefined) {
+          const check = () => {
+            assertAccepting();
+            childLifetime.throwIfAborted();
+            if (!opened || !options.policyUnchanged() || message) throw new Error("Inspection unavailable");
+          };
+          try {
+            check();
+            await binding.assertReadCurrent();
+            check();
+            const view = await inspectLocalWorker(results, scope, target, candidate => {
+              check();
+              const owner = candidate.worker && live.get(candidate.worker.id);
+              return !!owner?.checkout && !owner.closed && !owner.interrupted &&
+                isDeepStrictEqual(owner.binding, candidate);
+            }, acknowledged);
+            check();
+            return view;
+          } catch {
+            return { status: "unavailable", error: "Worker inspection unavailable." };
+          }
+        }
         const agents = [...live].map(([agent_id, worker]) => ({
           ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
           queued_messages: worker.closed || worker.interrupted ? 0 : waiting.get(worker.binding.bindingId)?.length ?? 0,
