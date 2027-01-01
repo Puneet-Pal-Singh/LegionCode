@@ -37,7 +37,8 @@ export const agentControls = {
     }),
   },
   list_agents: {
-    description: "List agents, states and outstanding questions. Use active nested IDs for messages or interrupts. Collect nested results through their parent.",
+    description: "Use {} for agents, states and outstanding questions. Only a hosted parent can supply target, an exact agent_id, " +
+      "to inspect one checkout without waiting or collecting. Use active nested IDs for messages or interrupts. Collect nested results through their parent.",
     parameters: z.object({ target: DelegationIdSchema.optional() }).strict(),
   },
   wait_agent: {
