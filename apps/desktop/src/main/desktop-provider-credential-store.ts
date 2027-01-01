@@ -107,6 +107,14 @@ export class DesktopProviderCredentialStore implements CredentialVault {
     this.directory = getDesktopProtectedProfilePath(root);
   }
 
+  // A user may postpone the import, connect manually and remove a provider.
+  // Never offer its older key again, even if another build is restoring it.
+  private canRestore(db: DatabaseSync, providerId: ProviderId) {
+    if (readReference(db, providerId)) return false;
+    return !db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'mac_removed_provider'").get() ||
+      !db.prepare("SELECT 1 FROM mac_removed_provider WHERE provider_id = ?").get(providerId);
+  }
+
   // Offer the earlier store only once. Keep it read-only and never revive a
   // removed provider after a decision. No plaintext crosses the main process.
   async restorePreviousMacKeys(confirm: () => Promise<"restore" | "skip" | "later">): Promise<void> {
@@ -127,7 +135,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
       const providers = previous.prepare("SELECT provider_id FROM credential").all()
         .map(row => parseCredentialProvider(row.provider_id));
       if (!providers.length) return;
-      const missing = this.withDatabase(db => providers.filter(id => !readReference(db, id)));
+      const missing = this.withDatabase(db => providers.filter(id => this.canRestore(db, id)));
       const choice = missing.length ? await confirm() : "skip";
       if (choice === "later") return;
       // Keychain authorization can take time. Hold no database locks while it is pending.
@@ -143,7 +151,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
       this.mutate(db => {
         if (decided(db)) return;
         for (const [id, value] of restored) {
-          if (readReference(db, id)) continue;
+          if (!this.canRestore(db, id)) continue;
           insertCredential(this.root, db, newCredentialReference(id), value);
           const saved = readRecord(this.root, db, id);
           if (JSON.stringify(saved?.credential) !== JSON.stringify(value)) throw credentialStoreUnavailable();
@@ -189,6 +197,10 @@ export class DesktopProviderCredentialStore implements CredentialVault {
     parseCredentialProvider(providerId);
     this.mutate((database) => {
       database.prepare("DELETE FROM credential WHERE provider_id = ?").run(providerId);
+      if (fileStorage) {
+        database.exec("CREATE TABLE IF NOT EXISTS mac_removed_provider (provider_id TEXT PRIMARY KEY) STRICT");
+        database.prepare("INSERT OR IGNORE INTO mac_removed_provider VALUES (?)").run(providerId);
+      }
     });
   }
 

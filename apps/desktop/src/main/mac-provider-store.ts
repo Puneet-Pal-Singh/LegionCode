@@ -27,7 +27,9 @@ function standardProfile(profile: LocalProfile) {
   return owned(path, true) ? path : undefined;
 }
 
-async function chooseStore(parent: BrowserWindow, profile: LocalProfile, local: DesktopProviderCredentialStore) {
+async function chooseStore(
+  parent: BrowserWindow, profile: LocalProfile, local: DesktopProviderCredentialStore, signedIn: boolean,
+) {
   const root = standardProfile(profile);
   if (!root || root === profile.directory) return local;
   const sharedDirectory = getDesktopProtectedProfilePath(root);
@@ -37,6 +39,8 @@ async function chooseStore(parent: BrowserWindow, profile: LocalProfile, local: 
   if (owned(choice, false)) {
     return readFileSync(choice, "utf8") === key ? new DesktopProviderCredentialStore(root) : local;
   }
+  // An unexpired offline session can resume a previous choice, never make a new one.
+  if (!signedIn) return local;
   // A separate build with its own keys must never silently switch accounts or providers.
   if (owned(join(getDesktopProtectedProfilePath(profile.directory), "credentials.sqlite"), false) ||
       (await local.listConnectedProviders()).length) return local;
@@ -54,9 +58,10 @@ async function chooseStore(parent: BrowserWindow, profile: LocalProfile, local: 
 
 export async function openProviderStore(parent: BrowserWindow, profile: LocalProfile, signedIn: boolean) {
   let store = new DesktopProviderCredentialStore(profile.directory);
-  if (process.platform !== "darwin" || !signedIn) return store;
+  if (process.platform !== "darwin") return store;
   try {
-    store = await chooseStore(parent, profile, store);
+    store = await chooseStore(parent, profile, store, signedIn);
+    if (!signedIn) return store;
     await store.restorePreviousMacKeys(async () => {
       const { response } = await dialog.showMessageBox(parent, {
         type: "question",
