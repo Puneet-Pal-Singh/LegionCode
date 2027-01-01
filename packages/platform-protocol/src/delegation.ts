@@ -10,8 +10,8 @@ export const ObservedDelegationSchema = z
     providerChildId: z.string().min(1).max(256),
     // Evidence of a separate admission. This receipt grants no control authority.
     reviewChild: z.object({
-      // Supplied by the admission journal, independent of the provider session.
-      taskId: z.string().regex(/^[a-f0-9]{64}$/u).brand<"ReviewTaskId">(),
+      // New admissions should supply the journal ID. Four-ID receipts remain read-only.
+      taskId: z.string().regex(/^[a-f0-9]{64}$/u).brand<"ReviewTaskId">().optional(),
       threadId: ThreadIdSchema,
       turnId: TurnIdSchema,
       runId: RunIdSchema,

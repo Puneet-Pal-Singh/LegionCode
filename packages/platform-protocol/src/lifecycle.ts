@@ -1271,7 +1271,7 @@ const TurnLifecycleEventSchema = z
   })
   .strict();
 
-const DelegationObservedEventSchema = z
+export const DelegationObservedEventSchema = z
   .object({
     ...LifecycleEventEnvelopeShape,
     type: z.literal("delegation.observed"),

@@ -1,4 +1,4 @@
-import { LifecycleEventSchema, type LifecycleEvent, type ObservedDelegation } from "@repo/platform-protocol";
+import { DelegationObservedEventSchema, type LifecycleEvent, type ObservedDelegation } from "@repo/platform-protocol";
 
 interface WorkerActivity {
   readonly kind: "started" | "followup" | "message" | "completed" | "failed" | "interrupted";
@@ -83,7 +83,7 @@ export function observeDelegation(
   let reviewWorkerId: string | undefined;
   let previous: WorkflowDelegation | undefined;
   if (child) {
-    if (!LifecycleEventSchema.safeParse(event).success) return reports;
+    if (!DelegationObservedEventSchema.safeParse(event).success) return reports;
     reviewWorkerId = JSON.stringify(["review", event.threadId, event.turnId, event.runAttemptId,
       child.taskId, child.threadId, child.turnId, child.runId, child.runAttemptId,
       data.provider, data.delegationId, data.providerChildId, data.childTurnId]);
@@ -98,7 +98,7 @@ export function observeDelegation(
     if ((child || prior) && sameAttempt && sameSession !==
         (report.provider === data.provider && report.providerChildId === data.providerChildId)) return reports;
     if (child && prior) {
-      const overlaps = prior.taskId === child.taskId || prior.threadId === child.threadId ||
+      const overlaps = (child.taskId !== undefined && prior.taskId === child.taskId) || prior.threadId === child.threadId ||
         prior.turnId === child.turnId || prior.runId === child.runId ||
         prior.runAttemptId === child.runAttemptId || (sameSession && report.childTurnId === data.childTurnId);
       if (!overlaps) continue;
