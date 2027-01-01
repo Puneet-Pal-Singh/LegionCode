@@ -120,6 +120,7 @@ type Connection = Contact & {
   permitted?: () => boolean;
   receiving?: () => boolean;
   directed?: WorkerInbox;
+  wakeLocal?: () => void;
   disconnect: () => void;
 };
 function available(worker: Connection): boolean {
@@ -154,6 +155,7 @@ export const workerMessageGuidance = " Use send_message to target parent for imp
 
 export interface WorkerContact {
   applied(messageId: string): void;
+  waitForProgress(wait: () => Promise<void>, wake: () => void): Promise<void>;
   activate(childTurnId: string, signal: AbortSignal, directed?: WorkerInbox, permitted?: () => boolean,
     receiving?: () => boolean): void;
   handle(name: string, args: unknown, childTurnId: string, messageId: string): Promise<JsonRecord>;
@@ -500,8 +502,12 @@ export class WorkerMailbox {
     const messageId = deferred?.id ?? await workerMessageId("root", "root", callId);
     return this.questions.send({
       sender: this.questions.root, recipient: worker.endpoint, target: id, input: parsed.data, messageId,
-      active: current, deferredQuestion: deferred?.questionId, enqueue: (content, reconcile) => local ? local(content, reconcile, messageId) :
-        worker.directed?.enqueue(messageId, content, current, reconcile) ?? false,
+      active: current, deferredQuestion: deferred?.questionId, enqueue: (content, reconcile) => {
+        if (!local) return worker.directed?.enqueue(messageId, content, current, reconcile) ?? false;
+        const queued = local(content, reconcile, messageId);
+        if (queued) worker.wakeLocal?.();
+        return queued;
+      },
     });
   }
 
@@ -641,9 +647,12 @@ export class WorkerMailbox {
         sender: connection.endpoint, recipient: recipient?.endpoint ?? this.questions.root,
         target: destination, input: parsed.data, messageId, active: current,
         enqueue: async (content, reconcile) => {
-          if (recipient) return recipient.directed
-            ? recipient.directed.enqueue(messageId, content, current, reconcile)
-            : recipient.receive(content, messageId, { id, owner, turn: childTurnId, reconcile });
+          if (recipient) {
+            if (recipient.directed) return recipient.directed.enqueue(messageId, content, current, reconcile);
+            const queued = await recipient.receive(content, messageId, { id, owner, turn: childTurnId, reconcile });
+            if (queued) recipient.wakeLocal?.();
+            return queued;
+          }
           // A journal duplicate confirms a previous write after a lost receipt.
           await this.enqueue({ workerId: id, childTurnId, messageId, kind: "progress", content }, false, current, reconcile);
           return true;
@@ -651,6 +660,16 @@ export class WorkerMailbox {
         record: () => record(destination),
       });
     };
-    return { handle, disconnect, activate, applied };
+    // Local SQLite inboxes have no WorkerInbox subscription. Keep the wake
+    // on this connection, never on the stable ID reused by a follow-up.
+    const waitForProgress: WorkerContact["waitForProgress"] = async (wait, wake) => {
+      connection.wakeLocal = wake;
+      try {
+        await wait();
+      } finally {
+        connection.wakeLocal = undefined;
+      }
+    };
+    return { handle, disconnect, activate, applied, waitForProgress };
   }
 }

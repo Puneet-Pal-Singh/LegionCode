@@ -1175,7 +1175,13 @@ export class KernelAgenticProvider implements ProviderPort {
           } else if (!channel.inbox.length && (waitingForNested ||
               free.steps <= 2 || free.tools === 1 || free.output_tokens < 768 ||
               !this.execution.canRequestModel(this.spent + 2))) {
-            await workers.wait();
+            if (channel.contact) {
+              await channel.contact.waitForProgress(() => workers.wait(), () => {
+                if (channel.inbox.length) workers.notify();
+              });
+            } else {
+              await workers.wait();
+            }
           }
         }
         waitingForNested = false;
