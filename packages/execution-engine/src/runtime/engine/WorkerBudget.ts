@@ -53,6 +53,8 @@ export class WorkerBudgetError extends Error {
 
 const synthesis = { steps: 1, tools: 0, output_tokens: reply };
 const inspection = { steps: 2, tools: 1, output_tokens: 2 * reply };
+// A private replacement needs separate read, edit and synthesis turns.
+const implementation = { steps: 3, tools: 2, output_tokens: 3 * reply };
 
 /** One serial model stream. Cost remains with the run/session provider.
  * Checkpoint restoration never creates a fresh assignment allowance. */
@@ -156,7 +158,7 @@ export class WorkerBudget {
   }
 
   // Discovery includes one launch request. At admission it is already spent.
-  private plan(window: WorkerWindow, kind: WorkspaceMode | "evidence", beforeSpawn: boolean, request?: WorkerLimits) {
+  private plan(window: WorkerWindow, kind: WorkspaceMode | "evidence", beforeSpawn: boolean, request?: WorkerLimits, edits = false) {
     const blocked = this.blocked;
     if (blocked) return denied(blocked);
     if (this.awaitingFollowup) return denied("followup_required");
@@ -177,7 +179,7 @@ export class WorkerBudget {
     const tools = room.tools - launch;
     const output = room.output_tokens - launch * reply;
     const keep = kind === "interactive" || this.children.size ? coordination : synthesis;
-    const minimum = kind === "evidence" ? synthesis : inspection;
+    const minimum = kind === "evidence" ? synthesis : edits ? implementation : inspection;
     const grant = {
       max_steps: Math.min(limits?.max_steps ?? Math.ceil(steps / 2), steps - keep.steps),
       max_tools: Math.min(limits?.max_tools ?? Math.ceil(tools / 2), tools - keep.tools),
@@ -200,6 +202,10 @@ export class WorkerBudget {
 
   canOfferWorkspace(window: WorkerWindow, mode: WorkspaceMode = "interactive", request?: WorkerLimits) {
     return this.delegationDecision(window, mode, request).ok;
+  }
+
+  canOfferImplementation(window: WorkerWindow) {
+    return this.plan(window, "interactive", true, undefined, true).ok;
   }
 
   canOfferReview(window: WorkerWindow) { return this.delegationDecision(window, "evidence").ok; }
@@ -253,9 +259,10 @@ export class WorkerBudget {
   }
 
   tryReserveWorkspace(window: WorkerWindow, request?: WorkerLimits,
-      mode: WorkspaceMode = "interactive"): BudgetDecision<AccountedReservation> {
+      mode: WorkspaceMode = "interactive", edits = false): BudgetDecision<AccountedReservation> {
     if (mode !== "interactive" && mode !== "inspection") return denied("invalid_grant");
-    const plan = this.plan(window, mode, false, request);
+    if (edits && mode !== "interactive") return denied("scope");
+    const plan = this.plan(window, mode, false, request, edits);
     if (!plan.ok) return plan;
     const child = new WorkerBudget(plan.grant);
     this.inspecting = mode === "inspection";

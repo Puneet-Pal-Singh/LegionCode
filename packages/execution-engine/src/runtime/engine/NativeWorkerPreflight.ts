@@ -1,5 +1,6 @@
 import { LocalSubagentAssignmentSchema } from "@repo/platform-protocol";
 import type { z } from "zod";
+import { replyTokens, type WorkerLimits } from "./WorkerGrants.js";
 import type { ILLMGateway } from "../llm/types.js";
 import { isPrivateWorkerHistory } from "./WorkerHistory.js";
 import { workerProviderCapabilities, type WorkerCatalog, type WorkerCapabilities, type WorkerDecision, type WorkerRoute } from "./WorkerProviderCapabilities.js";
@@ -52,6 +53,19 @@ function admittedHistory(access: WorkerAccess, admission?: WorkerAdmission) {
     return admission.workerHistory;
 }
 
+// A replacement requires a successful read, a separate edit and synthesis.
+// Verification is another mediated action, never a free part of an edit.
+export function workerGrantIssue(grant: WorkerLimits | undefined, work: "inspection" | "edit" | "verification") {
+  if (!grant) return "No worker grant is available for this assignment.";
+  const actions = work === "verification" ? 3 : work === "edit" ? 2 : 1;
+  if ((grant.max_tools ?? 0) < actions)
+    return "Insufficient worker tools for " + work + ". Required " + actions + ", available " + (grant.max_tools ?? 0) + ".";
+  if ((grant.max_steps ?? 0) < actions + 1)
+    return "Worker " + work + " requires at least " + (actions + 1) + " steps including synthesis.";
+  if ((grant.max_output_tokens ?? 0) < (actions + 1) * replyTokens)
+    return "Worker " + work + " requires more output capacity including synthesis.";
+}
+
 /** Safe for tool descriptions. Never include endpoint, credentials or history. */
 export function workerOffer(parent: WorkerRoute, access: WorkerAccess, admission?: WorkerAdmission):
   WorkerDecision<WorkerCapabilities & {
@@ -69,7 +83,7 @@ export function workerOffer(parent: WorkerRoute, access: WorkerAccess, admission
   const edits = access.kind === "workspace" && access.reviewedEdits;
   return {
     ...provider, edits,
-    commands: access.kind === "workspace" && edits ? access.commands : "none",
+    commands: access.kind === "workspace" && edits && !access.nested ? access.commands : "none",
     history: Boolean(admittedHistory(access, admission)),
   } as const;
 }
@@ -96,8 +110,10 @@ export function preflightWorker(parent: WorkerRoute, access: WorkerAccess,
   if (access.kind === "evidence" && role !== undefined)
     return { error: "Evidence reviews cannot take a workspace role." } as const;
   if (role === "worker") {
-    if (!offer.edits || !owned_paths)
-      return { error: "Implementation requires reviewed edits and explicit owned source paths." } as const;
+    if (!offer.edits) return { error: "Reviewed edits are unavailable under the current worker permissions or budget." } as const;
+    if (!owned_paths) return { error: "Implementation requires explicit owned source paths." } as const;
+    if (verification && access.kind === "workspace" && access.nested)
+      return { error: "Nested workers cannot run verification commands." } as const;
     if (verification && offer.commands !== "verification")
       return { error: "Private script verification is unavailable for this worker." } as const;
   } else if (owned_paths || verification) {

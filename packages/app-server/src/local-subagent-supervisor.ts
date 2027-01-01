@@ -9,7 +9,8 @@ import { createChildCommands } from "@legioncode/execution-engine/runtime/engine
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
 import type { WorkerMessageInput } from "@legioncode/execution-engine/runtime/tools/NativeAgentTool";
 import { localWorkerQuota, type LocalWorkerHost, type WorkerGrant } from "./local-worker-quota.js";
-import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
+import { evaluateToolPermission, type PermissionPolicy } from "@repo/permission-policy";
+import { localWorkerCapabilities, openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import {
@@ -60,6 +61,7 @@ type Options = {
   admission: TurnAdmission;
   history: readonly TurnAdmission[];
   sessions?: ReturnType<typeof workerSessions>;
+  policy: PermissionPolicy;
   policyUnchanged(): boolean;
   configuration: LocalTurnConfiguration;
   modelSnapshot: BYOKDiscoveredProviderModel;
@@ -248,6 +250,27 @@ export function createSubagentSupervisor(options: Options) {
     return 0;
   }
 
+  // Discovery is advisory. Checkout creation probes the launcher again and
+  // the kernel reauthorizes the exact command or edit under the live policy.
+  function privateActions() {
+    const { tools, commands } = options.policy;
+    const edits = admission.run.mode === "auto_edit" && admission.run.executionCapability === "repository" &&
+      !childLifetime.aborted && options.policyUnchanged() && sourceCapacity() > 0 &&
+      evaluateToolPermission(tools, "edit_file", "edit_file").effect !== "deny";
+    // A later catch-all supersedes every earlier command rule.
+    let allowCommands = commands.defaultEffect !== "deny";
+    for (const rule of commands.rules) {
+      if (/^\*+$/u.test(rule.pattern)) allowCommands = rule.effect !== "deny";
+      else if (rule.effect !== "deny") allowCommands = true;
+    }
+    const shell = edits && allowCommands && !!capacity?.available(true) && !!localWorkerCapabilities(true).commands;
+    return { edits, shell };
+  }
+
+  function directGrants(requests: readonly LocalSubagentAssignment["budget"][]) {
+    return quota.direct(MAX_DIRECT_WORKERS - turnCapacity(), requests, directCapacity());
+  }
+
   function capacityIssue(count: number) {
     if (!options.policyUnchanged()) return launchDenied;
     if (count > turnCapacity()) return "Direct worker limit reached for this turn.";
@@ -299,6 +322,10 @@ export function createSubagentSupervisor(options: Options) {
       if (editor && (assignment.role !== "worker" || admission.run.mode !== "auto_edit"))
         throw new Error("Worker scope changed");
       if (!agentId) {
+        if (editor) {
+          const actions = privateActions();
+          if (!actions.edits || (editor.shell && !actions.shell)) throw new Error("Private worker capability changed.");
+        }
         if (assignment.verification !== editor?.verification) throw new Error("Worker verification changed");
         if (editor && JSON.stringify(assignment.owned_paths) !== JSON.stringify(editor.paths))
           throw new Error("Worker scope changed");
@@ -315,7 +342,7 @@ export function createSubagentSupervisor(options: Options) {
       children = [saved.get(agentId)?.remaining.delegations ?? 0];
       if (restoring) restoredCalls.add(id);
     } else {
-      const grants = quota.direct(MAX_DIRECT_WORKERS - turnCapacity(), batch.map(item => item.assignment.budget), directCapacity());
+      const grants = directGrants(batch.map(item => item.assignment.budget));
       if (!grants) throw new Error("Insufficient local worker budget.");
       children = grants.map(grant => grant.max_delegations);
       quota.proposeDirect(batch.map(item => item.callId), grants);
@@ -475,6 +502,9 @@ export function createSubagentSupervisor(options: Options) {
         name: title, role, turnId: child.turn.id, active: true, closed: false,
         channel: {
           budget: allocation.budget, editor, accepting: true, inbox,
+          privateActionsCurrent: () => role === "worker" && options.policyUnchanged() &&
+            !childLifetime.aborted && worker.active && !worker.closed && !worker.interrupted &&
+            live.get(agentId) === worker && !!worker.checkout,
           // Only an admitted continuation can inherit the matching private positions.
           history: previous?.channel.history, privateContext: previous?.channel.privateContext.splice(0) ?? restored?.privateContext ?? [],
         },
@@ -746,7 +776,8 @@ export function createSubagentSupervisor(options: Options) {
       const target = worker?.active && !worker.interrupted && !worker.closed && worker.checkout
         ? { checkout: worker.checkout, editor: worker.channel.editor, permits: worker.permits }
         : nested.get(input.workerCheckout);
-      if (!target?.editor) throw new Error("Worker checkout unavailable");
+      if (!target?.editor || !options.policyUnchanged() || !target.editor.claimLocalAction(input.toolCall))
+        throw new Error("Private worker action does not match the active checkout generation.");
       const signal = input.signal ? AbortSignal.any([input.signal, childLifetime]) : childLifetime;
       signal.throwIfAborted();
       if (toolName === "bash" && target.checkout.commandAvailable && target.editor.shell) {
@@ -805,7 +836,7 @@ export function createSubagentSupervisor(options: Options) {
     childResultInference: {
       // Provider tool discovery must also work before a new root spawns
       // and after its only assignment was a restored continuation.
-      bindWorkerQuota, directCapacity, capacityIssue,
+      bindWorkerQuota, directCapacity, capacityIssue, privateActions, directGrants,
       hasContinuations: () => options.policyUnchanged() && (live.size > 0 || saved.size > 0),
       gateway, custody: bindCustody(results, scope, acknowledge), schedule, assignmentIssue, mailbox: commands.mailbox,
       withdraw(id: ToolCallId, wait: string) {
