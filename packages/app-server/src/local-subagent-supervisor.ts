@@ -1039,6 +1039,8 @@ export function createSubagentSupervisor(options: Options) {
               worker.inbox.parent(ToolCallIdSchema.parse(messageId), content, reconcile));
         }
         if (name !== "interrupt_agent" && name !== "close_agent") return { error: "Unknown control." };
+        if (name === "interrupt_agent" && !worker.active)
+          return { name: worker.name, status: workerStatus(worker) };
         worker.channel.accepting = false;
         worker.interrupted = true;
         worker.channel.budget.stop();
