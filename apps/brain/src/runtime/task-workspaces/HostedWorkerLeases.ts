@@ -159,6 +159,7 @@ export class HostedWorkerLeases {
     ownership.uncertain = true;
     const admission = {
       selection: this.selection,
+      workerRetired: () => { ownership.uncertain = false; },
       failureCleanup: (receipt: NativePreparationCleanupReceipt) => {
         if (receipt.kind === "no_exposure") ownership.uncertain = false;
       },

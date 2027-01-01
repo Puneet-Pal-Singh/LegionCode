@@ -105,10 +105,12 @@ export interface AdmittedTaskCheckoutIssueOptions
 }
 type CheckoutIssuanceMode =
   | { readonly kind: "legacy" }
-  | { readonly kind: "workspace-worker"; readonly workerParent: TaskCheckout; readonly beforeNewCheckout: BeforeNewTaskCheckout }
+  | { readonly kind: "workspace-worker"; readonly workerParent: TaskCheckout; readonly beforeNewCheckout: BeforeNewTaskCheckout;
+      readonly workerRetired: () => void }
   | {
       readonly kind: "admitted";
       readonly workerParent?: TaskCheckout;
+      readonly workerRetired?: () => void;
       readonly beforeSessionAcquire: BeforeTaskCheckoutSessionAcquire | undefined;
       readonly beforeNewCheckout: BeforeNewTaskCheckout | undefined;
     };
@@ -165,6 +167,7 @@ export class TaskCheckoutIssuer {
     options: {
       selection: CloudCheckoutPin;
       failureCleanup?: TaskCheckoutCommonIssueOptions["failureCleanup"];
+      workerRetired: () => void;
       beforeNewCheckout: BeforeNewTaskCheckout;
     } & ({ authority: "signed"; beforeSessionAcquire: BeforeTaskCheckoutSessionAcquire } | { authority: "workspace" }),
   ): Promise<IssuedTaskCheckout> {
@@ -177,8 +180,9 @@ export class TaskCheckoutIssuer {
       ...payload, identity: { ...identity, runAttemptId: RunAttemptIdSchema.parse(workerAttempt) },
     }, { selection: options.selection, failureCleanup: options.failureCleanup }, options.authority === "workspace" ? {
       kind: "workspace-worker", workerParent: Object.freeze({ ...parent }), beforeNewCheckout: options.beforeNewCheckout,
+      workerRetired: options.workerRetired,
     } : {
-      kind: "admitted", workerParent: Object.freeze({ ...parent }),
+      kind: "admitted", workerParent: Object.freeze({ ...parent }), workerRetired: options.workerRetired,
       beforeSessionAcquire: options.beforeSessionAcquire, beforeNewCheckout: options.beforeNewCheckout,
     });
   }
@@ -396,6 +400,7 @@ export class TaskCheckoutIssuer {
     assertCanReserve?.();
     if (!reservation) expose();
     let reservationDispatched = false;
+    let readyDispatched = false;
     let executionSession: SecureExecutionSessionPort | undefined;
     try {
       let executionDomain: ServerExecutionDomainBinding | undefined;
@@ -490,6 +495,7 @@ export class TaskCheckoutIssuer {
       // this same owner until the admitted physical path proves actual hosted
       // bootstrap, tools, review, Stop and recovery through the product. Migrate
       // its RuntimeExecutionResources caller before deleting this branch.
+      readyDispatched = true;
       const issued = reservation
         ? {
             checkout: await this.withIssuance((repository) =>
@@ -563,8 +569,10 @@ export class TaskCheckoutIssuer {
           },
         );
       }
-      // The concrete release port may resolve on HTTP404; a void result
-      // is not an exact physical closure receipt. Keep this exposure unknown.
+      // A void release or lost Ready reply cannot discharge custody. Only
+      // the original worker session can prove destruction before publication.
+      if (mode.kind !== "legacy" && workerParent && !readyDispatched && executionSession?.workerRetirementConfirmed)
+        mode.workerRetired?.();
       throw error;
     }
   }
