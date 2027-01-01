@@ -161,6 +161,10 @@ export class FileSystemPlugin implements IPlugin {
       if (files && parsedPayload.action !== "edit_file" && parsedPayload.action !== "write_file" && parsedPayload.action !== "multi_edit") {
         return await cloudFileOperation(files, parsedPayload, worker);
       }
+      if (worker && parsedPayload.action === "edit_file" &&
+          (!parsedPayload.expectedSha256 || (!files && !toolboxContext.nativeCommands?.writeFile))) {
+        return { success: false, error: "Private worker edit rejected.", failure: { kind: "invalid_input" } };
+      }
       const inspection = ["read_file", "list_files", "glob"].includes(parsedPayload.action);
       const prepared = inspection || toolboxContext.borrowedLease || files ? undefined : await runSafeCommand(
         sandbox,
@@ -198,6 +202,7 @@ export class FileSystemPlugin implements IPlugin {
             parsedPayload,
             toolboxContext,
             runId,
+            worker && !!toolboxContext.nativeCommands,
           ),
         );
       }
@@ -261,10 +266,6 @@ export class FileSystemPlugin implements IPlugin {
         );
       }
       if (parsedPayload.action === "edit_file") {
-        // A worker edit requires both the read receipt and descriptor-backed conditional write.
-        if (worker && (!files || !parsedPayload.expectedSha256)) {
-          return { success: false, error: "Private worker edit rejected.", failure: { kind: "invalid_input" } };
-        }
         return logFilesystemResult(
           runId,
           parsedPayload.action,
@@ -374,16 +375,20 @@ export class FileSystemPlugin implements IPlugin {
     payload: Extract<FileSystemPayload, { action: "read_file" }>,
     toolboxContext: ReturnType<typeof readToolboxCommandContext>,
     runId: string,
+    signedWorker: boolean,
   ): Promise<PluginResult> {
-    const targetPath = toolboxContext.borrowedLease
+    const targetPath = toolboxContext.borrowedLease || signedWorker
       ? await new WorkspacePathResolver().resolve({ sandbox, workspaceRoot, toolboxContext, runId }, payload.path, "filesystem.resolve_read_path")
       : resolveWorkspacePath(workspaceRoot, payload.path);
+    if (signedWorker && targetPath !== resolveWorkspacePath(workspaceRoot, payload.path))
+      return invalidWindow();
     let totalBytes: number | undefined;
-    if (shouldGuardUnconditionalRead(payload)) {
+    const unconditional = shouldGuardUnconditionalRead(payload);
+    if (signedWorker || unconditional) {
       const statResult = await runSafeCommand(
         sandbox,
         withToolboxCommandContext(
-          { command: "stat", args: ["-c", "%s", targetPath], runId },
+          { command: "stat", args: ["-c", signedWorker ? "%f %s" : "%s", targetPath], runId },
           toolboxContext,
           "filesystem.read_file_stat",
         ),
@@ -392,9 +397,17 @@ export class FileSystemPlugin implements IPlugin {
       if (statResult.exitCode !== 0) {
         return readFailure(statResult, "Unable to stat file");
       }
-      const parsedBytes = Number(statResult.stdout.trim());
-      totalBytes = Number.isFinite(parsedBytes) ? parsedBytes : undefined;
-      if (totalBytes !== undefined && totalBytes > MAX_READ_FILE_BYTES) {
+      const stat = statResult.stdout.trim();
+      if (signedWorker) {
+        // GNU stat reports the raw mode in hex. Only S_IFREG may be read whole.
+        const regular = /^8[0-9a-f]{3} (\d+)$/iu.exec(stat);
+        if (!regular || !Number.isSafeInteger(Number(regular[1]))) return invalidWindow();
+        totalBytes = Number(regular[1]);
+      } else {
+        const parsedBytes = Number(stat);
+        totalBytes = Number.isFinite(parsedBytes) ? parsedBytes : undefined;
+      }
+      if (unconditional && totalBytes !== undefined && totalBytes > MAX_READ_FILE_BYTES) {
         return {
           success: false,
           failure: { kind: "invalid_input" },
@@ -437,6 +450,22 @@ export class FileSystemPlugin implements IPlugin {
         metadata: { path: payload.path, mimeType, totalBytes },
         truncated: false,
       };
+    }
+
+    // file can report an access error on stdout even when it exits successfully.
+    // Only recognized text may use the same whole read as prepareEdit. Other
+    // windows remain inspection-only under the existing native command guard.
+    if (signedWorker && totalBytes !== undefined && totalBytes <= MAX_READ_FILE_BYTES &&
+        /^(?:text\/[\w.+-]+|application\/(?:[\w.-]+\+)?(?:json|xml|javascript|x-javascript|yaml|x-yaml))$/u.test(mimeType)) {
+      let content: string;
+      try {
+        content = await sandbox.readFile(targetPath);
+      } catch {
+        return { success: false, error: "Private worker read failed." };
+      }
+      if (content.length > totalBytes || utf8ByteLength(content) !== totalBytes ||
+          content.includes("\0") || content.includes("\uFFFD")) return invalidWindow();
+      return wholeTextWindow(payload, content, true, { mimeType, totalBytes });
     }
 
     const offset = payload.offset ?? 0;

@@ -556,8 +556,9 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
       await logDrain;
       if (!result.success) throw pluginFailure(result, mapping.pluginName);
       const digest = result.metadata?.workerReadSha256;
-      if (pluginContext.cloudFiles && pluginAction === "read_file" && typeof digest === "string" &&
-          /^[a-f0-9]{64}$/u.test(digest)) receipt.workerReadSha256 = digest;
+      if (mapping.pluginName === "filesystem" && pluginAction === "read_file" &&
+          !pluginContext.borrowedLease && (pluginContext.cloudFiles || pluginContext.nativeCommands) &&
+          typeof digest === "string" && /^[a-f0-9]{64}$/u.test(digest)) receipt.workerReadSha256 = digest;
       return result.output ?? "";
     }
     const method = (plugin as unknown as Record<string, unknown>)[mapping.method];
