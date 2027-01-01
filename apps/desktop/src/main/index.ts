@@ -10,7 +10,7 @@ import { provisionLocalGitProject } from "@legioncode/app-server/local-project-p
 import { publicInstructions } from "./public-instructions";
 import { discoverAgentServers } from "./mcp/discovery";
 import { MCP_DISCOVERY } from "../shared/mcpDiscovery";
-import { profileDirectory, selectProfile, type LocalProfile } from "./account-profile";
+import { macDesktopRoot, profileDirectory, selectProfile, type LocalProfile } from "./account-profile";
 import type { HostedAccountSnapshot } from "../shared/hosted-account";
 import { ServerStore } from "./mcp/store";
 import { MCP_CONTENT, MCP_PICKER } from "../shared/mcp-content";
@@ -75,7 +75,8 @@ import {
 import { createWindowOptions } from "./window-options";
 import { installDesktopApplicationMenu } from "./application-menu";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
-import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
+import type { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
+import { openProviderStore } from "./mac-provider-store";
 import { listInstalledHarnesses } from "./installed-harnesses";
 import { prepareLocalCodexRuntime, resolvePreparedCodexExecutable } from "./local-codex-runtime";
 import { readLocalCodexSignIn } from "./local-codex-sign-in";
@@ -111,7 +112,7 @@ const preloadPath = fileURLToPath(
 // Electron otherwise derives two roots from the development package name and
 // the packaged product name. Pin both before session creation and the lock.
 if (process.platform === "darwin" && !app.commandLine.hasSwitch("user-data-dir")) {
-  const profile = join(app.getPath("appData"), "@legioncode", "desktop");
+  const profile = macDesktopRoot();
   prepareDesktopPrivateDirectory(profile);
   app.setPath("userData", profile);
   app.setPath("sessionData", profile);
@@ -456,7 +457,9 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
     // Storage failures must never lock people out of their existing account.
     const home = await storageHome(profile.owner).catch(() => undefined);
     if (!home) console.warn("LegionCode home unavailable. Check Storage settings.");
-    await startLocalProfile(controller, home);
+    const providers = await openProviderStore(parent, profile, result.state === "signed_in");
+    if (parent.isDestroyed() || isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+    await startLocalProfile(controller, providers, home);
     activeProfile = { ...profile, logs: home?.paths.logs };
     installMenu();
     createWindow(profile);
@@ -958,11 +961,11 @@ function installMenu() {
   } : undefined);
 }
 
-async function startLocalProfile(hostedAccount: DesktopHostedAccount, home?: Awaited<ReturnType<typeof storageHome>>) {
+async function startLocalProfile(hostedAccount: DesktopHostedAccount, providers: DesktopProviderCredentialStore, home?: Awaited<ReturnType<typeof storageHome>>) {
   localPublication = new LocalPublicationController(
     profileDirectory(), localAppServer, new LocalPublicationCredentials(hostedAccount),
   );
-  providerCredentialStore = new DesktopProviderCredentialStore(profileDirectory());
+  providerCredentialStore = providers;
   // Older installs can exceed the new budget. Trim only disposable Chromium
   // caches, off the launch path. Cookies and browser storage stay intact.
   const rendererSession = session.defaultSession;

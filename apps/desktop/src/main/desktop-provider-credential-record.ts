@@ -1,4 +1,4 @@
-import { profileDirectory } from "./account-profile";
+import { safeStorage } from "electron";
 import { z } from "zod";
 import { openPrivate, sealPrivate } from "./protected-storage";
 import { randomUUID } from "node:crypto";
@@ -42,15 +42,26 @@ export function newCredentialReference(providerId: ProviderId): RuntimeCredentia
 const sealedValue = z.object({ encrypted: z.string().min(1).base64() }).strict();
 const payload = z.object({ reference: RuntimeCredentialReferenceSchema, credential: RuntimeProviderCredentialSchema }).strict();
 
-export function sealCredential(reference: RuntimeCredentialReference, credential: RuntimeProviderCredential) {
-  const bytes = sealPrivate(profileDirectory(), "provider", JSON.stringify({ reference, credential }));
+export function sealCredential(root: string, reference: RuntimeCredentialReference, credential: RuntimeProviderCredential) {
+  const bytes = sealPrivate(root, "provider", JSON.stringify({ reference, credential }));
   return JSON.stringify({ encrypted: bytes.toString("base64") });
 }
 
-export function openCredential(reference: RuntimeCredentialReference, stored: unknown) {
+export function openCredential(root: string, reference: RuntimeCredentialReference, stored: unknown) {
   if (typeof stored !== "string") throw credentialStoreUnavailable();
   const { encrypted } = sealedValue.parse(JSON.parse(stored));
-  const decoded = openPrivate(profileDirectory(), "provider", Buffer.from(encrypted, "base64"));
+  return validatePayload(reference, openPrivate(root, "provider", Buffer.from(encrypted, "base64")));
+}
+
+// Only the explicit Mac restore may open a pre-v2 record with Electron safeStorage.
+export function openPreviousMacCredential(reference: RuntimeCredentialReference, stored: unknown) {
+  if (process.platform !== "darwin" || typeof stored !== "string" || !safeStorage.isEncryptionAvailable())
+    throw credentialStoreUnavailable();
+  const { encrypted } = sealedValue.parse(JSON.parse(stored));
+  return validatePayload(reference, safeStorage.decryptString(Buffer.from(encrypted, "base64")));
+}
+
+function validatePayload(reference: RuntimeCredentialReference, decoded: string) {
   const record = payload.parse(JSON.parse(decoded));
   if (!sameRuntimeCredentialReference(reference, record.reference)) throw credentialStoreUnavailable();
   return parseCredentialValue(reference.providerId, record.credential);
