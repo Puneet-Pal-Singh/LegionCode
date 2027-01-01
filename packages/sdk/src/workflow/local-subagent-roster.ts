@@ -11,6 +11,14 @@ function unsettled(member: Graph["root"] | Member) {
   return member.executionEvidence === "started" || member.executionEvidence === "bound";
 }
 
+// Completion and parent consumption are separate receipts for each assignment.
+function reportDeliveryFor(member: Member, live: boolean) {
+  if (member.executionEvidence !== "completed") return;
+  if (member.resultState === "consumed") return "consumed" as const;
+  return live && (member.resultState === "pending" || member.resultState === "consuming")
+    ? "pending" as const : "unconfirmed" as const;
+}
+
 export function validLocalRoster(graph: Graph) {
   return graph.status === "available" && LocalSubagentGraphResultSchema.safeParse(graph).success;
 }
@@ -111,13 +119,8 @@ export function projectLocalSubagentRoster(graph: Graph | null, parentEnded = fa
         owner, entry, status, parentEnded, attemptEnded: ended, delivery, inspections,
       };
     });
-    // Execution can settle before the parent claims the result. Even a
-    // consumed input says nothing about the parent's eventual synthesis.
-    const reportDelivery = status !== "completed" ? undefined :
-      member.resultState === "consumed" ? "consumed" as const :
-      live && (member.resultState === "pending" || member.resultState === "consuming")
-        ? "pending" as const : "unconfirmed" as const;
-    return { id, member, previous: group.slice(0, -1), tracked, active, status, children, reportDelivery, start: group[0]?.startedAt };
+    const previous = group.slice(0, -1).map(task => ({ ...task, reportDelivery: reportDeliveryFor(task, live) }));
+    return { id, member, previous, tracked, active, status, children, reportDelivery: reportDeliveryFor(member, live), start: group[0]?.startedAt };
   }).sort((a, b) => (a.start ?? "").localeCompare(b.start ?? "") || a.id.localeCompare(b.id));
   const nested = roots.flatMap(root => root.children);
   const counts = subagentCounts([...roots, ...nested].map(report => ({ id: report.id, report })));

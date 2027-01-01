@@ -297,11 +297,11 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       stopping: isStopping,
       detail: <>
         {reportDelivery && reportDelivery !== "unconfirmed" && <p className="mb-2 text-xs text-zinc-400">
-          {reportDelivery === "pending" ? "Report delivery pending" : "Parent consumed the report"}
+          {deliveryLabel(reportDelivery)}
         </p>}
         {previous.map(prior => (
           <div key={assignmentKey(prior)}>
-            <EarlierTranscript nested={descendants.filter(agent => agent.turnId === prior.scope.turnId)} drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
+            <EarlierTranscript delivery={prior.reportDelivery} nested={descendants.filter(agent => agent.turnId === prior.scope.turnId)} drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
             <EarlierDraft drafts={drafts} turn={prior.scope.turnId} />
           </div>
         ))}
@@ -409,13 +409,21 @@ function ChildComposer({ name, active, stopping, drafts, turn, send }: {
   );
 }
 
-function EarlierTranscript(props: Parameters<typeof ChildTranscript>[0]) {
+type ReportDelivery = ReturnType<typeof projectLocalSubagentRoster>["roots"][number]["reportDelivery"];
+
+function deliveryLabel(delivery: NonNullable<ReportDelivery>) {
+  if (delivery === "consumed") return "Parent consumed the report";
+  return delivery === "pending" ? "Report delivery pending" : "Report delivery unconfirmed";
+}
+
+function EarlierTranscript({ delivery, ...props }: Parameters<typeof ChildTranscript>[0] & { delivery: ReportDelivery }) {
   const [expanded, setExpanded] = useState(false);
   return (
     <details className="mb-2" onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary className="cursor-pointer text-sm text-zinc-400">
         Earlier assignment {props.child.worker?.generation}
         {props.child.startedAt && " · " + new Date(props.child.startedAt).toLocaleString()}
+        {delivery && <span className={delivery === "unconfirmed" ? "text-amber-200" : undefined}> · {deliveryLabel(delivery)}</span>}
       </summary>
       {expanded && <ChildTranscript {...props} />}
     </details>
