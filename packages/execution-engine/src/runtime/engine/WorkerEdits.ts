@@ -29,7 +29,7 @@ export function workerTools(editor: WorkerEditor, requireRead = false) {
       description: "Request a single isolated command in your private checkout. Use sandboxed Bash without network access or direct Git metadata access. Request private Git status, diff, show, log, add or commit -m separately. History starts at capture. Change sources only via request_edit.",
       parameters: WorkerShellCommandSchema,
     } } : {}),
-    ...(editor.verification ? { request_verification: {
+    ...(editor.canVerify() ? { request_verification: {
       description: "Request the assigned root script once through parent permissions: " + editor.verification,
       parameters: noArguments,
     } } : {}),
@@ -45,7 +45,8 @@ export type WorkerEditor = {
   availablePaths: (requireRead?: boolean) => string[];
   canShell: () => boolean;
   claimLocalAction: (call: ToolCallItemContent) => boolean;
-  verification?: z.infer<typeof verification>;
+  canVerify: () => boolean;
+  readonly verification?: z.infer<typeof verification>;
   fork: (paths: readonly string[], observe?: Pending["observe"]) =>
     { editor: WorkerEditor; release: () => void } | { error: string };
   shell?: (args: unknown, signal: AbortSignal) => Promise<string>;
@@ -207,7 +208,9 @@ export class WorkerEdits {
       const authorized = () => active() && !this.closed && !!owner && !!transfer;
       return {
         paths: Object.freeze(paths),
-        get verification() { return used ? undefined : command; },
+        // Follow-ups bind the original checkout grant even after its single use.
+        verification: command,
+        canVerify: () => authorized() && !!command && !used,
         availablePaths: requireRead => authorized() && remainingEdits
           ? paths.filter(path => !busy.has(path) && (!requireRead || reads.has(path))) : [],
         canShell: () => authorized() && !!commands?.shell && remainingCommands > 0,

@@ -214,7 +214,7 @@ async function runInspection(workers: HostedNestedWorkers,
   }
   delete tools.request_shell;
   const nested = controls.parentDelegationId !== undefined;
-  const verification = !controls.local && !nested && controls.editor?.verification;
+  const verification = !controls.local && !nested && controls.editor?.canVerify();
   if (!verification) delete tools.request_verification;
   const assignmentInstructions = controls.editor
     ? (controls.local ? "You are a local implementation worker." : "You are an implementation worker in a private cloud checkout.") +
