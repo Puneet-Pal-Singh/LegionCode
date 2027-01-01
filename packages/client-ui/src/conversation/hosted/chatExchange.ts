@@ -137,7 +137,8 @@ async function followReply(receipt: Receipt, target: string, destination: string
 }
 
 export async function exchangeChat(host: CloudHost | null, peer: LocalPeer | undefined,
-  request: Exchange, identity: string, signal: AbortSignal, active: () => boolean, sourceAttempt: string) {
+  request: Exchange, identity: string, signal: AbortSignal,
+  active: (() => boolean) & { resolved?: (id: string) => void }, sourceAttempt: string) {
   const { action, target, message } = request;
   if (action === "start_child_chats") throw new Error("Child launches require a local admission.");
   let destination: string | undefined;
@@ -149,6 +150,7 @@ export async function exchangeChat(host: CloudHost | null, peer: LocalPeer | und
     if (!row || rows.length !== 1 || (destination && row.id !== destination))
       return "No unique active chat matched in this project. Ask for its exact title or ID.";
     destination = row.id;
+    active.resolved?.(destination);
     const session = row.hosted;
     const key = JSON.stringify([sourceAttempt, host?.owner, peer?.sourceId ?? host?.source.id, row.id]);
     const client = session ? host?.client : peer?.lifecycle;
