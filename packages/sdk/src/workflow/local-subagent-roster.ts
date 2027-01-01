@@ -111,7 +111,13 @@ export function projectLocalSubagentRoster(graph: Graph | null, parentEnded = fa
         owner, entry, status, parentEnded, attemptEnded: ended, delivery, inspections,
       };
     });
-    return { id, member, previous: group.slice(0, -1), tracked, active, status, children, start: group[0]?.startedAt };
+    // Execution can settle before the parent claims the result. Even a
+    // consumed input says nothing about the parent's eventual synthesis.
+    const reportDelivery = status !== "completed" ? undefined :
+      member.resultState === "consumed" ? "consumed" as const :
+      live && (member.resultState === "pending" || member.resultState === "consuming")
+        ? "pending" as const : "unconfirmed" as const;
+    return { id, member, previous: group.slice(0, -1), tracked, active, status, children, reportDelivery, start: group[0]?.startedAt };
   }).sort((a, b) => (a.start ?? "").localeCompare(b.start ?? "") || a.id.localeCompare(b.id));
   const nested = roots.flatMap(root => root.children);
   const counts = subagentCounts([...roots, ...nested].map(report => ({ id: report.id, report })));

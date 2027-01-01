@@ -265,8 +265,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       firstObservedAt: entry.startedAt, lastObservedAt: entry.updatedAt,
     },
   }))), [roots, scope, readerFor]);
-  const direct = useMemo(() => roots.map(({ id, member, previous, tracked, active, status }): Subagent => {
-    const reportUnconfirmed = status === "completed" && member.resultState === "cancelled";
+  const direct = useMemo(() => roots.map(({ id, member, previous, tracked, active, status, reportDelivery }): Subagent => {
     const updates = (task: Member) => messages?.flatMap(receipt =>
       receipt.target && receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
         ? [{ id: String(receipt.sequence), createdAt: receipt.at, childTurnId: receipt.turn, target: receipt.target,
@@ -282,7 +281,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     return {
       id: directoryId(scope, id), workerId: id, turnId: scope.turnId, name: member.name, attemptId: scope.runAttemptId,
       localRoot: scope,
-      reportUnconfirmed,
+      reportUnconfirmed: reportDelivery === "unconfirmed",
       activeRequest: interactive && requests?.revision === graph?.revision
         ? requests?.requests.find(request => request.turnId === member.scope.turnId)?.kind : undefined,
       report: {
@@ -296,6 +295,9 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       stop: tracked ? () => void stop(member) : undefined,
       stopping: isStopping,
       detail: <>
+        {reportDelivery && reportDelivery !== "unconfirmed" && <p className="mb-2 text-xs text-zinc-400">
+          {reportDelivery === "pending" ? "Report delivery pending" : "Parent consumed the report"}
+        </p>}
         {previous.map(prior => (
           <div key={assignmentKey(prior)}>
             <EarlierTranscript nested={descendants.filter(agent => agent.turnId === prior.scope.turnId)} drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />

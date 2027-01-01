@@ -148,8 +148,11 @@ function PrivateReply({ text, truncated, unconfirmed }: { text: string; truncate
 
 function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagent[] }) {
   const { report } = agent;
-  const uncertain = report.delivery?.uncertain ?? report.inboxReceipts?.filter(receipt => receipt.state === "uncertain").length ?? 0;
-  const cancelled = report.delivery?.cancelled ?? report.inboxReceipts?.filter(receipt => receipt.state === "cancelled").length ?? 0;
+  const { queued, applied, uncertain, cancelled } = report.delivery ?? (report.inboxReceipts ?? []).reduce(
+    (counts, receipt) => {
+      counts[receipt.state]++;
+      return counts;
+    }, { queued: 0, applied: 0, uncertain: 0, cancelled: 0 });
   const remaining = Math.max(0, (report.undeliveredMessages ?? 0) - uncertain - cancelled);
   const { saved, issue, retry, loading } = useWorkerReplies(agent);
   const answer = report.childTurnId && saved?.get(report.childTurnId);
@@ -197,9 +200,14 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
       })}
       <Report report={report} replies={current} nested={nested} current />
       {answer && <PrivateReply {...answer} />}
+      {answer && answer.unconfirmed && !report.attemptEnded && !issue &&
+        <button type="button" className="text-xs underline" onClick={retry}>Refresh delivery status</button>}
       {loading && <p role="status" className="text-zinc-400">Loading worker replies…</p>}
       {issue && <p role="status" className="text-zinc-400">{issue}{" "}
         <button type="button" className="underline" onClick={retry}>Retry</button>
+      </p>}
+      {queued + applied > 0 && <p className="mb-3 text-xs text-zinc-400">
+        Incoming messages · {queued} queued · {applied} applied
       </p>}
       {uncertain > 0 && (
         <p role="status" className="mb-3 text-xs text-amber-200">

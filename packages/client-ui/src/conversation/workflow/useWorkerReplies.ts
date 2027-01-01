@@ -51,7 +51,7 @@ export function useWorkerReplies(agent: Subagent) {
         }, signal);
         signal.throwIfAborted();
         for (const reply of page.replies) texts.set(reply.childTurnId, {
-          text: reply.text, truncated: reply.truncated, unconfirmed: target.attemptEnded === true && reply.unconfirmed,
+          text: reply.text, truncated: reply.truncated, unconfirmed: reply.unconfirmed,
         });
       }
       if (!signal.aborted) setResult({ query, texts,

@@ -15,7 +15,7 @@ export interface Subagent {
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
     status: WorkflowDelegation["status"] | "queued";
     provider: LinkedChatProvider;
-    delivery?: { uncertain: number; cancelled: number };
+    delivery?: { queued: number; applied: number; uncertain: number; cancelled: number };
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
