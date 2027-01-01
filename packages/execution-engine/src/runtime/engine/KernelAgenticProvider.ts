@@ -159,6 +159,7 @@ export interface LocalChildChannel {
   };
   budget: WorkerBudget;
   editor?: WorkerEditor;
+  privateActionsCurrent?: () => boolean;
   accepting: boolean;
   contact?: WorkerContact;
   inbox: {
@@ -566,7 +567,8 @@ export class KernelAgenticProvider implements ProviderPort {
     if (!childChannel && !cloudChildren && !childResultInference?.schedule) return { kind: "evidence" };
     const local = childResultInference?.privateActions?.();
     const grant = this.actionGrant(reserved);
-    const reviewedEdits = !privateGrantIssue(grant, false) && (childChannel ? Boolean(childChannel.editor)
+    const reviewedEdits = !privateGrantIssue(grant, false) && (childChannel
+      ? Boolean(childChannel.privateActionsCurrent?.() && childChannel.editor?.availablePaths().length)
       : Boolean(this.workerActionsEnabled && tools.edit_file && input.mode === "build" && (cloudChildren || local?.edits)));
     return {
       kind: "workspace", nested: Boolean(childChannel),
@@ -643,7 +645,8 @@ export class KernelAgenticProvider implements ProviderPort {
         return {};
       return this.scopeLaunchTools({
         ...this.options.tools,
-        ...(child.editor ? workerTools(child.editor) : {}),
+        ...(child.editor && child.privateActionsCurrent?.()
+          ? workerTools(child.editor, window.tools < 2 || window.steps < 3 || window.output_tokens < 3 * replyTokens) : {}),
         ...(child.contact ? workerMessageTools : {}),
         ...(child.contact && this.nestedWorkers?.running ? {
           send_message: {
@@ -1399,7 +1402,7 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       if (toolCalls.some(call => call.toolName === "request_edit" || call.toolName === "request_shell" || call.toolName === "request_verification")) {
         const call = toolCalls[0]!;
-        if (!channel?.editor || !offered || !Object.hasOwn(offered, call.toolName) || !input.signal || toolCalls.length !== 1 ||
+        if (!channel?.editor || !channel.privateActionsCurrent?.() || !offered || !Object.hasOwn(offered, call.toolName) || !input.signal || toolCalls.length !== 1 ||
             this.execution.admitBatch([toProtocolId("toolcall", call.id)]) !== "admitted") {
           throw new RuntimeKernelError("tool_policy_denied", "Request one authorized worker action at a time.");
         }
@@ -1407,13 +1410,13 @@ export class KernelAgenticProvider implements ProviderPort {
         await input.onIntermediateUsage?.(usage);
         await input.discardPreview?.();
         await acknowledgeUpdates();
-        const result = call.toolName === "request_shell" && channel.editor.shell
-          ? await channel.editor.shell(call.args, input.signal)
-          : call.toolName === "request_verification"
-          ? await channel.editor.verify(call.args, input.signal)
-          : await channel.editor.submit(call.args, input.signal);
+        const action = call.toolName === "request_shell" ? channel.editor.shell
+          : call.toolName === "request_edit" ? channel.editor.submit : undefined;
+        if (!action || !channel.privateActionsCurrent())
+          throw new RuntimeKernelError("tool_policy_denied", "Private worker action unavailable.");
+        const result = await action(call.args, input.signal);
         input.signal.throwIfAborted();
-        this.messages.push(buildAssistantMessage("", toolCalls),
+        this.messages.push(buildAssistantMessage("", [{ ...call, args: {} }]),
           buildToolResultMessage([{ toolId: call.id, toolName: call.toolName, result }]));
         await this.checkCost();
         continue;

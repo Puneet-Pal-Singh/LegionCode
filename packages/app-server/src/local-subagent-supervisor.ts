@@ -497,6 +497,9 @@ export function createSubagentSupervisor(options: Options) {
         name: title, role, turnId: child.turn.id, active: true, closed: false,
         channel: {
           budget: allocation.budget, editor, accepting: true, inbox,
+          privateActionsCurrent: () => role === "worker" && options.policyUnchanged() &&
+            !childLifetime.aborted && worker.active && !worker.closed && !worker.interrupted &&
+            live.get(agentId) === worker && !!worker.checkout,
           // Only an admitted continuation can inherit the matching private positions.
           history: previous?.channel.history, privateContext: previous?.channel.privateContext.splice(0) ?? restored?.privateContext ?? [],
         },

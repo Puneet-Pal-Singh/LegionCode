@@ -18,10 +18,14 @@ export const requestEdit = {
 const verification = LocalSubagentAssignmentSchema.shape.verification;
 const noArguments = z.object({}).strict();
 
-export function workerTools(editor: WorkerEditor) {
+export function workerTools(editor: WorkerEditor, requireRead = false) {
+  const [first, ...rest] = editor.availablePaths(requireRead);
   return {
-    request_edit: requestEdit,
-    ...(editor.shell ? { request_shell: {
+    ...(first ? { request_edit: {
+      ...requestEdit,
+      parameters: requestEdit.parameters.extend({ path: z.enum([first, ...rest]) }),
+    } } : {}),
+    ...(editor.shell && editor.canShell() ? { request_shell: {
       description: "Request a single isolated command in your private checkout. Use sandboxed Bash without network access or direct Git metadata access. Request private Git status, diff, show, log, add or commit -m separately. History starts at capture. Change sources only via request_edit.",
       parameters: WorkerShellCommandSchema,
     } } : {}),
@@ -38,6 +42,8 @@ type ActionAuthority = {
 };
 
 export type WorkerEditor = {
+  availablePaths: (requireRead?: boolean) => string[];
+  canShell: () => boolean;
   claimLocalAction: (call: ToolCallItemContent) => boolean;
   verification?: z.infer<typeof verification>;
   fork: (paths: readonly string[], observe?: Pending["observe"]) =>
@@ -194,8 +200,13 @@ export class WorkerEdits {
       let transfer: TransferAction | undefined;
       let binding: Pick<Pending, "observe" | "assertLease"> = { observe };
       let used = false;
+      const authorized = () => active() && !this.closed && !!owner && !!transfer;
       return {
-        paths: Object.freeze(paths), verification: command,
+        paths: Object.freeze(paths),
+        get verification() { return used ? undefined : command; },
+        availablePaths: requireRead => authorized() && remainingEdits
+          ? paths.filter(path => !busy.has(path) && (!requireRead || reads.has(path))) : [],
+        canShell: () => authorized() && !!commands?.shell && remainingCommands > 0,
         // The local carrier has only a delegation ID. Require the exact
         // single-use call currently executing for this editor generation.
         claimLocalAction: call => {
@@ -215,7 +226,7 @@ export class WorkerEdits {
         },
         fork: (subset, report) => {
           const parsed = LocalSubagentAssignmentSchema.shape.owned_paths.unwrap().safeParse(subset);
-          if (!active() || this.closed || !parsed.success || new Set(parsed.data).size !== parsed.data.length ||
+          if (!authorized() || !remainingEdits || !parsed.success || new Set(parsed.data).size !== parsed.data.length ||
               parsed.data.some(path => !paths.includes(path)))
             return { error: "Choose distinct files within your active assignment. No worker started." };
           const owned = parsed.data;
@@ -236,13 +247,14 @@ export class WorkerEdits {
         },
         shell: commands?.shell ? async (args, signal) => {
           const parsed = WorkerShellCommandSchema.safeParse(args);
-          if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !remainingCommands)
+          if (!authorized() || !owner || signal.aborted || !parsed.success || !remainingCommands)
             return "Command unavailable or allowance exhausted. Do not retry.";
           remainingCommands--;
+          reads.clear();
           return this.enqueue(issuer, owner, transfer, { toolName: "bash", input: parsed.data, shell: true }, bound(signal), binding);
         } : undefined,
         verify: async (args, signal) => {
-          if (!active() || !owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
+          if (!authorized() || !owner || !command || used || signal.aborted || !noArguments.safeParse(args).success) return unverified;
           used = true;
           reads.clear();
           return this.enqueue(issuer, owner, transfer, { toolName: "bash", input: { command } }, bound(signal), binding);
@@ -263,7 +275,7 @@ export class WorkerEdits {
         read: path => { if (active() && !busy.has(path) && paths.includes(path)) reads.add(path); },
         submit: async (args, signal) => {
           const parsed = requestEdit.parameters.safeParse(args);
-          if (!active() || !owner || this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
+          if (!authorized() || !owner || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
               parsed.data.oldText === parsed.data.newText) return denied;
           const path = parsed.data.path;
           if (busy.has(path)) return "File reserved by another edit or nested worker. Wait for settlement before editing.";
