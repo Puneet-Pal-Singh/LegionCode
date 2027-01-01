@@ -44,6 +44,7 @@ export function cloudChildWorkspace(
     ...createChildCommands(),
     tools,
     open: (id: string, signal: AbortSignal) => gateway.openWorker(id, signal),
+    closeWorker: (id: string) => gateway.closeWorker(id),
     close: () => gateway.closeWorkers(),
     async inspect(child: ObservedDelegation, id: string, name: string, args: unknown,
       signal: AbortSignal, observe: Observation, onRead?: (path: string) => void) {
@@ -95,7 +96,10 @@ export function cloudChildWorkspace(
   };
 }
 
-export type CloudChildWorkspace = NonNullable<ReturnType<typeof cloudChildWorkspace>>;
+type HostedWorkspace = NonNullable<ReturnType<typeof cloudChildWorkspace>>;
+// Local nested workspaces own a single checkout and only implement close().
+export type CloudChildWorkspace = Omit<HostedWorkspace, "closeWorker"> &
+  Partial<Pick<HostedWorkspace, "closeWorker">>;
 
 // Scoped to one parent attempt. Each asynchronous checkout remains bound
 // to its immediate owner until its own inbox and terminal work finish.
