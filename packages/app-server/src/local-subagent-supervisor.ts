@@ -916,12 +916,15 @@ export function createSubagentSupervisor(options: Options) {
       },
       async control(name: string, target: string | undefined, message: WorkerMessageInput | undefined,
         callId: ToolCallId): Promise<JsonRecord> {
-        assertAccepting();
         if (name === "list_agents" && target !== undefined) {
+          let inspected: Worker | undefined;
           const check = () => {
             assertAccepting();
             childLifetime.throwIfAborted();
-            if (!opened || !options.policyUnchanged() || message) throw new Error("Inspection unavailable");
+            if (!opened || !options.policyUnchanged() || message ||
+                (inspected && (inspected.closed || inspected.interrupted ||
+                  live.get(inspected.binding.worker!.id) !== inspected)))
+              throw new Error("Inspection unavailable");
           };
           try {
             check();
@@ -930,15 +933,19 @@ export function createSubagentSupervisor(options: Options) {
             const view = await inspectLocalWorker(results, scope, target, candidate => {
               check();
               const owner = candidate.worker && live.get(candidate.worker.id);
+              inspected = owner;
               return !!owner?.checkout && !owner.closed && !owner.interrupted &&
                 isDeepStrictEqual(owner.binding, candidate);
             }, acknowledged);
+            check();
+            await binding.assertReadCurrent();
             check();
             return view;
           } catch {
             return { status: "unavailable", error: "Worker inspection unavailable." };
           }
         }
+        assertAccepting();
         const agents = [...live].map(([agent_id, worker]) => ({
           ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
           queued_messages: worker.closed || worker.interrupted ? 0 : waiting.get(worker.binding.bindingId)?.length ?? 0,

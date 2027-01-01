@@ -62,7 +62,8 @@ export async function inspectLocalWorker(results: Results, scope: Scope, target:
   const graph = await results.readGraph(scope, { limit: MAX_DIRECT_WORKERS * 2, after: null });
   if (graph.status !== "available" || graph.next || graph.root.seal || graph.root.executionEvidence !== "started")
     throw new Error("Inactive worker graph");
-  const matches = graph.children.filter(row => row.binding.delegationId === id);
+  const matches = graph.children.filter(row => row.binding.delegationId === id ||
+    row.nested.some(entry => entry.delegationId === id));
   const member = matches[0];
   if (!member || matches.length !== 1) throw new Error("Unknown worker");
   const { binding, executionEvidence, result } = member;
@@ -92,6 +93,49 @@ export async function inspectLocalWorker(results: Results, scope: Scope, target:
 
   if (executionEvidence !== "started" && executionEvidence !== "completed" && executionEvidence !== "failed")
     throw new Error("Unverified worker status");
+  // The graph also includes evidence-only reviews. Check the exact observation
+  // at its recorded sequence, even when the checkout has left the live map.
+  const root = { root_agent_id: delegationId, root_generation: worker.generation };
+  const children: JsonRecord[] = [];
+  const direct = id === delegationId;
+  const route = direct ? worker.id : id;
+  const selected = member.nested.find(entry => entry.delegationId === id);
+  for (const entry of member.nested) {
+    if (entry.delegationId !== id && entry.parentDelegationId !== route) continue;
+    const [event] = await read(entry.sequence - 1, 1);
+    if (entry.ownerTurnId !== child.turnId || event?.type !== "delegation.observed" ||
+        event.payload.delegationId !== entry.delegationId || event.payload.provider !== "native" ||
+        event.payload.parentDelegationId !== entry.parentDelegationId || event.payload.status !== entry.status)
+      throw new Error("Unverified nested observation");
+    if (!event.payload.cloudTask || event.payload.childTurnId !== entry.delegationId + "_1" ||
+        !event.payload.providerChildId.startsWith("nested:" + entry.parentDelegationId + ":")) {
+      if (entry === selected) throw new Error("Not a checkout");
+      continue;
+    }
+    if (entry !== selected) children.push({ agent_id: entry.delegationId, status: entry.status });
+  }
+  if (!direct) {
+    if (!selected || selected.status === "unknown" || selected.status === "interrupted")
+      throw new Error("Inactive nested checkout");
+    authorize();
+    const turn = id + "_1";
+    const reply = selected.status === "completed"
+      ? results.readNestedReply(scope, child, delegationId, id, turn) : null;
+    if (reply && reply.childTurnId !== turn) throw new Error("Mismatched nested reply");
+    const report = reply && reply.truncated !== null ? excerpt(reply.text, 4096, reply.truncated) : undefined;
+    // The graph's immediate owner is a stable route. Return the current
+    // delegation ID so a follow-up cannot point back to an earlier attempt.
+    const parent = selected.parentDelegationId === worker.id ? delegationId : selected.parentDelegationId;
+    return {
+      ...root, agent_id: id, child_turn_id: turn, status: selected.status, start_confirmed: true,
+      parent_agent_id: parent, report_via: parent, children, messages: [],
+      activity: selected.inspections.map(({ tool, state }) => ({ tool, state })),
+      delivery: { ...selected.delivery }, omitted_earlier_entries: selected.inspections.length === 16,
+      report_delivery: reply && !reply.unconfirmed ? "accepted" : "unconfirmed",
+      ...(report ? { report } : {}),
+    };
+  }
+
   const limit = Math.min(member.sequence, 32);
   const events = await read(member.sequence - limit, limit);
   if (events.at(-1)?.eventId !== member.latestEventId) throw new Error("Incomplete worker activity");
@@ -110,9 +154,9 @@ export async function inspectLocalWorker(results: Results, scope: Scope, target:
   }
   authorize();
   return {
-    agent_id: id, child_turn_id: child.turnId, root_agent_id: delegationId, root_generation: worker.generation,
+    ...root, agent_id: id, child_turn_id: child.turnId,
     status: executionEvidence === "started" ? "working" : executionEvidence, start_confirmed: true,
-    ...visibleActivity(events), children: [], ...(report ? { report } : {}),
+    ...visibleActivity(events), children, ...(report ? { report } : {}),
     report_delivery: result?.state === "consumed" ? "accepted" : "unconfirmed",
   };
 }
