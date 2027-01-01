@@ -375,6 +375,13 @@ export class WorkerBudget {
       if (!plan.ok) throw new WorkerBudgetError(plan.reason);
       reserve = plan.reserve;
     }
+    // A fresh editor must read before its first replacement. Preserve a
+    // tool-capable turn and synthesis, including on a claimed follow-up.
+    if (!this.dispatched && tools?.read_file && tools.request_edit &&
+        room.steps >= implementation.steps && room.tools >= implementation.tools &&
+        room.output_tokens >= implementation.output_tokens) {
+      reserve = Math.max(reserve, 2 * reply);
+    }
     const cap = Math.min(request.maxOutputTokens ?? 2048, room.output_tokens - reserve);
     if (!Number.isSafeInteger(cap) || cap <= 0) throw new WorkerBudgetError("output_tokens");
     if (this.reviewWindow) this.reviewWindow.dispatched = true;
