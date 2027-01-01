@@ -45,7 +45,7 @@ export async function readWorkerReplies(
       .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, "[REDACTED]")
       .replace(/^.*(?:authorization|cookie|credential|password|secret|token|(?:api|access)[_-]?key)["']?\s*[:=].*$/gim, "[REDACTED]");
     return { childTurnId: generation, text, truncated: truncated === "true",
-      unconfirmed: delivery !== "accepted" && delivery !== "retained" };
+      unconfirmed: delivery !== "accepted" };
   });
   return { turnId, runAttemptId, delegationId, replies };
 }
