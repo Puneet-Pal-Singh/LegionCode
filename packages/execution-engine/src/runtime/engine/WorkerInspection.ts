@@ -1,5 +1,6 @@
 import { MAX_NESTED_WORKERS, projectVisibleTranscriptText, type DelegationId, type JsonRecord, type ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextResponse } from "../llm/types.js";
+import { workerMessageId } from "./WorkerMailbox.js";
 import { agentControls } from "../tools/NativeAgentTool.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
 import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
@@ -14,7 +15,9 @@ type Checkout = {
   activity: JsonRecord[];
   messages: JsonRecord[];
   omitted: boolean;
-  pendingMessage?: Excerpt;
+  nextStep: number;
+  seen: Set<string>;
+  candidate?: { id: string; kind: string; body: Excerpt };
 };
 
 function excerpt(content: string, limit: number, truncated = false): Excerpt {
@@ -30,29 +33,44 @@ export class WorkerInspection {
   constructor(readonly attempt: string, readonly root: DelegationId, readonly generation: number) {}
 
   // Called only after the host acknowledged the tree observation.
-  observe(event: ObservedDelegation) {
+  observe(event: ObservedDelegation, outcomes: readonly JsonRecord[] = []) {
     const { delegationId: id, childTurnId: turn, parentDelegationId: parent } = event;
     if (!event.cloudTask || !turn) return;
     if (event.childTurnStarted) {
       if (this.checkouts.size >= 1 + MAX_NESTED_WORKERS || this.checkouts.has(id) ||
           (id === this.root ? parent || turn !== id + "_" + this.generation :
             !parent || !this.checkouts.has(parent) || turn !== id + "_1")) return;
-      this.checkouts.set(id, { turn, name: event.title, parent, status: event.status, activity: [], messages: [], omitted: false });
+      this.checkouts.set(id, { turn, name: event.title, parent, status: event.status,
+        activity: [], messages: [], omitted: false, nextStep: 0, seen: new Set() });
       return;
     }
     const view = this.checkouts.get(id);
     if (!view || view.turn !== turn || view.parent !== parent || view.status !== "working") return;
     view.status = event.status;
     const tool = event.inspection ?? event.workerAction;
-    if (tool) view.activity.push({ tool: tool.tool, state: tool.state });
-    if (event.inboxReceipt) view.activity.push({ inbox: event.inboxReceipt.state, message_id: event.inboxReceipt.messageId });
-    if (event.messagesApplied) view.activity.push({ applied: event.messagesApplied });
-    if (event.undeliveredMessages) view.activity.push({ undelivered: event.undeliveredMessages });
+    const record = (key: string, item: JsonRecord) => {
+      if (view.seen.has(key)) return;
+      view.seen.add(key);
+      view.activity.push(item);
+    };
+    if (tool) record(JSON.stringify([tool.tool, tool.id, tool.state]), { tool: tool.tool, state: tool.state });
+    if (event.inboxReceipt) {
+      const { messageId, state } = event.inboxReceipt;
+      record("inbox:" + messageId + ":" + state, { inbox: state, message_id: messageId });
+    }
+    if (event.messagesApplied) record("applied:" + view.nextStep, { applied: event.messagesApplied });
+    if (event.undeliveredMessages) record("undelivered", { undelivered: event.undeliveredMessages });
     if (event.messageTarget) {
-      view.activity.push({ send_message: "queued", target: event.messageTarget });
-      if (event.messageTarget === "parent" && view.pendingMessage)
-        this.message(view, "queued_to_parent", view.pendingMessage);
-      delete view.pendingMessage;
+      const candidate = view.candidate;
+      delete view.candidate;
+      const receipt = candidate && event.messageTarget === "parent" && outcomes.find(item =>
+        item.message_id === candidate.id && item.kind === candidate.kind &&
+        item.sender === id && item.sender_turn === turn && item.recipient === "root" && item.recipient_turn === "root" &&
+        (item.state === "queued" || item.state === "applied"));
+      if (candidate && receipt) {
+        this.message(view, { kind: "to_parent", message_id: candidate.id, state: receipt.state!, ...candidate.body });
+      }
+      record("destination:" + event.messageTarget, { message_target: event.messageTarget });
     }
     if (view.activity.length > 16) {
       view.activity.splice(0, view.activity.length - 16);
@@ -60,35 +78,38 @@ export class WorkerInspection {
     }
   }
 
-  private message(view: Checkout, kind: string, value: Excerpt) {
-    view.messages.push({ kind, ...value });
+  private message(view: Checkout, value: JsonRecord) {
+    view.messages.push(value);
     if (view.messages.length > 4) {
       view.messages.shift();
       view.omitted = true;
     }
   }
 
-  response(id: DelegationId, key: string | undefined, response: LLMTextResponse) {
+  async response(id: DelegationId, key: string | undefined, response: LLMTextResponse) {
     const view = this.checkouts.get(id);
-    // Evidence reviews share the owner's gateway but have their own receipt.
-    if (view?.status !== "working" || !key?.startsWith("runtime-kernel-native:child:" + view.turn + ":")) return;
-    delete view.pendingMessage;
+    // CloudChildLoop numbers dispatches from zero. Reviews share the gateway
+    // but never the checkout's exact turn and step identity.
+    if (view?.status !== "working" || key !== "runtime-kernel-native:child:" + view.turn + ":" + view.nextStep) return;
+    const step = view.nextStep++;
+    delete view.candidate;
     const calls = response.toolCalls;
-    if (invalidChildFinish(response.finishReason, calls?.length ?? 0)) return;
-    // A no-tool response may still be refused or superseded. Only the
-    // confirmed history entry can provide a direct report.
-    if (!calls?.length) return;
-    const text = projectVisibleTranscriptText(response.parts);
-    const truncated = reachedModelOutputLimit(response.finishReason);
-    if (text) this.message(view, "visible", excerpt(text, 512, truncated));
-    // Only the root's own incoming mail, after a matching queue receipt.
-    // Peer and descendant-to-owner bodies never cross their route.
-    const call = calls.length === 1 && calls[0];
-    if (id === this.root && call && call.toolName === "send_message") {
+    if (!calls?.length || invalidChildFinish(response.finishReason, calls.length)) return;
+    if (calls.some(call => call.toolName === "send_message")) {
+      // The outgoing request is not a receipt. Suppress even accompanying
+      // prose until the root mailbox confirms this exact queue admission.
+      const call = calls[0];
+      if (id !== this.root || calls.length !== 1 || !call?.id) return;
       const parsed = agentControls.send_message.parameters.safeParse(call.args);
-      if (parsed.success && parsed.data.target === "parent")
-        view.pendingMessage = excerpt(parsed.data.message, 512);
+      if (!parsed.success || parsed.data.target !== "parent" || (parsed.data.mode ?? "queue_only") !== "queue_only") return;
+      const callId = "toolcall_" + view.turn + "_" + step + "_message";
+      const messageId = await workerMessageId(id, view.turn, callId).catch(() => undefined);
+      if (messageId && view.nextStep === step + 1 && view.status === "working")
+        view.candidate = { id: messageId, kind: parsed.data.kind ?? "message", body: excerpt(parsed.data.message, 512) };
+      return;
     }
+    const text = projectVisibleTranscriptText(response.parts.filter(part => part.type === "visible_text" && part.finalized));
+    if (text) this.message(view, { kind: "visible", ...excerpt(text, 512, reachedModelOutputLimit(response.finishReason)) });
   }
 
   read(id: DelegationId, acceptedReport?: Excerpt): JsonRecord | undefined {

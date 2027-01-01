@@ -461,6 +461,7 @@ export class NativeAgentSession {
         assertCurrent();
         tree.path(checkout);
         request.signal?.throwIfAborted();
+        let dispatched = false;
         const response = await batch.gateway.generateText({
           ...request,
           beforeWorkerDispatch: async () => {
@@ -472,14 +473,15 @@ export class NativeAgentSession {
               request.signal?.throwIfAborted();
               assertCurrent();
               tree.path(checkout);
+              dispatched = true;
             } catch (cause) {
               await request.refuseWorkerDispatch?.();
               throw cause;
             }
           },
         });
-        if (cloud.messagingCurrent() && !request.signal?.aborted)
-          inspection?.response(checkout, request.context.idempotencyKey, response);
+        if (dispatched && cloud.messagingCurrent() && !request.signal?.aborted)
+          await inspection?.response(checkout, request.context.idempotencyKey, response);
         return response;
       },
     } : batch.gateway;
@@ -522,7 +524,8 @@ export class NativeAgentSession {
       try {
         await batch.observe(event);
         if (store && event.childTurnStarted) tree.acknowledge(event);
-        inspection?.observe(event);
+        inspection?.observe(event, direct && event.messageTarget === "parent"
+          ? this.commands.mailbox.messageOutcomes() : undefined);
       } catch (cause) {
         // A terminal append can fail after Stop sealed the subtree. Keep
         // that failure for stop() even if the job suppresses cancellation.
