@@ -614,7 +614,7 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {
   const selectionToken = randomBytes(32).toString("base64url");
   pendingWorkspaceSelections.issue(
     selectionToken,
-    path,
+    { path, expectedRepository: request !== "open-folder" && request.mode === "open-repository" ? request.repository : undefined },
     event.sender.id,
     Date.now() + 5 * 60 * 1_000,
   );

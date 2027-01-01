@@ -107,6 +107,7 @@ function workspaceAccessMessage(error: unknown): string {
   const metadata = "metadata" in error.serverError ? error.serverError.metadata : undefined;
   switch (metadata?.reason) {
     case "protected_scope_overlap": return "Choose a project outside LegionCode’s application and data folders.";
+    case "repository_origin_mismatch": return "This folder doesn’t match the selected repository. Choose its local checkout.";
     case "repository_root_mismatch": return "Choose the root folder of the Git repository.";
     case "metadata_identity_changed": return "The repository changed. Choose its original folder again.";
     case "git_executable_unavailable": return "Git is unavailable. Install Git and try again.";
@@ -840,7 +841,7 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
           if (threadLoadState === "loading") void refreshThreads();
         }
       }
-      setNotice({ message: workspaceAccessMessage(error), action: intent ? undefined : "folder" });
+      setNotice({ message: workspaceAccessMessage(error), action: intent || expectedRepository ? undefined : "folder" });
       return;
     } finally {
       workspaceCommand.current = false;
