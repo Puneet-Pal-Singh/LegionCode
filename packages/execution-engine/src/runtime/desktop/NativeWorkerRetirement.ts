@@ -75,18 +75,18 @@ async function manifest(request: Request) {
   return frame.subarray(0, offset);
 }
 
-async function retire(helper: string, profile: number, journal: number, frame: Buffer, signal: AbortSignal) {
+async function exchange(helper: string, profile: number, journal: number | "ignore", frame: Buffer, signal: AbortSignal) {
   signal.throwIfAborted();
   const child = spawn(helper, [], {
     stdio: ["pipe", "pipe", "ignore", profile, journal], env: {}, shell: false,
   });
   let failed = false;
-  const receipt = Buffer.from("retired\n");
+  const receipt = Buffer.alloc(41);
   let received = 0;
-  const closed = new Promise<boolean>(resolve => {
+  const closed = new Promise<Buffer | undefined>(resolve => {
     child.once("error", () => { failed = true; });
     child.once("close", (code, reason) => {
-      resolve(!failed && !reason && code === 0 && received === receipt.length);
+      resolve(!failed && !reason && code === 0 ? receipt.subarray(0, received) : undefined);
     });
   });
   function stop() {
@@ -103,8 +103,8 @@ async function retire(helper: string, profile: number, journal: number, frame: B
       child.stdin.on("error", stop);
       child.stdout.on("error", stop);
       child.stdout.on("data", (chunk: Buffer) => {
-        if (!chunk.equals(receipt.subarray(received, received + chunk.length))) stop();
-        received += chunk.length;
+        if (received + chunk.length > receipt.length) return stop();
+        received += chunk.copy(receipt, received);
       });
       if (signal.aborted) stop();
       child.stdin.end(frame);
@@ -135,10 +135,46 @@ export function nativeWorkerRetirement(helper: string, profile: string) {
         const current = await file.stat({ bigint: true });
         if (!current.isFile() || current.nlink !== 1n || !same(request.journal.stat, current) ||
             current.ctimeNs !== request.journal.stat.ctimeNs) return "unknown";
-        return await retire(helper, directory.fd, file.fd, frame, request.signal) ? "retired" : "unknown";
+        const receipt = await exchange(helper, directory.fd, file.fd, frame, request.signal);
+        return receipt?.equals(Buffer.from("retired\n")) ? "retired" : "unknown";
       } finally { await file.close(); }
     } finally { await directory.close(); }
   };
+}
+
+export type WorkerAllocation = Readonly<{
+  journalInode: bigint; journalBirth: bigint; journalChange: bigint;
+  rootInode: bigint; rootBirth: bigint;
+}>;
+
+// The helper receives no arbitrary destination or checkout content. It
+// creates both leaves relative to FD3 and syncs the binding before replying.
+async function allocateWorker(helper: string, profile: string, anchor: BigIntStats,
+    current: () => boolean, name: string, signal: AbortSignal): Promise<WorkerAllocation | { errno: number }> {
+  signal.throwIfAborted();
+  if (!/^worker-[A-Za-z0-9]{6}$/u.test(name) || !current()) throw unavailable();
+  const path = Buffer.from(profile);
+  const frame = Buffer.alloc(34 + path.length + 13);
+  frame.write("LCWR\x02A", 0, "ascii");
+  frame.writeUInt32BE(path.length, 6);
+  frame.writeBigUInt64BE(anchor.dev, 10);
+  frame.writeBigUInt64BE(anchor.ino, 18);
+  frame.writeBigUInt64BE(anchor.birthtimeNs, 26);
+  path.copy(frame, 34);
+  frame.write(name, 34 + path.length, "ascii");
+  const directory = await open(profile, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    if (!same(anchor, await directory.stat({ bigint: true })) || !current()) throw unavailable();
+    const receipt = await exchange(helper, directory.fd, "ignore", frame, signal);
+    if (!receipt || !current()) throw unavailable();
+    if (receipt.length === 5 && receipt[0] === 0x52) return { errno: receipt.readUInt32BE(1) };
+    if (receipt.length !== 41 || receipt[0] !== 0x41) throw unavailable();
+    return {
+      journalInode: receipt.readBigUInt64BE(1), journalBirth: receipt.readBigUInt64BE(9),
+      journalChange: receipt.readBigUInt64BE(17), rootInode: receipt.readBigUInt64BE(25),
+      rootBirth: receipt.readBigUInt64BE(33),
+    };
+  } finally { await directory.close(); }
 }
 
 // Probe the same compiled helper and inherited profile FD as LCWR/2.
@@ -162,7 +198,7 @@ export function workerRetirementProbe(helper: string, profile: string) {
     const directory = await open(profile, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     try {
       if (!same(anchor, await directory.stat({ bigint: true }))) throw unavailable();
-      const probe = Buffer.from("LCWR\x02P", "ascii");
+      const probe = Buffer.from("LCWR\x02Q", "ascii");
       const ok = await new Promise<boolean>(resolve => {
         const child = spawn(helper, [], {
           stdio: ["pipe", "pipe", "ignore", directory.fd], env: {}, shell: false,
@@ -186,7 +222,9 @@ export function workerRetirementProbe(helper: string, profile: string) {
         child.stdin.end(probe);
       });
       if (!ok || !current()) throw unavailable();
-      return current;
+      return Object.assign(current, {
+        allocate: (name: string, signal: AbortSignal) => allocateWorker(helper, profile, anchor, current, name, signal),
+      });
     } finally { await directory.close(); }
   };
 }
