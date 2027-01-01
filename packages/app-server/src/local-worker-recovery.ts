@@ -47,6 +47,10 @@ function binding(root: string, parent: BigIntStats, checkout: string, journal: B
   return digest("checkout-v1", root, identity(parent), checkout, identity(journal), String(pid));
 }
 
+function rootIntent(root: string, parent: BigIntStats, journal: BigIntStats, pid: number) {
+  return "allocate-root " + pid + " " + digest("allocate-root", root, identity(parent), identity(journal), String(pid));
+}
+
 type ScratchPin = Readonly<{ path: string; original: BigIntStats }>;
 
 // The profile writer is exclusive. Keep evidence outside both the captured
@@ -323,8 +327,23 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
     await checkJournal();
     const { lines, pending, root: recordedRoot, kind, claimedSlot, movedSuffix } = retirementEvidence(bytes.subarray(0, -1), journal);
     if (path !== root + suffix && (!movedSuffix || path !== root + suffix + "." + movedSuffix)) throw invalid();
+    if (lines.pop() !== "") throw invalid();
+    // Existing journals start directly with the bound header. New journals
+    // also attest the intended name before the checkout exists.
+    const intent = /^allocate-root ([1-9]\d{0,9}) [a-f0-9]{64}$/u.exec(lines[0] ?? "");
+    if (intent) {
+      const owner = Number(intent[1]);
+      if (lines.shift() !== rootIntent(root, parent, journal, owner)) throw invalid();
+      if (!lines.length) {
+        if (pending || path !== root + suffix) throw invalid();
+        // Even a private, empty directory at this name could be unrelated.
+        // Keep the intent and the full charge until custody is established.
+        if (expired(owner)) console.error("WORKER_ROOT_ALLOCATION_REQUIRES_REVIEW");
+        return;
+      }
+    }
     const header = /^([1-9]\d{0,9}) ([a-f0-9]{64})$/u.exec(lines.shift() ?? "");
-    if (!header || lines.pop() !== "") throw invalid();
+    if (!header || (intent && header[1] !== intent[1])) throw invalid();
     const pid = Number(header[1]);
     if (!expired(pid)) return;
     const present = await lstat(root, { bigint: true }).catch(error => {
