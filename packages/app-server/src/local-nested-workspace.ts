@@ -33,6 +33,7 @@ const windowSchema = z.object({
 export function localNestedWorkspace(input: {
   tools: CloudChildWorkspace["tools"];
   editor?: WorkerEditor;
+  ownerEditor?: WorkerEditor;
   policy: Policy;
   child: TurnAdmission;
   owner: Parameters<Delivery>[0]["owner"];
@@ -107,11 +108,12 @@ export function localNestedWorkspace(input: {
       // observation, proves the intermediate belongs to this exact assignment.
       const intermediate = nested.parent === parent ? undefined : active.get(nested.parent);
       if (editor?.shell || editor?.verification) throw new Error("Nested commands are unavailable");
+      const issuer = intermediate ? intermediate.editor : input.ownerEditor;
+      if (editor && (!issuer || editor === issuer || editor.paths.some(path => !issuer.paths.includes(path))))
+        throw new Error("Invalid nested edit scope");
       if (nested.parent !== parent && (!intermediate || intermediate.parent !== parent ||
           intermediate.bindingId !== owner.bindingId || intermediate.signal.aborted ||
-          Object.keys(tools).some(name => !Object.hasOwn(intermediate.tools, name)) ||
-          (editor && (!intermediate.editor || editor === intermediate.editor ||
-            editor.paths.some(path => !intermediate.editor?.paths.includes(path))))))
+          Object.keys(tools).some(name => !Object.hasOwn(intermediate.tools, name))))
         throw new Error("Invalid intermediate checkout");
       const unregister = input.commands.register(id, turn, controller, enqueue, nested);
       registration = { id, turn, controller, parent: nested.parent, intermediate };
@@ -125,10 +127,16 @@ export function localNestedWorkspace(input: {
         return lease && active.get(id) === lease ? active.delete(id) : false;
       };
     },
-    async open(id, signal) {
+    async open(id, signal, assignment) {
       if (!registration || !current(id) || lease) throw new Error("Unknown nested worker");
       const immediate = registration.parent;
-      const bound = AbortSignal.any([signal, lifetime, registration.controller.signal, released.signal]);
+      const { access, parent: source } = assignment;
+      if (assignment.generation !== 1 || (source && (source.delegationId !== immediate ||
+          source.turn !== (registration.intermediate ? immediate + "_1" : turn.id))) ||
+          (access.role === "worker" ? !editor || access.verification !== undefined ||
+            access.paths.length !== editor.paths.length || access.paths.some((path, i) => path !== editor.paths[i])
+            : !!editor)) throw new Error("Invalid nested checkout assignment");
+      const bound = AbortSignal.any([signal, assignment.signal, lifetime, registration.controller.signal, released.signal]);
       const checkout = await openWorkerCheckout(binding, bound, policy.permits, false, reservation);
       checkouts.add(checkout);
       lease = { checkout, editor, permits: policy.permits, bindingId: owner.bindingId,
@@ -185,6 +193,7 @@ export function localNestedWorkspace(input: {
           signal, scope: { ...attempt, root: lease.checkout.filesystemRoot },
         }));
         signal.throwIfAborted();
+        if (!current(child.delegationId)) throw new Error("Inactive nested owner");
         if (result.metadata?.success === false) return "Inspection failed. Report the limitation.";
         if (name === "read_file" && typeof decision.toolCall.input.path === "string")
           onRead?.(decision.toolCall.input.path);

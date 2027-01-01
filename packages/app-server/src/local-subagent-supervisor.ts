@@ -532,7 +532,9 @@ export function createSubagentSupervisor(options: Options) {
         parentDelegationId: DelegationIdSchema.parse(agentId),
         workspace: (tools, editor) => localNestedWorkspace({
           owner: receipt.binding, deliver: results.workerDeliveryForNested,
-          ownerActive: () => !stopping && live.get(agentId) === worker && worker.active && !worker.interrupted && !worker.closed,
+          ownerEditor: worker.channel.editor,
+          ownerActive: () => !!worker.checkout && commands.mailbox.currentOwner(
+            DelegationIdSchema.parse(agentId), child.turn.id),
           tools, editor, child, policy, binding, lifetime: childLifetime, checkouts, active: nested, commands,
           reservation: worker.nestedStorage.shift(),
         }),
