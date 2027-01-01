@@ -133,7 +133,8 @@ export function transitionWorkerDelivery(saved: unknown, input: DeliveryCommand 
       entry.state = "claimed";
       entry.claim = command.claim;
       messages.push(Message.parse({ workerId: entry.workerId, childTurnId: entry.childTurnId,
-        messageId: entry.messageId, kind: entry.kind, content: entry.content }));
+        messageId: entry.messageId, kind: entry.kind, content: entry.content,
+        ...(entry.truncated !== undefined ? { truncated: entry.truncated } : {}) }));
     }
     return result;
   }
