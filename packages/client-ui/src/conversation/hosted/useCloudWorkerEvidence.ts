@@ -105,6 +105,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
   let settled: boolean | undefined;
   let cursor = 0;
   let recovery = false;
+  let receiptRetry = false;
   let stopping = false;
   let canStop = false;
   let lastConnection: Connection | undefined;
@@ -236,6 +237,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
   }
 
   function restart() {
+    receiptRetry = false;
     following.abort();
     following = new AbortController();
     canStop = false;
@@ -243,12 +245,16 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
     void read();
   }
 
-  function setHistory(history: boolean) {
-    if (settled === history) return;
-    const initial = settled === undefined;
+  function setHistory(history: boolean, joiningReceipt: boolean) {
+    const previous = settled;
     settled = history;
-    if (initial) void read();
-    else if (!activity.terminal && !recovery && !stopping) restart();
+    if (previous === undefined) return void read();
+    if (activity.terminal || recovery || stopping || signal.aborted) return;
+    // Consume the retry before publishing the cached snapshot to the new
+    // reader. Concurrent receipts then share the same cursor and read budget.
+    if (lastConnection === "unavailable") {
+      if (joiningReceipt && receiptRetry) restart();
+    } else if (previous !== history) restart();
   }
 
   async function read() {
@@ -258,7 +264,11 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
       let failures = 0;
       function retryReplay() {
         tail.throwIfAborted();
-        if (++failures >= MAX_READ_ATTEMPTS) throw new Error("Worker replay unavailable.");
+        if (++failures >= MAX_READ_ATTEMPTS) {
+          // The SDK only reconnects for retryable transport failures.
+          receiptRetry = true;
+          throw new Error("Worker replay unavailable.");
+        }
         reconnect();
       }
       const lifecycle = workerLifecycle(client, scope, worker.userId);
@@ -278,7 +288,10 @@ function monitor(client: AppServerClient, worker: WorkerBinding, scope: WorkerSc
         if (page.nextSequence === null) break;
       }
       if (recovery) return show("Worker recovery required.", "recovery");
-      if (settled) return show("Terminal activity is unavailable.", "unavailable");
+      if (settled) {
+        receiptRetry = true;
+        return show("Terminal activity is unavailable.", "unavailable");
+      }
 
       // Let the SDK hold the live tail and own transport retry. Re-enable
       // Stop only after it has drained replay for this exact attempt.
@@ -374,7 +387,7 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
       connection, error, stop: null, retry: connection === "unavailable" ? () => refresh() : undefined };
   }
 
-  function update(feed: Feed) {
+  function update(feed: Feed, joiningReceipt = false) {
     if (!feed.readers.size) {
       feeds.delete(feed);
       feed.control.dispose();
@@ -382,7 +395,7 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
     }
     const readers = [...feed.readers];
     feed.terminalKnown ||= readers.some(reader => reader.settled && reader.terminalId === feed.scope.turnId);
-    feed.control.setHistory(feed.terminalKnown || readers.every(reader => reader.settled));
+    feed.control.setHistory(feed.terminalKnown || readers.every(reader => reader.settled), joiningReceipt);
   }
 
   function detach(reader: Subscriber) {
@@ -419,7 +432,7 @@ function createRun(client: AppServerClient, worker: WorkerBinding) {
     const feed = [...feeds].find(candidate => sameConversationScope(candidate.scope, scope)) ?? open(scope);
     reader.feed = feed;
     feed.readers.add(reader);
-    update(feed);
+    update(feed, !!reader.expected);
     reader.listen(feed.last ?? status("preparing"), scope);
   }
 
