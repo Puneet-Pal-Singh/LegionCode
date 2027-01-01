@@ -73,10 +73,11 @@ export function useDesktopLocalPeer(
         owner: launch.owner, workspaceId: launch.workspaceId, cloud: launch.cloud, cloudRole: launch.cloudRole,
         draftTitle: launch.draftTitle, ticket: launch, observeOnly, launchOnly: launch.launchOnly,
         refreshLocal: () => refresh.current?.(),
-        async startLocal(cancel) {
+        async startLocal(cancel, beforeWrite) {
           const delivery = AbortSignal.any([signal(), cancel]);
           await peers();
           delivery.throwIfAborted();
+          beforeWrite?.();
           const child = await client.createThread(undefined, { workspaceId, grantedAt },
             { parentThreadId: sourceId, requestId: launch.requestId });
           delivery.throwIfAborted();
@@ -144,7 +145,7 @@ export function useDesktopLocalPeer(
           return text.trim() ? [{ role, text }] : [];
         });
       },
-      async send(id, text, requestId, cancellation?: AbortSignal) {
+      async send(id, text, requestId, cancellation?: AbortSignal, beforeWrite?: () => void) {
         const delivery = cancellation ? AbortSignal.any([signal(), cancellation]) : signal();
         delivery.throwIfAborted();
         const prefix = "agent-report-" + sourceId + "-";
@@ -181,7 +182,7 @@ export function useDesktopLocalPeer(
         if (latest.clientRequestId !== requestId && (busy(fresh) || fresh.lastTerminalTurnId !== latest.turn.id)) {
           throw new Error("Wait for the other chat to finish before messaging it.");
         }
-        const receipt = await retryDesktopDelivery(client, fresh, latest, request, delivery);
+        const receipt = await retryDesktopDelivery(client, fresh, latest, request, delivery, beforeWrite);
         assertDesktopAdmissionScope(receipt, fresh);
         assertReceiptMatchesPrompt(receipt, request);
         return { client, scope: { threadId, turnId: receipt.turn.id, runAttemptId: receipt.runAttemptId } };

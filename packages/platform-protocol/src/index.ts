@@ -439,6 +439,7 @@ export {
   ItemLifecycleSchema,
   ItemStatusSchema,
   LIFECYCLE_SCHEMA_VERSION,
+  DelegationObservedEventSchema,
   LifecycleEventProducerSchema,
   LifecycleEventSchema,
   LifecycleEventTypeSchema,

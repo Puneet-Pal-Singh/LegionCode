@@ -45,7 +45,7 @@ import {
   type ComposerLayout,
 } from "./chat-interface/ChatComposerControls";
 import { createHostedAppServerClient } from "../../services/api/appServerClient";
-import { CloudEnvironments, ChatInterfaceView, QuestionDock, hasPendingChatExchange, hasPendingQuestion } from "@legioncode/client-ui";
+import { CloudEnvironments, ChatInterfaceView, QuestionDock, hasPendingChatExchange, hasPendingQuestion, useChatExchangeLifecycle } from "@legioncode/client-ui";
 import { createWebPlatformClient } from "../../services/api/platformClient";
 import { useChatPresentation } from "@legioncode/client-ui";
 import type { InitialPromptSubmission } from "../../lib/initial-prompt-submission";
@@ -197,6 +197,7 @@ export function ChatInterface({
   });
   const activeTurn = chatProps.activeTurnProjection ?? localActiveTurn;
   const lifecycleProjection = activeTurn.projection;
+  useChatExchangeLifecycle(lifecycleProjection);
   const { isMutationAllowed, interruptAvailable, unavailableReason: mutationUnavailableReason } =
     useConversationMutationAvailability(sessionId, runId, conversationScope ?? null, activeTurn);
   const questionClient = useMemo(() => createHostedAppServerClient({

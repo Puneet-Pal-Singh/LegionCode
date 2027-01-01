@@ -11,7 +11,7 @@ export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "reportedModel" |
-    "attemptEnded" | "inboxReceipts" |
+    "attemptEnded" | "inboxReceipts" | "reviewChild" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
     status: WorkflowDelegation["status"] | "queued";
     provider: LinkedChatProvider;
@@ -99,17 +99,20 @@ export function useSubagents(projection: WorkerProjection, show: boolean) {
   const threadId = runtimeAttempt?.threadId;
   const agents = useMemo(() => {
     const counts = new Map<string, number>();
-    return reports?.map(report => {
+    return reports?.flatMap<Subagent>(report => {
+      const id = report.reviewChild ? report.reviewWorkerId :
+        JSON.stringify([turnId, report.runAttemptId, report.delegationId]);
+      if (!id) return [];
       const path = report.reportedAgentPath?.split("/").at(-1);
       const title = report.reportedAgentNickname ?? (path ? path.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()) : report.title);
       const count = (counts.get(title) ?? 0) + 1;
       counts.set(title, count);
-      const permissions = workerPermissions(projection, report, target);
+      const permissions = report.reviewChild ? [] : workerPermissions(projection, report, target);
       return {
         permissions, activeRequest: permissions.some(item => item.active) ? "approval" as const : undefined,
         threadId: runtimeAttempt?.runAttemptId === report.runAttemptId ? threadId : undefined,
-        turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
-        id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
+        turnId, attemptId: report.runAttemptId, delegationId: report.reviewChild ? undefined : report.delegationId,
+        id,
         name: count === 1 ? title : title + " " + count,
         report,
       };
@@ -164,6 +167,8 @@ export function SubagentWorkspace({ scope, show, children }: {
       subagentStates.indexOf(subagentState(a)) - subagentStates.indexOf(subagentState(b)) ||
       (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0) || a.id.localeCompare(b.id));
   }, [scope, groups, binding]);
+  // Local links lack the parent and child attempts needed to prove an
+  // exact match. Keep transcript selection on the read-only generation.
   const { id, request, open } = useWorkerSelection(scope, agents, show);
   const active = owner?.scope === scope && owner.value.scope.workspaceId === binding?.workspaceId &&
     owner.value.scope.sessionId === binding?.source ? owner.value : undefined;

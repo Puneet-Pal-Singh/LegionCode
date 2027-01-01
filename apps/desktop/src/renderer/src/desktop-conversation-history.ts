@@ -20,6 +20,7 @@ export async function retryDesktopDelivery(
   latest: TurnAdmission | null,
   request: LocalTurnStartParams,
   signal: AbortSignal,
+  beforeWrite?: () => void,
 ): Promise<TurnAdmission> {
   signal.throwIfAborted();
   if (request.workspaceId !== thread.workspaceId || request.threadId !== thread.id) {
@@ -39,6 +40,7 @@ export async function retryDesktopDelivery(
       (!receipt && page.hasEarlier)) {
     throw new Error("New activity arrived. Check saved history before retrying.");
   }
+  beforeWrite?.();
   try {
     return await client.startTurn(request);
   } catch (error) {

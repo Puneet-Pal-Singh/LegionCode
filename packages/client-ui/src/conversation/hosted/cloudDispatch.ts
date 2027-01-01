@@ -22,12 +22,12 @@ export interface LocalPeer {
     launchOnly: boolean;
     ticket: object;
     observeOnly?: boolean;
-    startLocal: (signal: AbortSignal) => ReturnType<LocalPeer["send"]>;
+    startLocal: (signal: AbortSignal, beforeWrite?: () => void) => ReturnType<LocalPeer["send"]>;
     refreshLocal: () => void;
   };
   list: () => Promise<Array<{ id: string; title: string; busy: boolean; parentThreadId?: string; linked?: LinkedChat }>>;
   read: (id: string) => Promise<Array<{ role: string; text: string }>>;
-  send: (id: string, text: string, requestId: string, signal?: AbortSignal) => Promise<{
+  send: (id: string, text: string, requestId: string, signal?: AbortSignal, beforeWrite?: () => void) => Promise<{
     client: Pick<AppServerClient, "replayLifecycleEvents">;
     scope: Pick<ConversationScope, "threadId" | "turnId" | "runAttemptId">;
   }>;
@@ -53,7 +53,7 @@ export interface CloudHost {
   reportLocal?: (text: string, requestId: string) => Promise<void>;
 }
 
-export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob & { verifyParent?: () => Promise<void> }, active: () => boolean) {
+export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob & { verifyParent?: () => Promise<void> }, active: () => boolean, beforeWrite?: () => void) {
   const { client, owner } = host;
   const { dispatch, sessionId, prompt, project } = job;
   const { runId, requestId } = dispatch;
@@ -64,6 +64,7 @@ export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job
     throw new Error("Return to the original local review.");
   await job.verifyParent?.();
   guard();
+  beforeWrite?.();
   const session = await client.createSession({
     sessionId, runId, dispatch, destination: dispatch.destination, mode: "build",
     title: "Cloud worker " + dispatch.worker,

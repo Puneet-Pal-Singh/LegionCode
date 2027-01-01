@@ -79,6 +79,7 @@ export { LocalSubagentInspector } from "./conversation/workflow/LocalSubagentIns
 export { InlineCommentComposer } from "./review/InlineCommentComposer.js";
 export { CanonicalWorkflowSurface } from "./conversation/workflow/CanonicalWorkflowSurface.js";
 export { PendingWorkflowSurface } from "./conversation/workflow/PendingWorkflowSurface.js";
+export { useChatExchangeLifecycle } from "./conversation/hosted/chatExchangeRecovery.js";
 export { QuestionDock, hasPendingChatExchange, hasPendingQuestion } from "./conversation/approval/QuestionDock.js";
 export { ApprovalDock } from "./conversation/approval/ApprovalDock.js";
 export { getDisplayedApprovalDecisions } from "./conversation/approval/approvalDecisions.js";
