@@ -73,7 +73,14 @@ interface Directory {
 
 type Register = (agents: readonly Subagent[]) => () => void;
 const Registrations = createContext<Register | null>(null);
-const Commands = createContext<ReturnType<typeof useCloudChildCommands>>(undefined);
+const Commands = createContext<ReturnType<typeof useCloudChildCommands>["commands"]>(undefined);
+type Stopping = ReturnType<typeof useCloudChildCommands>["stopping"];
+const PendingStops = createContext<Stopping>(undefined);
+function withStops(agents: readonly Subagent[], stopping: Stopping) {
+  return stopping ? agents.map(agent =>
+    !agent.localRoot && agent.threadId === stopping.threadId && agent.report.childTurnId &&
+    stopping.pending.get(agent.id) === agent.report.childTurnId ? { ...agent, stopping: true } : agent) : agents;
+}
 export const useWorkerCommands = () => useContext(Commands);
 const TabRequest = createContext({ scope: "", request: 0 });
 export const useSubagentTabRequest = () => useContext(TabRequest);
@@ -120,7 +127,8 @@ export function useSubagents(projection: WorkerProjection, show: boolean) {
   }, [reports, runtimeAttempt, threadId, turnId, projection, target]);
   const nested = useContext(NestedReports);
   usePublishSubagents(nested ? undefined : agents);
-  return nested ?? agents;
+  const stopping = useContext(PendingStops);
+  return nested ?? (agents && withStops(agents, stopping));
 }
 
 // Register only mounted turn surfaces. Scope changes invalidate both selection
@@ -172,11 +180,12 @@ export function SubagentWorkspace({ scope, show, children }: {
   const { id, request, open } = useWorkerSelection(scope, agents, show);
   const active = owner?.scope === scope && owner.value.scope.workspaceId === binding?.workspaceId &&
     owner.value.scope.sessionId === binding?.source ? owner.value : undefined;
-  const commands = useCloudChildCommands(scope, active, agents.find(agent => agent.id === id));
+  const { commands, stopping } = useCloudChildCommands(scope, active, agents.find(agent => agent.id === id));
   const tab = useMemo(() => ({ scope, request }), [scope, request]);
   const value = useMemo<Directory>(() => ({
-    open, agents, selected: id, request, back: () => open(null),
-  }), [agents, id, request, open]);
+    open, selected: id, request, back: () => open(null),
+    agents: withStops(agents, stopping),
+  }), [agents, id, request, open, stopping]);
   return (
     <Registrations.Provider value={register}>
       <ChildCommands.Provider value={registerOwner}>
@@ -188,7 +197,9 @@ export function SubagentWorkspace({ scope, show, children }: {
                   <Workspace.Provider value={value}>
                     <StartedChatDirectory scope={scope}>
                       <ParentApprovals scope={scope}>
-                        <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+                        <PendingStops.Provider value={stopping}>
+                          <ArtifactDirectory scope={scope}>{children}</ArtifactDirectory>
+                        </PendingStops.Provider>
                       </ParentApprovals>
                     </StartedChatDirectory>
                   </Workspace.Provider>
