@@ -15,6 +15,8 @@ export type TaskCheckoutTerminalOutcome =
  */
 export class TaskCheckoutRunLifecycle {
   private settled = false;
+  private draining?: Promise<void>;
+  private releasing?: Promise<void>;
   private retainedUntilLeaseExpiry = false;
 
   constructor(
@@ -32,29 +34,59 @@ export class TaskCheckoutRunLifecycle {
     return this.settled;
   }
 
+  private drainWorkers(): Promise<void> {
+    return this.draining ??= Promise.resolve().then(() => this.workers?.drain());
+  }
+
   async settle(outcome: TaskCheckoutTerminalOutcome): Promise<TaskCheckout> {
     if (this.settled) {
       throw new Error("Task checkout has already settled");
     }
     // Close even an uncollected worker before the parent can be retained.
     // A rejected drain cannot attest successful parent resource settlement.
-    const [drain] = await Promise.allSettled([this.workers?.drain()]);
-    const checkout = await this.settlement.settleExecution(
-      this.checkoutId,
-      outcome,
-    );
+    const [drain] = await Promise.allSettled([this.drainWorkers()]);
+    const terminal: TaskCheckoutTerminalOutcome =
+      drain.status === "rejected" && outcome.status === "settled"
+        ? { status: "failed", failureCode: "WORKER_CHECKOUT_DRAIN_UNCONFIRMED" }
+        : outcome;
+    let checkout: TaskCheckout;
+    try {
+      checkout = await this.settlement.settleExecution(this.checkoutId, terminal);
+    } catch (error) {
+      if (drain.status === "rejected") {
+        throw new AggregateError(
+          [drain.reason, error],
+          "Worker drain and checkout settlement failed",
+        );
+      }
+      throw error;
+    }
     this.settled = true;
     this.retainedUntilLeaseExpiry =
-      outcome.status === "settled" && checkout.status === "settled";
-    if (drain?.status === "rejected") throw drain.reason;
+      terminal.status === "settled" && checkout.status === "settled";
+    if (drain.status === "rejected") throw drain.reason;
     return checkout;
   }
 
-  async release(): Promise<void> {
-    try {
-      await this.workers?.drain();
-    } finally {
-      if (!this.retainedUntilLeaseExpiry) await this.executionSession.release();
+  release(): Promise<void> {
+    return this.releasing ??= this.releaseResources();
+  }
+
+  private async releaseResources(): Promise<void> {
+    const [drain] = await Promise.allSettled([this.drainWorkers()]);
+    if (!this.retainedUntilLeaseExpiry) {
+      try {
+        await this.executionSession.release();
+      } catch (releaseError) {
+        if (drain.status === "rejected") {
+          throw new AggregateError(
+            [drain.reason, releaseError],
+            "Worker drain and parent release failed",
+          );
+        }
+        throw releaseError;
+      }
     }
+    if (drain.status === "rejected") throw drain.reason;
   }
 }
