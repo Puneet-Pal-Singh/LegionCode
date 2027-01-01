@@ -1,5 +1,5 @@
 import type { WorkerAllocation } from "@legioncode/execution-engine/runtime/desktop/NativeWorkerRetirement";
-import { getSystemErrorName } from "node:util";
+import { constants } from "node:os";
 import type { BigIntStats } from "node:fs";
 import { lstat, opendir, realpath } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -29,9 +29,10 @@ const unavailable = () => new Error("Private worker storage capacity unavailable
 
 // Only a verified refusal of the native exclusive journal open can refund
 // a claimed allocation. Ambiguous I/O and all later failures stay charged.
+const { errno } = constants;
 const journalRefusals = new Set([
-  "EACCES", "EPERM", "EROFS", "EDQUOT", "ENOSPC", "EEXIST", "EMLINK",
-  "ENOENT", "ENOTDIR", "ELOOP", "ENAMETOOLONG",
+  errno.EACCES, errno.EPERM, errno.EROFS, errno.EDQUOT, errno.ENOSPC, errno.EEXIST,
+  errno.EMLINK, errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG,
 ]);
 
 function priorCharge(name: string): Usage {
@@ -163,7 +164,7 @@ export class WorkerCapacity {
             state = "claimed";
             return result;
           }
-          if (result.errno > 0 && journalRefusals.has(getSystemErrorName(-result.errno)) && current()) {
+          if (result.errno > 0 && journalRefusals.has(result.errno) && current()) {
             state = "done";
             this.adjust(charge, -1);
           }
