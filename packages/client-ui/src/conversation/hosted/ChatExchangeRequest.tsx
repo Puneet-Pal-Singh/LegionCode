@@ -103,7 +103,6 @@ export function ChatExchangeRequest(props: {
           const guard = Object.assign(() => active(), { resolved, beforeWrite, admitted: () => { admitted = true; } });
           const local: LocalPeer | undefined = peer && { ...peer, async send(id, text, key, cancel) {
             resolved(id);
-            if (!peer.tracksChatWrites) beforeWrite();
             const receipt = await peer.send(id, text, key, cancel, beforeWrite);
             admitted = true;
             return receipt;

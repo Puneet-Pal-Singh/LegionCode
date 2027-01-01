@@ -72,7 +72,6 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
     }
   };
   if (!pair) {
-    if (!peer?.tracksChatWrites) markWrite();
     pair = Promise.allSettled([launch.startLocal(signal, markWrite), startCloud()]);
     launches.set(launch.ticket, pair);
   } else if (!wait) {

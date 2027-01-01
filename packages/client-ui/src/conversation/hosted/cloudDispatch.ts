@@ -11,8 +11,6 @@ export type CloudSource = Dispatch["source"];
 export interface LocalPeer {
   lifecycle: Pick<AppServerClient, "replayLifecycleEvents">;
   sourceId: string;
-  /** Both local delivery paths report the first mutation after authorization. */
-  tracksChatWrites?: true;
   children?: {
     turnId: string;
     attemptId: string;
