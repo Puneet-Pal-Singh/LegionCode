@@ -6,6 +6,7 @@ export interface NativeExecutionOperation {
   dispatched: boolean;
   receivedResult?: boolean;
   cancelled?: boolean;
+  cancelledBeforeDispatch?: boolean;
   closure: NativeCommandClosure | null;
 }
 
@@ -57,6 +58,12 @@ export class NativeExecutionLifetime {
   }
 
   async awaitQuiescence(timeoutMs: number): Promise<boolean> {
+    return await this.drain(timeoutMs) === "settled";
+  }
+
+  // Drained transports alone cannot certify physical cancellation. Only the
+  // workspace checkout owner can combine this with its destruction receipt.
+  async drain(timeoutMs: number): Promise<"settled" | "cancelled" | "unknown"> {
     this.dispatchSealed = true;
     const originals = [...this.operations].map(operation => operation.original);
     try {
@@ -67,11 +74,18 @@ export class NativeExecutionLifetime {
         await Promise.allSettled([...this.operations].flatMap(operation => [...operation.transports]));
       })(), timeoutMs);
     } catch {
-      return false;
+      return "unknown";
     }
-    return [...this.operations].every(operation =>
-      !operation.dispatched || operation.closure?.state === "settled" ||
-      (!operation.cancelled && operation.receivedResult === true));
+    let cancelled = false;
+    for (const operation of this.operations) {
+      if (!operation.dispatched || operation.closure?.state === "settled") continue;
+      // Only the authenticated original response can prove non-dispatch.
+      // A cancellation acknowledgement alone never closes a native command.
+      if (operation.receivedResult && operation.cancelledBeforeDispatch) continue;
+      if (operation.cancelled) cancelled = true;
+      else if (!operation.receivedResult) return "unknown";
+    }
+    return cancelled ? "cancelled" : "settled";
   }
 }
 

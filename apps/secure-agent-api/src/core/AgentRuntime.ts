@@ -58,7 +58,7 @@ import { readNativeCheckoutDeployment, readNativeContainerDeploymentEvidence, ty
 import type { NativeBootstrapObservation, OwnedNativeSandboxPort } from "../toolbox/contracts/OwnedSandboxCommand";
 import { isWorkerCheckout, assertExecutionDomainAdmission, isRetiredExecutionSession, retiredExecutionBinding, validExecutionDomain, hasExecutionDomain,
   type ExecutionDomainSessionFields, type RetiredExecutionSessionRecord } from "./ExecutionSessionDomain";
-import { parseNativeCommandClosure } from "@repo/shared-types/native-command-closure";
+import { NativeCommandScopeSchema, parseNativeCommandClosure } from "@repo/shared-types/native-command-closure";
 import { executionDomainDigest, sameExecutionDomain, snapshotExecutionDomain, type ServerExecutionDomainBinding } from "@repo/worker-protocol/private/execution-domain";
 
 import { NativeBoundaryQualificationOwner } from "../qualification/NativeBoundaryQualificationOwner";
@@ -138,6 +138,9 @@ function nativeSnapshotUnavailable(): Error {
 }
 const EXECUTION_LOG_KEY_PREFIX = "execution:logs:";
 const WORKER_CLOSURE_CHECKS = 4;
+// One bounded list per one-shot lease, covering the worker tool budget.
+const WORKER_STOP_PREFIX = "execution:worker-stops:";
+const MAX_WORKER_STOPS = 48;
 const CLEANUP_RETRY_BASE_MS = 15_000;
 const CLEANUP_RETRY_MAX_MS = 5 * 60_000;
 const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
@@ -145,6 +148,7 @@ const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
 export class AgentRuntime extends DurableObject<Env> {
   private qualificationAuthority?: NativeBoundaryQualificationOwner;
   private readonly nativeCommands = new Map<string, OwnedNativeCommandSession>();
+  private readonly workerAdmissions = new Map<string, AbortController>();
   private readonly nativeSnapshotOperations = new Map<string, Promise<NativeCheckoutSnapshotResult>>();
   private readonly workspaceRuntimes = new Map<string, WorkspaceRuntimeEntry>();
   private readonly workspaceRuntimePromises = new Map<string, Promise<WorkspaceRuntimeEntry>>();
@@ -227,10 +231,10 @@ export class AgentRuntime extends DurableObject<Env> {
       }
     }
 
-    // Marked cache entries retain their exact original after shared awaits.
-    // Unmarked legacy callers retain their existing multi-lease behavior.
+    // Private checkouts are one-shot even on the workspace backend.
+    // Only ordinary unmarked callers may share a cache entry across leases.
     if (
-      (entry.lease.executionDomainDigest !== undefined ||
+      (isWorkerCheckout(lease.workspaceScope) || entry.lease.executionDomainDigest !== undefined ||
         lease.executionDomainDigest !== undefined) &&
       !sameSandboxExecutionLease(entry.lease, lease)
     )
@@ -1025,39 +1029,30 @@ export class AgentRuntime extends DurableObject<Env> {
         },
       };
     }
-    const key = this.getExecutionSessionKey(sessionId);
-    const before = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
-    let qualifiedRow: string | undefined;
-    if (before && !isQualificationRecord(before) && !isRetiredExecutionSession(before) &&
-      before.executionDomain?.domain === "legioncode_native" && !input.borrowedLease && this.matchesLease(before.lease, input.lease)) {
-      // The original Sandbox observation calls back into this actor. Verify it
-      // before taking the storage lock, then compare the exact row under lock.
-      try {
-        await this.getNativeCheckoutReadyEvidence(sessionId, input.lease);
-        qualifiedRow = JSON.stringify(before);
-      } catch { /* A missing current proof leaves this lease unavailable. */ }
+    const commandKey = `${input.lease.leaseId}:${input.taskId}`;
+    const admission = isWorkerCheckout(input.lease.workspaceScope) ? new AbortController() : undefined;
+    if (admission) {
+      // Only admit identities that can be retained by the matching Stop RPC.
+      NativeCommandScopeSchema.shape.taskId.parse(input.taskId);
+      if (this.workerAdmissions.has(commandKey) || this.nativeCommands.has(commandKey))
+        throw new Error("Worker admission already owned");
+      // Cancellation must find this exact task even during the first storage
+      // read or the sandbox readiness callback outside the admission lock.
+      this.workerAdmissions.set(commandKey, admission);
     }
-    const execution = await this.ctx.blockConcurrencyWhile(async () => {
-      const persisted = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
-      if (
-        !persisted ||
-        isQualificationRecord(persisted) ||
-        isRetiredExecutionSession(persisted) ||
-        persisted.cleanupInProgress ||
-        hasUnsettledNativeCommand(persisted) ||
-        persisted.nativeCommand?.binding.taskId === input.taskId ||
-        persisted.lease.owner !== sessionId ||
-        !this.matchesLease(persisted.lease, input.lease)
-      ) {
-        return null;
-      }
-      const nativeDomain = hasExecutionDomain(persisted);
-      if (nativeDomain && qualifiedRow !== JSON.stringify(persisted)) return null;
-      if (persisted.executionDomain?.domain === "legioncode_native" && await this.hasNativeSnapshotWriter(input.lease.sandboxId))
-        return null;
-      const runtime = await this.ensureWorkspaceRuntime(input.lease, !input.borrowedLease);
-      return { runtime, nativeDomain };
+    let execution;
+    try {
+      execution = await this.admitTask(sessionId, input, admission?.signal);
+    } finally {
+      // No await from removing the admission through native or adapter registration.
+      if (admission) this.workerAdmissions.delete(commandKey);
+    }
+    const cancelledBeforeDispatch = (): TaskExecutionResult => ({
+      taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
+      status: "cancelled", retryable: false,
+      error: { code: "WORKER_CANCELLED_BEFORE_DISPATCH", message: "Worker stopped before dispatch." },
     });
+    if (execution === "cancelled" || (execution && admission?.signal.aborted)) return cancelledBeforeDispatch();
     if (!execution) {
       return {
         taskId: input.taskId,
@@ -1072,12 +1067,11 @@ export class AgentRuntime extends DurableObject<Env> {
       };
     }
     const { runtime, nativeDomain } = execution;
-    const commandKey = `${input.lease.leaseId}:${input.taskId}`;
     if (nativeDomain && !input.borrowedLease && this.nativeCommands.has(commandKey)) {
       throw new Error("Native command execution already has an owner");
     }
     const nativeCommands = nativeDomain && !input.borrowedLease ? new OwnedNativeCommandSession({
-      state: this.ctx, sessionId, lease: input.lease, taskId: input.taskId,
+      state: this.ctx, sessionId, lease: input.lease, taskId: input.taskId, workerStop: admission,
       sandbox: runtime.sandbox as unknown as OwnedNativeSandboxPort,
       artifacts: runtime.composed.artifactPort,
     }) : undefined;
@@ -1139,6 +1133,10 @@ export class AgentRuntime extends DurableObject<Env> {
     if (nativeCommands) {
       if (result.status === "cancelled" || result.status === "timeout") await nativeCommands.stop();
       await nativeCommands.drainOriginalOperations();
+      if (nativeCommands.cancelledBeforeDispatch(input.lease.leaseId, input.taskId)) {
+        this.nativeCommands.delete(commandKey);
+        return cancelledBeforeDispatch();
+      }
     }
     // Prefer the immutable exact-task result captured before the queue tail
     // released. A later task's current session slot cannot revise this proof.
@@ -1167,6 +1165,45 @@ export class AgentRuntime extends DurableObject<Env> {
     return { ...result, ...(nativeCommandClosure ? { nativeCommandClosure } : {}) };
   }
 
+  private async admitTask(sessionId: string, input: TaskExecutionInput, signal?: AbortSignal) {
+    const key = this.getExecutionSessionKey(sessionId);
+    const before = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+    let qualifiedRow: string | undefined;
+    if (!signal?.aborted && before && !isQualificationRecord(before) && !isRetiredExecutionSession(before) &&
+      before.executionDomain?.domain === "legioncode_native" && !input.borrowedLease && this.matchesLease(before.lease, input.lease)) {
+      // The original Sandbox observation calls back into this actor. Verify it
+      // before taking the storage lock, then compare the exact row under lock.
+      try {
+        await this.getNativeCheckoutReadyEvidence(sessionId, input.lease);
+        qualifiedRow = JSON.stringify(before);
+      } catch { /* A missing current proof leaves this lease unavailable. */ }
+    }
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const persisted = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+      if (
+        !persisted ||
+        isQualificationRecord(persisted) ||
+        isRetiredExecutionSession(persisted) ||
+        persisted.cleanupInProgress ||
+        hasUnsettledNativeCommand(persisted) ||
+        persisted.nativeCommand?.binding.taskId === input.taskId ||
+        persisted.lease.owner !== sessionId ||
+        !this.matchesLease(persisted.lease, input.lease)
+      ) {
+        return null;
+      }
+      if (signal && (signal.aborted ||
+          (await this.ctx.storage.get<string[]>(WORKER_STOP_PREFIX + input.lease.leaseId))?.includes(input.taskId)))
+        return "cancelled" as const;
+      const nativeDomain = hasExecutionDomain(persisted);
+      if (nativeDomain && qualifiedRow !== JSON.stringify(persisted)) return null;
+      if (persisted.executionDomain?.domain === "legioncode_native" && await this.hasNativeSnapshotWriter(input.lease.sandboxId))
+        return null;
+      const runtime = await this.ensureWorkspaceRuntime(input.lease, !input.borrowedLease);
+      return { runtime, nativeDomain };
+    });
+  }
+
   async getNativeCommandClosure(sessionId: string, lease: SandboxExecutionLease, taskId: string) {
     this.assertProductPlane();
     const session = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
@@ -1175,23 +1212,65 @@ export class AgentRuntime extends DurableObject<Env> {
     const runtime = this.workspaceRuntimes.get(workspaceLeaseKey(lease));
     const captured = await runtime?.composed.executionPort.getNativeCommandClosure?.(sessionId, lease, taskId);
     if (captured) return captured;
+    if (isWorkerCheckout(lease.workspaceScope)) {
+      // A signed edit can own several physical operations. A session slot
+      // sampled before adapter observation may still describe an earlier one.
+      const owner = this.nativeCommands.get(`${lease.leaseId}:${taskId}`);
+      if (owner) return await owner.awaitClosure() ? owner.closureEvidence() : undefined;
+      const current = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
+      if (JSON.stringify(current) !== JSON.stringify(session)) return undefined;
+    }
     return nativeClosureEvidence(sessionId, lease, taskId, session);
   }
 
   async cancelTask(leaseId: string, taskId: string): Promise<boolean> {
     this.assertProductPlane();
-    const nativeCommands = this.nativeCommands.get(`${leaseId}:${taskId}`);
-    if (nativeCommands && !await nativeCommands.stop()) return false;
-    const owned = (await this.listExecutionSessions()).filter(
-      ([, session]) => session.lease.leaseId === leaseId,
-    );
-    for (const [, session] of owned) {
-      if (hasExecutionDomain(session)) {
-        const domain = await validExecutionDomain(session);
-        if (!domain) return false;
+    const key = `${leaseId}:${taskId}`;
+    const pending = this.workerAdmissions.get(key);
+    pending?.abort();
+    const nativeCommands = this.nativeCommands.get(key);
+    const stopping = nativeCommands?.cancelTask().catch(() => false);
+    // The authenticated cancel RPC can overtake execute at the HTTP route.
+    // Serialize this lookup with admission, without holding the lock during
+    // physical Stop. A recorded refusal is never a native closure receipt.
+    let retained = false;
+    const owned = await this.ctx.blockConcurrencyWhile(async () => {
+      const rows = (await this.listExecutionSessions()).filter(([, row]) => row.lease.leaseId === leaseId);
+      for (const [, session] of rows) {
+        if (hasExecutionDomain(session) && !await validExecutionDomain(session)) return null;
       }
+      const row = rows.length === 1 ? rows[0]?.[1] : undefined;
+      if (row && isWorkerCheckout(row.workspaceScope) && !row.cleanupInProgress &&
+          row.lease.expiresAt > Date.now() &&
+          (!hasExecutionDomain(row) || row.executionDomain?.domain === "legioncode_native") &&
+          NativeCommandScopeSchema.shape.taskId.safeParse(taskId).success) {
+        const stopKey = WORKER_STOP_PREFIX + leaseId;
+        const stopped = await this.ctx.storage.get<string[]>(stopKey) ?? [];
+        if (!stopped.includes(taskId)) {
+          if (stopped.length >= MAX_WORKER_STOPS) return null;
+          await this.ctx.storage.put(stopKey, [...stopped, taskId]);
+        }
+        retained = true;
+        this.workerAdmissions.get(key)?.abort();
+      }
+      return rows;
+    });
+    if (stopping && !await stopping) return false;
+    if (!owned) return false;
+    if (pending && retained) return true;
+    // Worker runtime keys contain the physical attempt, not the lease ID.
+    // A missing owner after restart cannot be replaced by a sibling adapter.
+    const worker = owned.find(([, row]) => isWorkerCheckout(row.workspaceScope))?.[1];
+    if (worker) {
+      const runtime = this.workspaceRuntimes.get(workspaceLeaseKey(worker.lease));
+      if (!runtime) return retained;
+      if (owned.length !== 1 || !this.matchesLease(runtime.lease, worker.lease)) return false;
+      // Acknowledge the durable fence even when execute has not arrived.
+      // Only the original transport and physical retirement prove closure.
+      return await runtime.composed.executionPort.cancelTask(leaseId, taskId) || retained;
     }
     for (const [workspaceKey, runtime] of this.workspaceRuntimes) {
+      if (isWorkerCheckout(runtime.lease.workspaceScope)) continue;
       if (
         runtime.lease.leaseId === leaseId &&
         runtime.lease.executionDomainDigest !== undefined &&
@@ -1226,12 +1305,13 @@ export class AgentRuntime extends DurableObject<Env> {
     const owned = records.filter(
       ([, session]) => session.lease.leaseId === leaseId,
     );
-    if (owned.length === 0) throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
+    const lease = owned[0]?.[1].lease;
+    const worker = owned.some(([, row]) => isWorkerCheckout(row.workspaceScope));
+    if (!lease || (worker && owned.length !== 1)) throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
     // Revoke bearer/capability before any awaited drain. Existing operations
     // may finish their original proof, but no fresh creator can use this row.
     // Keep a durable wakeup even if the owner disappears during Stop.
-    if (owned.some(([, row]) => isWorkerCheckout(row.workspaceScope)))
-      await this.armWorkerCleanup(Date.now() + CLEANUP_RETRY_BASE_MS);
+    if (worker) await this.armWorkerCleanup(Date.now() + CLEANUP_RETRY_BASE_MS);
     await this.markSandboxCleanupInProgress(owned);
     if (owned.some(([, session]) => hasUnsettledNativeCommand(session))) {
       await this.scheduleExecutionSessionAlarm();
@@ -1261,13 +1341,13 @@ export class AgentRuntime extends DurableObject<Env> {
       );
 
       if (hasOtherLiveReference) {
-        await this.releaseLoadedLease(leaseId);
+        await this.releaseLoadedLease(lease);
         continue;
       }
 
       await this.markSandboxCleanupInProgress(group);
       try {
-        await this.releaseLoadedLease(leaseId);
+        await this.releaseLoadedLease(lease);
       } catch {
         await this.persistSandboxCleanupRetry(group, now);
         await this.scheduleExecutionSessionAlarm();
@@ -1333,8 +1413,20 @@ export class AgentRuntime extends DurableObject<Env> {
     return sameSandboxExecutionLease(actual, expected);
   }
 
-  private async releaseLoadedLease(leaseId: string): Promise<void> {
+  private async releaseLoadedLease(lease: SandboxExecutionLease): Promise<void> {
+    const { leaseId } = lease;
+    if (isWorkerCheckout(lease.workspaceScope)) {
+      const runtime = this.workspaceRuntimes.get(workspaceLeaseKey(lease));
+      // A cold owner has no local tasks. Durable closure and physical destroy
+      // are still required by cleanupSandbox before issuing retirement.
+      if (!runtime) return;
+      if (!this.matchesLease(runtime.lease, lease))
+        throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
+      await runtime.composed.executionPort.releaseLease(leaseId, { destroySandbox: false });
+      return;
+    }
     for (const [workspaceKey, runtime] of this.workspaceRuntimes) {
+      if (isWorkerCheckout(runtime.lease.workspaceScope)) continue;
       const release = await runtime.composed.executionPort.releaseLease(
         leaseId,
         {
@@ -1696,7 +1788,7 @@ export class AgentRuntime extends DurableObject<Env> {
         : this.env.Sandbox.getByName(sandboxId);
       for (const [, session] of group) {
         if (session.executionDomain?.domain === "legioncode_native" && !this.hasPositiveNativeClosure(session)) throw new Error("Original physical closure remains unknown");
-        await this.releaseLoadedLease(session.lease.leaseId);
+        await this.releaseLoadedLease(session.lease);
       }
       await destroySandboxWithTimeout(sandbox, SANDBOX_DESTROY_TIMEOUT_MS);
       for (const [, session] of group) {
@@ -1749,6 +1841,7 @@ export class AgentRuntime extends DurableObject<Env> {
     });
     const logKeys = Array.from(logs.keys());
     const keysToDelete = logKeys;
+    if (isWorkerCheckout(session.workspaceScope)) keysToDelete.push(WORKER_STOP_PREFIX + session.lease.leaseId);
     for (let i = 0; i < keysToDelete.length; i += 128) {
       await this.ctx.storage.delete(keysToDelete.slice(i, i + 128));
     }

@@ -43,6 +43,7 @@ interface ActiveTaskExecution {
   pluginOperation?: Promise<unknown>;
   readonly nativeCommands?: TaskExecutionInput["nativeCommands"];
   nativeClosure?: NativeCommandClosure;
+  cancelledBeforeDispatch?: true;
   nativeQuiescence?: { settled: Promise<void>; resolve(): void };
   nativeClosureRead?: Promise<void>;
 }
@@ -168,7 +169,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
       if (active.nativeCommands) {
         await this.refreshNativeClosure(active);
         // Plugin settlement cannot certify the original Native resources.
-        if (active.nativeClosure?.state !== "settled") this.fenceLease(leaseId);
+        if (!active.cancelledBeforeDispatch && active.nativeClosure?.state !== "settled") this.fenceLease(leaseId);
       } else if (active.pluginSettled) {
         this.activeExecutions.delete(key);
       }
@@ -238,7 +239,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     for (const [, active] of owned) {
       if (active.nativeCommands) {
         await this.refreshNativeClosure(active);
-        if (active.nativeClosure?.state !== "settled") return { released: false, sandboxReleased: false };
+        if (!active.cancelledBeforeDispatch && active.nativeClosure?.state !== "settled") return { released: false, sandboxReleased: false };
       }
     }
     if (this.leases.get(leaseId) !== registration) return { released: false, sandboxReleased: false };
@@ -270,9 +271,14 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     if (active.nativeClosureRead) return active.nativeClosureRead;
     const observation = Promise.resolve().then(async () => {
       try {
-        // Seal the original creator. Only its typed physical receipt can
-        // release the mutation slot, regardless of the stop boolean.
+        // Seal the original creator. A Stop acknowledgement cannot release
+        // the slot. Require exact non-dispatch or a settled physical receipt.
         await commands.stop();
+        if (commands.cancelledBeforeDispatch?.(active.leaseId, active.taskId)) {
+          active.cancelledBeforeDispatch = true;
+          active.nativeQuiescence?.resolve();
+          return;
+        }
         const value = await commands.closureEvidence?.();
         const scope = nativeCommandScope(active.lease.owner, active.lease, active.taskId);
         const receipt = scope ? parseNativeCommandClosure(value, scope) : null;

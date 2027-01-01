@@ -14,7 +14,9 @@ export interface TaskExecutionInput {
   retryable?: boolean;
   borrowedLease?: boolean;
   /** Internal server capability; never populated from an HTTP/tool payload. */
-  nativeCommands?: NativeCommandCapability;
+  nativeCommands?: NativeCommandCapability & {
+    cancelledBeforeDispatch?(leaseId: string, taskId: string): boolean;
+  };
   workspaceCheck?: import("../runtime/WorkspaceCheck").WorkspaceCheck;
   cloudFiles?: import("../ports/CloudFiles").CloudFiles;
 }

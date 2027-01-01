@@ -101,6 +101,7 @@ export class ExecutionService {
     workspaceScope?: SecureExecutionWorkspaceScope,
     executionSession?: SecureExecutionSessionPort,
     readonly openWorker?: HostedWorkerLeases["openWorker"],
+    private readonly assertWorkerDispatch?: () => void,
   ) {
     if (!workspaceScope) {
       throw new Error("workspaceScope is required for secure execution");
@@ -136,6 +137,11 @@ export class ExecutionService {
   async awaitQuiescence(input: { readonly turnId: string; readonly timeoutMs: number }): Promise<boolean> {
     if (input.turnId !== this.workspaceScope.turnId) return false;
     return await this.nativeExecutionLifetime.awaitQuiescence(input.timeoutMs);
+  }
+
+  async drainWorker(turnId: string, timeoutMs: number) {
+    if (!this.assertWorkerDispatch || turnId !== this.workspaceScope.turnId) return "unknown" as const;
+    return this.nativeExecutionLifetime.drain(timeoutMs);
   }
 
   private async executeOwned(
@@ -399,6 +405,7 @@ export class ExecutionService {
       // Acquisition/auth may have crossed the final drain seal. Recheck at
       // the actual creator boundary, with no await before the original fetch.
       options?.signal?.throwIfAborted();
+      this.assertWorkerDispatch?.();
       this.nativeExecutionLifetime.assertDispatchAllowed(operation);
       const original = this.env.SECURE_API.fetch(
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
@@ -446,6 +453,11 @@ export class ExecutionService {
               response.status,
             );
           }
+          if (marked && this.assertWorkerDispatch && response.status === 499 &&
+              outcome.correlationId === "secure-api:" + executionSession.sessionId &&
+              outcome.status === "cancelled" && !outcome.retryable &&
+              outcome.error?.code === "WORKER_CANCELLED_BEFORE_DISPATCH")
+            operation.cancelledBeforeDispatch = true;
           operation.receivedResult = true;
         }
         return { response, outcome };

@@ -17,7 +17,6 @@ export interface HostedWorkerLease {
   readonly executor: RuntimeExecutionService;
   bindAssignment(assignment: HostedWorkerAssignment): void;
   readonly capabilities: ReturnType<typeof hostedWorkerCapabilities>;
-  assertLease(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -94,10 +93,18 @@ export class HostedWorkerLeases {
     return await original;
   };
 
-  async assertWorkerLease(id: string) {
-    const lease = await this.opening.get(DelegationIdSchema.parse(id));
-    if (!lease) throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
-    await lease.assertLease();
+  private boundCheckout(id: string) {
+    const authority = this.authorities.get(DelegationIdSchema.parse(id));
+    if (!authority) throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
+    return authority;
+  }
+
+  assertWorkerLease(id: string, generation: number, checkoutId = id) {
+    return this.boundCheckout(checkoutId).assertAssignment(id, generation);
+  }
+
+  assertReportLease(id: string, generation: number) {
+    return this.boundCheckout(id).assertReportLease(generation);
   }
 
   drain(): Promise<void> {
@@ -141,11 +148,18 @@ export class HostedWorkerLeases {
         typeof leaseExpiry !== "number" || !Number.isFinite(leaseExpiry) || !Number.isFinite(original.expiresAt) ||
         leaseExpiry <= Date.now() || original.expiresAt <= Date.now()) throw new Error("WORKER_PARENT_UNAVAILABLE");
     check();
+    const assertCanStart = () => {
+      check();
+      if (!this.permissionsCurrent()) throw new Error("WORKER_PERMISSIONS_CHANGED");
+      if (leaseExpiry <= Date.now() || original.expiresAt <= Date.now())
+        throw new Error("WORKER_PARENT_UNAVAILABLE");
+    };
     const parentObject = original.nativeSandboxBinding?.sandboxObjectId;
     let intent: ReturnType<typeof nativeCheckoutBootstrapIntent> | undefined;
     ownership.uncertain = true;
     const admission = {
       selection: this.selection,
+      workerRetired: () => { ownership.uncertain = false; },
       failureCleanup: (receipt: NativePreparationCleanupReceipt) => {
         if (receipt.kind === "no_exposure") ownership.uncertain = false;
       },
@@ -153,8 +167,8 @@ export class HostedWorkerLeases {
         check();
         if (await resolveSecureCloudAuthority(this.env) !== this.authority)
           throw new Error("WORKER_CHECKOUT_AUTHORITY_CHANGED");
-        check();
-        return check;
+        assertCanStart();
+        return assertCanStart;
       },
     };
     const issued = await this.issuer.issueWorker(payload, source, runAttemptId, !signed
@@ -186,12 +200,16 @@ export class HostedWorkerLeases {
       lifetime.removeEventListener("abort", onAbort);
       stop.abort();
       const release = async () => {
+        let drain;
         try {
-          if (service && !await service.awaitQuiescence({ turnId: source.turnId, timeoutMs: 120_000 }))
-            throw new Error("WORKER_EXECUTION_UNSETTLED");
+          drain = service ? await service.drainWorker(source.turnId, 120_000) : "settled";
         } finally {
           await executionSession.release();
         }
+        // A signed cancellation always needs native closure. Workspace Stop
+        // can instead prove destruction after both original transports drain.
+        if (drain === "unknown" || (drain === "cancelled" && (signed || !executionSession.workerRetirementConfirmed)))
+          throw new Error("WORKER_EXECUTION_UNSETTLED");
       };
       const [retirement] = await Promise.allSettled([release()]);
       // The settlement transition requires an active row. After confirmed
@@ -217,7 +235,7 @@ export class HostedWorkerLeases {
       const claimed = await orchestrator.claimForExecution(workspaceScope, correlationId);
       if (!matches(claimed, checkout)) throw new Error("WORKER_CLAIM_MISMATCH");
       active = true;
-      check();
+      assertCanStart();
       if (!issued.fresh || issued.restoreWorkspaceProgress || checkout.checkoutId === source.checkoutId ||
           checkout.filesystemRoot !== canonicalTaskCheckoutRoot(checkout.checkoutId) ||
           checkout.gitDir !== checkout.filesystemRoot + "/.git" || checkout.indexFile !== checkout.gitDir + "/index" ||
@@ -272,8 +290,15 @@ export class HostedWorkerLeases {
         check();
         stop.signal.throwIfAborted();
       };
-      check();
-      service = new ExecutionService(this.env, sessionId, runId, signed ? undefined : userId, workspaceScope, executionSession);
+      assertCanStart();
+      // Keep the live permission revision and both original deadlines at
+      // the final fetch boundary, including workspace bootstrap operations.
+      service = new ExecutionService(this.env, sessionId, runId, signed ? undefined : userId,
+        workspaceScope, executionSession, undefined, () => {
+          stop.signal.throwIfAborted();
+          assertCanStart();
+          if (deadline <= Date.now()) throw new Error("WORKER_LEASE_EXPIRED");
+        });
       if (!signed) {
         // Materialize only the parent's authorized repository revision. Do not
         // copy the live worktree, login, environment secrets or setup scripts.
@@ -300,17 +325,23 @@ export class HostedWorkerLeases {
       await assertLease();
       const capabilities = this.capabilities;
       const authority = new WorkerCheckoutAuthority(delegation, capabilities.edit,
-        AbortSignal.any([lifetime, stop.signal]), this.authorities);
+        AbortSignal.any([lifetime, stop.signal]), assertLease, this.authorities);
       this.authorities.set(delegation, authority);
       const executor = hostedWorkerExecutor(service, parent.workspaceScope, workspaceScope,
-        authority, assertLease, this.permissionsCurrent);
-      check();
+        authority, this.permissionsCurrent);
+      assertCanStart();
       ready = true;
       lifetime.addEventListener("abort", onAbort, { once: true });
-      return Object.freeze({ executor, capabilities, close, assertLease,
+      return Object.freeze({ executor, capabilities, close,
         bindAssignment: (assignment: HostedWorkerAssignment) => {
           if (!this.permissionsCurrent()) throw new Error("WORKER_PERMISSIONS_CHANGED");
-          authority.bind(assignment);
+          const generation = authority.bind(assignment);
+          // Only direct workers can resume. A terminal child's checkout has
+          // no further use once its generation ends, including on owner Stop.
+          // Keep the same close promise in the attempt drain for lost replies.
+          if (assignment.parent) generation.addEventListener("abort", () => {
+            if (!stop.signal.aborted) onAbort();
+          }, { once: true });
         },
       });
     } catch (error) {

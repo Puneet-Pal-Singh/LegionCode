@@ -135,6 +135,7 @@ export interface SecureExecutionSessionPort {
   cancelTaskWithNativeClosure?(taskId: string): Promise<{ cancelled: boolean; nativeCommandClosure: NativeCommandClosure | null }>;
   parseNativeClosure?(value: unknown, taskId: string): Promise<NativeCommandClosure | null>;
   release(): Promise<void>;
+  readonly workerRetirementConfirmed?: boolean;
   bootstrapNativeCheckout?(gitToken?: string): Promise<void>;
   verifyNativeCheckoutReady?(intent: NativeCheckoutBootstrapIntent): Promise<void>;
   verifyNativeCheckoutBuildBase?(intent: NativeCheckoutBootstrapIntent): Promise<SecureExecutionSessionHandle>;
@@ -159,6 +160,8 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
   private sessionPromise: Promise<SecureExecutionSessionHandle> | null = null;
   private originalPromise: Promise<SecureExecutionSessionHandle> | null = null;
   private releasePromise: Promise<void> | null = null;
+  private retiredWorker = false;
+  get workerRetirementConfirmed() { return this.retiredWorker; }
   private reference: PersistedSecureExecutionSessionReference | undefined;
   private readonly executionDomain: ServerExecutionDomainBinding | undefined;
 
@@ -171,6 +174,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     executionDomain?: ServerExecutionDomainBinding,
     private readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent,
     private readonly requireRetirement = false,
+    private readonly assertWorkerStart?: () => void,
   ) {
     this.nativeCheckoutIntent = nativeCheckoutIntent ? Object.freeze(NativeCheckoutBootstrapIntentSchema.parse(nativeCheckoutIntent)) : undefined;
     this.reference = persistedReference
@@ -379,6 +383,9 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     if (!pending || !this.nativeCheckoutIntent || this.executionDomain?.domain !== "legioncode_native") throw new Error("NATIVE_BOOTSTRAP_SCOPE_REQUIRED");
     const session = await pending;
     await this.validateDomainHandle(session);
+    // Authorization and domain verification can yield to Stop. Fence only
+    // creation, never the original response drain or retirement.
+    this.assertWorkerStart?.();
     // No observer retry and no recursive acquire: the issuance owner already
     // awaited this original handle before entering its Git credential owner.
     const response = await this.env.SECURE_API.fetch(
@@ -1013,6 +1020,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
             retired: z.literal(true),
           }).strict().safeParse(await response.json()).success)
         throw new Error("WORKER_RETIREMENT_UNCONFIRMED");
+      this.retiredWorker = true;
       return;
     }
     if (response.status === 404) {
