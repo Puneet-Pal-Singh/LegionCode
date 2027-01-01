@@ -32,6 +32,8 @@ export interface TaskExecutionResult {
   status: "success" | "failure" | "timeout" | "cancelled" | "sandbox_unavailable";
   retryable: boolean;
   nativeCommandClosure?: NativeCommandClosure;
+  /** Private descriptor read receipt. Never part of tool output or task activity. */
+  workerReadSha256?: string;
   output?: string;
   error?: TaskExecutionError;
   metrics?: {

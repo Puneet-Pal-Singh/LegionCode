@@ -189,6 +189,7 @@ export const CancelTaskRequestSchema = z
 export type CancelTaskRequest = z.infer<typeof CancelTaskRequestSchema>;
 
 export const ExecuteTaskResponseSchema = z.object({
+  workerReadSha256: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   nativeCommandClosure: NativeCommandClosureSchema.optional(),
   taskId: z.string().min(1),
   leaseId: z.string().min(1),

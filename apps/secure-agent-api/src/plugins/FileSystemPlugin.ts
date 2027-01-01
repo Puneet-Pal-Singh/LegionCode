@@ -1,4 +1,5 @@
 // apps/secure-agent-api/src/plugins/FileSystemPlugin.ts
+import { isWorkerCheckout } from "../core/ExecutionSessionDomain";
 import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, PluginResult, LogCallback, PluginExecutionContext } from "../interfaces/types";
 import { FileSystemTools } from "../schemas/filesystem";
@@ -136,6 +137,7 @@ export class FileSystemPlugin implements IPlugin {
     context?: PluginExecutionContext,
   ): Promise<PluginResult> {
     const startedAt = Date.now();
+    const worker = !!context && !context.borrowedLease && isWorkerCheckout(context.workspaceScope);
     try {
       const toolboxContext = readToolboxCommandContext(payload, context);
       if (!context?.borrowedLease && !toolboxContext.nativeCommands && !toolboxContext.cloudFiles) throw new Error("Native workspace ownership is required");
@@ -157,7 +159,7 @@ export class FileSystemPlugin implements IPlugin {
       }
       const files = toolboxContext.cloudFiles;
       if (files && parsedPayload.action !== "edit_file" && parsedPayload.action !== "write_file" && parsedPayload.action !== "multi_edit") {
-        return await cloudFileOperation(files, parsedPayload);
+        return await cloudFileOperation(files, parsedPayload, worker);
       }
       const inspection = ["read_file", "list_files", "glob"].includes(parsedPayload.action);
       const prepared = inspection || toolboxContext.borrowedLease || files ? undefined : await runSafeCommand(
@@ -305,7 +307,9 @@ export class FileSystemPlugin implements IPlugin {
       );
     } catch (error: unknown) {
       if (error instanceof EditInputError) {
-        return { success: false, error: error.message, failure: { kind: "invalid_input" } };
+        // WorkspaceEditService can include both file digests in a conflict.
+        return { success: false, error: worker ? "Private worker edit rejected." : error.message,
+          failure: { kind: "invalid_input" } };
       }
       if (error instanceof ToolboxPolicyDeniedError) {
         return { success: false, error: error.message, failure: { kind: "policy_denied" } };
@@ -487,6 +491,7 @@ export class FileSystemPlugin implements IPlugin {
 async function cloudFileOperation(
   files: NonNullable<PluginExecutionContext["cloudFiles"]>,
   input: Exclude<FileSystemPayload, { action: "write_file" | "edit_file" | "multi_edit" }>,
+  worker: boolean,
 ): Promise<PluginResult> {
   if (input.action === "format_file") return {
     success: false, failure: { kind: "invalid_input" }, error: "Automatic formatting requires a signed command workspace.",
@@ -518,7 +523,12 @@ async function cloudFileOperation(
   const limit = input.limit ?? DEFAULT_READ_LIMIT;
   const lines = result.output.split("\n");
   if (lines.at(-1) === "") lines.pop();
-  return readWindow(input, lines.slice(offset, offset + limit), lines.length);
+  const window = readWindow(input, lines.slice(offset, offset + limit), lines.length);
+  if (!worker || !window.success) return window;
+  // Hash the exact descriptor read, including line endings outside the displayed page.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(result.output));
+  const workerReadSha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  return { ...window, metadata: { ...window.metadata, workerReadSha256 } };
 }
 
 const BINARY_MIME_PREFIXES = [
