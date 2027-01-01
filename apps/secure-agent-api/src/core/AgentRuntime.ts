@@ -58,7 +58,7 @@ import { readNativeCheckoutDeployment, readNativeContainerDeploymentEvidence, ty
 import type { NativeBootstrapObservation, OwnedNativeSandboxPort } from "../toolbox/contracts/OwnedSandboxCommand";
 import { isWorkerCheckout, assertExecutionDomainAdmission, isRetiredExecutionSession, retiredExecutionBinding, validExecutionDomain, hasExecutionDomain,
   type ExecutionDomainSessionFields, type RetiredExecutionSessionRecord } from "./ExecutionSessionDomain";
-import { parseNativeCommandClosure } from "@repo/shared-types/native-command-closure";
+import { NativeCommandScopeSchema, parseNativeCommandClosure } from "@repo/shared-types/native-command-closure";
 import { executionDomainDigest, sameExecutionDomain, snapshotExecutionDomain, type ServerExecutionDomainBinding } from "@repo/worker-protocol/private/execution-domain";
 
 import { NativeBoundaryQualificationOwner } from "../qualification/NativeBoundaryQualificationOwner";
@@ -138,6 +138,9 @@ function nativeSnapshotUnavailable(): Error {
 }
 const EXECUTION_LOG_KEY_PREFIX = "execution:logs:";
 const WORKER_CLOSURE_CHECKS = 4;
+// One bounded list per one-shot lease, covering the worker tool budget.
+const WORKER_STOP_PREFIX = "execution:worker-stops:";
+const MAX_WORKER_STOPS = 48;
 const CLEANUP_RETRY_BASE_MS = 15_000;
 const CLEANUP_RETRY_MAX_MS = 5 * 60_000;
 const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
@@ -1185,7 +1188,9 @@ export class AgentRuntime extends DurableObject<Env> {
       ) {
         return null;
       }
-      if (signal?.aborted) return "cancelled" as const;
+      if (signal && (signal.aborted ||
+          (await this.ctx.storage.get<string[]>(WORKER_STOP_PREFIX + input.lease.leaseId))?.includes(input.taskId)))
+        return "cancelled" as const;
       const nativeDomain = hasExecutionDomain(persisted);
       if (nativeDomain && qualifiedRow !== JSON.stringify(persisted)) return null;
       if (persisted.executionDomain?.domain === "legioncode_native" && await this.hasNativeSnapshotWriter(input.lease.sandboxId))
@@ -1210,21 +1215,34 @@ export class AgentRuntime extends DurableObject<Env> {
     this.assertProductPlane();
     const key = `${leaseId}:${taskId}`;
     const pending = this.workerAdmissions.get(key);
-    if (pending) {
-      pending.abort();
-      return true;
-    }
+    pending?.abort();
     const nativeCommands = this.nativeCommands.get(key);
     if (nativeCommands && !await nativeCommands.stop()) return false;
-    const owned = (await this.listExecutionSessions()).filter(
-      ([, session]) => session.lease.leaseId === leaseId,
-    );
-    for (const [, session] of owned) {
-      if (hasExecutionDomain(session)) {
-        const domain = await validExecutionDomain(session);
-        if (!domain) return false;
+    // The authenticated cancel RPC can overtake execute at the HTTP route.
+    // Serialize this lookup with admission, without holding the lock during
+    // physical Stop. A recorded refusal is never a native closure receipt.
+    const owned = await this.ctx.blockConcurrencyWhile(async () => {
+      const rows = (await this.listExecutionSessions()).filter(([, row]) => row.lease.leaseId === leaseId);
+      for (const [, session] of rows) {
+        if (hasExecutionDomain(session) && !await validExecutionDomain(session)) return null;
       }
-    }
+      const row = rows.length === 1 ? rows[0]?.[1] : undefined;
+      if (!nativeCommands && row && isWorkerCheckout(row.workspaceScope) && !row.cleanupInProgress &&
+          row.lease.expiresAt > Date.now() && row.nativeCommand?.binding.taskId !== taskId &&
+          row.executionDomain?.domain === "legioncode_native" &&
+          NativeCommandScopeSchema.shape.taskId.safeParse(taskId).success) {
+        const stopKey = WORKER_STOP_PREFIX + leaseId;
+        const stopped = await this.ctx.storage.get<string[]>(stopKey) ?? [];
+        if (!stopped.includes(taskId)) {
+          if (stopped.length >= MAX_WORKER_STOPS) return null;
+          await this.ctx.storage.put(stopKey, [...stopped, taskId]);
+        }
+        this.workerAdmissions.get(key)?.abort();
+      }
+      return rows;
+    });
+    if (!owned) return false;
+    if (pending) return true;
     // Worker runtime keys contain the physical attempt, not the lease ID.
     // A missing owner after restart cannot be replaced by a sibling adapter.
     const worker = owned.find(([, row]) => isWorkerCheckout(row.workspaceScope))?.[1];
@@ -1805,6 +1823,7 @@ export class AgentRuntime extends DurableObject<Env> {
     });
     const logKeys = Array.from(logs.keys());
     const keysToDelete = logKeys;
+    if (isWorkerCheckout(session.workspaceScope)) keysToDelete.push(WORKER_STOP_PREFIX + session.lease.leaseId);
     for (let i = 0; i < keysToDelete.length; i += 128) {
       await this.ctx.storage.delete(keysToDelete.slice(i, i + 128));
     }
