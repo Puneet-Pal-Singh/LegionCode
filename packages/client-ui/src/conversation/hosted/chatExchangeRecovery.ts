@@ -1,4 +1,5 @@
 import { useLayoutEffect } from "react";
+import type { CloudMessageRecovery } from "./cloudMessage.js";
 import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
 import type { PrivateChatRequest, PrivateChatResult } from "@repo/platform-protocol";
 
@@ -22,6 +23,7 @@ interface Recovery {
   authority: Authority;
   claim: Promise<PrivateChatResult>;
   destination?: string;
+  cloud: CloudMessageRecovery;
   answer?: Promise<string | undefined>;
   delivery?: Promise<void>;
   controller: AbortController;
@@ -88,7 +90,7 @@ export function recoverChatWrite(client: Pick<AppServerClient, "claimChat">,
       throw new Error("Unconfirmed chat claim");
     return result;
   });
-  const entry: Recovery = { request, authority, claim, controller,
+  const entry: Recovery = { request, authority, claim, controller, cloud: {},
     timer: setTimeout(() => retire(entry, true), 5 * 60_000) };
   pending.set(authority.identity, entry);
   return entry;
@@ -111,7 +113,7 @@ export function sharedAnswer(entry: Recovery, active: () => boolean,
         started = true;
       });
     } catch (error) {
-      if (started) throw error;
+      if (started || entry.cloud.blocked) throw error;
       return undefined;
     }
   })();

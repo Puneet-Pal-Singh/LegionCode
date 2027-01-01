@@ -100,8 +100,11 @@ export function ChatExchangeRequest(props: {
           if (!("message" in claim) || typeof claim.message !== "string") throw new Error("Missing private message");
           let admitted = false;
           const resolved = (id: string) => pinDestination(entry, id);
-          const guard = Object.assign(() => active(), { resolved, beforeWrite, admitted: () => { admitted = true; } });
+          const guard = Object.assign(() => active(), {
+            cloud: entry.cloud, resolved, beforeWrite, admitted: () => { admitted = true; },
+          });
           const local: LocalPeer | undefined = peer && { ...peer, async send(id, text, key, cancel) {
+            if (entry.cloud.binding) throw new Error("Cloud destination changed");
             resolved(id);
             const receipt = await peer.send(id, text, key, cancel, beforeWrite);
             admitted = true;
@@ -109,7 +112,10 @@ export function ChatExchangeRequest(props: {
           } };
           const request = { ...exchange, message: claim.message };
           try {
-            return await exchangeChat(host, local, request, identity, signal, guard, attempt);
+            const result = await exchangeChat(host, local, request, identity, signal, guard, attempt);
+            // A busy timeout or failed lookup cannot settle a retained reservation.
+            if (entry.cloud.reservation && !admitted) throw new Error("Cloud reservation not reconciled");
+            return result;
           } catch (error) {
             if (admitted) return "Message admitted. No verified answer yet. Do not resend. Use wait_for_chat with the same target.";
             throw error;
