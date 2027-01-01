@@ -99,7 +99,10 @@ export function useSubagents(projection: WorkerProjection, show: boolean) {
   const threadId = runtimeAttempt?.threadId;
   const agents = useMemo(() => {
     const counts = new Map<string, number>();
-    return reports?.map(report => {
+    return reports?.flatMap<Subagent>(report => {
+      const id = report.reviewChild ? report.reviewWorkerId :
+        JSON.stringify([turnId, report.runAttemptId, report.delegationId]);
+      if (!id) return [];
       const path = report.reportedAgentPath?.split("/").at(-1);
       const title = report.reportedAgentNickname ?? (path ? path.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()) : report.title);
       const count = (counts.get(title) ?? 0) + 1;
@@ -109,7 +112,7 @@ export function useSubagents(projection: WorkerProjection, show: boolean) {
         permissions, activeRequest: permissions.some(item => item.active) ? "approval" as const : undefined,
         threadId: runtimeAttempt?.runAttemptId === report.runAttemptId ? threadId : undefined,
         turnId, attemptId: report.runAttemptId, delegationId: report.reviewChild ? undefined : report.delegationId,
-        id: report.reviewWorkerId ?? JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
+        id,
         name: count === 1 ? title : title + " " + count,
         report,
       };
