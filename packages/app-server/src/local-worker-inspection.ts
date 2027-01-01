@@ -24,11 +24,14 @@ function excerpt(value: string, limit: number, truncated = false) {
 // confirmed progress in memory, scoped to one admitted direct generation.
 export class ParentUpdates {
   private readonly seen = new Set<string>();
-  private readonly messages: JsonRecord[] = [];
+  private readonly messages: { id: string; preview: JsonRecord }[] = [];
 
-  observe(contact: WorkerContact, turn: string, current: () => boolean): WorkerContact {
+  constructor(private readonly outcomes: () => JsonRecord[], private readonly sender: string,
+      private readonly turn: string) {}
+
+  observe(contact: WorkerContact, current: () => boolean): WorkerContact {
     return { ...contact, handle: async (name, args, childTurn, call) => {
-      const message = name === "send_message" && childTurn === turn
+      const message = name === "send_message" && childTurn === this.turn
         ? agentControls.send_message.parameters.safeParse(args) : undefined;
       const receipt = await contact.handle(name, args, childTurn, call);
       const id = receipt.message_id;
@@ -37,7 +40,7 @@ export class ParentUpdates {
         this.seen.add(id);
         const preview = excerpt(message.data.message, 512);
         if (preview) {
-          this.messages.push({ kind: "queued_to_parent", ...preview });
+          this.messages.push({ id, preview: { kind: "applied_to_parent", ...preview } });
           if (this.messages.length > 4) this.messages.shift();
         }
       }
@@ -51,7 +54,13 @@ export class ParentUpdates {
   }
 
   snapshot() {
-    return { messages: this.messages.map(item => ({ ...item })), omitted: this.seen.size > this.messages.length };
+    // Queue admission alone cannot prove the parent received this body.
+    const applied = this.outcomes().filter(item => item.state === "applied" &&
+      item.sender === this.sender && item.sender_turn === this.turn &&
+      item.recipient === "root" && item.recipient_turn === "root");
+    const messages = this.messages.flatMap(({ id, preview }) =>
+      applied.some(item => item.message_id === id) ? [{ ...preview }] : []);
+    return { messages, omitted: this.seen.size > messages.length };
   }
 }
 
@@ -171,7 +180,7 @@ export async function inspectLocalWorker(results: Results, scope: Scope, target:
     const reply = selected.status === "completed"
       ? results.readNestedReply(scope, child, delegationId, id, turn) : null;
     if (reply && reply.childTurnId !== turn) throw new Error("Mismatched nested reply");
-    const report = reply && reply.truncated !== null ? excerpt(reply.text, 4096, reply.truncated) : undefined;
+    const report = reply && !reply.unconfirmed && reply.truncated !== null ? excerpt(reply.text, 4096, reply.truncated) : undefined;
     // The graph's immediate owner is a stable route. Return the current
     // delegation ID so a follow-up cannot point back to an earlier attempt.
     const parent = selected.parentDelegationId === worker.id ? delegationId : selected.parentDelegationId;
@@ -192,13 +201,13 @@ export async function inspectLocalWorker(results: Results, scope: Scope, target:
   if (executionEvidence === "completed" && result?.input.status === "completed" && result.disposition === null &&
       result.input.artifact.terminalEventId === member.latestEventId) {
     authorize();
-    if (result.state === "pending") {
-      report = excerpt(await results.readPending(scope.root, result.input), 4096);
-    } else if (result.state === "consumed") {
+    if (result.state === "consumed") {
       const wait = acknowledged.get(binding.bindingId);
       const receipt = wait && await results.readHistoricalChildWait(scope, wait);
-      if (receipt && isDeepStrictEqual(receipt.result.input, result.input))
-        report = excerpt(receipt.result.output, 4096);
+      authorize();
+      if (!receipt || !isDeepStrictEqual(receipt.result.input, result.input))
+        throw new Error("Unverified worker delivery");
+      report = excerpt(receipt.result.output, 4096);
     }
   }
   authorize();

@@ -505,7 +505,7 @@ export function createSubagentSupervisor(options: Options) {
       const worker: Worker = {
         binding: receipt.binding, inbox, lease, grant: allocation.grant,
         permits: policy.permits,
-        updates: new ParentUpdates(),
+        updates: new ParentUpdates(() => commands.mailbox.messageOutcomes(), agentId, child.turn.id),
         nestedStorage: previous?.nestedStorage ?? tickets!.slice(1),
         reasoningEffort, generation, checkout: previous?.checkout,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
@@ -670,7 +670,7 @@ export function createSubagentSupervisor(options: Options) {
         }, messageTarget => record({ delegationId, title, childTurnId: child.turn.id, messageTarget }));
         const current = () => worker.active && !worker.closed && !worker.interrupted && !stopping &&
           !childLifetime.aborted && options.policyUnchanged() && live.get(agentId) === worker;
-        worker.channel.contact = worker.updates.observe(contact, child.turn.id, current);
+        worker.channel.contact = worker.updates.observe(contact, current);
         contact.activate(child.turn.id, childLifetime, undefined, current, () => worker.channel.accepting);
       }
       const job = executor.execute(child).then(settled, () => {
@@ -931,7 +931,7 @@ export function createSubagentSupervisor(options: Options) {
             childLifetime.throwIfAborted();
             if (!opened || !options.policyUnchanged() || message ||
                 (activeTarget && (nested.get(target) !== activeTarget || !activeTarget.current())) ||
-                (inspected && (inspected.closed || inspected.interrupted ||
+                (inspected && (inspected.closed || inspected.interrupted || inspected.released === false ||
                   live.get(inspected.binding.worker!.id) !== inspected)))
               throw new Error("Inspection unavailable");
           };
@@ -942,7 +942,8 @@ export function createSubagentSupervisor(options: Options) {
             const view = await inspectLocalWorker(results, scope, target, candidate => {
               check();
               const owner = candidate.worker && live.get(candidate.worker.id);
-              if (!owner?.checkout || owner.closed || owner.interrupted || !isDeepStrictEqual(owner.binding, candidate))
+              if (!owner?.checkout || owner.closed || owner.interrupted || owner.released === false ||
+                  !isDeepStrictEqual(owner.binding, candidate))
                 throw new Error("Inactive worker");
               inspected = owner;
               return owner.updates;
