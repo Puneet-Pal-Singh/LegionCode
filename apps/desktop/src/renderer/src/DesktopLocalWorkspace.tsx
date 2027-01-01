@@ -419,7 +419,7 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
 
   useEffect(() => {
     if (
-      !active || !sdkReady ||
+      !active || !sdkReady || navigation.pending.current?.destination.kind === "local-welcome" ||
       workspace?.readiness !== "ready" ||
       threadLoadState !== "ready" ||
       selectedThread || projectless ||
@@ -757,6 +757,38 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
       : { message: "Couldn’t open the folder picker.", action: "folder" }),
   });
 
+  useEffect(() => {
+    const request = navigation.pending.current;
+    if (!active || request?.location !== "local" || request.destination.kind !== "local-welcome") return;
+    if (reconnecting || workspaceBusy || workspacePickerOpen || pendingThreadSelections ||
+        workspaceCommand.current || workspacePickerActive.current || creatingThread.current) return;
+    navigation.pending.current = null;
+    if (!request.owner || request.owner !== navigation.cloud.accountKey) return;
+    const { input, cloudProject, chooseFolder } = request.destination;
+    if (drafts.hasUnboundDraft || (!selectedThread && (imageDraft.isReading || imageDraft.attachments.length || browserDrafts.draft.entries.length))) {
+      setNotice({ message: "A local draft is already open. Your original draft is still in Cloud." });
+      return;
+    }
+    const match = cloudProject && !chooseFolder ? navigation.lists.cloudToLocal.get(cloudProject) : undefined;
+    const project = match && projects.navigation?.projects.find(item => item.workspaceId === match && item.association === "known");
+    drafts.unbound.update(current => ({ ...current, input }));
+    selectionRequest.current += 1;
+    emptyDraftRequest.current = null;
+    setSelectedThread(null);
+    setNewDraftRequested(true);
+    setThreadError(null);
+    setRightPanelOpen(false);
+    setUnboundGrant(workspace);
+    if (project) {
+      void requestProjectAccess({ workspaceId: project.workspaceId, action: { kind: "create" } });
+    } else {
+      projects.clear();
+      // An unknown or ambiguous clone needs an explicit local grant. Cancel
+      // leaves the text editable without attaching it to a previous checkout.
+      if (cloudProject || chooseFolder) void chooseWorkspace(false, "open-folder");
+    }
+  });
+
   async function grantWorkspace(selection: WorkspaceSelection): Promise<void> {
     await changeWorkspace({ kind: "folder", selection });
   }
@@ -830,6 +862,7 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
     setThreads([]);
     setWorkspaceUnconfirmed(false);
     setWorkspace(granted);
+    setUnboundGrant(null);
     closeCompactSidebar();
     void projects.refresh();
     if (intent && projects.currentIntent.current === intent) {
