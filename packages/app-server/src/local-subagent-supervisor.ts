@@ -925,10 +925,12 @@ export function createSubagentSupervisor(options: Options) {
         callId: ToolCallId): Promise<JsonRecord> {
         if (name === "list_agents" && target !== undefined) {
           let inspected: Worker | undefined;
+          let activeTarget: NestedCheckout | undefined;
           const check = () => {
             assertAccepting();
             childLifetime.throwIfAborted();
             if (!opened || !options.policyUnchanged() || message ||
+                (activeTarget && (nested.get(target) !== activeTarget || !activeTarget.current())) ||
                 (inspected && (inspected.closed || inspected.interrupted ||
                   live.get(inspected.binding.worker!.id) !== inspected)))
               throw new Error("Inspection unavailable");
@@ -944,7 +946,12 @@ export function createSubagentSupervisor(options: Options) {
                 throw new Error("Inactive worker");
               inspected = owner;
               return owner.updates;
-            }, acknowledged);
+            }, acknowledged, (id, bindingId) => {
+              const checkout = nested.get(id);
+              if (!checkout || checkout.bindingId !== bindingId || !checkout.current()) return false;
+              if (id === target) activeTarget = checkout;
+              return true;
+            });
             check();
             await binding.assertReadCurrent();
             check();

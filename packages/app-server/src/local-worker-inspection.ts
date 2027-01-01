@@ -97,7 +97,8 @@ function visibleActivity(events: readonly LifecycleEvent[], updates: ParentUpdat
 // Only the parent inference control path may receive this projection. Reading
 // an existing receipt never opens a wait or claims a provider input.
 export async function inspectLocalWorker(results: Results, scope: Scope, target: string,
-    current: (binding: Binding) => ParentUpdates, acknowledged: ReadonlyMap<string, ToolCallId>): Promise<JsonRecord> {
+    current: (binding: Binding) => ParentUpdates, acknowledged: ReadonlyMap<string, ToolCallId>,
+    checkoutActive: (id: string, bindingId: string) => boolean): Promise<JsonRecord> {
   const id = DelegationIdSchema.parse(target);
   const graph = await results.readGraph(scope, { limit: MAX_DIRECT_WORKERS * 2, after: null });
   if (graph.status !== "available" || graph.next || graph.root.seal || graph.root.executionEvidence !== "started")
@@ -150,6 +151,14 @@ export async function inspectLocalWorker(results: Results, scope: Scope, target:
     if (!event.payload.cloudTask || event.payload.childTurnId !== entry.delegationId + "_1" ||
         !event.payload.providerChildId.startsWith("nested:" + entry.parentDelegationId + ":")) {
       if (entry === selected) throw new Error("Not a checkout");
+      continue;
+    }
+    // childTurnStarted precedes open(). A registration alone cannot prove
+    // checkout access. Completed descendants have already released the lease.
+    const confirmed = entry.status === "working" ? checkoutActive(entry.delegationId, binding.bindingId)
+      : entry.status === "completed" || (entry.status === "failed" && entry.inspections.length > 0);
+    if (!confirmed) {
+      if (entry === selected) throw new Error("Unconfirmed nested checkout");
       continue;
     }
     if (entry !== selected) children.push({ agent_id: entry.delegationId, status: entry.status });
