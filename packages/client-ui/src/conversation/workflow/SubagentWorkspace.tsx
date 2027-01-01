@@ -11,7 +11,7 @@ export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "reportedModel" |
-    "attemptEnded" | "inboxReceipts" | "reviewChild" |
+    "attemptEnded" | "inboxReceipts" |
     "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "sentMessages" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "undeliveredMessages" | "completedTasks" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
     status: WorkflowDelegation["status"] | "queued";
     provider: LinkedChatProvider;
@@ -123,32 +123,6 @@ export function useSubagents(projection: WorkerProjection, show: boolean) {
   return nested ?? agents;
 }
 
-// Suppress only the duplicate display row. Local navigation and Stop remain
-// owned by the scoped linked chat, never reconstructed from reviewer evidence.
-function reviewLinks(rows: readonly Subagent[]) {
-  const reviews = new Map<string, Subagent | null>();
-  for (const row of rows) {
-    const child = row.report.reviewChild;
-    if (!child || !row.threadId) continue;
-    reviews.set(child.threadId, reviews.has(child.threadId) ? null : row);
-  }
-  const links = new Map<string, string>();
-  for (const row of rows) {
-    const chat = row.chat;
-    if (chat?.binding.location !== "Local" || chat.id !== chat.binding.id) continue;
-    const reviewer = reviews.get(chat.binding.id);
-    const child = reviewer?.report.reviewChild;
-    if (!reviewer || !child || reviewer.threadId !== chat.binding.parentThreadId ||
-        chat.turnId !== child.turnId || (chat.runAttemptId !== undefined && chat.runAttemptId !== child.runAttemptId) ||
-        (chat.provider !== "unknown" && chat.provider !== reviewer.report.provider)) continue;
-    // Terminal Local snapshots release activeRunId but retain the exact turn.
-    const terminal = chat.state === "completed" || chat.state === "failed" || chat.state === "stopped";
-    if (chat.runId !== child.runId && !(terminal && chat.runId == null)) continue;
-    links.set(reviewer.id, row.id);
-  }
-  return links;
-}
-
 // Register only mounted turn surfaces. Scope changes invalidate both selection
 // and registrations before the new thread can paint.
 export function SubagentWorkspace({ scope, show, children }: {
@@ -178,7 +152,7 @@ export function SubagentWorkspace({ scope, show, children }: {
     });
   }, [scope]);
   const binding = useMemo(() => workerScope(scope), [scope]);
-  const registered = useMemo(() => {
+  const agents = useMemo(() => {
     const unique = new Map<string, Subagent>();
     for (const [group, owner] of groups) {
       if (owner !== scope) continue;
@@ -193,14 +167,9 @@ export function SubagentWorkspace({ scope, show, children }: {
       subagentStates.indexOf(subagentState(a)) - subagentStates.indexOf(subagentState(b)) ||
       (Date.parse(b.report.lastObservedAt ?? "") || 0) - (Date.parse(a.report.lastObservedAt ?? "") || 0) || a.id.localeCompare(b.id));
   }, [scope, groups, binding]);
-  const links = useMemo(() => reviewLinks(registered), [registered]);
-  const { id, request, open } = useWorkerSelection(scope, registered, show);
-  // A transcript selection stays read-only. Never redirect it to a linked
-  // chat's controls, even when both rows describe the same turn.
-  const agents = useMemo(() => {
-    const hiddenChat = id ? links.get(id) : undefined;
-    return registered.filter(row => row.id !== hiddenChat && (row.id === id || !links.has(row.id)));
-  }, [registered, links, id]);
+  // Local links lack the parent and child attempts needed to prove an
+  // exact match. Keep transcript selection on the read-only generation.
+  const { id, request, open } = useWorkerSelection(scope, agents, show);
   const active = owner?.scope === scope && owner.value.scope.workspaceId === binding?.workspaceId &&
     owner.value.scope.sessionId === binding?.source ? owner.value : undefined;
   const commands = useCloudChildCommands(scope, active, agents.find(agent => agent.id === id));
