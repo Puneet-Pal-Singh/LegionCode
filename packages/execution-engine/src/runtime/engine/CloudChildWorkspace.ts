@@ -129,9 +129,13 @@ export function createChildCommands() {
       if (active.has(id)) throw new Error("Duplicate worker registration");
       if (nested && (nested.parent === id || childTurnId !== id + "_1"))
         throw new Error("Invalid nested worker registration");
+      const nestedId = nested && DelegationIdSchema.parse(id);
       const unlink = nested && mailbox.linkChild(nested.parent, controller);
       const registration = { childTurnId, controller, enqueue, nested };
       active.set(id, registration);
+      // Stop can interrupt checkout before activation. Keep the admitted name
+      // even when the worker never becomes available for delivery.
+      if (nested && nestedId) mailbox.rememberName(nested.name, nestedId);
       return () => {
         unlink?.();
         return active.get(id) === registration && active.delete(id);
