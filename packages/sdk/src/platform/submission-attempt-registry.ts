@@ -46,6 +46,7 @@ interface SubmissionRecord {
   attempt: SubmissionAttempt | null;
   outcome: SubmissionOutcome | null;
   retireWhenInactive: boolean;
+  abandoned?: true;
 }
 
 const records = new Map<string, SubmissionRecord>();
@@ -114,6 +115,7 @@ export function acquireSubmissionAttempt(input: {
     const clientMessageId = input.clientMessageId ?? createClientMessageId();
     const key = `${input.sessionId}\u0000${clientMessageId}`;
     const existing = records.get(key);
+    if (existing?.abandoned) return null;
     if (
       existing &&
       input.intentKey.startsWith("explicit:") &&
@@ -271,6 +273,31 @@ export function findSubmissionAttempt(
   return records.get(`${sessionId}\u0000${clientMessageId}`)?.attempt ?? null;
 }
 
+/** Forget the private payload, but do not make an abandoned explicit ID
+ * sendable again. A late cleanup must never touch a replacement attempt. */
+export function abandonExplicitSubmission(
+  identity: Pick<SubmissionAttempt, "sessionId" | "clientMessageId" | "token">,
+): void {
+  const { sessionId, clientMessageId, token } = identity;
+  const record = records.get(`${sessionId}\u0000${clientMessageId}`);
+  const attempt = record?.attempt;
+  if (!record || !attempt || attempt.token !== token || record.intentKey !== `explicit:${clientMessageId}`) return;
+
+  const retryKey = retryKeyFor(sessionId, record.intentKey, record.intentFingerprint);
+  if (retryByIntent.get(retryKey) === record.key) retryByIntent.delete(retryKey);
+  record.abandoned = true;
+  record.intentFingerprint = attempt.intentFingerprint = "";
+  record.wireBody = attempt.wireBody = null;
+  attempt.transportError = null;
+  record.outcome = null;
+  record.scope = null;
+  record.attempt = null;
+  // finishSubmissionAttempt still releases the matching session lock. Its
+  // token can no longer repopulate this record with a late transport result.
+  attempt.transportAbortController?.abort();
+  pruneSettledRecords(true);
+}
+
 export function retireSubmissionIntent(
   sessionId: string,
   clientMessageId: string,
@@ -318,16 +345,19 @@ function retryKeyFor(sessionId: string, intentKey: string, fingerprint: string):
   return `${sessionId}\u0000${intentKey}\u0000${fingerprint}`;
 }
 
-function pruneSettledRecords(): void {
+function pruneSettledRecords(abandoned = false): void {
+  // Bound abandoned IDs separately so they cannot displace ordinary receipts.
+  const eligible = (record: SubmissionRecord) => !record.attempt?.active &&
+    (abandoned ? record.abandoned : isTerminalOutcome(record.outcome));
   let settledCount = 0;
   for (const record of records.values()) {
-    if (!record.attempt?.active && isTerminalOutcome(record.outcome)) {
+    if (eligible(record)) {
       settledCount += 1;
     }
   }
   for (const [recordKey, record] of records) {
     if (settledCount <= MAX_SETTLED_RECORDS) return;
-    if (record.attempt?.active || !isTerminalOutcome(record.outcome)) continue;
+    if (!eligible(record)) continue;
     deleteSubmissionRecord(recordKey, record);
     settledCount -= 1;
   }
