@@ -21,7 +21,15 @@ type Checkout = {
 };
 
 function excerpt(content: string, limit: number, truncated = false): Excerpt {
+  // Screen the entire field before clipping, including wrapped secrets.
+  const normalized = content.normalize("NFKC");
+  const compact = normalized.replace(/\s+/gu, "");
+  const sensitive = /password|passwd|passphrase|secret|credential|cookie|authorization|bearer|(?:api|private|access|signing|ssh)[_-]?key|-----BEGIN|:\/\/|(?:AKIA|ASIA)[A-Z0-9]{16}|[\p{Cc}\p{Cf}\p{Cs}]|(?:xox[baprs]-|glpat-|eyJ[\w-]+\.|sk_live_|rk_live_|github_pat_|gh[pousr]_|sk-|token|pwd[:=])/iu;
   const text = sanitizeChildText(content);
+  if (sensitive.test(compact) || /\bbasic\s+\S{8,}/iu.test(normalized) ||
+      /[\w+/=-]{24,}/u.test(normalized.replace(/[\r\n\t]+/gu, "")) ||
+      text !== content || sanitizeChildText(compact) !== compact)
+    return { text: "[REDACTED]", truncated: false };
   return { text: text.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, ""), truncated: truncated || text.length > limit };
 }
 
@@ -40,7 +48,7 @@ export class WorkerInspection {
       if (this.checkouts.size >= 1 + MAX_NESTED_WORKERS || this.checkouts.has(id) ||
           (id === this.root ? parent || turn !== id + "_" + this.generation :
             !parent || !this.checkouts.has(parent) || turn !== id + "_1")) return;
-      this.checkouts.set(id, { turn, name: event.title, parent, status: event.status,
+      this.checkouts.set(id, { turn, name: excerpt(event.title, 48).text, parent, status: event.status,
         activity: [], messages: [], omitted: false, nextStep: 0, seen: new Set() });
       return;
     }
@@ -50,6 +58,10 @@ export class WorkerInspection {
     const tool = event.inspection ?? event.workerAction;
     const record = (key: string, item: JsonRecord) => {
       if (view.seen.has(key)) return;
+      if (view.seen.size >= 512) {
+        view.omitted = true;
+        return;
+      }
       view.seen.add(key);
       view.activity.push(item);
     };
@@ -108,7 +120,9 @@ export class WorkerInspection {
         view.candidate = { id: messageId, kind: parsed.data.kind ?? "message", body: excerpt(parsed.data.message, 512) };
       return;
     }
-    const text = projectVisibleTranscriptText(response.parts.filter(part => part.type === "visible_text" && part.finalized));
+    // Tool-step visible_text is non-final by design. Never include final
+    // parts, summaries, tool output or reasoning in these progress excerpts.
+    const text = projectVisibleTranscriptText(response.parts.filter(part => part.type === "visible_text"));
     if (text) this.message(view, { kind: "visible", ...excerpt(text, 512, reachedModelOutputLimit(response.finishReason)) });
   }
 
