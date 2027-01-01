@@ -146,6 +146,8 @@ export interface NativeModelStepProgress {
   readonly requiresMutation: boolean;
 }
 
+const localWaitParameters = agentControls.wait_agent.parameters.pick({ timeout_ms: true });
+
 const nestedWorkspaceTool = {
   description: "Only if explicitly authorized, start one scoped task in a fresh local checkout. Reports arrive asynchronously. Supply rules and acceptance criteria. Send alone.",
   parameters: agentControls.spawn_agent.parameters.omit({ verification: true }),
@@ -733,7 +735,7 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     if (this.localWaits.length) tools.wait_agent = {
       description: "Collect the next local result in arrival order. Continue independent work before waiting.",
-      parameters: agentControls.list_agents.parameters,
+      parameters: localWaitParameters,
     };
     if (!this.options.childResultInference?.bindWorkerQuota || this.localAssignments.length >= MAX_DIRECT_WORKERS || this.options.childResultInference?.directCapacity?.() === 0 ||
         !this.execution.canRequestModel(this.spent + 2) ||
@@ -1479,7 +1481,7 @@ export class KernelAgenticProvider implements ProviderPort {
         if (channel && call.toolName === "spawn_agent")
           return !offered?.spawn_agent || toolCalls.length !== 1 || !nestedWorkspaceTool.parameters.safeParse(call.args).success;
         if (call.toolName === "wait_agent" && schedule) {
-          return !offered?.wait_agent || toolCalls.length !== 1 || Object.keys(call.args).length > 0;
+          return !offered?.wait_agent || toolCalls.length !== 1 || !localWaitParameters.safeParse(call.args).success;
         }
         if (call.toolName === "spawn_agents" || !isAgentTool(call.toolName)) return false;
         if (!offered?.[call.toolName] || !Object.hasOwn(agentControls, call.toolName)) return true;
@@ -1588,6 +1590,9 @@ export class KernelAgenticProvider implements ProviderPort {
         }
         const ready = this.options.childResultInference?.ready?.(!toolCalls.length);
         if (ready) {
+          const wait = toolCalls[0];
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let timedOut = false;
           const steer = new Promise<void>(resolve => { this.wakeLocalWait = resolve; });
           try {
             if (mailbox && this.execution.canRequestModel(this.spent + 1)) {
@@ -1595,16 +1600,38 @@ export class KernelAgenticProvider implements ProviderPort {
               if (mailbox.pending) this.wakeLocalWait?.();
             }
             if (this.threadInputBuffer.hasPending()) this.wakeLocalWait?.();
-            await this.edits.duringWait(Promise.race([ready, steer]), input, this.localWaits.length);
+            // Only an explicit poll can time out. Keep its slot separate from
+            // every outstanding SQLite wait while servicing worker edits.
+            const outcomes: Promise<void | "timeout">[] = [ready, steer];
+            if (wait) {
+              const timeout = localWaitParameters.parse(wait.args).timeout_ms ?? 30000;
+              outcomes.push(new Promise<"timeout">(resolve => {
+                timer = setTimeout(() => resolve("timeout"), timeout);
+              }));
+            }
+            timedOut = await this.edits.duringWait(Promise.race(outcomes), input,
+              this.localWaits.length + (wait ? 1 : 0)) === "timeout";
           } finally {
+            clearTimeout(timer);
             if (mailbox) mailbox.onProgress = undefined;
             this.wakeLocalWait = undefined;
           }
-          if (await this.flushThreadInputs() || (mailbox?.pending && this.execution.canRequestModel(this.spent + 1))) {
+          assertSignalNotAborted(input.signal);
+          if (timedOut || await this.flushThreadInputs() || (mailbox?.pending && this.execution.canRequestModel(this.spent + 1))) {
             // Keep every wait carrier until a report can actually be collected.
             await input.discardPreview?.();
-            await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
+            await this.accountIntermediateUsage(input, responseUsage);
             await this.checkCost();
+            if (timedOut && wait) {
+              const admission = this.execution.admitBatch([toProtocolId("toolcall", wait.id)]);
+              if (admission === "limit") this.stopAtLimit("tool_loop_limit_exceeded");
+              if (admission === "duplicate")
+                throw new RuntimeKernelError("invalid_tool_input", "Repeated wait identity.");
+              this.messages.push(buildAssistantMessage("", [wait]), buildToolResultMessage([{
+                toolId: wait.id, toolName: wait.toolName, result: { timed_out: true, results: [] },
+              }]));
+              await this.flushThreadInputs();
+            }
             providerContext = (await input.refreshContext?.()) ?? input.context;
             continue;
           }
