@@ -443,10 +443,23 @@ export interface RuntimeTask {
   input: TaskInput;
 }
 
+/** Private host binding, derived from the reserved editor after worker preflight. */
+export interface HostedWorkerAssignment {
+  readonly generation: number;
+  readonly signal: AbortSignal;
+  readonly parent?: { readonly delegationId: string; readonly turn: string };
+  readonly access: { readonly role: "inspection" } | {
+    readonly role: "worker";
+    readonly paths: readonly string[];
+    readonly verification?: import("@repo/platform-protocol").LocalSubagentAssignment["verification"];
+  };
+}
+
 export interface RuntimeExecutionService {
   /** Bound by the execution host. A worker never chooses its physical root or attempt. */
   openWorker?(delegationId: string, signal: AbortSignal): Promise<{
     executor: RuntimeExecutionService;
+    bindAssignment(assignment: HostedWorkerAssignment): void;
     close(): Promise<void>;
   }>;
   /** Original execution/body settlement plus exact physical closure, never observer completion. */

@@ -43,7 +43,7 @@ export function cloudChildWorkspace(
   return {
     ...createChildCommands(),
     tools,
-    open: (id: string, signal: AbortSignal) => gateway.openWorker(id, signal),
+    open: gateway.openWorker.bind(gateway),
     closeWorker: (id: string) => gateway.closeWorker(id),
     close: () => gateway.closeWorkers(),
     async inspect(child: ObservedDelegation, id: string, name: string, args: unknown,

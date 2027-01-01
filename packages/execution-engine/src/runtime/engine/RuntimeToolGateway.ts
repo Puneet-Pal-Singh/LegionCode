@@ -16,6 +16,7 @@ import {
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
 import type {
+  HostedWorkerAssignment,
   RuntimeExecutionService,
   TaskResult,
 } from "../types.js";
@@ -94,36 +95,42 @@ export class RuntimeToolGateway {
 
   get supportsWorkerCheckouts() { return Boolean(this.input.executor.openWorker); }
 
-  async openWorker(id: string, signal: AbortSignal) {
+  async openWorker(id: string, signal: AbortSignal, assignment: HostedWorkerAssignment) {
     signal.throwIfAborted();
     if (this.dispatchSealed || this.workersSealed || this.retirements.has(id))
       throw new Error("Worker checkout dispatch closed");
-    if (this.checkouts.has(id)) return;
     if (this.opening.has(id)) throw new Error("Worker checkout already opening");
-    const pending = this.acquireWorker(id, signal);
+    const existing = this.checkouts.get(id);
+    if (existing) return existing.bindAssignment(assignment);
+    const pending = this.acquireWorker(id, signal, assignment);
     this.opening.set(id, pending);
     try {
       await pending;
-      if (this.retirements.has(id)) throw new Error("Worker checkout retired during open");
+      signal.throwIfAborted();
+      if (this.dispatchSealed || this.workersSealed || this.retirements.has(id))
+        throw new Error("Worker checkout closed");
     } finally {
       this.opening.delete(id);
     }
   }
 
-  private async acquireWorker(id: string, signal: AbortSignal) {
+  private async acquireWorker(id: string, signal: AbortSignal, assignment: HostedWorkerAssignment) {
     if (!this.input.executor.openWorker) throw new Error("Private worker checkout unavailable");
     const lease = await this.input.executor.openWorker(id, signal);
-    if (this.dispatchSealed || this.workersSealed || this.checkouts.has(id) || signal.aborted ||
-        lease.executor === this.input.executor) {
+    try {
+      if (this.dispatchSealed || this.workersSealed || this.checkouts.has(id) || signal.aborted ||
+          lease.executor === this.input.executor) throw new Error("Invalid or cancelled worker checkout");
+      lease.bindAssignment(assignment);
+      this.checkouts.set(id, lease);
+    } catch (cause) {
       try {
         await lease.close();
       } catch (error) {
         this.lateCloseFailures.push(error);
         throw error;
       }
-      throw new Error("Invalid or cancelled worker checkout");
+      throw cause;
     }
-    this.checkouts.set(id, lease);
   }
 
   closeWorker(id: string): Promise<void> {
