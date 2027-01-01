@@ -4,7 +4,7 @@ import {
 } from "@legioncode/execution-engine/runtime/engine/IdleWorkerMessages";
 import { pendingDelivery, sameWorkerAuthority, workerContinuation } from "./local-worker-continuation.js";
 import type { workerSessions, WorkerLease, WorkerCheckpoint } from "./local-worker-sessions.js";
-import { inspectLocalWorker } from "./local-worker-inspection.js";
+import { inspectLocalWorker, ParentUpdates } from "./local-worker-inspection.js";
 import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
@@ -44,6 +44,7 @@ type Worker = {
   binding: Parameters<Results["workerInbox"]>[0];
   inbox: ReturnType<typeof localInbox>;
   checkout?: WorkerCheckout;
+  updates: ParentUpdates;
   nestedStorage: CheckoutReservation[];
   permits: ReturnType<typeof createChildPolicy>["permits"];
   reasoningEffort: LocalTurnConfiguration["reasoningEffort"];
@@ -504,6 +505,7 @@ export function createSubagentSupervisor(options: Options) {
       const worker: Worker = {
         binding: receipt.binding, inbox, lease, grant: allocation.grant,
         permits: policy.permits,
+        updates: new ParentUpdates(),
         nestedStorage: previous?.nestedStorage ?? tickets!.slice(1),
         reasoningEffort, generation, checkout: previous?.checkout,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
@@ -645,10 +647,11 @@ export function createSubagentSupervisor(options: Options) {
       children.set(child.turn.id, executor);
       const settled = () => executor.awaitResourceRelease(child.turn.id);
       worker.channel.accepting = !deferred.length && worker.channel.budget.canContinue;
+      previous?.updates.clear();
       live.set(agentId, worker);
       if (record) {
         const delegationId = DelegationIdSchema.parse(agentId);
-        worker.channel.contact = commands.mailbox.connect(delegationId, {
+        const contact = commands.mailbox.connect(delegationId, {
           name: title,
           receive(text, messageId, from) {
             if (!worker.active || worker.closed || worker.interrupted || !worker.channel.accepting || childLifetime.aborted ||
@@ -665,10 +668,10 @@ export function createSubagentSupervisor(options: Options) {
             return inbox.receive(from.id, messageId, text, sibling.binding, from.reconcile);
           },
         }, messageTarget => record({ delegationId, title, childTurnId: child.turn.id, messageTarget }));
-        worker.channel.contact.activate(child.turn.id, childLifetime, undefined,
-          () => worker.active && !worker.closed && !worker.interrupted && !stopping &&
-            options.policyUnchanged() && live.get(agentId) === worker,
-          () => worker.channel.accepting);
+        const current = () => worker.active && !worker.closed && !worker.interrupted && !stopping &&
+          !childLifetime.aborted && options.policyUnchanged() && live.get(agentId) === worker;
+        worker.channel.contact = worker.updates.observe(contact, child.turn.id, current);
+        contact.activate(child.turn.id, childLifetime, undefined, current, () => worker.channel.accepting);
       }
       const job = executor.execute(child).then(settled, () => {
         worker.channel.history = undefined;
@@ -732,6 +735,7 @@ export function createSubagentSupervisor(options: Options) {
   async function stop(reason: string) {
     if (stopSettlement) return stopSettlement;
     stopping = true;
+    for (const worker of live.values()) worker.updates.clear();
     notifyStop();
     quota.stop();
     privateTasks.clear();
@@ -748,7 +752,10 @@ export function createSubagentSupervisor(options: Options) {
   async function drainResources() {
     const released = await drain();
     for (const id of storage.keys()) releaseUnused(id);
-    for (const worker of live.values()) worker.channel.privateContext.length = 0;
+    for (const worker of live.values()) {
+      worker.updates.clear();
+      worker.channel.privateContext.length = 0;
+    }
     if (!released) return false;
     const results = await Promise.allSettled([...checkouts].map(async checkout => {
       await checkout.close();
@@ -933,9 +940,10 @@ export function createSubagentSupervisor(options: Options) {
             const view = await inspectLocalWorker(results, scope, target, candidate => {
               check();
               const owner = candidate.worker && live.get(candidate.worker.id);
+              if (!owner?.checkout || owner.closed || owner.interrupted || !isDeepStrictEqual(owner.binding, candidate))
+                throw new Error("Inactive worker");
               inspected = owner;
-              return !!owner?.checkout && !owner.closed && !owner.interrupted &&
-                isDeepStrictEqual(owner.binding, candidate);
+              return owner.updates;
             }, acknowledged);
             check();
             await binding.assertReadCurrent();
@@ -1029,6 +1037,7 @@ export function createSubagentSupervisor(options: Options) {
         worker.channel.budget.stop();
         worker.channel.contact?.disconnect();
         worker.closed = name === "close_agent";
+        worker.updates.clear();
         // A journal failure must not prevent the executor from stopping its subtree.
         const interrupt = worker.active
           ? children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent")

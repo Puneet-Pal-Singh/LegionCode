@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isLocalChildTool } from "@legioncode/execution-engine/runtime/desktop/LocalChildTools";
+import type { WorkerContact } from "@legioncode/execution-engine/runtime/engine/WorkerMailbox";
+import { agentControls } from "@legioncode/execution-engine/runtime/tools/NativeAgentTool";
 import { sanitizeChildText } from "@legioncode/execution-engine/runtime/engine/CloudChildWindow";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
@@ -18,7 +20,42 @@ function excerpt(value: string, limit: number, truncated = false) {
   return { text: clean.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, ""), truncated: truncated || clean.length > limit };
 }
 
-function visibleActivity(events: readonly LifecycleEvent[]) {
+// The child provider suppresses public prose. Keep only the root's own
+// confirmed progress in memory, scoped to one admitted direct generation.
+export class ParentUpdates {
+  private readonly seen = new Set<string>();
+  private readonly messages: JsonRecord[] = [];
+
+  observe(contact: WorkerContact, turn: string, current: () => boolean): WorkerContact {
+    return { ...contact, handle: async (name, args, childTurn, call) => {
+      const message = name === "send_message" && childTurn === turn
+        ? agentControls.send_message.parameters.safeParse(args) : undefined;
+      const receipt = await contact.handle(name, args, childTurn, call);
+      const id = receipt.message_id;
+      if (message?.success && message.data.target === "parent" && receipt.queued === true &&
+          receipt.target === "parent" && typeof id === "string" && current() && !this.seen.has(id)) {
+        this.seen.add(id);
+        const preview = excerpt(message.data.message, 512);
+        if (preview) {
+          this.messages.push({ kind: "queued_to_parent", ...preview });
+          if (this.messages.length > 4) this.messages.shift();
+        }
+      }
+      return receipt;
+    } };
+  }
+
+  clear() {
+    this.messages.length = 0;
+    this.seen.clear();
+  }
+
+  snapshot() {
+    return { messages: this.messages.map(item => ({ ...item })), omitted: this.seen.size > this.messages.length };
+  }
+}
+
+function visibleActivity(events: readonly LifecycleEvent[], updates: ParentUpdates) {
   const messages: JsonRecord[] = [];
   const activity: JsonRecord[] = [];
   const commentary = new Map<string, string>();
@@ -50,14 +87,17 @@ function visibleActivity(events: readonly LifecycleEvent[]) {
       }
     }
   }
+  const progress = updates.snapshot();
+  messages.push(...progress.messages);
   return { messages: messages.slice(-4), activity: activity.slice(-16),
-    omitted_earlier_entries: (events[0]?.sequence ?? 1) > 1 || messages.length > 4 || activity.length > 16 };
+    omitted_earlier_entries: progress.omitted || (events[0]?.sequence ?? 1) > 1 ||
+      messages.length > 4 || activity.length > 16 };
 }
 
 // Only the parent inference control path may receive this projection. Reading
 // an existing receipt never opens a wait or claims a provider input.
 export async function inspectLocalWorker(results: Results, scope: Scope, target: string,
-    current: (binding: Binding) => boolean, acknowledged: ReadonlyMap<string, ToolCallId>): Promise<JsonRecord> {
+    current: (binding: Binding) => ParentUpdates, acknowledged: ReadonlyMap<string, ToolCallId>): Promise<JsonRecord> {
   const id = DelegationIdSchema.parse(target);
   const graph = await results.readGraph(scope, { limit: MAX_DIRECT_WORKERS * 2, after: null });
   if (graph.status !== "available" || graph.next || graph.root.seal || graph.root.executionEvidence !== "started")
@@ -72,7 +112,7 @@ export async function inspectLocalWorker(results: Results, scope: Scope, target:
       row.binding.bindingId !== binding.bindingId && row.binding.worker.generation >= worker.generation))
     throw new Error("Stale worker");
   function authorize() {
-    if (!current(binding)) throw new Error("Inactive worker");
+    current(binding);
     const resolved = results.resolveGraphTranscript(scope, child, delegationId);
     if (!resolved || resolved.bindingId !== binding.bindingId) throw new Error("Unverified worker");
     return resolved.workerId;
@@ -156,7 +196,7 @@ export async function inspectLocalWorker(results: Results, scope: Scope, target:
   return {
     ...root, agent_id: id, child_turn_id: child.turnId,
     status: executionEvidence === "started" ? "working" : executionEvidence, start_confirmed: true,
-    ...visibleActivity(events), children, ...(report ? { report } : {}),
+    ...visibleActivity(events, current(binding)), children, ...(report ? { report } : {}),
     report_delivery: result?.state === "consumed" ? "accepted" : "unconfirmed",
   };
 }
