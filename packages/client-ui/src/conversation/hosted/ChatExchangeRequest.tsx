@@ -34,7 +34,7 @@ export function ChatExchangeRequest(props: {
   useLayoutEffect(() => { latest.current = { scope, props }; });
   const read = useRef<{ scope: typeof scope; value: string } | undefined>(undefined);
   const [review, setReview] = useState<{ scope: typeof scope; draft: DraftReview }>();
-  const [failure, setFailure] = useState<{ scope: typeof scope; retry?: () => void; stopFailed?: boolean }>();
+  const [failure, setFailure] = useState<{ scope: typeof scope; retry?: () => void; preflight?: () => void; stopFailed?: boolean }>();
   const ready = !projection.terminal && props.canRespond();
   useLayoutEffect(() => {
     setReview(undefined);
@@ -88,7 +88,7 @@ export function ChatExchangeRequest(props: {
         }, { once: true, signal: controller.signal });
         const signal = AbortSignal.any([controller.signal, entry.controller.signal]);
         const claim = await entry.claim;
-        const value = await sharedAnswer(entry, active, async beforeWrite => {
+        const execute = async (beforeWrite: () => void) => {
           if (action === "start_child_chats") {
             // Only a retained original launch can resume a cancelled preflight
             // with the very same ticket. A fresh observer cannot start a pair.
@@ -114,9 +114,22 @@ export function ChatExchangeRequest(props: {
             if (admitted) return "Message admitted. No verified answer yet. Do not resend. Use wait_for_chat with the same target.";
             throw error;
           }
-        });
-        if (value !== undefined) await deliver(value, claim.claimToken);
-        return;
+        };
+        const attemptWrite = async () => {
+          if (!active()) return;
+          const pending = sharedAnswer(entry, active, execute);
+          const value = await pending;
+          if (!active()) return;
+          if (value !== undefined) return deliver(value, claim.claimToken);
+          setFailure({ scope, preflight: () => {
+            if (!active()) return;
+            // A stale retry button can join a newer attempt, never clear it.
+            if (entry.answer === pending) delete entry.answer;
+            setFailure(undefined);
+            void attemptWrite().catch(() => { if (active()) setFailure({ scope }); });
+          } });
+        };
+        return attemptWrite();
       }
       if (read.current?.scope === scope) return deliver(read.current.value);
       const value = await (launchedPair
@@ -136,6 +149,7 @@ export function ChatExchangeRequest(props: {
   if (ready && failure?.scope === scope) return <div className="px-3 py-1 text-sm text-zinc-400" role="status">
     {failure.retry
       ? <button type="button" onClick={failure.retry}>Retry returning the saved result</button>
+      : failure.preflight ? <button type="button" onClick={failure.preflight}>Retry chat preflight</button>
       : "Chat operation unconfirmed. Check the destination before sending again."}
     {failure.stopFailed && " Stop unconfirmed."}
     {props.onStop && <button type="button" className="ml-2" onClick={() => {

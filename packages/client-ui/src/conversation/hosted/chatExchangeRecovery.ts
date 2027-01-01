@@ -99,26 +99,22 @@ export function pinDestination(entry: Recovery, id: string) {
   entry.destination = id;
 }
 
-export async function sharedAnswer(entry: Recovery, active: () => boolean,
+// A resolved undefined records a failed, unwritten preflight. Remounts
+// observe it like any other outcome until the user explicitly retries.
+export function sharedAnswer(entry: Recovery, active: () => boolean,
   execute: (beforeWrite: () => void) => Promise<string>) {
-  while (active()) {
-    const answer = entry.answer ??= (async () => {
-      let started = false;
-      try {
-        return await execute(() => {
-          if (!active()) throw new Error("Chat changed before dispatch");
-          started = true;
-        });
-      } catch (error) {
-        // Only a detached preflight may resume with the original host claim.
-        if (!started && !active()) return undefined;
-        throw error;
-      }
-    })();
-    const value = await answer;
-    if (value !== undefined) return value;
-    if (entry.answer === answer) delete entry.answer;
-  }
+  return entry.answer ??= (async () => {
+    let started = false;
+    try {
+      return await execute(() => {
+        if (!active()) throw new Error("Chat changed before dispatch");
+        started = true;
+      });
+    } catch (error) {
+      if (started) throw error;
+      return undefined;
+    }
+  })();
 }
 
 export function deliverChatAnswer(entry: Recovery, send: () => Promise<void>) {
