@@ -643,6 +643,19 @@ export class KernelAgenticProvider implements ProviderPort {
     return tools;
   }
 
+  private get collectionSlots() {
+    return this.localWaits.length + (this.agents?.pending ? 1 : 0);
+  }
+
+  private get canOfferPoll() {
+    // A timeout can leave every report outstanding. Before inference, keep
+    // this request, a collection step and a final synthesis affordable.
+    const reserved = this.collectionSlots;
+    return reserved > 0 && this.execution.canRequestModel(this.spent + 2) &&
+      this.execution.hasToolCapacity(reserved + 1) &&
+      (!this.localWaits.length || Boolean(this.options.childResultInference?.ready));
+  }
+
   get requestTools(): Readonly<Record<string, CoreTool>> {
     if (this.options.maxToolCalls === 0) return {};
     if (this.options.attachedSourcesOnly) {
@@ -734,7 +747,8 @@ export class KernelAgenticProvider implements ProviderPort {
       tools.interrupt_agent = agentControls.interrupt_agent;
       tools.close_agent = agentControls.close_agent;
     }
-    if (this.localWaits.length) tools.wait_agent = {
+    if (!this.canOfferPoll) delete tools.wait_agent;
+    else if (this.localWaits.length) tools.wait_agent = {
       description: "Collect the next local result in arrival order. Continue independent work before waiting.",
       parameters: localWaitParameters,
     };
@@ -1446,12 +1460,14 @@ export class KernelAgenticProvider implements ProviderPort {
           (call.args.mode === "wake_idle" || call.args.mode === "new_turn")));
       // Leave one carrier per local report or a single hosted collection, plus
       // a response to synthesize the results. A refusal cannot claim an edit.
-      const reserved = this.localWaits.length + (this.agents?.pending ? 1 : 0);
-      if (reserved && (!this.execution.canRequestModel(this.spent + 1) ||
+      const reserved = this.collectionSlots;
+      const requestedPoll = toolCalls.some(call => call.toolName === "wait_agent");
+      if (reserved && ((requestedPoll && !offered?.wait_agent) || !this.execution.canRequestModel(this.spent + 1) ||
           !this.execution.hasToolCapacity(reserved + toolCalls.length, mixedControl ? [] : this.reviewSlots(toolCalls)))) {
-        if (toolCalls.length && !(toolCalls.length === 1 && toolCalls[0]?.toolName === "wait_agent")) {
+        if (toolCalls.length) {
           this.skippedForCollection += toolCalls.length;
           this.skippedWorkers += rejectedWorkers(toolCalls);
+          if (requestedPoll) this.skippedWorkers += " The requested poll did not run. Automatic collection is separate.";
         }
         toolCalls = [];
       }
@@ -1964,6 +1980,8 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private collectionGuidance() {
+    if (this.collectionSlots && !this.canOfferPoll)
+      return "\nPolling is unavailable. Finish independent work and return without tool calls for automatic report collection before synthesis.";
     if (this.localWaits.length) return "\nLocal workers run independently. Continue non-overlapping work now. Use wait_agent once per remaining result before answering. Verify each report by spawnCallId.";
     if (this.agents?.hasHandles && !this.agents.pending)
       return "\nUse list_agents for authorized worker status and remaining capacity. Only follow up when delegation is authorized.";
