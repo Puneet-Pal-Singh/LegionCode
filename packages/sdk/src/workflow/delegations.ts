@@ -98,11 +98,25 @@ export function observeDelegation(
     if ((child || prior) && sameAttempt && sameSession !==
         (report.provider === data.provider && report.providerChildId === data.providerChildId)) return reports;
     if (child && prior) {
-      const overlaps = (child.taskId !== undefined && prior.taskId === child.taskId) || prior.threadId === child.threadId ||
-        prior.turnId === child.turnId || prior.runId === child.runId ||
-        prior.runAttemptId === child.runAttemptId || (sameSession && report.childTurnId === data.childTurnId);
-      if (!overlaps) continue;
-      if (report.reviewWorkerId !== reviewWorkerId) return reports;
+      if (report.reviewWorkerId !== reviewWorkerId) {
+        // A turn, run, attempt or provider generation cannot change owners.
+        if (prior.turnId === child.turnId || prior.runId === child.runId ||
+            prior.runAttemptId === child.runAttemptId ||
+            (sameSession && report.childTurnId === data.childTurnId)) return reports;
+
+        const sameTask = child.taskId !== undefined && prior.taskId === child.taskId;
+        const sameThread = prior.threadId === child.threadId;
+        if (sameTask && (!sameAttempt || !sameThread || report.provider !== data.provider)) return reports;
+        // Only explicit, distinct tasks can run concurrently on a shared
+        // thread. Without a task ID, keep each receipt independent.
+        if (sameAttempt && sameThread && (sameTask || !prior.taskId || !child.taskId) &&
+            (unfinished(report.status) || report.attemptEnded || report.parentEnded ||
+              report.lastSequence >= event.sequence)) return reports;
+        continue;
+      }
+      // Reviewer settlements carry no late reply. Freeze the historical
+      // generation even when a duplicate arrives after a retry starts.
+      if (!unfinished(report.status)) return reports;
     } else {
       if (!sameSession) continue;
       if (child || prior) return reports;
