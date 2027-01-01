@@ -1,4 +1,4 @@
-import { type ObservedDelegation, LocalSubagentAssignmentSchema, WorkerShellCommandSchema, ToolCallItemContentSchema } from "@repo/platform-protocol";
+import { type ObservedDelegation, type ToolCallItemContent, LocalSubagentAssignmentSchema, WorkerShellCommandSchema, ToolCallItemContentSchema } from "@repo/platform-protocol";
 import type { ProviderCallInput } from "@repo/runtime-kernel";
 import { z } from "zod";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
@@ -38,6 +38,7 @@ type ActionAuthority = {
 };
 
 export type WorkerEditor = {
+  claimLocalAction: (call: ToolCallItemContent) => boolean;
   verification?: z.infer<typeof verification>;
   fork: (paths: readonly string[], observe?: Pending["observe"]) =>
     { editor: WorkerEditor; release: () => void } | { error: string };
@@ -79,6 +80,7 @@ export class WorkerEdits {
   private readonly owners = new Set<string>();
   private readonly reservations = new WeakMap<WorkerEditor, AbortController>();
   private readonly pending = new Set<Pending>();
+  private readonly executing = new Map<Issuer, { id: string; entry: Pending }>();
   private parentRevision = 0;
   constructor(private readonly budget: ExecutionBudgetTracker) {}
   private nextCheckout = 0;
@@ -194,6 +196,23 @@ export class WorkerEdits {
       let used = false;
       return {
         paths: Object.freeze(paths), verification: command,
+        // The local carrier has only a delegation ID. Require the exact
+        // single-use call currently executing for this editor generation.
+        claimLocalAction: call => {
+          const current = this.executing.get(issuer);
+          if (!active() || this.closed || !current || current.id !== call.toolCallId ||
+              current.entry.signal.aborted || current.entry.owner !== owner) return false;
+          const { action } = current.entry;
+          if (call.toolName !== action.toolName) return false;
+          const input = call.input;
+          if (action.toolName === "edit_file") {
+            if (input.path !== action.input.path || input.oldText !== action.input.oldText ||
+                input.newText !== action.input.newText || input.expectedReplacements !== 1 ||
+                input.replaceAll !== false) return false;
+          } else if (!action.shell || input.command !== action.input.command) return false;
+          this.executing.delete(issuer);
+          return true;
+        },
         fork: (subset, report) => {
           const parsed = LocalSubagentAssignmentSchema.shape.owned_paths.unwrap().safeParse(subset);
           if (!active() || this.closed || !parsed.success || new Set(parsed.data).size !== parsed.data.length ||
@@ -321,6 +340,9 @@ export class WorkerEdits {
           if (reviewable && input.executeWorkerAction && !entry.signal.aborted &&
               entry.transfer(() => this.budget.admitWorkerAction(call.toolCallId, reserved, edit))) {
             heldEdit = edit;
+            Object.freeze(call.input);
+            Object.freeze(call);
+            this.executing.set(entry.issuer, { id: call.toolCallId, entry });
             const completed = await input.executeWorkerAction(call, entry.signal, entry.owner, {
               reservedToolCalls: reserved + this.budget.reservedReviews,
               observe: entry.observe, assertLease: entry.assertLease,
@@ -329,6 +351,7 @@ export class WorkerEdits {
             applied = completed && !this.closed && !entry.signal.aborted && !input.signal?.aborted;
           }
         } finally {
+          this.executing.delete(entry.issuer);
           if (!applied && heldEdit !== undefined) this.budget.releaseReview(heldEdit);
           if (shell) {
             entry.settle(applied && output !== undefined ? output : "Command unavailable or declined. Do not retry.");

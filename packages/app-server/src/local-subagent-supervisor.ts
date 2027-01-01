@@ -768,7 +768,8 @@ export function createSubagentSupervisor(options: Options) {
       const target = worker?.active && !worker.interrupted && !worker.closed && worker.checkout
         ? { checkout: worker.checkout, editor: worker.channel.editor, permits: worker.permits }
         : nested.get(input.workerCheckout);
-      if (!target?.editor) throw new Error("Worker checkout unavailable");
+      if (!target?.editor || !options.policyUnchanged() || !target.editor.claimLocalAction(input.toolCall))
+        throw new Error("Private worker action does not match the active checkout generation.");
       const signal = input.signal ? AbortSignal.any([input.signal, childLifetime]) : childLifetime;
       signal.throwIfAborted();
       if (toolName === "bash" && target.checkout.commandAvailable && target.editor.shell) {
