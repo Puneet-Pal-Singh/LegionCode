@@ -7,7 +7,7 @@ import type { ServerStore } from "./mcp/store";
 import { LocalHooksResultSchema, type LocalHooksStoreCommand } from "../shared/local-hooks";
 import { EntireStatusSchema, type EntireCommand, type EntireStatus } from "../shared/entire-connector";
 import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
-import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
+import { SavedFoldersResponseSchema, type SavedFoldersRequest, ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
 import type { TerminalLaunch } from "./terminal-profile";
 import type { MessagePortMain } from "electron";
 import { randomBytes } from "node:crypto";
@@ -316,21 +316,27 @@ export class LocalAppServerSupervisor {
 
   async entire(command: EntireCommand): Promise<EntireStatus> {
     const status = EntireStatusSchema.safeParse(
-      await this.requestHookSettings({ ...command, type: "entire-connector" }),
+      await this.requestPrivateSettings({ ...command, type: "entire-connector" }),
     );
     return status.success ? status.data : "unavailable";
   }
 
   async localHooks(command: LocalHooksStoreCommand) {
     const result = LocalHooksResultSchema.safeParse(
-      await this.requestHookSettings({ type: "local-hooks", command }),
+      await this.requestPrivateSettings({ type: "local-hooks", command }),
     );
     if (!result.success) throw new Error("Local hook settings are unavailable.");
     return result.data;
   }
 
-  private async requestHookSettings(
-    request: (EntireCommand & { type: "entire-connector" }) | { type: "local-hooks"; command: LocalHooksStoreCommand },
+  async savedProjectFolders(directory: string, repository: string): Promise<string[]> {
+    return SavedFoldersResponseSchema.parse(
+      await this.requestPrivateSettings({ type: "saved-folders", directory, repository }),
+    );
+  }
+
+  private async requestPrivateSettings(
+    request: SavedFoldersRequest | (EntireCommand & { type: "entire-connector" }) | { type: "local-hooks"; command: LocalHooksStoreCommand },
   ): Promise<unknown> {
     const child = this.child;
     const generation = this.generation;

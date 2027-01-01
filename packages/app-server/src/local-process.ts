@@ -8,7 +8,9 @@ import type { LocalQueuedInputMediaPort } from "./local-queued-input-media.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 import { WorkspaceIdSchema, type WorkspaceId } from "@repo/platform-protocol";
-import { LocalPersistence } from "@repo/event-store/local";
+import { LocalPersistence, savedGitCheckouts } from "@repo/event-store/local";
+import { realpath } from "node:fs/promises";
+import { parseNativeGitMetadataIdentity } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import {
   AppServerRequestSchema,
   LOCAL_APP_SERVER_IMAGE_REQUEST_HEADER,
@@ -55,6 +57,20 @@ export type LocalAppServerStartConfig = {
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
 };
+
+/** Offer only the same physical folders. A suggestion never grants access. */
+export async function savedMacProjectFolders(directory: string, repository: string): Promise<string[]> {
+  if (process.platform !== "darwin") return [];
+  const folders = new Set<string>();
+  for (const record of savedGitCheckouts(directory, repository)) {
+    const [, device, inode, seconds, nanos] = parseNativeGitMetadataIdentity(record.identity).split(":");
+    const birthtime = BigInt("0x" + seconds) * 1_000_000_000n + BigInt("0x" + nanos);
+    const current = await readProfileAnchor(record.path).catch(() => undefined);
+    if (!current || current.device !== device || current.inode !== inode || current.birthtimeNs !== birthtime.toString(16)) continue;
+    if (await realpath(record.path).catch(() => null) === record.path) folders.add(record.path);
+  }
+  return [...folders].sort();
+}
 
 export type LocalAppServerMessage =
   | { type: "ready"; baseUrl: string }

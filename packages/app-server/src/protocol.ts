@@ -39,6 +39,7 @@ import {
   AppServerInitializeResponseSchema,
   LocalWorkspaceGrantResponseSchema,
   LocalWorkspaceProjectsResponseSchema,
+  GrantLocalWorkspaceRequestSchema,
   LocalWorkspaceGrantSchema,
   ProviderIdSchema,
   ModelIdSchema,
@@ -347,7 +348,7 @@ const ClientSchema = z
   .strict();
 const WorkspaceGrantSourceSchema = z.union([
   z.object({ selectionToken: z.string().min(1).max(512) }).strict(),
-  z.object({ path: z.string().min(1).max(4_096) }).strict(),
+  GrantLocalWorkspaceRequestSchema,
 ]);
 
 const LocalChildRequestSchema = z.object({

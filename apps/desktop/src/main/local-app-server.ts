@@ -6,13 +6,14 @@ import { LocalHooksRequestSchema } from "../shared/local-hooks";
 import { LocalObserverStore } from "./hooks/local-observers";
 import { EntireRequestSchema } from "../shared/entire-connector";
 import { manageEntire } from "./hooks/entire-settings";
-import { ResolveWorkspaceFileSchema, replyWithWorkspaceFileTarget } from "./local-workspace-file-target";
+import { SavedFoldersRequestSchema, ResolveWorkspaceFileSchema, replyWithWorkspaceFileTarget } from "./local-workspace-file-target";
 import { TerminalLaunch } from "./terminal-profile";
 import { DesktopTerminalHost } from "./desktop-terminal-host";
 import { RuntimeCredentialClient, type RuntimeCredentialRequest, type RuntimeCredentialCancel } from "./runtime-credentials";
 import { createDesktopNativeComposition } from "./native-runtime-composition";
 import {
   runLocalAppServerProcess,
+  savedMacProjectFolders,
   LocalWorktreeSourceRequestSchema,
   type LocalAppServerMessage,
   type LocalAppServerProcessControl,
@@ -99,6 +100,20 @@ parentPort.on("message", async ({ data, ports }) => {
       port.postMessage(await manageEntire(connector.data, shutdownRequested ? undefined : processControl?.bindWorkspaceFiles));
     } catch {
       port.postMessage("unavailable");
+    } finally {
+      port.close();
+    }
+    return;
+  }
+  const saved = SavedFoldersRequestSchema.safeParse(data);
+  if (saved.success && ports?.length === 1) {
+    const port = ports[0]!;
+    try {
+      if (!shutdownRequested && processControl) {
+        port.postMessage(await savedMacProjectFolders(saved.data.directory, saved.data.repository));
+      }
+    } catch {
+      // Closing without a result reports a failed lookup to the native picker.
     } finally {
       port.close();
     }

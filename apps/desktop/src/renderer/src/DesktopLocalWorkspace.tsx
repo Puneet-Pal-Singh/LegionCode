@@ -107,6 +107,7 @@ function workspaceAccessMessage(error: unknown): string {
   const metadata = "metadata" in error.serverError ? error.serverError.metadata : undefined;
   switch (metadata?.reason) {
     case "protected_scope_overlap": return "Choose a project outside LegionCode’s application and data folders.";
+    case "repository_origin_mismatch": return "This folder doesn’t match the selected repository. Choose its local checkout.";
     case "repository_root_mismatch": return "Choose the root folder of the Git repository.";
     case "metadata_identity_changed": return "The repository changed. Choose its original folder again.";
     case "git_executable_unavailable": return "Git is unavailable. Install Git and try again.";
@@ -786,7 +787,8 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
       // An unknown or ambiguous clone needs an explicit local grant. Cancel
       // leaves the text editable without attaching it to a previous checkout.
       const repository = navigation.cloud.projectItems.find(item => item.id === cloudProject)?.label;
-      if (cloudProject || chooseFolder) void chooseWorkspace(false, "open-folder", chooseFolder ? undefined : repository);
+      if (repository && !chooseFolder) void chooseWorkspace(false, { mode: "open-repository", repository });
+      else if (cloudProject || chooseFolder) void chooseWorkspace(false, "open-folder");
     }
   });
 
@@ -839,7 +841,7 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
           if (threadLoadState === "loading") void refreshThreads();
         }
       }
-      setNotice({ message: workspaceAccessMessage(error), action: intent ? undefined : "folder" });
+      setNotice({ message: workspaceAccessMessage(error), action: intent || expectedRepository ? undefined : "folder" });
       return;
     } finally {
       workspaceCommand.current = false;
@@ -1074,7 +1076,7 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
   const linkedCloudIds = new Set(lists.launchTargets.values());
   const folderChoices = cloudBinding ? cloud.projectItems
     .filter(item => !linkedCloudIds.has(item.id))
-    .map(item => ({ id: "checkout:" + item.id, label: item.label, detail: "Choose folder" })) : [];
+    .map(item => ({ id: "checkout:" + item.id, label: item.label })) : [];
   const projectChoices = {
     environments, cloudProjects,
     branchPicker,
@@ -1100,7 +1102,7 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
     onSelect: (id: string) => {
       if (!active || projectChangeUnavailableReason) return;
       const checkout = folderChoices.find(item => item.id === id);
-      if (checkout) void chooseWorkspace(false, "open-folder", checkout.label);
+      if (checkout) void chooseWorkspace(false, { mode: "open-repository", repository: checkout.label });
       else if (workspaceUnconfirmed || projects.intent || id !== workspace?.workspaceId || !selectedThread)
         startNewTask(id, sectionDraft.current);
     },

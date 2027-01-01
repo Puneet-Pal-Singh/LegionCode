@@ -18,6 +18,7 @@ import {
   HarnessInstanceStatusSchema,
   HarnessStatusRequestSchema,
   ProtocolTimestampSchema,
+  LocalWorkspaceGrantSchema,
   WorkspaceIdSchema,
   type AppServerEnvironmentSnapshot,
 } from "@repo/platform-protocol";
@@ -164,6 +165,7 @@ export const WorkspaceProjectNameSchema = z.string().trim().min(1).max(96).refin
 export const WorkspacePickRequestSchema = z.union([
   z.literal("open-folder"),
   z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("open-repository"), repository: LocalWorkspaceGrantSchema.shape.githubRepository.unwrap().unwrap() }).strict(),
     z.object({ mode: z.literal("managed-worktree"), workspaceId: WorkspaceIdSchema, grantedAt: ProtocolTimestampSchema }).strict(),
     z.object({ mode: z.literal("new-project"), name: WorkspaceProjectNameSchema }).strict(),
     z.object({ mode: z.literal("clone-url"), url: WorkspaceCloneUrlSchema }).strict(),

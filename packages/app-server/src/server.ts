@@ -947,7 +947,7 @@ async function dispatch(
       if (!composition.workspaceService || !("path" in request.params)) {
         throw new Error("unsupported or unresolved selection token");
       }
-      return { grant: await composition.workspaceService.grant({ path: request.params.path }) };
+      return { grant: await composition.workspaceService.grant(request.params) };
     }
     case "workspace/grants": {
       if (composition.environment !== "local" || !composition.workspaceService) throw new Error("unsupported");
