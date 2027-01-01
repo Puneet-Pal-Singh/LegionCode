@@ -314,7 +314,7 @@ export type RetireWorkerStorage = (request: Readonly<{
   scratch: readonly Entry[];
   signal: AbortSignal;
   pending?: number;
-  mode?: "scratch" | "stage";
+  mode?: "scratch" | "stage" | "journal";
 }>) => Promise<"retired" | "unknown">;
 
 // LCWR/2 leaves one checksummed claim, or a root plus journal claim.
@@ -332,13 +332,23 @@ function retirementEvidence(bytes: Buffer, journal: BigIntStats) {
   }
   const [first, final] = claims;
   const kind = first?.toString("ascii", 8, 9);
-  if (end > maxBytes || (kind && !["f", "d", "r"].includes(kind)) ||
+  if (end > maxBytes || (kind && !["f", "d", "r", "j"].includes(kind)) ||
       (final && (kind !== "r" || final[8] !== 106))) throw invalid();
+  if (kind === "j" && first && (first.readBigUInt64BE(96) || first.readBigUInt64BE(104))) throw invalid();
   const root = first && [journal.dev, first.readBigUInt64BE(96), first.readBigUInt64BE(104)]
     .map(value => value.toString(16)).join(":");
   return { lines: bytes.toString("latin1", 0, end).split("\n"), pending: claims.length, root, kind,
     claimedSlot: first && ".worker-retire-" + first.toString("hex", 9, 33),
-    movedSuffix: final?.toString("hex", 9, 33) };
+    movedSuffix: (kind === "j" ? first : final)?.toString("hex", 9, 33) };
+}
+
+async function absent(path: string) {
+  try { await lstat(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw error;
+  }
+  return false;
 }
 
 async function recover(root: string, parent: BigIntStats, budget: Budget, signal: AbortSignal,
@@ -366,13 +376,32 @@ async function recover(root: string, parent: BigIntStats, budget: Budget, signal
       const owner = Number(intent[1]);
       if (lines.shift() !== rootIntent(root, parent, journal, owner)) throw invalid();
       if (!lines.length) {
-        if (pending || path !== root + suffix) throw invalid();
-        // Even a private, empty directory at this name could be unrelated.
-        // Keep the intent and the full charge until custody is established.
-        if (expired(owner)) console.error("WORKER_ROOT_ALLOCATION_REQUIRES_REVIEW");
-        return;
+        if (pending && kind !== "j") throw invalid();
+        if (!expired(owner)) return;
+        const profile = dirname(root);
+        const checkProfile = async () => {
+          if (identity(await inspect(profile, parent.dev)) !== identity(parent)) throw invalid();
+        };
+        await checkProfile();
+        // No intent can identify a tree. Even an empty directory or a
+        // dangling symlink must prevent journal-only retirement.
+        if (!retire || !await absent(root)) {
+          console.error("WORKER_ROOT_ALLOCATION_REQUIRES_REVIEW");
+          return;
+        }
+        await checkJournal();
+        signal.throwIfAborted();
+        const result = await retire({
+          profile, anchor: parent, journal: { name: basename(path), stat: journal },
+          checkout: [], scratch: [], pending, signal, mode: "journal",
+        });
+        if (result !== "retired" || !await absent(path) || !await absent(root + suffix) ||
+            !await absent(root)) throw invalid();
+        await checkProfile();
+        return [basename(path)];
       }
     }
+    if (kind === "j") throw invalid();
     const header = /^([1-9]\d{0,9}) ([a-f0-9]{64})$/u.exec(lines.shift() ?? "");
     if (!header || (intent && header[1] !== intent[1])) throw invalid();
     const pid = Number(header[1]);
