@@ -101,7 +101,7 @@ export function ChatExchangeRequest(props: {
           let admitted = false;
           const resolved = (id: string) => pinDestination(entry, id);
           const guard = Object.assign(() => active(), {
-            cloud: entry.cloud, resolved, beforeWrite, admitted: () => { admitted = true; },
+            cloud: entry.cloud, resolved, admitted: () => { admitted = true; },
           });
           const local: LocalPeer | undefined = peer && { ...peer, async send(id, text, key, cancel) {
             if (entry.cloud.binding) throw new Error("Cloud destination changed");
