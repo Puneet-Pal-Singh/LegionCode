@@ -257,7 +257,12 @@ export function createSubagentSupervisor(options: Options) {
     const edits = admission.run.mode === "auto_edit" && admission.run.executionCapability === "repository" &&
       !childLifetime.aborted && options.policyUnchanged() && sourceCapacity() > 0 &&
       evaluateToolPermission(tools, "edit_file", "edit_file").effect !== "deny";
-    const allowCommands = commands.defaultEffect !== "deny" || commands.rules.some(rule => rule.effect !== "deny");
+    // A later catch-all supersedes every earlier command rule.
+    let allowCommands = commands.defaultEffect !== "deny";
+    for (const rule of commands.rules) {
+      if (/^\*+$/u.test(rule.pattern)) allowCommands = rule.effect !== "deny";
+      else if (rule.effect !== "deny") allowCommands = true;
+    }
     const shell = edits && allowCommands && !!capacity?.available(true) && !!localWorkerCapabilities(true).commands;
     return { edits, shell };
   }

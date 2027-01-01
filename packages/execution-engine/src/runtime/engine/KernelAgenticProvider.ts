@@ -569,7 +569,8 @@ export class KernelAgenticProvider implements ProviderPort {
     const grant = this.actionGrant(reserved);
     const reviewedEdits = !privateGrantIssue(grant, false) && (childChannel
       ? Boolean(childChannel.privateActionsCurrent?.() && childChannel.editor?.availablePaths().length)
-      : Boolean(this.workerActionsEnabled && tools.edit_file && input.mode === "build" && (cloudChildren || local?.edits)));
+      : Boolean(this.workerActionsEnabled && tools.edit_file && input.mode === "build" &&
+          (cloudChildren ? this.options.agentType === "coding" : local?.edits)));
     return {
       kind: "workspace", nested: Boolean(childChannel),
       source: Boolean(cloudChildren?.tools.read_file || (!cloudChildren && tools.read_file)),
@@ -606,6 +607,9 @@ export class KernelAgenticProvider implements ProviderPort {
       if (!parsed.success) return "Use only the offered worker fields, roles and budget limits.";
       const limits = parsed.data.budget;
       if (parsed.data.role === "worker") {
+        const paths = this.options.childChannel?.editor?.availablePaths();
+        if (nested && parsed.data.owned_paths?.some(path => !paths?.includes(path)))
+          return "Nested edits require available paths within the issuing worker's assignment.";
         const problem = privateGrantIssue(this.actionGrant(reserved, limits), Boolean(parsed.data.verification));
         if (problem) return problem;
       }
@@ -831,7 +835,7 @@ export class KernelAgenticProvider implements ProviderPort {
   ): Promise<ToolResult["output"]> {
     if (call.toolName === "review_worker_edit" && this.edits.hasProposals) {
       const { edit } = agentControls.review_worker_edit.parameters.parse(call.input);
-      return this.edits.review(edit);
+      return this.edits.review(edit, input);
     }
     const local = this.options.childResultInference;
     // Discovery checked the roster before admitting the batch. An earlier

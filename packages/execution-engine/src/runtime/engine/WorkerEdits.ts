@@ -57,10 +57,12 @@ export type WorkerEditor = {
 };
 
 // An editor is allocated per private checkout. A follow-up may reuse that
-// editor, but reset always starts a separate, independently reviewable issue.
+// editor, but each reset starts a separate series of proposals.
 type Issuer = Readonly<{ checkout: number; generation: number; revision: number }>;
 type Proposal = Readonly<z.infer<typeof requestEdit.parameters> & {
   issuer: Issuer;
+  attempt: ProviderCallInput["runAttemptId"];
+  turn: ProviderCallInput["turn"]["id"];
   agent_id: string;
 }>;
 
@@ -94,11 +96,13 @@ export class WorkerEdits {
 
   get hasProposals() { return this.proposals.length > 0; }
 
-  review(edit: number): Record<string, string | number> {
+  review(edit: number, input: ProviderCallInput): Record<string, string | number> {
     const proposal = this.proposals[edit - 1];
-    if (!proposal) return { error: "Unknown worker edit." };
+    if (!proposal || this.closed || input.signal?.aborted ||
+        proposal.attempt !== input.runAttemptId || proposal.turn !== input.turn.id)
+      return { error: "Worker edit unavailable for this parent attempt." };
     this.budget.releaseReview(edit);
-    const { issuer, ...replacement } = proposal;
+    const { issuer, agent_id, path, oldText, newText } = proposal;
     const related = this.proposals.flatMap((other, index) =>
       other.path.toLowerCase() === proposal.path.toLowerCase() && other.issuer !== issuer ? [index + 1] : []);
     let previous = 0;
@@ -107,7 +111,7 @@ export class WorkerEdits {
       if (other.issuer === issuer && other.path === proposal.path) previous = index + 1;
     }
     return {
-      ...replacement, edit, checkout: issuer.checkout, generation: issuer.generation,
+      agent_id, path, oldText, newText, edit, checkout: issuer.checkout, generation: issuer.generation,
       parent: issuer.revision === this.parentRevision ? "baseline comparison required" : "possible drift since assignment",
       ...(previous ? { previousEdit: previous } : {}),
       ...(related.length ? { conflictingEdits: related.join(",") } : {}),
@@ -376,7 +380,8 @@ export class WorkerEdits {
           } else {
             if (applied) {
               this.proposals.push(Object.freeze({
-                issuer: entry.issuer, agent_id: entry.owner.delegationId, ...entry.action.input,
+                issuer: entry.issuer, attempt: input.runAttemptId, turn: input.turn.id,
+                agent_id: entry.owner.delegationId, ...entry.action.input,
               }));
               const check = this.checks.get(entry.issuer);
               if (check?.result === "passed") check.result = "outdated";
