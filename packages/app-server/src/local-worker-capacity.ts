@@ -8,7 +8,7 @@ import type { LocalFilesystemWorkspaceIdentity } from "@repo/event-store/local";
 type Usage = { bytes: bigint; entries: number };
 type StorageAuthority = {
   (): boolean;
-  allocate(name: string, signal: AbortSignal): Promise<WorkerAllocation | { errno: number }>;
+  allocate(name: string, signal: AbortSignal, onDispatch: () => void): Promise<WorkerAllocation | { errno: number }>;
 };
 export type RetirementProbe = (anchor: BigIntStats) => Promise<StorageAuthority>;
 export type WorkerAdmission = Pick<WorkerCapacity, "initialize" | "available" | "reserve">;
@@ -159,7 +159,19 @@ export class WorkerCapacity {
           if (owner !== this.admission || state !== "pending" || (enabled && charge !== shell) ||
               !current || !current()) throw unavailable();
           state = "allocating";
-          const result = await current.allocate(name, signal);
+          // Cancellation can arrive while opening the profile. Only the
+          // helper can create a journal, and exchange joins it before returning.
+          let dispatched = false;
+          let result: WorkerAllocation | { errno: number };
+          try {
+            result = await current.allocate(name, signal, () => { dispatched = true; });
+          } catch (error) {
+            if (!dispatched) {
+              state = "done";
+              this.adjust(charge, -1);
+            }
+            throw error;
+          }
           if (!("errno" in result)) {
             state = "claimed";
             return result;

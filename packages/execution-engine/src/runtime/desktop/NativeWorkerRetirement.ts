@@ -75,11 +75,13 @@ async function manifest(request: Request) {
   return frame.subarray(0, offset);
 }
 
-async function exchange(helper: string, profile: number, journal: number | "ignore", frame: Buffer, signal: AbortSignal) {
+async function exchange(helper: string, profile: number, journal: number | "ignore", frame: Buffer,
+    signal: AbortSignal, onDispatch?: () => void) {
   signal.throwIfAborted();
   const child = spawn(helper, [], {
     stdio: ["pipe", "pipe", "ignore", profile, journal], env: {}, shell: false,
   });
+  if (onDispatch) child.once("spawn", onDispatch);
   let failed = false;
   const receipt = Buffer.alloc(41);
   let received = 0;
@@ -150,7 +152,8 @@ export type WorkerAllocation = Readonly<{
 // The helper receives no arbitrary destination or checkout content. It
 // creates both leaves relative to FD3 and syncs the binding before replying.
 async function allocateWorker(helper: string, profile: string, anchor: BigIntStats,
-    current: () => boolean, name: string, signal: AbortSignal): Promise<WorkerAllocation | { errno: number }> {
+    current: () => boolean, name: string, signal: AbortSignal,
+    onDispatch: () => void): Promise<WorkerAllocation | { errno: number }> {
   signal.throwIfAborted();
   if (!/^worker-[A-Za-z0-9]{6}$/u.test(name) || !current()) throw unavailable();
   const path = Buffer.from(profile);
@@ -165,7 +168,7 @@ async function allocateWorker(helper: string, profile: string, anchor: BigIntSta
   const directory = await open(profile, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     if (!same(anchor, await directory.stat({ bigint: true })) || !current()) throw unavailable();
-    const receipt = await exchange(helper, directory.fd, "ignore", frame, signal);
+    const receipt = await exchange(helper, directory.fd, "ignore", frame, signal, onDispatch);
     if (!receipt || !current()) throw unavailable();
     if (receipt.length === 5 && receipt[0] === 0x52) return { errno: receipt.readUInt32BE(1) };
     if (receipt.length !== 41 || receipt[0] !== 0x41) throw unavailable();
@@ -223,7 +226,8 @@ export function workerRetirementProbe(helper: string, profile: string) {
       });
       if (!ok || !current()) throw unavailable();
       return Object.assign(current, {
-        allocate: (name: string, signal: AbortSignal) => allocateWorker(helper, profile, anchor, current, name, signal),
+        allocate: (name: string, signal: AbortSignal, onDispatch: () => void) =>
+          allocateWorker(helper, profile, anchor, current, name, signal, onDispatch),
       });
     } finally { await directory.close(); }
   };
