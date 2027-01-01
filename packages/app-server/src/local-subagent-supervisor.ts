@@ -4,6 +4,7 @@ import {
 } from "@legioncode/execution-engine/runtime/engine/IdleWorkerMessages";
 import { pendingDelivery, sameWorkerAuthority, workerContinuation } from "./local-worker-continuation.js";
 import type { workerSessions, WorkerLease, WorkerCheckpoint } from "./local-worker-sessions.js";
+import { inspectLocalWorker, ParentUpdates } from "./local-worker-inspection.js";
 import { localInbox } from "./local-worker-inbox.js";
 import { createChildCommands } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
 import { localNestedWorkspace, type NestedCheckout } from "./local-nested-workspace.js";
@@ -43,6 +44,7 @@ type Worker = {
   binding: Parameters<Results["workerInbox"]>[0];
   inbox: ReturnType<typeof localInbox>;
   checkout?: WorkerCheckout;
+  updates: ParentUpdates;
   nestedStorage: CheckoutReservation[];
   permits: ReturnType<typeof createChildPolicy>["permits"];
   reasoningEffort: LocalTurnConfiguration["reasoningEffort"];
@@ -116,7 +118,30 @@ export function createSubagentSupervisor(options: Options) {
   const children = new Map<TurnId, LocalTurnExecutor>();
   const jobs: Promise<boolean>[] = [];
   const nested = new Map<string, NestedCheckout>();
+  // A disconnected worker must not silently redirect a later name-based
+  // command to a different recipient. Keep collisions for this root attempt.
+  const nameKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+  const names = new Map<string, string | null>();
+  function rememberName(name: string, id: string) {
+    const key = nameKey(name);
+    const previous = names.get(key);
+    names.set(key, previous === undefined || previous === id ? id : null);
+  }
   const commands = createChildCommands();
+  const register = commands.register;
+  commands.register = (id, turn, controller, enqueue, child) => {
+    const unregister = register(id, turn, controller, enqueue, child);
+    if (child) rememberName(child.name, id);
+    return unregister;
+  };
+  // Both nested replies and sibling sends consult this attempt's mailbox
+  // before resolving a name. Preserve its exact-ID and parent routing.
+  const resolveChild = commands.mailbox.resolveChild.bind(commands.mailbox);
+  commands.mailbox.resolveChild = (owner, target) => {
+    if (target !== "parent" && !DelegationIdSchema.safeParse(target).success &&
+        names.get(nameKey(target)) === null) return "ambiguous";
+    return resolveChild(owner, target);
+  };
   const live = new Map<string, Worker>();
   const observers = new Map<ToolCallId, NonNullable<ProviderCallInput["onLocalWorkerMessage"]>>();
   const editors = new Map<ToolCallId, Worker["channel"]["editor"]>();
@@ -133,7 +158,10 @@ export function createSubagentSupervisor(options: Options) {
     for (const record of options.sessions?.list() ?? []) {
       const prior = priorRoots.get(record.root);
       if (quota.accepts(record.grant) && prior && prior.runAttemptId === record.attempt &&
-          sameWorkerAuthority(prior, admission)) saved.set(record.id, record);
+          sameWorkerAuthority(prior, admission)) {
+        saved.set(record.id, record);
+        rememberName(record.name, record.id);
+      }
     }
   }
   // Cache only routing metadata. The protected profile is authoritative
@@ -152,16 +180,15 @@ export function createSubagentSupervisor(options: Options) {
     return usage;
   }
   const unconfirmed = new Set<ToolCallId>();
-  const acknowledged = new Set<string>();
+  const acknowledged = new Map<string, ToolCallId>();
   async function acknowledge() {
     for (const wait of unconfirmed) {
       const receipt = await results.readHistoricalChildWait(scope, wait);
       if (!receipt) continue;
       unconfirmed.delete(wait);
-      if (receipt.result.input.status === "completed") acknowledged.add(receipt.result.input.binding.bindingId);
+      if (receipt.result.input.status === "completed") acknowledged.set(receipt.result.input.binding.bindingId, wait);
     }
   }
-  const nameKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
   const lookup = (value: string) => {
     const target = value.trim();
     const nested = commands.listNested();
@@ -170,6 +197,7 @@ export function createSubagentSupervisor(options: Options) {
     if (live.has(target) || saved.has(target) || nested.some(item => item.agent_id === target)) return target;
     if (DelegationIdSchema.safeParse(target).success) return;
     const name = nameKey(target);
+    if (names.get(name) === null) return;
     const matches = [...live].map(([agent_id, worker]) => ({ agent_id, name: worker.name }))
       .concat([...saved].map(([agent_id, item]) => ({ agent_id, name: item.name })), nested)
       .filter(item => nameKey(item.name) === name);
@@ -203,6 +231,12 @@ export function createSubagentSupervisor(options: Options) {
     } catch {
       return "Unsupported worker reasoning effort. Use the inherited effort.";
     }
+  }
+
+  function workerStatus(worker: Worker) {
+    if (worker.active) return worker.interrupted ? "stop_requested" : "working";
+    if (!worker.released) return "unconfirmed";
+    return worker.closed ? "closed" : "settled";
   }
 
   function eligible(worker: Worker) {
@@ -497,6 +531,7 @@ export function createSubagentSupervisor(options: Options) {
       const worker: Worker = {
         binding: receipt.binding, inbox, lease, grant: allocation.grant,
         permits: policy.permits,
+        updates: new ParentUpdates(() => commands.mailbox.messageOutcomes(), agentId, child.turn.id),
         nestedStorage: previous?.nestedStorage ?? tickets!.slice(1),
         reasoningEffort, generation, checkout: previous?.checkout,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
@@ -532,7 +567,9 @@ export function createSubagentSupervisor(options: Options) {
         parentDelegationId: DelegationIdSchema.parse(agentId),
         workspace: (tools, editor) => localNestedWorkspace({
           owner: receipt.binding, deliver: results.workerDeliveryForNested,
-          ownerActive: () => !stopping && live.get(agentId) === worker && worker.active && !worker.interrupted && !worker.closed,
+          ownerEditor: worker.channel.editor,
+          ownerActive: () => !!worker.checkout && commands.mailbox.currentOwner(
+            DelegationIdSchema.parse(agentId), child.turn.id),
           tools, editor, child, policy, binding, lifetime: childLifetime, checkouts, active: nested, commands,
           reservation: worker.nestedStorage.shift(),
         }),
@@ -636,10 +673,12 @@ export function createSubagentSupervisor(options: Options) {
       children.set(child.turn.id, executor);
       const settled = () => executor.awaitResourceRelease(child.turn.id);
       worker.channel.accepting = !deferred.length && worker.channel.budget.canContinue;
+      previous?.updates.clear();
+      rememberName(title, lease?.id ?? agentId);
       live.set(agentId, worker);
       if (record) {
         const delegationId = DelegationIdSchema.parse(agentId);
-        worker.channel.contact = commands.mailbox.connect(delegationId, {
+        const contact = commands.mailbox.connect(delegationId, {
           name: title,
           receive(text, messageId, from) {
             if (!worker.active || worker.closed || worker.interrupted || !worker.channel.accepting || childLifetime.aborted ||
@@ -656,10 +695,10 @@ export function createSubagentSupervisor(options: Options) {
             return inbox.receive(from.id, messageId, text, sibling.binding, from.reconcile);
           },
         }, messageTarget => record({ delegationId, title, childTurnId: child.turn.id, messageTarget }));
-        worker.channel.contact.activate(child.turn.id, childLifetime, undefined,
-          () => worker.active && !worker.closed && !worker.interrupted && !stopping &&
-            options.policyUnchanged() && live.get(agentId) === worker,
-          () => worker.channel.accepting);
+        const current = () => worker.active && !worker.closed && !worker.interrupted && !stopping &&
+          !childLifetime.aborted && options.policyUnchanged() && live.get(agentId) === worker;
+        worker.channel.contact = worker.updates.observe(contact, current);
+        contact.activate(child.turn.id, childLifetime, undefined, current, () => worker.channel.accepting);
       }
       const job = executor.execute(child).then(settled, () => {
         worker.channel.history = undefined;
@@ -682,6 +721,12 @@ export function createSubagentSupervisor(options: Options) {
         if (!released) failedRelease = true;
         else if (!worker.channel.history || !worker.channel.budget.available ||
             !worker.channel.budget.partition.followups) discardReleased(worker);
+        else {
+          // Evidence spends a delegation without opening a checkout. Retain
+          // only the allocations still reachable by an in-turn follow-up.
+          const remaining = worker.channel.budget.remaining.delegations;
+          for (const ticket of worker.nestedStorage.splice(remaining)) ticket.cancel();
+        }
       });
     } else quota.withdraw(callId);
     return { name: title, agent_id: live.get(agentId)?.lease?.id ?? agentId, delegationId: receipt.binding.delegationId,
@@ -689,19 +734,32 @@ export function createSubagentSupervisor(options: Options) {
   }
 
   function discardReleased(worker: Worker) {
-    if (!worker.lease || !worker.released || stopping || childLifetime.aborted) return;
+    if (!worker.released) return;
+    for (const ticket of worker.nestedStorage.splice(0)) ticket.cancel();
+    if (!worker.lease || stopping || childLifetime.aborted) return;
     try { options.sessions?.discard(worker.lease); }
     catch { console.error("Local worker session retirement could not be confirmed."); }
   }
 
+  function revokeWorker(worker: Worker) {
+    worker.interrupted = true;
+    worker.channel.budget.stop();
+    worker.channel.contact?.disconnect();
+    worker.channel.accepting = false;
+  }
+
+  // active includes physical drain after the terminal. Only the executor
+  // can distinguish a successful interrupt from an already settled attempt.
+  function interruptAttempt(worker: Worker, reason: string) {
+    return children.get(worker.turnId)!.interruptAttempt(worker.binding.child, reason);
+  }
+
   function interruptActive(reason: string) {
     return [...live.values()].filter(worker => worker.active)
-      .map(worker => {
-        worker.interrupted = true;
-        worker.channel.budget.stop();
-        worker.channel.contact?.disconnect();
-        worker.channel.accepting = false;
-        return children.get(worker.turnId)!.interrupt(worker.turnId, reason);
+      .map(async worker => {
+        if (stopping) revokeWorker(worker);
+        const outcome = await interruptAttempt(worker, reason);
+        if (outcome === "interrupted" && !worker.interrupted) revokeWorker(worker);
       });
   }
 
@@ -715,6 +773,7 @@ export function createSubagentSupervisor(options: Options) {
   async function stop(reason: string) {
     if (stopSettlement) return stopSettlement;
     stopping = true;
+    for (const worker of live.values()) worker.updates.clear();
     notifyStop();
     quota.stop();
     privateTasks.clear();
@@ -731,7 +790,10 @@ export function createSubagentSupervisor(options: Options) {
   async function drainResources() {
     const released = await drain();
     for (const id of storage.keys()) releaseUnused(id);
-    for (const worker of live.values()) worker.channel.privateContext.length = 0;
+    for (const worker of live.values()) {
+      worker.updates.clear();
+      worker.channel.privateContext.length = 0;
+    }
     if (!released) return false;
     const results = await Promise.allSettled([...checkouts].map(async checkout => {
       await checkout.close();
@@ -773,9 +835,10 @@ export function createSubagentSupervisor(options: Options) {
       throw new Error("Delegation requires the original parent attempt.");
     if (input.workerCheckout !== undefined) {
       const worker = live.get(input.workerCheckout);
-      const target = worker?.active && !worker.interrupted && !worker.closed && worker.checkout
+      const descendant = nested.get(input.workerCheckout);
+      const target = worker?.checkout && worker.channel.privateActionsCurrent?.()
         ? { checkout: worker.checkout, editor: worker.channel.editor, permits: worker.permits }
-        : nested.get(input.workerCheckout);
+        : descendant?.current() ? descendant : undefined;
       if (!target?.editor || !options.policyUnchanged() || !target.editor.claimLocalAction(input.toolCall))
         throw new Error("Private worker action does not match the active checkout generation.");
       const signal = input.signal ? AbortSignal.any([input.signal, childLifetime]) : childLifetime;
@@ -814,10 +877,22 @@ export function createSubagentSupervisor(options: Options) {
       throw new Error("Wait requires every assigned child to be attached.");
     // A completed job only wakes this waiter. SQLite chooses the next
     // unclaimed result by durable arrival order, independent of job order.
-    if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);
+    const waitSignal = input.signal ? AbortSignal.any([input.signal, childLifetime]) : childLifetime;
+    waitSignal.throwIfAborted();
+    if (jobs.length - pending.size <= collected && pending.size) {
+      let wake!: () => void;
+      const cancelled = new Promise<void>(resolve => { wake = resolve; });
+      waitSignal.addEventListener("abort", wake, { once: true });
+      try {
+        await Promise.race([...pending, stopRequested, cancelled]);
+      } finally {
+        waitSignal.removeEventListener("abort", wake);
+      }
+    }
+    waitSignal.throwIfAborted();
     assertActive();
     if (failedRelease) throw new Error("A subagent could not confirm settlement.");
-    const marker = await results.waitForChildResult(scope, { toolCallId, timeoutMs: 0, signal: input.signal ?? signal });
+    const marker = await results.waitForChildResult(scope, { toolCallId, timeoutMs: 0, signal: waitSignal });
     if (marker.status === "timeout") throw new Error("A subagent result is missing.");
     waits.delete(toolCallId);
     unconfirmed.add(toolCallId);
@@ -886,6 +961,44 @@ export function createSubagentSupervisor(options: Options) {
       },
       async control(name: string, target: string | undefined, message: WorkerMessageInput | undefined,
         callId: ToolCallId): Promise<JsonRecord> {
+        if (name === "list_agents" && target !== undefined) {
+          let inspected: Worker | undefined;
+          let activeTarget: NestedCheckout | undefined;
+          const check = () => {
+            assertAccepting();
+            childLifetime.throwIfAborted();
+            if (!opened || !options.policyUnchanged() || message ||
+                (activeTarget && (nested.get(target) !== activeTarget || !activeTarget.current())) ||
+                (inspected && (inspected.closed || inspected.interrupted || inspected.released === false ||
+                  live.get(inspected.binding.worker!.id) !== inspected)))
+              throw new Error("Inspection unavailable");
+          };
+          try {
+            check();
+            await binding.assertReadCurrent();
+            check();
+            const view = await inspectLocalWorker(results, scope, target, candidate => {
+              check();
+              const owner = candidate.worker && live.get(candidate.worker.id);
+              if (!owner?.checkout || owner.closed || owner.interrupted || owner.released === false ||
+                  !isDeepStrictEqual(owner.binding, candidate))
+                throw new Error("Inactive worker");
+              inspected = owner;
+              return owner.updates;
+            }, acknowledged, (id, bindingId) => {
+              const checkout = nested.get(id);
+              if (!checkout || checkout.bindingId !== bindingId || !checkout.current()) return false;
+              if (id === target) activeTarget = checkout;
+              return true;
+            });
+            check();
+            await binding.assertReadCurrent();
+            check();
+            return view;
+          } catch {
+            return { status: "unavailable", error: "Worker inspection unavailable." };
+          }
+        }
         assertAccepting();
         const agents = [...live].map(([agent_id, worker]) => ({
           ...(worker.active && worker.channel.inbox.length ? { unread_messages: worker.channel.inbox.length } : {}),
@@ -895,7 +1008,7 @@ export function createSubagentSupervisor(options: Options) {
           } : {}),
           can_follow_up: !!followupProposal(agent_id),
           agent_id: worker.lease?.id ?? agent_id, route_id: agent_id, delegation_id: worker.binding.delegationId, name: worker.name,
-          remaining: worker.channel.budget.partition, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
+          remaining: worker.channel.budget.partition, status: workerStatus(worker),
         }));
         if (name === "list_agents") {
           const resumable = options.policyUnchanged() ? [...saved.values()].map(item => ({
@@ -965,19 +1078,31 @@ export function createSubagentSupervisor(options: Options) {
               worker.inbox.parent(ToolCallIdSchema.parse(messageId), content, reconcile));
         }
         if (name !== "interrupt_agent" && name !== "close_agent") return { error: "Unknown control." };
-        worker.channel.accepting = false;
-        worker.interrupted = true;
-        worker.channel.budget.stop();
-        worker.channel.contact?.disconnect();
-        worker.closed = name === "close_agent";
-        worker.inbox.cancel();
-        if (worker.active) await children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent");
-        if (worker.closed) {
-          worker.channel.privateContext.length = 0;
-          worker.channel.history = undefined;
-          discardReleased(worker);
+        const reason = "Stopped by parent";
+        if (name === "interrupt_agent") {
+          if (!worker.active) return { name: worker.name, status: workerStatus(worker) };
+          const outcome = await interruptAttempt(worker, reason);
+          if (outcome === "already_settled")
+            return { name: worker.name, status: worker.active && !worker.closed ? "settled" : workerStatus(worker) };
+        } else {
+          worker.closed = true;
         }
-        return { name: worker.name, status: worker.closed ? "closed" : worker.active ? "stop_requested" : "settled" };
+        revokeWorker(worker);
+        worker.updates.clear();
+        // Explicit close revokes even a settled continuation. Start cancellation
+        // before journal cleanup, without repeating a confirmed interrupt.
+        const interrupt = name === "close_agent" && worker.active ? interruptAttempt(worker, reason) : undefined;
+        try {
+          worker.inbox.cancel();
+        } finally {
+          await interrupt;
+          if (!worker.active) {
+            worker.channel.privateContext.length = 0;
+            worker.channel.history = undefined;
+            discardReleased(worker);
+          }
+        }
+        return { name: worker.name, status: workerStatus(worker) };
       },
       async finish(recoverTransport = false) {
         finishing = true;
