@@ -1,4 +1,4 @@
-import { commitWorkerReport } from "./HostedWorkerCheckpoint.js";
+import { commitWorkerReport, reportOwnerScope } from "./HostedWorkerCheckpoint.js";
 import {
   EventStoreError,
   WorkerParentSchema, transitionWorkerDelivery, type WorkerDeliveryStore,
@@ -534,6 +534,27 @@ async function appendOne(
   return saved;
 }
 
+type DeliveryEntry = ReturnType<typeof transitionWorkerDelivery>["entries"][number];
+
+function retainedFinal(entry: DeliveryEntry) {
+  return entry.state === "retained" && entry.kind === "result" && entry.messageId === "final" &&
+    entry.childTurnId === entry.workerId + "_1" && entry.content.length <= 4096;
+}
+
+// A deferred nested write may arrive after its owner published. A later
+// follow-up, Stop or replaced execution claim cannot inherit the old route.
+async function currentReportOwner(tx: SqlClient, turn: string, attempt: string, owner: DeliveryEntry) {
+  const result = await tx.query(`SELECT 1 ${reportOwnerScope}
+      AND w.state IN ('ready','checkout_required','non_resumable')
+      AND NOT EXISTS (SELECT 1 FROM canonical_lifecycle_events e
+        WHERE e.turn_id=$1 AND e.run_attempt_id=$2 AND e.thread_id=w.thread_id
+          AND e.event_type='delegation.observed' AND e.event_json->'payload'->>'delegationId'=$3
+          AND e.event_json->'payload'->>'childTurnId'=$4
+          AND e.event_json->'payload'->>'status' IN ('failed','interrupted'))
+    FOR UPDATE OF w`, [turn, attempt, owner.workerId, owner.childTurnId]);
+  return result.rowCount === 1;
+}
+
 async function updateDelivery(tx: SqlClient, turn: string, attempt: string, command: Parameters<WorkerDeliveryStore>[1] | null, completing = false) {
   const { rows } = await tx.query(`SELECT entries FROM private_worker_deliveries
     WHERE turn_id=$1 AND run_attempt_id=$2 FOR UPDATE`, [turn, attempt]);
@@ -543,16 +564,33 @@ async function updateDelivery(tx: SqlClient, turn: string, attempt: string, comm
   // retire an unsent message. Never waive an uncertain provider dispatch.
   if (completing && !canComplete)
     throw new Error("Parent cannot complete with unconfirmed worker deliveries");
+  // Only a new direct final can advance a checkpoint. Save the verified
+  // child IDs with it so a delayed retain needs no second copy of the body.
+  if (command?.type === "enqueue" && messages[0]?.kind === "result" && messages[0].messageId === "final") {
+    if (!command.stageReport) throw new Error("Worker final must be staged");
+    const nested = await commitWorkerReport(tx, turn, attempt, messages[0]);
+    if (nested.length) {
+      const owner = entries.at(-1)!;
+      owner.nestedReports = nested;
+      for (const entry of entries) {
+        if (retainedFinal(entry) && nested.includes(entry.workerId)) entry.state = "staged";
+      }
+    }
+  }
+  if (command?.type === "retain") {
+    const child = entries.find(entry => retainedFinal(entry) && entry.workerId === command.message.workerId &&
+      entry.childTurnId === command.message.childTurnId);
+    if (child) {
+      const owner = entries.find(entry => entry.kind === "result" && entry.messageId === "final" &&
+        entry.nestedReports?.includes(child.workerId));
+      if (owner && await currentReportOwner(tx, turn, attempt, owner)) child.state = "staged";
+    }
+  }
   if (entries.length) {
     const args = [turn, attempt, JSON.stringify(entries)];
     await tx.query(rows.length
       ? "UPDATE private_worker_deliveries SET entries=$3::jsonb WHERE turn_id=$1 AND run_attempt_id=$2"
       : "INSERT INTO private_worker_deliveries(turn_id,run_attempt_id,entries) VALUES ($1,$2,$3::jsonb)", args);
-  }
-  // Use only the validated insert. A duplicate receipt has no new message.
-  if (command?.type === "enqueue" && messages[0]?.kind === "result" && messages[0].messageId === "final") {
-    if (!command.stageReport) throw new Error("Worker final must be staged");
-    await commitWorkerReport(tx, turn, attempt, messages[0]);
   }
   return messages;
 }

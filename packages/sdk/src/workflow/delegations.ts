@@ -1,5 +1,7 @@
 import { DelegationObservedEventSchema, type LifecycleEvent, type ObservedDelegation } from "@repo/platform-protocol";
 
+type InboxCounts = Readonly<Record<NonNullable<ObservedDelegation["inboxReceipt"]>["state"], number>>;
+
 interface WorkerActivity {
   readonly kind: "started" | "followup" | "message" | "completed" | "failed" | "interrupted";
   readonly at: string;
@@ -11,6 +13,7 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
   /** Directory identity only. Never a command target. */
   readonly reviewWorkerId?: string;
   readonly inboxReceipts?: readonly NonNullable<ObservedDelegation["inboxReceipt"]>[];
+  readonly delivery?: InboxCounts;
   readonly sentMessages?: readonly {
     readonly id: string;
     readonly createdAt: string;
@@ -34,10 +37,12 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
   readonly inspections?: readonly NonNullable<ObservedDelegation["inspection" | "workerAction"]>[];
   readonly completedTasks?: readonly {
     readonly childTurnId: string;
+    readonly delivery?: InboxCounts;
     readonly inspections: WorkflowDelegation["inspections"];
   }[];
   readonly unsuccessfulTasks?: readonly {
     readonly childTurnId: string;
+    readonly delivery?: InboxCounts;
     readonly task: string;
     readonly undeliveredMessages?: number;
     readonly status: "failed" | "interrupted";
@@ -195,7 +200,7 @@ export function observeDelegation(
   if (childTurnStarted && previous?.childTurnId && previous.provider === "native" &&
       previous.status === "completed" && !replies.some(item => item.childTurnId === previous.childTurnId)) {
     completedTasks = [...(completedTasks ?? []), {
-      childTurnId: previous.childTurnId, inspections: closeInspections(previous.inspections),
+      childTurnId: previous.childTurnId, inspections: closeInspections(previous.inspections), delivery: previous.delivery,
     }].slice(-replyLimit);
   }
   let unsuccessfulTasks = previous?.unsuccessfulTasks;
@@ -203,6 +208,7 @@ export function observeDelegation(
       (previous.status === "failed" || previous.status === "interrupted")) {
     unsuccessfulTasks = [...(unsuccessfulTasks ?? []), {
       childTurnId: previous.childTurnId, task: previous.cloudTask, status: previous.status,
+      delivery: previous.delivery,
       inspections: closeInspections(previous.inspections),
       undeliveredMessages: previous.undeliveredMessages,
     } as const].slice(-replyLimit);
@@ -215,6 +221,7 @@ export function observeDelegation(
   }].slice(-activityLimit) : previous?.sentMessages;
   const report: WorkflowDelegation = {
     inboxReceipts,
+    delivery: countInbox(inboxReceipts),
     sentMessages,
     completedTasks,
     unsuccessfulTasks,
@@ -251,6 +258,13 @@ export function observeDelegation(
   return previous ? reports.map(item => item === previous ? report : item) : [...reports, report];
 }
 
+function countInbox(receipts: WorkflowDelegation["inboxReceipts"]): InboxCounts | undefined {
+  if (!receipts?.length) return;
+  const counts = { queued: 0, applied: 0, uncertain: 0, cancelled: 0 };
+  for (const receipt of receipts) counts[receipt.state]++;
+  return counts;
+}
+
 function reconcileInbox(receipts: WorkflowDelegation["inboxReceipts"]) {
   return receipts?.map(item => item.state === "queued" ? { ...item, state: "uncertain" as const } : item);
 }
@@ -263,8 +277,9 @@ export function endDelegations(
   return reports?.map(report => {
     if (report.attemptEnded || (attemptOnly && report.runAttemptId !== event.runAttemptId)) return report;
     if (!unfinished(report.status)) return { ...report, attemptEnded: true };
+    const inboxReceipts = reconcileInbox(report.inboxReceipts);
     return { ...report, ...appendActivity(report, event, "interrupted"), cloudPreview: undefined, status: "interrupted", parentEnded: true, attemptEnded: true,
-      inboxReceipts: reconcileInbox(report.inboxReceipts),
+      inboxReceipts, delivery: countInbox(inboxReceipts),
       inspections: closeInspections(report.inspections),
       lastObservedAt: event.createdAt, lastSequence: event.sequence };
   });

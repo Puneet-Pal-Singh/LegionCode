@@ -1,5 +1,6 @@
 import { LOCAL_SUBAGENT_ROLES, SteerTurnCommandSchema } from "@repo/platform-protocol";
-import { useCallback, useEffectEvent, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
+import { useCallback, useContext, useEffectEvent, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
+import { LocalCheckoutApproval } from "./ParentApproval.js";
 import {
   applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection,
   createLocalSubagentGraphReadOwner, followLocalSubagentGraph, projectLocalSubagentRoster, type AppServerClient, type LifecycleProjection,
@@ -265,8 +266,7 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       firstObservedAt: entry.startedAt, lastObservedAt: entry.updatedAt,
     },
   }))), [roots, scope, readerFor]);
-  const direct = useMemo(() => roots.map(({ id, member, previous, tracked, active, status }): Subagent => {
-    const reportUnconfirmed = status === "completed" && member.resultState === "cancelled";
+  const direct = useMemo(() => roots.map(({ id, member, previous, tracked, active, status, reportDelivery }): Subagent => {
     const updates = (task: Member) => messages?.flatMap(receipt =>
       receipt.target && receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
         ? [{ id: String(receipt.sequence), createdAt: receipt.at, childTurnId: receipt.turn, target: receipt.target,
@@ -282,11 +282,11 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
     return {
       id: directoryId(scope, id), workerId: id, turnId: scope.turnId, name: member.name, attemptId: scope.runAttemptId,
       localRoot: scope,
-      reportUnconfirmed,
+      reportUnconfirmed: reportDelivery === "unconfirmed",
       activeRequest: interactive && requests?.revision === graph?.revision
         ? requests?.requests.find(request => request.turnId === member.scope.turnId)?.kind : undefined,
       report: {
-        title: member.name, provider: "native", status, replies: [],
+        title: member.name, provider: "native", status, childTurnId: member.scope.turnId, replies: [],
         inspections,
         activity: assignmentActivity([...previous, member], messages, scope.runAttemptId),
         reportedAgentRole: member.worker ? LOCAL_SUBAGENT_ROLES[member.worker.role].name : undefined,
@@ -296,9 +296,12 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       stop: tracked ? () => void stop(member) : undefined,
       stopping: isStopping,
       detail: <>
+        {reportDelivery && reportDelivery !== "unconfirmed" && <p className="mb-2 text-xs text-zinc-400">
+          {deliveryLabel(reportDelivery)}
+        </p>}
         {previous.map(prior => (
           <div key={assignmentKey(prior)}>
-            <EarlierTranscript nested={descendants.filter(agent => agent.turnId === prior.scope.turnId)} drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
+            <EarlierTranscript delivery={prior.reportDelivery} nested={descendants.filter(agent => agent.turnId === prior.scope.turnId)} drafts={drafts} updates={updates(prior)} inspections={history(prior)} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
             <EarlierDraft drafts={drafts} turn={prior.scope.turnId} />
           </div>
         ))}
@@ -315,7 +318,23 @@ function GraphPage({ client, scope, messages, actions, parentEnded, owner, trans
       </>,
     };
   }), [roots, descendants, members, requests, graph?.revision, settle, drafts, messages, actions, parentEnded, message, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
-  const agents = useMemo(() => [...direct, ...descendants], [direct, descendants]);
+  const approval = useContext(LocalCheckoutApproval);
+  const agents = useMemo(() => {
+    const rows = [...direct, ...descendants];
+    if (!approval || !live) return rows;
+    const { scope: review, target } = approval;
+    if (review.workspaceId !== scope.workspaceId || review.threadId !== scope.threadId ||
+        review.turnId !== scope.turnId || review.runAttemptId !== scope.runAttemptId) return rows;
+    return rows.map((agent): Subagent => {
+      if (agent.stopping || agent.report.status !== "working" || agent.report.attemptEnded) return agent;
+      if ((agent.workerId ?? agent.delegationId) !== review.delegationId ||
+          agent.report.childTurnId !== review.childTurnId) return agent;
+      return { ...agent, activeRequest: "approval", permissions: [{
+        id: review.approvalId, active: true, state: "pending",
+        review: target ? () => { if (target.panel.isConnected) target.panel.focus(); } : undefined,
+      }] };
+    });
+  }, [direct, descendants, approval, live, scope]);
   usePublishSubagents(agents);
 
   return (
@@ -390,13 +409,21 @@ function ChildComposer({ name, active, stopping, drafts, turn, send }: {
   );
 }
 
-function EarlierTranscript(props: Parameters<typeof ChildTranscript>[0]) {
+type ReportDelivery = ReturnType<typeof projectLocalSubagentRoster>["roots"][number]["reportDelivery"];
+
+function deliveryLabel(delivery: NonNullable<ReportDelivery>) {
+  if (delivery === "consumed") return "Parent consumed the report";
+  return delivery === "pending" ? "Report delivery pending" : "Report delivery unconfirmed";
+}
+
+function EarlierTranscript({ delivery, ...props }: Parameters<typeof ChildTranscript>[0] & { delivery: ReportDelivery }) {
   const [expanded, setExpanded] = useState(false);
   return (
     <details className="mb-2" onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary className="cursor-pointer text-sm text-zinc-400">
         Earlier assignment {props.child.worker?.generation}
         {props.child.startedAt && " · " + new Date(props.child.startedAt).toLocaleString()}
+        {delivery && <span className={delivery === "unconfirmed" ? "text-amber-200" : undefined}> · {deliveryLabel(delivery)}</span>}
       </summary>
       {expanded && <ChildTranscript {...props} />}
     </details>
@@ -560,6 +587,22 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
   const terminal = buildLifecycleTerminalViewModel(projection);
   const assistantText = projection.assistantText || (terminal?.state === "completed" ? terminal.content : "");
   const loading = state === "idle" || state === "loading";
+  // The graph authorizes membership. Only the selected assignment's
+  // already validated transcript supplies outbound message receipts.
+  const owner = child.worker?.id;
+  const peers = nested.filter(agent => agent.turnId === turnId && agent.attemptId === runAttemptId);
+  const sends = projection.nestedSends?.filter(send => owner && send.childTurnId === turnId &&
+    peers.some(peer => peer.delegationId === send.target && peer.report.parentDelegationId === owner));
+  const nestedUpdates = peers.flatMap(peer => {
+    const report = projection.delegations?.find(item => item.provider === "native" &&
+      item.runAttemptId === runAttemptId && item.delegationId === peer.delegationId &&
+      item.parentDelegationId === peer.report.parentDelegationId && item.childTurnId === peer.report.childTurnId);
+    const sent = report?.sentMessages?.filter(send => send.childTurnId === report.childTurnId);
+    return sent?.length ? [<div key={peer.id}>
+      <span className="text-xs text-zinc-400">{peer.name}</span>
+      <WorkerUpdates reports={sent} />
+    </div>] : [];
+  });
 
   return (
     <section aria-label={child.name + " transcript"} className="mb-3 min-w-0 space-y-2 text-zinc-200">
@@ -576,9 +619,11 @@ function ChildTranscript({ nested, drafts, client, root, child, updates, inspect
         <NestedReports.Provider value={nested}>
           <WorkflowRequestsActive.Provider value={current}>
             <CanonicalWorkflowSurface projection={projection} live={current}
-              workerActivity={inspections?.length || updates?.length ? <>
+              workerActivity={inspections?.length || updates?.length || sends?.length || nestedUpdates.length ? <>
                 <WorkspaceActivity inspections={inspections} />
                 <WorkerUpdates reports={updates} />
+                <WorkerUpdates reports={sends} />
+                {nestedUpdates}
               </> : undefined} />
           </WorkflowRequestsActive.Provider>
         </NestedReports.Provider>

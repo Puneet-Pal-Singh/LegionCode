@@ -146,11 +146,27 @@ function PrivateReply({ text, truncated, unconfirmed }: { text: string; truncate
   </article>;
 }
 
+function Inbox({ report }: { report: Pick<Subagent["report"], "delivery" | "undeliveredMessages"> }) {
+  const { queued, applied, uncertain, cancelled } = report.delivery ?? { queued: 0, applied: 0, uncertain: 0, cancelled: 0 };
+  const remaining = Math.max(0, (report.undeliveredMessages ?? 0) - uncertain - cancelled);
+  return <>
+    {queued + applied > 0 && <p className="mb-3 text-xs text-zinc-400">
+      Incoming messages · {queued} queued · {applied} applied
+    </p>}
+    {uncertain > 0 && <p role="status" className="mb-3 text-xs text-amber-200">
+      Message application unconfirmed · {uncertain}. Do not resend.
+    </p>}
+    {cancelled > 0 && <p role="status" className="mb-3 text-xs text-zinc-400">
+      Cancelled before dispatch · {cancelled}
+    </p>}
+    {remaining > 0 && <p role="status" className="mb-3 text-xs text-zinc-400">
+      {remaining === 1 ? "One queued message was" : `${remaining} queued messages were`} not applied before this worker stopped.
+    </p>}
+  </>;
+}
+
 function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagent[] }) {
   const { report } = agent;
-  const uncertain = report.delivery?.uncertain ?? report.inboxReceipts?.filter(receipt => receipt.state === "uncertain").length ?? 0;
-  const cancelled = report.delivery?.cancelled ?? report.inboxReceipts?.filter(receipt => receipt.state === "cancelled").length ?? 0;
-  const remaining = Math.max(0, (report.undeliveredMessages ?? 0) - uncertain - cancelled);
   const { saved, issue, retry, loading } = useWorkerReplies(agent);
   const answer = report.childTurnId && saved?.get(report.childTurnId);
   const current = report.replies.filter(reply => reply.childTurnId === report.childTurnId);
@@ -189,7 +205,7 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
         return <details key={JSON.stringify([turn])} className="mb-3">
           <summary className="cursor-pointer text-sm text-zinc-400">Earlier assignment · {label}</summary>
           {task && <p className="whitespace-pre-wrap">{task.task}</p>}
-          {task?.undeliveredMessages ? <p>Message application unconfirmed · {task.undeliveredMessages}</p> : null}
+          {task ? <Inbox report={task} /> : completed && <Inbox report={completed} />}
           <WorkspaceActivity inspections={task?.inspections ?? completed?.inspections} />
           <Report report={report} replies={replies} turn={turn} />
           {text && <PrivateReply {...text} />}
@@ -197,23 +213,13 @@ function Replies({ agent, nested }: { agent: Subagent; nested?: readonly Subagen
       })}
       <Report report={report} replies={current} nested={nested} current />
       {answer && <PrivateReply {...answer} />}
+      {saved && Array.from(saved.values()).some(reply => reply.unconfirmed) && !issue &&
+        <button type="button" className="text-xs underline" onClick={retry}>Refresh delivery status</button>}
       {loading && <p role="status" className="text-zinc-400">Loading worker replies…</p>}
       {issue && <p role="status" className="text-zinc-400">{issue}{" "}
         <button type="button" className="underline" onClick={retry}>Retry</button>
       </p>}
-      {uncertain > 0 && (
-        <p role="status" className="mb-3 text-xs text-amber-200">
-          Message application unconfirmed · {uncertain}. Do not resend.
-        </p>
-      )}
-      {cancelled > 0 && <p role="status" className="mb-3 text-xs text-zinc-400">
-        Cancelled before dispatch · {cancelled}
-      </p>}
-      {remaining > 0 && (
-        <p role="status" className="mb-3 text-xs text-zinc-400">
-          {remaining === 1 ? "One queued message was" : `${remaining} queued messages were`} not applied before this worker stopped.
-        </p>
-      )}
+      <Inbox report={report} />
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
       {report.cloudPreview ? (
         <p aria-busy="true" className="whitespace-pre-wrap">{report.cloudPreview}<span aria-hidden className="motion-safe:animate-pulse"> ▍</span></p>

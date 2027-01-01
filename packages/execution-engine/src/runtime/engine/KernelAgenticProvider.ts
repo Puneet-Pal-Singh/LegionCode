@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { queuedAssignment } from "./IdleWorkerMessages.js";
 import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
@@ -146,6 +147,8 @@ export interface NativeModelStepProgress {
   readonly requiresMutation: boolean;
 }
 
+const localWaitParameters = z.object({ timeout_ms: agentControls.wait_agent.parameters.shape.timeout_ms }).strict();
+
 const nestedWorkspaceTool = {
   description: "Only if explicitly authorized, start one scoped task in a fresh local checkout. Reports arrive asynchronously. Supply rules and acceptance criteria. Send alone.",
   parameters: agentControls.spawn_agent.parameters.omit({ verification: true }),
@@ -248,7 +251,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private lostTransport?: { cause: unknown };
   private foregroundTerminalFailure?: { cause: unknown };
   private childSteps = 0;
-  private collectingLastReports = false;
+  private hostedCollectionId?: string;
   private skippedForCollection = 0;
   private skippedWorkers = "";
   private refusedBatch?: Pick<LLMTextResponse, "finishReason" | "usage"> & { counts: string };
@@ -640,6 +643,19 @@ export class KernelAgenticProvider implements ProviderPort {
     return tools;
   }
 
+  private get collectionSlots() {
+    return this.localWaits.length + (this.agents?.pending ? 1 : 0);
+  }
+
+  private get canOfferPoll() {
+    // A timeout can leave every report outstanding. Before inference, keep
+    // this request, a collection step and a final synthesis affordable.
+    const reserved = this.collectionSlots;
+    return reserved > 0 && this.execution.canRequestModel(this.spent + 2) &&
+      this.execution.hasToolCapacity(reserved + 1) &&
+      (!this.localWaits.length || Boolean(this.options.childResultInference?.ready));
+  }
+
   get requestTools(): Readonly<Record<string, CoreTool>> {
     if (this.options.maxToolCalls === 0) return {};
     if (this.options.attachedSourcesOnly) {
@@ -731,9 +747,10 @@ export class KernelAgenticProvider implements ProviderPort {
       tools.interrupt_agent = agentControls.interrupt_agent;
       tools.close_agent = agentControls.close_agent;
     }
-    if (this.localWaits.length) tools.wait_agent = {
+    if (!this.canOfferPoll) delete tools.wait_agent;
+    else if (this.localWaits.length) tools.wait_agent = {
       description: "Collect the next local result in arrival order. Continue independent work before waiting.",
-      parameters: agentControls.list_agents.parameters,
+      parameters: localWaitParameters,
     };
     if (!this.options.childResultInference?.bindWorkerQuota || this.localAssignments.length >= MAX_DIRECT_WORKERS || this.options.childResultInference?.directCapacity?.() === 0 ||
         !this.execution.canRequestModel(this.spent + 2) ||
@@ -847,8 +864,11 @@ export class KernelAgenticProvider implements ProviderPort {
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
       const name = call.toolName as "list_agents" | "send_message" | "interrupt_agent" | "close_agent";
       const message = name === "send_message" ? agentControls.send_message.parameters.parse(call.input) : undefined;
-      const control: { target?: string } = message ?? agentControls[name].parameters.parse(call.input);
-      return local.control(name, control.target, message, call.toolCallId);
+      // Only the parent roster schema may supply a target. Preserve the
+      // parsed selector for the supervisor's attempt-scoped lookup.
+      const control = message ?? agentControls[name].parameters.parse(call.input);
+      const target = "target" in control && typeof control.target === "string" ? control.target : undefined;
+      return local.control(name, target, message, call.toolCallId);
     }
     const workspace = this.options.cloudChildren;
     const channel = this.options.childChannel;
@@ -904,15 +924,15 @@ export class KernelAgenticProvider implements ProviderPort {
         }
         if (!tasks) {
           const waiting = call.toolName === "wait_agent";
-          this.collectingLastReports = waiting && (!this.execution.hasToolCapacity(1) ||
+          // Only a host-issued collection may ignore polling targets and
+          // timeouts. A model call keeps its semantics even if capacity moves.
+          const automatic = waiting && call.toolCallId === this.hostedCollectionId;
+          if (automatic) this.hostedCollectionId = undefined;
+          const collectAll = automatic && (!this.execution.hasToolCapacity(1) ||
             !this.execution.canRequestModel(this.spent + 1));
-          try {
-            const result = this.agents.control(call, input.runAttemptId, input.signal, this.options.isRunCancelled,
-              () => this.threadInputBuffer.hasPending(), this.collectingLastReports);
-            return waiting ? await this.edits.duringWait(result, input, 1) : await result;
-          } finally {
-            this.collectingLastReports = false;
-          }
+          const result = this.agents.control(call, input.runAttemptId, input.signal, this.options.isRunCancelled,
+            () => this.threadInputBuffer.hasPending(), collectAll);
+          return waiting ? await this.edits.duringWait(result, input, 1) : await result;
         }
       }
     } else tasks = parseAgentTasks(call.input);
@@ -1106,6 +1126,31 @@ export class KernelAgenticProvider implements ProviderPort {
     }
   }
 
+  // Consume the refused call IDs exactly once. Only the reason and counts
+  // enter the retry transcript, never the proposed assignments or messages.
+  private async refuseWorkerCalls(input: ProviderCallInput, usage: LLMTextResponse["usage"],
+    calls: AgenticLoopToolCall[], reason: "call_alone" | "continuation_unavailable",
+    acknowledge: () => Promise<void>) {
+    await this.accountIntermediateUsage(input, usage);
+    await input.discardPreview?.();
+    if (calls.some(call => !call.id))
+      throw new RuntimeKernelError("invalid_tool_input", "Invalid worker batch.");
+    const admission = this.execution.admitBatch(calls.map(call => toProtocolId("toolcall", call.id)));
+    if (admission === "limit") this.stopAtLimit("tool_loop_limit_exceeded");
+    if (admission === "duplicate")
+      throw new RuntimeKernelError("invalid_tool_input", "Repeated worker call identity.");
+    await acknowledge();
+    await this.checkCost();
+    assertSignalNotAborted(input.signal);
+    const error = reason === "call_alone" ? "No action taken. Request one worker operation at a time."
+      : "Follow-up unavailable. Check list_agents for can_follow_up after collecting the report.";
+    const result = JSON.stringify({ reason, error: error + rejectedWorkers(calls) });
+    this.messages.push(
+      buildAssistantMessage("", calls.map(call => ({ ...call, args: {} }))),
+      buildToolResultMessage(calls.map(call => ({ toolId: call.id, toolName: call.toolName, result }))),
+    );
+  }
+
   private async generateStep(input: ProviderCallInput): Promise<ProviderStep> {
     this.workerActionsEnabled = Boolean(input.executeWorkerAction);
     assertSignalNotAborted(input.signal);
@@ -1162,19 +1207,46 @@ export class KernelAgenticProvider implements ProviderPort {
 
     do {
       if (delivery) throw new Error("Unconfirmed local worker dispatch");
+      let drainedForSynthesis = false;
       if (workers && channel) {
         this.resumeNested?.();
         const free = channel.budget.remaining;
-        if (workers.running) {
-          if (this.recoveryAttempt || !channel.budget.canContinue ||
-              !this.execution.canRequestModel(this.spent + 1) || !this.execution.hasToolCapacity(1)) {
-            channel.accepting = false;
-            await workers.drain();
-          } else if (!channel.inbox.length && (waitingForNested ||
-              free.steps <= 2 || free.tools === 1 || free.output_tokens < 768 ||
-              !this.execution.canRequestModel(this.spent + 2))) {
-            await workers.wait();
+        const canCoordinate = () => !this.recoveryAttempt && channel.budget.canContinue &&
+          this.execution.canRequestModel(this.spent + 1) && this.execution.hasToolCapacity(1);
+        if (workers.running && canCoordinate() && !channel.inbox.length && (waitingForNested ||
+            free.steps <= 2 || free.tools === 1 || free.output_tokens < 768 ||
+            !this.execution.canRequestModel(this.spent + 2))) {
+          // Wake the actual scheduler wait so it removes its abort listener
+          // and the contact releases its subscription on every exit.
+          let timedOut = false;
+          const timer = setTimeout(() => {
+            timedOut = true;
+            workers.notify();
+          }, 30000);
+          try {
+            if (channel.contact) {
+              await channel.contact.waitForProgress(() => workers.wait(), () => {
+                if (channel.inbox.length) workers.notify();
+              });
+            } else {
+              await workers.wait();
+            }
+          } finally {
+            clearTimeout(timer);
           }
+          assertSignalNotAborted(input.signal);
+          if (timedOut && workers.running && !workers.ready && !channel.inbox.length)
+            channel.privateContext.push({ before: this.messages.length,
+              content: "Nested wait timed out. Work is still pending. No report was collected by this wait." });
+        }
+        // A child may spend the remaining coordination allowance while we
+        // wait. Preserve its live mail route through drain, then take the
+        // final inbox snapshot with admission closed.
+        if (workers.running && !canCoordinate()) {
+          await workers.drain();
+          channel.accepting = false;
+          drainedForSynthesis = true;
+          assertSignalNotAborted(input.signal);
         }
         waitingForNested = false;
         const reports = workers.take();
@@ -1214,7 +1286,7 @@ export class KernelAgenticProvider implements ProviderPort {
           : text,
       })) ?? [];
       if (channel) {
-        channel.accepting = !finalRecovery && channel.budget.canContinue &&
+        channel.accepting = !drainedForSynthesis && !finalRecovery && channel.budget.canContinue &&
           this.execution.canRequestModel(this.spent + 1) && this.execution.hasToolCapacity(1);
       }
       const batch = delivery;
@@ -1222,7 +1294,7 @@ export class KernelAgenticProvider implements ProviderPort {
         assertSignalNotAborted(input.signal);
         batch.dispatch();
       } : undefined;
-      const offered = finalRecovery ? undefined : this.requestTools;
+      const offered = finalRecovery || drainedForSynthesis ? undefined : this.requestTools;
       // A staged steering input isn't canonical until provider acknowledgement.
       // Worker requests and later requests carrying accepted private evidence
       // must stay off the public preview stream.
@@ -1379,30 +1451,41 @@ export class KernelAgenticProvider implements ProviderPort {
         continue;
       }
       if (channel && !toolCalls.length) channel.accepting = false;
+      const schedule = this.execution.usage && this.options.childResultInference?.schedule;
+      // A continuation needs its own admission and a wait can replace only
+      // one local carrier. Never queue a mixed wake as an ordinary message.
+      const mixedControl = !channel && toolCalls.length > 1 && toolCalls.some(call =>
+        (schedule && call.toolName === "wait_agent") || call.toolName === "followup_task" ||
+        (call.toolName === "send_message" && call.args.kind !== "answer" &&
+          (call.args.mode === "wake_idle" || call.args.mode === "new_turn")));
+      // Leave one carrier per local report or a single hosted collection, plus
+      // a response to synthesize the results. A refusal cannot claim an edit.
+      const reserved = this.collectionSlots;
+      const requestedPoll = toolCalls.some(call => call.toolName === "wait_agent");
+      if (reserved && ((requestedPoll && !offered?.wait_agent) || !this.execution.canRequestModel(this.spent + 1) ||
+          !this.execution.hasToolCapacity(reserved + toolCalls.length, mixedControl ? [] : this.reviewSlots(toolCalls)))) {
+        if (toolCalls.length) {
+          this.skippedForCollection += toolCalls.length;
+          this.skippedWorkers += rejectedWorkers(toolCalls);
+          if (requestedPoll) this.skippedWorkers += " The requested poll did not run. Automatic collection is separate.";
+        }
+        toolCalls = [];
+      }
       // Reject the whole batch before any message, private action or file read.
-      // Spend the call identities, but keep arguments out of the retry transcript.
-      if (channel && toolCalls.length > 1 && toolCalls.some(({ toolName }) =>
+      const mixedWorkerOperation = channel && toolCalls.length > 1 && toolCalls.some(({ toolName }) =>
+        toolName === "spawn_agent" || toolName === "spawn_agents" ||
         Object.hasOwn(workerMessageTools, toolName) || toolName === "interrupt_agent" ||
-        toolName === "request_edit" || toolName === "request_shell" || toolName === "request_verification")) {
-        await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
-        await input.discardPreview?.();
-        if (toolCalls.some(call => !call.id || !offered || !Object.hasOwn(offered, call.toolName)))
+        toolName === "request_edit" || toolName === "request_shell" || toolName === "request_verification");
+      if (mixedWorkerOperation || (mixedControl && toolCalls.length && this.execution.hasToolCapacity(toolCalls.length))) {
+        if (toolCalls.every(call => offered && Object.hasOwn(offered, call.toolName))) {
+          await this.refuseWorkerCalls(input, responseUsage, toolCalls, "call_alone", acknowledgeUpdates);
+          continue;
+        }
+        if (mixedWorkerOperation) {
+          await this.accountIntermediateUsage(input, responseUsage);
+          await input.discardPreview?.();
           throw new RuntimeKernelError("invalid_tool_input", "Invalid worker batch.");
-        const admission = this.execution.admitBatch(toolCalls.map(call => toProtocolId("toolcall", call.id)));
-        if (admission === "limit") this.stopAtLimit("tool_loop_limit_exceeded");
-        if (admission === "duplicate")
-          throw new RuntimeKernelError("invalid_tool_input", "Repeated worker call identity.");
-        await acknowledgeUpdates();
-        await this.checkCost();
-        assertSignalNotAborted(input.signal);
-        this.messages.push(
-          buildAssistantMessage("", toolCalls.map(call => ({ ...call, args: {} }))),
-          buildToolResultMessage(toolCalls.map(call => ({
-            toolId: call.id, toolName: call.toolName,
-            result: JSON.stringify({ reason: "call_alone", error: "No action taken. Request one worker operation at a time." }),
-          }))),
-        );
-        continue;
+        }
       }
       if (channel?.contact && toolCalls.some(call => Object.hasOwn(workerMessageTools, call.toolName) ||
           call.toolName === "interrupt_agent")) {
@@ -1451,28 +1534,14 @@ export class KernelAgenticProvider implements ProviderPort {
         await this.checkCost();
         continue;
       }
-      // Leave one carrier per local report or a single hosted collection, plus
-      // a response to synthesize the results. Never partially execute a batch.
-      const reserved = this.localWaits.length + (this.agents?.pending ? 1 : 0);
-      if (reserved && (!this.execution.canRequestModel(this.spent + 1) ||
-          !this.execution.hasToolCapacity(reserved + toolCalls.length, this.reviewSlots(toolCalls)))) {
-        // The host will issue collection calls below. Never let synthesis
-        // mistake the model's replaced batch for work that actually ran.
-        if (toolCalls.length && !(toolCalls.length === 1 && toolCalls[0]?.toolName === "wait_agent")) {
-          this.skippedForCollection += toolCalls.length;
-          this.skippedWorkers += rejectedWorkers(toolCalls);
-        }
-        toolCalls = [];
-      }
       let assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
       const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
-      const schedule = this.execution.usage && this.options.childResultInference?.schedule;
       this.agents?.check();
       const invalidControl = toolCalls.some(call => {
         if (channel && call.toolName === "spawn_agent")
           return !offered?.spawn_agent || toolCalls.length !== 1 || !nestedWorkspaceTool.parameters.safeParse(call.args).success;
         if (call.toolName === "wait_agent" && schedule) {
-          return !offered?.wait_agent || toolCalls.length !== 1 || Object.keys(call.args).length > 0;
+          return !offered?.wait_agent || toolCalls.length !== 1 || !localWaitParameters.safeParse(call.args).success;
         }
         if (call.toolName === "spawn_agents" || !isAgentTool(call.toolName)) return false;
         if (!offered?.[call.toolName] || !Object.hasOwn(agentControls, call.toolName)) return true;
@@ -1496,6 +1565,11 @@ export class KernelAgenticProvider implements ProviderPort {
         if (args) {
           resume = target;
           assignments = [{ id: continuation.id, toolName: "subagent_spawn", args }];
+        } else if (follow) {
+          // A completed job can still be awaiting its delivery receipt.
+          // Keep siblings alive and let the parent collect before retrying.
+          await this.refuseWorkerCalls(input, responseUsage, toolCalls, "continuation_unavailable", acknowledgeUpdates);
+          continue;
         }
       }
       const capacityIssue = assignments.length && !resume
@@ -1505,15 +1579,8 @@ export class KernelAgenticProvider implements ProviderPort {
         ? "Remaining calls are reserved for unread edits. Review each unread edit once or finish." : undefined;
       const hosted = this.hostedQuota && toolCalls.filter(call => call.toolName === "spawn_agent");
       const slots = hosted?.length ? this.hostedQuota?.plan(this.parentWindow(toolCalls.length), this.agents?.availableSlots ?? 0)?.slots ?? 0 : 0;
-      // A continuation draws from a verified predecessor balance. Its hold
-      // cannot be shared with sibling launches in the same proposal.
-      const mixedContinuation = this.hostedQuota && !single && toolCalls.some(call =>
-        call.toolName === "followup_task" || (call.toolName === "send_message" && call.args.kind !== "answer" &&
-          (call.args.mode === "wake_idle" || call.args.mode === "new_turn")));
       let hostedIssue: string | undefined;
-      if (mixedContinuation) {
-        hostedIssue = "Submit a follow-up or idle wake alone so its remaining budget can be reserved.";
-      } else if (hosted?.length && !invalidControl) {
+      if (hosted?.length && !invalidControl) {
         const requests = hosted.map(call => agentControls.spawn_agent.parameters.parse(call.args));
         if (requests.length > slots)
           hostedIssue = "Hosted workspace capacity " + slots + ". Submit only a fully authorized batch that fits.";
@@ -1538,7 +1605,8 @@ export class KernelAgenticProvider implements ProviderPort {
         hostedIssue ??
         assignments.map(call =>
         this.options.childResultInference?.assignmentIssue?.(call.args, Boolean(resume))).find(Boolean);
-      const invalidDelegation = issue || invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
+      const invalidDelegation = issue || invalidControl || (mixedControl && toolCalls.length) ||
+        (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
           assignments.length > (this.options.childResultInference?.directCapacity?.() ?? MAX_DIRECT_WORKERS) ||
           assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
@@ -1587,23 +1655,50 @@ export class KernelAgenticProvider implements ProviderPort {
         }
         const ready = this.options.childResultInference?.ready?.(!toolCalls.length);
         if (ready) {
-          const steer = new Promise<void>(resolve => { this.wakeLocalWait = resolve; });
+          const wait = toolCalls[0];
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let timedOut = false;
+          // With only synthesis left, carry steering and mail into that
+          // request after all receipts, rather than spending it on a wake.
+          const canYield = this.execution.canRequestModel(this.spent + 1);
+          const outcomes: Promise<void | "timeout">[] = [ready];
           try {
-            if (mailbox && this.execution.canRequestModel(this.spent + 1)) {
-              mailbox.onProgress = this.wakeLocalWait;
-              if (mailbox.pending) this.wakeLocalWait?.();
+            if (canYield) {
+              outcomes.push(new Promise<void>(resolve => { this.wakeLocalWait = resolve; }));
+              if (mailbox) mailbox.onProgress = this.wakeLocalWait;
+              if (mailbox?.pending || this.threadInputBuffer.hasPending()) this.wakeLocalWait?.();
             }
-            if (this.threadInputBuffer.hasPending()) this.wakeLocalWait?.();
-            await this.edits.duringWait(Promise.race([ready, steer]), input, this.localWaits.length);
+            // Only an explicit poll can time out. Keep its slot separate from
+            // every outstanding SQLite wait while servicing worker edits.
+            if (wait) {
+              const timeout = localWaitParameters.parse(wait.args).timeout_ms ?? 30000;
+              outcomes.push(new Promise<"timeout">(resolve => {
+                timer = setTimeout(() => resolve("timeout"), timeout);
+              }));
+            }
+            timedOut = await this.edits.duringWait(Promise.race(outcomes), input,
+              this.localWaits.length + (wait ? 1 : 0)) === "timeout";
           } finally {
-            if (mailbox) mailbox.onProgress = undefined;
+            clearTimeout(timer);
+            if (canYield && mailbox) mailbox.onProgress = undefined;
             this.wakeLocalWait = undefined;
           }
-          if (await this.flushThreadInputs() || (mailbox?.pending && this.execution.canRequestModel(this.spent + 1))) {
+          assertSignalNotAborted(input.signal);
+          if (timedOut || (canYield && (await this.flushThreadInputs() || mailbox?.pending))) {
             // Keep every wait carrier until a report can actually be collected.
             await input.discardPreview?.();
-            await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
+            await this.accountIntermediateUsage(input, responseUsage);
             await this.checkCost();
+            if (timedOut && wait) {
+              const admission = this.execution.admitBatch([toProtocolId("toolcall", wait.id)]);
+              if (admission === "limit") this.stopAtLimit("tool_loop_limit_exceeded");
+              if (admission === "duplicate")
+                throw new RuntimeKernelError("invalid_tool_input", "Repeated wait identity.");
+              this.messages.push(buildAssistantMessage("", [wait]), buildToolResultMessage([{
+                toolId: wait.id, toolName: wait.toolName, result: { timed_out: true, results: [] },
+              }]));
+              await this.flushThreadInputs();
+            }
             providerContext = (await input.refreshContext?.()) ?? input.context;
             continue;
           }
@@ -1613,9 +1708,22 @@ export class KernelAgenticProvider implements ProviderPort {
       if (this.agents?.pending && !toolCalls.length) {
         await input.discardPreview?.();
         if (!this.execution.canRequestModel(this.spent)) this.stopAtLimit("model_step_limit_exceeded");
-        toolCalls = [{ id: "wait_" + crypto.randomUUID(), toolName: "wait_agent", args: {} }];
+        const id = "wait_" + crypto.randomUUID();
+        this.hostedCollectionId = toProtocolId("toolcall", id);
+        toolCalls = [{ id, toolName: "wait_agent", args: {} }];
         responseParts = [];
         responseReasoningSummary = undefined;
+      }
+      if (!toolCalls.length && mailbox?.pending) {
+        // A late journal update can outlive the direct worker's unread flag.
+        // Discard stale synthesis, without issuing another launch or wait.
+        await input.discardPreview?.();
+        await this.accountIntermediateUsage(input, responseUsage);
+        await this.checkCost();
+        assertSignalNotAborted(input.signal);
+        if (!this.execution.canRequestModel(this.spent))
+          throw new RuntimeKernelError("worker_failed", "Worker report delivery remains unconfirmed.");
+        continue;
       }
       visibleText = projectVisibleTranscriptText(responseParts);
 
@@ -1876,6 +1984,8 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private collectionGuidance() {
+    if (this.collectionSlots && !this.canOfferPoll)
+      return "\nPolling is unavailable. Finish independent work and return without tool calls for automatic report collection before synthesis.";
     if (this.localWaits.length) return "\nLocal workers run independently. Continue non-overlapping work now. Use wait_agent once per remaining result before answering. Verify each report by spawnCallId.";
     if (this.agents?.hasHandles && !this.agents.pending)
       return "\nUse list_agents for authorized worker status and remaining capacity. Only follow up when delegation is authorized.";

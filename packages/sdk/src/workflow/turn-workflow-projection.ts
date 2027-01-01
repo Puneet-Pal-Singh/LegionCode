@@ -175,6 +175,9 @@ export interface TurnWorkflowProjection {
   // Undefined until a lifecycle boundary is observed, null after settlement.
   readonly delegationAttemptId?: LifecycleEvent["runAttemptId"] | null;
   readonly nativeSubagentSpawnWorkerId?: string;
+  // An owner's sends to its own nested workers live in the owner's
+  // transcript, separate from the root's direct worker receipts.
+  readonly nestedSends?: WorkflowDelegation["sentMessages"];
   readonly localWorkerActions?: readonly {
     readonly attempt: string;
     readonly worker: string;
@@ -400,6 +403,18 @@ function applyKnownEvent(
           ? history.map(item => item === previous ? receipt : item) : [...history, receipt].slice(-64) };
       }
       if ((event.payload.messagesApplied || event.payload.messageTarget) && !event.payload.cloudTask) {
+        const { childTurnId, delegationId, messageTarget } = event.payload;
+        if (event.producer.kind === "runtime_kernel" && childTurnId === event.turnId &&
+            messageTarget && projection.delegationAttemptId === event.runAttemptId) {
+          const recipient = projection.delegations?.find(report => report.provider === "native" &&
+            report.runAttemptId === event.runAttemptId && report.parentDelegationId === delegationId &&
+            report.delegationId === messageTarget && report.cloudTask && !report.attemptEnded);
+          if (!recipient) return projection;
+          return { ...projection, nestedSends: [...(projection.nestedSends ?? []), {
+            id: String(event.sequence), createdAt: event.createdAt, childTurnId,
+            target: messageTarget, name: recipient.title,
+          }].slice(-64) };
+        }
         if (event.producer.kind !== "runtime_kernel" || event.producer.id !== projection.nativeSubagentSpawnWorkerId ||
             !event.payload.childTurnId) return projection;
         const receipt = { attempt: event.runAttemptId, worker: event.payload.delegationId,
@@ -424,6 +439,7 @@ function applyKnownEvent(
       return {
         ...projection,
         delegationAttemptId: event.runAttemptId,
+        nestedSends: undefined,
         nativeSubagentSpawnWorkerId: undefined,
         executionCapability: event.payload.executionCapability ?? "repository",
         phase: "working",
