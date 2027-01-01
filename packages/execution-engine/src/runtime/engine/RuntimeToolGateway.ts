@@ -16,6 +16,7 @@ import {
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
 import type {
+  HostedWorkerAssignment,
   RuntimeExecutionService,
   TaskResult,
 } from "../types.js";
@@ -92,15 +93,20 @@ export class RuntimeToolGateway {
 
   get supportsWorkerCheckouts() { return Boolean(this.input.executor.openWorker); }
 
-  async openWorker(id: string, signal: AbortSignal) {
+  async openWorker(id: string, signal: AbortSignal, assignment: HostedWorkerAssignment) {
     signal.throwIfAborted();
     if (this.dispatchSealed || this.workersSealed) throw new Error("Worker checkout dispatch closed");
-    if (this.checkouts.has(id)) return;
+    const existing = this.checkouts.get(id);
+    if (existing) return existing.bindAssignment(assignment);
     if (this.opening.has(id)) throw new Error("Worker checkout already opening");
     const pending = this.acquireWorker(id, signal);
     this.opening.set(id, pending);
     try {
       await pending;
+      signal.throwIfAborted();
+      const lease = this.checkouts.get(id);
+      if (!lease || this.dispatchSealed || this.workersSealed) throw new Error("Worker checkout closed");
+      lease.bindAssignment(assignment);
     } finally {
       this.opening.delete(id);
     }

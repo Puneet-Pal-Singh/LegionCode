@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { RuntimeExecutionService } from "@legioncode/execution-engine/runtime";
+import type { HostedWorkerAssignment, RuntimeExecutionService } from "@legioncode/execution-engine/runtime";
 import { MAX_DIRECT_WORKERS, MAX_NESTED_WORKERS, DelegationIdSchema, RunAttemptIdSchema, type TaskCheckout } from "@repo/platform-protocol";
 import { ExecutionService } from "../../services/ExecutionService";
 import { canonicalTaskCheckoutRoot, resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
@@ -8,13 +8,14 @@ import type { ExecuteRunPayload } from "../parsing/ExecuteRunPayloadSchema";
 import type { NativePreparationCleanupReceipt } from "../RetainedNativeAttempt";
 import { WorkspaceBootstrapService } from "../services/WorkspaceBootstrapService";
 import type { CloudCheckoutPin } from "./CloudCheckout";
-import { hostedWorkerCapabilities, hostedWorkerExecutor } from "./HostedWorkerExecutor";
+import { hostedWorkerCapabilities, hostedWorkerExecutor, WorkerCheckoutAuthority } from "./HostedWorkerExecutor";
 import { nativeCheckoutBootstrapIntent } from "./NativeCheckoutBootstrap";
 import type { TaskCheckoutExecutionOrchestrator } from "./TaskCheckoutExecutionOrchestrator";
 import type { IssuedTaskCheckout, TaskCheckoutIssuer } from "./TaskCheckoutIssuer";
 
 export interface HostedWorkerLease {
   readonly executor: RuntimeExecutionService;
+  bindAssignment(assignment: HostedWorkerAssignment): void;
   readonly capabilities: ReturnType<typeof hostedWorkerCapabilities>;
   assertLease(): Promise<void>;
   close(): Promise<void>;
@@ -53,6 +54,7 @@ export class HostedWorkerLeases {
   private readonly opening = new Map<string, Promise<HostedWorkerLease | undefined>>();
   // Retain physical identities through drain, even after a sibling closes.
   private readonly reserved = new Set<string>();
+  private readonly authorities = new Map<string, WorkerCheckoutAuthority>();
   private readonly shutdown = new AbortController();
   private draining?: Promise<void>;
 
@@ -297,13 +299,20 @@ export class HostedWorkerLeases {
       }
       await assertLease();
       const capabilities = this.capabilities;
+      const authority = new WorkerCheckoutAuthority(delegation, capabilities.edit,
+        AbortSignal.any([lifetime, stop.signal]), this.authorities);
+      this.authorities.set(delegation, authority);
       const executor = hostedWorkerExecutor(service, parent.workspaceScope, workspaceScope,
-        AbortSignal.any([lifetime, stop.signal]), capabilities.edit,
-        assertLease, this.permissionsCurrent);
+        authority, assertLease, this.permissionsCurrent);
       check();
       ready = true;
       lifetime.addEventListener("abort", onAbort, { once: true });
-      return Object.freeze({ executor, capabilities, close, assertLease });
+      return Object.freeze({ executor, capabilities, close, assertLease,
+        bindAssignment: (assignment: HostedWorkerAssignment) => {
+          if (!this.permissionsCurrent()) throw new Error("WORKER_PERMISSIONS_CHANGED");
+          authority.bind(assignment);
+        },
+      });
     } catch (error) {
       await close();
       ownership.uncertain = false;
