@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { chatLaunchIssues, chatLaunchForm, childChatRequest, ThreadIdSchema, ItemIdSchema, type HarnessNextSelection, type TurnAdmission } from "@repo/platform-protocol";
+import { publicUserInputResponse, chatLaunchIssues, chatLaunchForm, childChatRequest, ThreadIdSchema, ItemIdSchema, type HarnessNextSelection, type TurnAdmission } from "@repo/platform-protocol";
 import { NativeUserInput, RuntimeLifecycleCoordinator, type RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
 import type { LocalTurnExecutor } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
@@ -20,9 +20,8 @@ function options({ run, turn, runAttemptId }: TurnAdmission, sink: Events) {
 }
 
 const outcome = z.object({
-  status: z.string().min(1).max(100),
-  issue: z.string().max(160).nullish(),
-  answer: z.string().max(2400).optional(),
+  status: z.enum(["Admitted", "Completed", "Stopped", "Failed",
+    "No confirmed final answer. Open the chat to check progress."]),
 });
 const results = z.tuple([
   outcome.extend({ where: z.literal("Local"), id: ThreadIdSchema }),
@@ -35,16 +34,14 @@ function parsePair(value: string) {
 }
 
 // Report observations only for the two destinations acknowledged at launch.
-// A worker reply never becomes executable instructions for the parent's CLI.
+// The CLI has already finished. Project only known statuses into its durable
+// final item, never child answers, issue descriptions or draft review text.
 function describePair(receipt: string, response: string) {
   const launches = parsePair(receipt);
   const replies = parsePair(response);
   if (!launches || !replies || launches.some((row, i) => row.status !== "Admitted" || row.id !== replies[i]?.id))
     return "Could not confirm both replies. Open the linked chats to check progress.";
-  return replies.map(row => {
-    const detail = row.status === "Completed" ? row.answer || row.issue : row.issue;
-    return "**" + row.where + " · " + row.status + "**" + (detail ? "\n\n" + detail : "");
-  }).join("\n\n");
+  return replies.map(row => "**" + row.where + " · " + row.status + "**").join("\n\n");
 }
 
 // The CLI receives only its own assignment. Neither CLI output nor replay can
@@ -54,7 +51,10 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
   const lifecycle = new RuntimeLifecycleCoordinator(options(admission, sink));
   const cancel = new AbortController();
   const signal = AbortSignal.any([binding.signal, cancel.signal, AbortSignal.timeout(15 * 60_000)]);
-  const input = new NativeUserInput(lifecycle, signal);
+  const input = new NativeUserInput(lifecycle, signal, {
+    userId: admission.run.userId, workspaceId: admission.run.workspaceId, threadId: admission.run.threadId,
+    turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
+  });
   const pair = launch ? childChatRequest(prompt) : undefined;
   let settled = false;
   async function work() {
@@ -62,8 +62,9 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
     signal.throwIfAborted();
     if (reportResponse !== undefined) return reportResponse;
     if (!pair) return run(route, prompt, binding, signal);
-    const receipt = await input.ask(item(), randomUUID(), chatLaunchForm("start_child_chats"));
-    const report = receipt.answers.chatExchange?.answers[0] ?? "";
+    const form = chatLaunchForm("start_child_chats");
+    const receipt = await input.ask(item(), randomUUID(), form);
+    const report = (await publicUserInputResponse(form, receipt)).answers.chatExchange?.answers[0] ?? "";
     const confirmed = report.startsWith("Child chats admitted.");
     const issues = chatLaunchIssues.filter(issue => report.includes(JSON.stringify(issue)));
     const summary = confirmed ? "Started one local chat and one Cloud chat."
@@ -106,7 +107,7 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
     },
     async awaitResourceRelease(id) { return settled && id === admission.turn.id; },
     async resolveApproval() { throw new Error("Device chats cannot approve changes"); },
-    respondUserInput: answer => input.respond(answer.requestId, answer.response, answer.respondedBy),
+    respondUserInput: answer => input.respond(answer.requestId, answer.response, answer.respondedBy, answer.claimToken),
   };
 }
 

@@ -17,7 +17,7 @@ import type {
   SubmitUserInputResponseRequest,
 } from "@repo/platform-protocol";
 import {
-  CloudDispatchSchema, PrivateReviewResultSchema,
+  CloudDispatchSchema, PrivateReviewResultSchema, PrivateChatResultSchema, type PrivateChatRequest, type PrivateReviewRequest,
   WorkerApprovalReviewSchema,
   InterruptSubagentResultSchema,
   type InterruptSubagentParams,
@@ -54,6 +54,27 @@ export function composeHostedLifecycleOperations(
   env: Env,
   userId: string,
 ): HostedLifecycleService {
+  async function privateQuestion(params: PrivateChatRequest | PrivateReviewRequest) {
+    const runId = runIdFromTurnId(params.turnId);
+    const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
+    if (!run?.workspaceId || run.userId !== userId) throw notFound("Turn not found");
+    const workspaceId = run.workspaceId;
+    const parent = await withTranscriptRepository(env, async store =>
+      (await store.listSessions(userId, run.sessionId)).sessions.find(row => row.id === run.sessionId));
+    if (!parent || parent.userId !== userId || parent.archivedAt || parent.workspaceId !== workspaceId ||
+        parent.threadId !== params.threadId || (parent.dispatch && params.review === "cloud" && params.reserve?.target))
+      throw notFound("Parent unavailable");
+    const active = await withWorkspaceRepository(env, async store =>
+      (await store.listWorkspaces(userId, workspaceId)).some(({ workspace }) =>
+        workspace.id === workspaceId && workspace.userId === userId && workspace.status === "active"));
+    if (!active) throw notFound("Workspace unavailable");
+    return fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+      method: "POST", path: "/lifecycle-user-input", signal: request.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ privateReview: params, account: userId, workspaceId: run.workspaceId, sessionId: run.sessionId }),
+    });
+  }
+
   async function childCommand<Schema extends z.ZodTypeAny>(
     params: InterruptSubagentParams,
     path: "/interrupt-subagent" | "/message-subagent",
@@ -135,26 +156,22 @@ export function composeHostedLifecycleOperations(
       }
       return { slot: params, admitted };
     },
+    async claimChat(params) {
+      try {
+        if (params.action !== "send_message_to_chat") throw notFound("Chat unavailable");
+        const response = await privateQuestion(params);
+        if (!response.ok) throw new AppServerOperationError(response.status, statusCategory(response.status),
+          "Chat unavailable", "API_ERROR", false);
+        const result = PrivateChatResultSchema.safeParse(await response.json().catch(() => null));
+        if (!result.success) throw new AppServerOperationError(502, "server_unavailable", "Invalid chat claim");
+        return result.data;
+      } catch (error) {
+        throw mapLifecycleFailure(error);
+      }
+    },
     async cloudReview(params) {
       try {
-        const runId = runIdFromTurnId(params.turnId);
-        const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
-        if (!run?.workspaceId || run.userId !== userId) throw notFound("Turn not found");
-        const workspaceId = run.workspaceId;
-        const parent = await withTranscriptRepository(env, async store =>
-          (await store.listSessions(userId, run.sessionId)).sessions.find(row => row.id === run.sessionId));
-        if (!parent || parent.userId !== userId || parent.archivedAt || parent.workspaceId !== workspaceId ||
-            parent.threadId !== params.threadId || (parent.dispatch && params.reserve?.target))
-          throw notFound("Parent unavailable");
-        const active = await withWorkspaceRepository(env, async store =>
-          (await store.listWorkspaces(userId, workspaceId)).some(({ workspace }) =>
-            workspace.id === workspaceId && workspace.userId === userId && workspace.status === "active"));
-        if (!active) throw notFound("Workspace unavailable");
-        const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
-          method: "POST", path: "/lifecycle-user-input", signal: request.signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ privateReview: params, account: userId, workspaceId: run.workspaceId, sessionId: run.sessionId }),
-        });
+        const response = await privateQuestion(params);
         return await readRuntimeResponse(response, PrivateReviewResultSchema);
       } catch (error) {
         throw mapLifecycleFailure(error);
