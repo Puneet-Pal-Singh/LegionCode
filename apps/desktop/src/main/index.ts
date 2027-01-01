@@ -76,6 +76,7 @@ import { createWindowOptions } from "./window-options";
 import { installDesktopApplicationMenu } from "./application-menu";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import type { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
+import { pickSavedProject } from "./mac-project-picker";
 import { openProviderStore } from "./mac-provider-store";
 import { listInstalledHarnesses } from "./installed-harnesses";
 import { prepareLocalCodexRuntime, resolvePreparedCodexExecutable } from "./local-codex-runtime";
@@ -569,6 +570,13 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {
     assertCurrent();
     if (result.canceled || !result.filePaths[0]) return null;
     path = result.filePaths[0];
+  } else if (request.mode === "open-repository") {
+    const profile = activeProfile;
+    if (!profile) throw new Error("Sign in to open a saved project");
+    const selected = await pickSavedProject(parent, profile, request.repository, assertCurrent);
+    assertCurrent();
+    if (!selected || activeProfile !== profile) return null;
+    path = selected;
   } else if (request.mode === "managed-worktree") {
     const profile = activeProfile;
     if (!profile) throw new Error("Sign in to create a worktree");

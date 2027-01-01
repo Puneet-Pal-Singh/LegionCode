@@ -786,7 +786,8 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
       // An unknown or ambiguous clone needs an explicit local grant. Cancel
       // leaves the text editable without attaching it to a previous checkout.
       const repository = navigation.cloud.projectItems.find(item => item.id === cloudProject)?.label;
-      if (cloudProject || chooseFolder) void chooseWorkspace(false, "open-folder", chooseFolder ? undefined : repository);
+      if (repository && !chooseFolder) void chooseWorkspace(false, { mode: "open-repository", repository });
+      else if (cloudProject || chooseFolder) void chooseWorkspace(false, "open-folder");
     }
   });
 
@@ -1074,7 +1075,7 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
   const linkedCloudIds = new Set(lists.launchTargets.values());
   const folderChoices = cloudBinding ? cloud.projectItems
     .filter(item => !linkedCloudIds.has(item.id))
-    .map(item => ({ id: "checkout:" + item.id, label: item.label, detail: "Choose folder" })) : [];
+    .map(item => ({ id: "checkout:" + item.id, label: item.label })) : [];
   const projectChoices = {
     environments, cloudProjects,
     branchPicker,
@@ -1100,7 +1101,7 @@ export function DesktopLocalWorkspace({ children, build, hostedAccount, active =
     onSelect: (id: string) => {
       if (!active || projectChangeUnavailableReason) return;
       const checkout = folderChoices.find(item => item.id === id);
-      if (checkout) void chooseWorkspace(false, "open-folder", checkout.label);
+      if (checkout) void chooseWorkspace(false, { mode: "open-repository", repository: checkout.label });
       else if (workspaceUnconfirmed || projects.intent || id !== workspace?.workspaceId || !selectedThread)
         startNewTask(id, sectionDraft.current);
     },
