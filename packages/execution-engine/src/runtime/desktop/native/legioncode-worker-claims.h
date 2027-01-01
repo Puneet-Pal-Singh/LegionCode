@@ -95,7 +95,8 @@ static bool worker_finish_journal(worker_plan *plan, const char *canonical, cons
     worker_path(3, plan->profile) && !fstat(4, &held) &&
     (uint64_t)held.st_size == lc_get64(claim->bytes + 120) + 160 &&
     worker_matches(&plan->journal, &held, true, true) && !fstatat(3, slot, &named, AT_SYMLINK_NOFOLLOW) &&
-    same_stat(&held, &named) && !unlinkat(3, slot, 0) && worker_absent(3, slot) && !fsync(3);
+    same_stat(&held, &named) && (plan->mode != 'J' || worker_absent(3, plan->items[0].name)) &&
+    !unlinkat(3, slot, 0) && worker_absent(3, slot) && !fsync(3);
 }
 
 #endif

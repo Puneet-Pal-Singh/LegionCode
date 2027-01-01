@@ -17,7 +17,7 @@ type Request = Readonly<{
   scratch: readonly Entry[];
   signal: AbortSignal;
   pending?: number;
-  mode?: "scratch" | "stage";
+  mode?: "scratch" | "stage" | "journal";
 }>;
 
 const unavailable = () => new Error("Private worker retirement unavailable");
@@ -36,12 +36,13 @@ async function manifest(request: Request) {
   const binding = /^(worker-[A-Za-z0-9]{6})\.checkout-v1(?:\.[0-9a-f]{48})?$/u.exec(journal.name);
   const pending = request.pending ?? 0;
   if (!binding || count > 150_000 || !Number.isInteger(pending) || pending < 0 || pending > 2 ||
-      (count ? binding[1] !== checkout[0]?.name : !pending || request.mode) ||
+      (request.mode === "journal" ? count !== 0 || pending > 1 :
+        count ? binding[1] !== checkout[0]?.name : !pending || request.mode) ||
       (scratch.length && !/^worker-tmp-[A-Za-z0-9]{6}$/u.test(scratch[0]!.name))) throw unavailable();
   const frame = Buffer.alloc(16 + 1060 + 128 + 290 * count);
   frame.write("LCWR\x02X", 0, "ascii");
   frame.writeUInt32BE(count, 10);
-  frame[14] = (request.mode === "scratch" ? "S" : request.mode === "stage" ? "E" : "X").charCodeAt(0);
+  frame[14] = (request.mode === "journal" ? "J" : request.mode === "scratch" ? "S" : request.mode === "stage" ? "E" : "X").charCodeAt(0);
   frame[15] = pending;
   let offset = 16;
   function encode(name: string, depth: number, stat: BigIntStats, limit = 255) {

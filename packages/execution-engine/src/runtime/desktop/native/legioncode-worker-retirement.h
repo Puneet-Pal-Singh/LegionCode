@@ -180,6 +180,65 @@ static bool worker_decode(unsigned char **cursor, const unsigned char *end, work
     !strchr(item->name, '/') && strcmp(item->name, ".") && strcmp(item->name, "..");
 }
 
+/* Match the checkout-v1 digest over JSON string fields. Only the profile
+ * can contain characters that JSON.stringify escapes. */
+static int worker_record(const worker_plan *plan, pid_t pid, bool bound, char line[96]) {
+  char path[6 * PATH_MAX + 16], input[sizeof(path) + 256], checkout[64] = "";
+  size_t n = 0;
+  for (const unsigned char *p = (const unsigned char *)plan->profile; *p; ++p) {
+    if (n + 6 > 6 * PATH_MAX) return -1;
+    static const char controls[] = "\b\t\n\f\r";
+    const char *escape = strchr(controls, *p);
+    if (escape) {
+      path[n++] = '\\';
+      path[n++] = "btnfr"[escape - controls];
+    } else if (*p < 32) {
+      snprintf(path + n, 7, "\\u%04x", (unsigned)*p);
+      n += 6;
+    } else {
+      if (*p == '\\' || *p == '"') path[n++] = '\\';
+      path[n++] = (char)*p;
+    }
+  }
+  const worker_item *root = plan->items, *a = &plan->anchor, *j = &plan->journal;
+  snprintf(path + n, sizeof(path) - n, "/%s", root->name);
+  if (bound) snprintf(checkout, sizeof(checkout), "\"%" PRIx64 ":%" PRIx64 ":%" PRIx64 "\",",
+    root->device, root->inode, root->birth);
+  int len = snprintf(input, sizeof(input),
+    "[\"%s\",\"%s\",\"%" PRIx64 ":%" PRIx64 ":%" PRIx64 "\",%s\"%" PRIx64 ":%" PRIx64 ":%" PRIx64 "\",\"%d\"]",
+    bound ? "checkout-v1" : "allocate-root", path, a->device, a->inode, a->birth,
+    checkout, j->device, j->inode, j->birth, (int)pid);
+  unsigned char hash[32];
+  if (len <= 0 || (size_t)len >= sizeof(input) || !CC_SHA256(input, (CC_LONG)len, hash)) return -1;
+  int offset = snprintf(line, 96, "%s%d ", bound ? "" : "allocate-root ", (int)pid);
+  if (offset <= 0 || offset + 66 > 96) return -1;
+  for (unsigned i = 0; i < 32; ++i) snprintf(line + offset + 2 * i, 3, "%02x", hash[i]);
+  line[offset + 64] = '\n';
+  return offset + 65;
+}
+
+/* A standalone journal claim has zero root identity. It may never walk,
+ * claim or retire a checkout, including when resuming after a rename. */
+static bool worker_retire_intent(worker_plan *plan, const char *canonical, const struct stat *journal) {
+  worker_intent claim;
+  const char *root = plan->items[0].name;
+  off_t size = journal->st_size - 160 * plan->pending;
+  char saved[96] = {0}, expected[96], slot[96];
+  if (plan->pending > 1 || size < 80 || size >= (off_t)sizeof(saved) ||
+      pread(4, saved, (size_t)size, 0) != size || memcmp(saved, "allocate-root ", 14)) return false;
+  char *end;
+  long pid = strtol(saved + 14, &end, 10);
+  if (pid <= 1 || pid > INT_MAX || *end != ' ' ||
+      worker_record(plan, (pid_t)pid, false, expected) != size || memcmp(saved, expected, (size_t)size) ||
+      !kill((pid_t)pid, 0) || errno != ESRCH || !worker_absent(3, root)) return false;
+  if (plan->pending) {
+    if (!worker_read_claim(plan, size, &claim) || claim.bytes[8] != 'j' ||
+        lc_get64(claim.bytes + 96) || lc_get64(claim.bytes + 104)) return false;
+  } else if (strcmp(canonical, plan->journal.name) ||
+             !worker_begin(plan, 'j', journal, &claim, slot)) return false;
+  return worker_absent(3, root) && worker_finish_journal(plan, canonical, &claim) && worker_absent(3, root);
+}
+
 static bool worker_finish(worker_plan *plan, const char *canonical) {
   worker_intent final;
   struct stat journal;
@@ -256,7 +315,9 @@ static bool worker_retire(unsigned char *bytes, uint32_t length, worker_plan *pl
   snprintf(canonical, sizeof(canonical), "%s.checkout-v1", root);
   if (!plan->count) {
     plan->items[0] = (worker_item){ .name = root, .directory = 1 };
-    return worker_root(plan->items, "worker-") && worker_resume_root(plan, canonical, journal.st_size);
+    if (!worker_root(plan->items, "worker-")) return false;
+    if (plan->mode == 'J') return worker_retire_intent(plan, canonical, &journal);
+    return worker_resume_root(plan, canonical, journal.st_size);
   }
   if (!worker_root(plan->items, "worker-") || strcmp(root, plan->items[0].name) ||
       strcmp(canonical, plan->journal.name)) return false;
