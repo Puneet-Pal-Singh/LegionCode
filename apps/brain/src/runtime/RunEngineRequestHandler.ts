@@ -2329,7 +2329,7 @@ export class RunEngineRequestHandler {
               });
               checkoutSettled = true;
             } catch (settlement) {
-              error = checkoutFailure(new DomainError(
+              const primary = mapRunExecutionErrorToDomain(error, effectivePayload.correlationId) ?? new DomainError(
                 "TASK_CHECKOUT_SETTLEMENT_FAILED",
                 "The task failed and its isolated checkout could not be settled. Retry after capacity recovery.",
                 503,
@@ -2339,7 +2339,8 @@ export class RunEngineRequestHandler {
                   checkoutId: resources.checkoutId,
                   runAttemptId,
                 },
-              ), error, settlement);
+              );
+              error = checkoutFailure(primary, error, settlement);
             }
           }
           failed = { error };
